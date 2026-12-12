@@ -254,7 +254,9 @@ impl Store {
         })
     }
 
-    /// Runs `read` on a read connection (WAL: readers never wait for the writer).
+    /// Runs `read` on a read connection (WAL: readers never wait for the writer), in one read
+    /// transaction: everything it reads is of one state of the store, one [`Revision`], whatever
+    /// is written meanwhile.
     ///
     /// # Errors
     ///
@@ -265,7 +267,7 @@ impl Store {
             Some(connection) => connection,
             None => connect_reader(&self.path)?,
         };
-        let result = read(&Reader::new(&connection));
+        let result = read_in_one_state(&connection, read);
         let mut readers = lock(&self.readers);
         if readers.len() < READERS {
             readers.push(connection);
@@ -321,6 +323,17 @@ impl Store {
         lock(&self.writer).execute("DELETE FROM changes WHERE rev < ?1", [revision.0])?;
         Ok(())
     }
+}
+
+/// Runs `read` on `connection` in one read transaction, ended whatever `read` returns: SQLite
+/// takes its snapshot at the first statement and holds it to the end.
+fn read_in_one_state<T>(connection: &Connection, read: impl FnOnce(&Reader<'_>) -> Result<T>) -> Result<T> {
+    let transaction = connection.unchecked_transaction()?;
+    // Nothing is written: committing only ends the snapshot; on an error, dropping the
+    // transaction ends it.
+    let value = read(&Reader::new(&transaction))?;
+    transaction.commit()?;
+    Ok(value)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

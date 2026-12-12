@@ -1,8 +1,10 @@
 //! The main window, driven like a user would: through roles, labels and clicks, on a real
 //! engine reading a fake source.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -2921,13 +2923,13 @@ fn an_open_item_moves_where_its_next_brief_puts_it(cx: &mut TestAppContext) {
     *fake.details.lock().unwrap() = Some(changed);
     let engine = engine(cx, &workspace);
     futures::executor::block_on(engine.refresh_details(key(1))).unwrap();
+    // Its row moves in the frame its tab shows the brief: a round applies both of one state of
+    // the store (#675).
+    let mut groups = Vec::new();
     wait_until(cx, window, |window, _| {
+        groups = groups_in(window, &["needs-me", "dismissed"]);
         window.find("brief").label() == Some("Waits on the 1.3 pipeline; nothing for you yet")
     });
-    // Known gap (#675): the bridge reads the inbox and the open items one after the other, so a
-    // brief written between the two shows in the item a round before its row moves. Read the
-    // groups in this same frame once #675 makes a round one snapshot.
-    let groups = groups_when(cx, window, &["needs-me", "dismissed"], |groups| groups[1].2 == "1");
     assert_eq!(
         (groups[0].2.as_str(), groups[1].2.as_str(), groups[1].1),
         ("0", "1", false),
@@ -2940,6 +2942,116 @@ fn an_open_item_moves_where_its_next_brief_puts_it(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
+}
+
+/// What the inbox's row of item 1 and its tab say of its brief: its line and its group, each
+/// `None` when it shows none; `None` when either is not shown.
+fn briefs_shown(bridge: &gpui_kit::Entity<gargouille::state::Bridge>, cx: &App) -> Option<(BriefShown, BriefShown)> {
+    let bridge = bridge.read(cx);
+    let row = bridge.inbox().read(cx).rows().iter().find(|row| row.key == key(1))?;
+    let model = bridge.item_model(&key(1))?;
+    let view = model.read(cx).view()?;
+    let tab = view.row.brief.as_ref();
+    Some((
+        (row.brief.as_ref().map(ToString::to_string), row.group),
+        (
+            tab.and_then(|brief| brief.written.as_ref())
+                .map(|written| written.title.clone()),
+            tab.and_then(|brief| brief.group),
+        ),
+    ))
+}
+
+/// A brief as a row or a tab shows it: its line, its group.
+type BriefShown = (Option<String>, Option<gargouille_engine::BriefGroup>);
+
+/// A brief stored while a round reads is applied to the inbox and to the item's tab in the same
+/// round: a round reads them from one state of the store, so they never show different briefs
+/// (#675).
+#[gpui_kit::test]
+fn an_open_item_and_its_row_never_show_different_briefs(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(asked_details());
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+    let held_brief = Arc::new(Mutex::new(None));
+    setup.llm = Arc::new(FakeLlm {
+        held_brief: Arc::clone(&held_brief),
+        ..FakeLlm::default()
+    });
+    let (window, workspace) = open_workspace(cx, Arc::new(setup));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find("brief")
+            .and_then(|brief| brief.label().map(str::to_owned))
+            .as_deref()
+            == Some("Checks failed on a renamed task")
+    });
+    let engine = engine(cx, &workspace);
+    let bridge = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).bridge().clone());
+
+    // Every state applied is checked, whatever round applied it.
+    let disagreed: Rc<RefCell<Vec<(BriefShown, BriefShown)>>> = Rc::default();
+    let check = {
+        let (bridge, disagreed) = (bridge.clone(), Rc::clone(&disagreed));
+        move |cx: &mut App| {
+            if let Some((row, tab)) = briefs_shown(&bridge, cx)
+                && row != tab
+            {
+                disagreed.borrow_mut().push((row, tab));
+            }
+        }
+    };
+    let _observed = cx.update(|cx| {
+        let inbox = bridge.read(cx).inbox().clone();
+        let model = bridge.read(cx).item_model(&key(1)).expect("item 1 is open");
+        let on_inbox = check.clone();
+        let on_model = check.clone();
+        [
+            cx.observe(&inbox, move |_, cx| on_inbox(cx)),
+            cx.observe(&model, move |_, cx| on_model(cx)),
+        ]
+    });
+
+    // Its details change; its next brief, saying nothing is left for the user, is held.
+    let (release, held) = futures::channel::oneshot::channel();
+    *held_brief.lock().unwrap() = Some(held);
+    let mut changed = asked_details();
+    changed.push(Section::Description("Change 2 lands first; this one waits.".into()));
+    *fake.details.lock().unwrap() = Some(changed);
+    futures::executor::block_on(engine.refresh_details(key(1))).unwrap();
+    wait_until(cx, window, |_, _| held_brief.lock().unwrap().is_none());
+    cx.run_until_parked();
+
+    // A round starts, reading what a change of the item touches: the inbox and its tab.
+    futures::executor::block_on(engine.set_care(key(1), None)).unwrap();
+    cx.run_until_parked();
+    // The brief is stored while that round reads.
+    release.send(()).unwrap();
+    let handled = || {
+        futures::executor::block_on(engine.item(key(1)))
+            .unwrap()
+            .and_then(|view| view.row.brief)
+            .and_then(|brief| brief.group)
+            == Some(gargouille_engine::BriefGroup::Handled)
+    };
+    for _ in 0..500 {
+        if handled() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(handled(), "the next brief was stored");
+    wait_until(cx, window, |window, cx| {
+        window.find("brief").label() == Some("Waits on the 1.3 pipeline; nothing for you yet")
+            && briefs_shown(&bridge, cx).is_some_and(|(row, tab)| row == tab)
+    });
+    cx.update(|cx| check(cx));
+    assert_eq!(*disagreed.borrow(), [], "the row and the tab showed different briefs");
 }
 
 /// Items 1 to 4, sorted by the agent: change 2's brief says it is handled.

@@ -656,56 +656,51 @@ impl SessionModel {
     }
 
     /// The first read: its last entries.
-    pub(super) fn apply_last(&mut self, read: gargouille_engine::Result<Option<Transcript>>, cx: &mut Context<Self>) {
-        match read {
-            Ok(Some(mut transcript)) => {
-                self.more_before = transcript.entries.len() >= TRANSCRIPT_PAGE;
-                self.entries = std::mem::take(&mut transcript.entries);
-                self.head(transcript);
-                self.loaded = true;
-                self.error = None;
-            }
-            Ok(None) => {
-                self.loaded = true;
-                self.deleted = true;
-            }
-            Err(error) => self.error = Some(error.to_string().into()),
+    pub(super) fn apply_last(&mut self, read: Option<Transcript>, cx: &mut Context<Self>) {
+        if let Some(mut transcript) = read {
+            self.more_before = transcript.entries.len() >= TRANSCRIPT_PAGE;
+            self.entries = std::mem::take(&mut transcript.entries);
+            self.head(transcript);
+            self.error = None;
+        } else {
+            self.deleted = true;
         }
+        self.loaded = true;
+        cx.notify();
+    }
+
+    /// A read of its window failed: why, until one does not (a first read is tried again next
+    /// round).
+    pub(super) fn read_failed(&mut self, error: SharedString, cx: &mut Context<Self>) {
+        self.error = Some(error);
         cx.notify();
     }
 
     /// The entries from `from` on, read after a change: they replace those it holds from there
     /// (an entry removed is gone).
-    pub(super) fn apply_from(
-        &mut self,
-        from: i64,
-        read: gargouille_engine::Result<Option<Transcript>>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn apply_from(&mut self, from: i64, read: Option<Transcript>, cx: &mut Context<Self>) {
         match read {
-            Ok(Some(mut transcript)) => {
+            Some(mut transcript) => {
                 let keep = self.entries.partition_point(|entry| entry.seq < from);
                 self.entries.truncate(keep);
                 self.entries.append(&mut transcript.entries);
                 self.head(transcript);
                 self.error = None;
             }
-            Ok(None) => self.deleted = true,
-            Err(error) => self.error = Some(error.to_string().into()),
+            None => self.deleted = true,
         }
         cx.notify();
     }
 
     /// What the session's row says, read after a change of it alone (its config options,
     /// commands, usage, background list): its entries stay.
-    pub(super) fn apply_head(&mut self, read: gargouille_engine::Result<Option<Transcript>>, cx: &mut Context<Self>) {
+    pub(super) fn apply_head(&mut self, read: Option<Transcript>, cx: &mut Context<Self>) {
         match read {
-            Ok(Some(transcript)) => {
+            Some(transcript) => {
                 self.head(transcript);
                 self.error = None;
             }
-            Ok(None) => self.deleted = true,
-            Err(error) => self.error = Some(error.to_string().into()),
+            None => self.deleted = true,
         }
         cx.notify();
     }
@@ -796,14 +791,4 @@ pub fn subagent_state(state: &SubagentState) -> SessionState {
         },
         SubagentState::Unknown | SubagentState::Other { .. } => SessionState::Unknown,
     }
-}
-
-/// Whether `listed` names a tool call or a terminal, whose entries are read with it.
-#[must_use]
-pub(super) fn names_entries(listed: Option<&[BackgroundWork]>) -> bool {
-    listed.is_some_and(|listed| {
-        listed
-            .iter()
-            .any(|work| matches!(work, BackgroundWork::ToolCall(_) | BackgroundWork::Terminal(_)))
-    })
 }

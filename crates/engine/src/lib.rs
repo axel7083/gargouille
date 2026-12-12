@@ -49,6 +49,7 @@ mod login_cli;
 mod models;
 mod providers;
 mod review;
+mod round;
 mod search;
 mod sources_file;
 mod sync;
@@ -103,6 +104,7 @@ pub use inbox::{InboxList, InboxQuery, InboxRow, ItemView};
 pub use live::DetailsWatch;
 pub use login_cli::{FoundLoginCli, LoginCliError, LoginClis};
 pub use providers::{ConfiguredProvider, KeyChange};
+pub use round::{Round, RoundQuery, SessionWindow};
 pub use search::{Filter as SearchFilter, Is as SearchIs, Search, Term as SearchTerm};
 pub use sources_file::{NewConnection, NewFeed, SourcesFile};
 pub use tokens::{TokenStore, account};
@@ -713,19 +715,19 @@ impl Engine {
     pub fn reference_context(&self, home: Option<ItemKey>) -> Handle<ReferenceContext> {
         self.spawn(move |shared| {
             Box::pin(async move {
-                let hosts = shared.source_hosts();
                 let entries = shared.store(|store| store.read(|r| r.entries())).await?;
-                let mut containers: Vec<Container> =
-                    entries.iter().map(|entry| container(&entry.row.item.key)).collect();
-                containers.sort();
-                containers.dedup();
                 Ok(ReferenceContext {
                     home,
-                    hosts,
-                    containers,
+                    ..round::reference_context(&shared, &entries)
                 })
             })
         })
+    }
+
+    /// Everything `query` asks for, read from one state of the store: what a frontend shows,
+    /// read again at each batch of changes, never part of one write and not the rest (#675).
+    pub fn round(&self, query: RoundQuery) -> Handle<Round> {
+        self.spawn(move |shared| Box::pin(async move { round::read(&shared, query).await }))
     }
 
     /// The inbox: the event feeds' entries merged per item, with the care the rules give them. A

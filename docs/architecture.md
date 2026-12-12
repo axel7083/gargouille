@@ -39,7 +39,8 @@ no async runtime (`cargo xtask check-deps`).
 
 ```
 engine.changes() ──▶ one task (state::Bridge): collect what arrived, ask the engine for the
-                     touched lists, open items and open sessions, then apply them all in ONE update:
+                     touched lists, open items and open sessions in ONE read of the store
+                     (`Engine::round`: one transaction, one revision), then apply them all in ONE update:
                        ├ LiveQuery (a list: the inbox, done too; each search of it) ── rows replaced ─▶ notify
                        ├ ItemModel (an open item, one each)     ── view replaced ─▶ notify
                        ├ LiveItems (an Entity<ItemSnapshot> per item, from the same rows;
@@ -49,6 +50,13 @@ engine.changes() ──▶ one task (state::Bridge): collect what arrived, ask t
 engine.agent_events() ──▶ what each agent says it is doing (running, needs you, idle) ─▶ rows, open sessions
 ```
 
+- **A round is one state of the store.** `Engine::round` reads everything a round applies (the
+  inbox, its searches, the views and an open view's items, items by their key, what texts are
+  read against, the open items, the sessions' list, sub-agents and open windows) in one
+  `Store::read`, which is one SQLite read transaction: a write landing meanwhile is in the next
+  round, never in an item's tab before its row (#675). The rules, the briefs and the pictures
+  kept are applied after it, off the blocking pool; the feeds' entries are read once for every
+  list and item of the round. `agents.toml` is no store state: read beside it.
 - **Lists hold plain rows** (`state::Row`, strings converted once). A list view observes its
   `LiveQuery` and groups its rows when it changes, never while rendering. The inbox's
   `LiveQuery` holds every item, done or not (`InboxQuery { include_done: true }`): its view

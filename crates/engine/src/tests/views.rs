@@ -612,3 +612,72 @@ fn a_feed_removed_is_left_out_and_a_view_with_none_left_keeps_nothing() {
     assert_eq!(missing(&both), Some((vec!["gone".to_owned()], 2)));
     assert_eq!(missing(&only_gone), Some((vec!["gone".to_owned()], 0)));
 }
+
+/// A round reads, from one state of the store, what each read alone would: the inbox, a search,
+/// the views and a view's items, items by their key, what texts are read against, an item's panel
+/// (#675).
+#[test]
+fn a_round_reads_what_each_read_alone_would_at_one_revision() {
+    let dir = TempDir::new();
+    let engine = start(&dir);
+    put(
+        &engine,
+        "inbox",
+        &[
+            entry(1, Reason::ReviewRequested, Timestamp(10)),
+            entry(2, Reason::Author, Timestamp(20)),
+        ],
+    );
+    put(&engine, "roadmap", &[card(3, Some("Doing"), 1)]);
+    let mine = crate::InboxQuery {
+        care: Some(Care::NeedsMe),
+        ..crate::InboxQuery::default()
+    };
+    let gone = key(9);
+
+    let round = block_on(engine.round(crate::RoundQuery {
+        inbox: Some(crate::InboxQuery::default()),
+        searches: vec![mine.clone()],
+        views: true,
+        view_rows: vec![ViewId::Board("roadmap".into())],
+        stored_items: vec![key(3), gone.clone()],
+        reference_context: true,
+        items: vec![key(1), gone.clone()],
+        ..crate::RoundQuery::default()
+    }))
+    .unwrap();
+
+    let revision = engine.shared.store.read(|r| r.revision()).unwrap();
+    assert_eq!(round.revision, revision);
+    assert_eq!(
+        round.inbox,
+        Some(block_on(engine.inbox(crate::InboxQuery::default())).unwrap())
+    );
+    assert_eq!(round.searches, [block_on(engine.inbox(mine)).unwrap()]);
+    assert_eq!(round.views, Some(block_on(engine.views()).unwrap()));
+    assert_eq!(
+        round.view_rows,
+        [(
+            ViewId::Board("roadmap".into()),
+            block_on(engine.view(ViewId::Board("roadmap".into()))).unwrap()
+        )]
+    );
+    assert_eq!(
+        round.stored_items,
+        block_on(engine.stored_items(vec![key(3), gone.clone()])).unwrap()
+    );
+    assert_eq!(
+        round.reference_context,
+        Some(block_on(engine.reference_context(None)).unwrap())
+    );
+    assert_eq!(
+        round.items,
+        [(key(1), block_on(engine.item(key(1))).unwrap()), (gone, None),]
+    );
+    assert!(round.items[0].1.is_some(), "item 1 is stored");
+    assert_eq!(
+        (round.sessions, round.subagents, round.windows),
+        (None, Vec::new(), Vec::new()),
+        "not asked"
+    );
+}

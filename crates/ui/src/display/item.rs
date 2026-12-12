@@ -9,7 +9,8 @@ use gpui_kit::{
 };
 
 use crate::keyboard;
-use crate::overlays::{Drawn, Escape, Tip, natural_width};
+use crate::measure::natural_width;
+use crate::overlays::{Drawn, Escape, Tip};
 use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, TypographyExt as _};
 use crate::{ContextMenu, Label, Menu};
 

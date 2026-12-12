@@ -12,7 +12,8 @@ use gpui_kit::{
 
 use crate::display::ChipRemove;
 use crate::keyboard;
-use crate::overlays::{Drawn, Escape, Tip, natural_width};
+use crate::measure::natural_width;
+use crate::overlays::{Drawn, Escape, Tip};
 use crate::theme::ActiveSurfaces as _;
 use gpui_kit::component::bubble::{Bubble, BubbleVariant};
 use gpui_kit::component::message::{
@@ -1054,9 +1055,10 @@ impl std::fmt::Debug for Conversation {
 }
 
 /// Something given to the agent as context: an item, a task, a file. A small pill with its mark
-/// and name; a name longer than its room is cut in its middle (a reference keeps its owner and
-/// its number), whole in its tooltip (`{id}-label-tip`: on hover, and while its × has the focus
-/// from the keyboard, Escape hiding it) and its accessible name.
+/// and name. A name longer than its room (the share of a row it is given) is cut in its middle,
+/// so a reference keeps its owner and its number. It is whole in its accessible name and its
+/// tooltip (`{id}-label-tip`), shown on hover and while its × has the focus from the keyboard,
+/// Escape hiding it.
 #[derive(IntoElement)]
 pub struct ContextChip {
     style: StyleRefinement,
@@ -1082,8 +1084,8 @@ impl ContextChip {
 
     /// A × that removes it, named `label` ("Leave out KEY-1288"), its tooltip too, and what it
     /// does: Enter, Space, Backspace or Delete on it removes it too. The owner should move the
-    /// focus to the next chip's × (the previous one's for the last), so the keyboard keeps its
-    /// place.
+    /// focus to the previous chip's × (the next one's for the first), so the keyboard keeps its
+    /// place: in a composer's folded row, those still show.
     #[must_use]
     pub fn on_remove(
         mut self,
@@ -1094,7 +1096,7 @@ impl ContextChip {
         self
     }
 
-    /// Shows its tooltip (its name whole, while it is cut) as the keyboard on it does: for a
+    /// Shows its tooltip (its name whole, while it is cut) as the pointer on its name does: for a
     /// story.
     #[must_use]
     #[cfg(feature = "stories")]
@@ -1119,12 +1121,13 @@ impl RenderOnce for ContextChip {
         let (background, border, muted) = (theme.background, theme.border, theme.muted_foreground);
         let id = self.id.clone();
         // The keys are on it while its × has the focus from the keyboard: it shows its tooltip,
-        // and its Escape hides it.
-        let within = window
-            .use_keyed_state((id.clone(), "within"), cx, |_, cx| cx.focus_handle())
+        // and its Escape hides it. The chip itself takes no focus, so a click on it leaves the
+        // focus where it is.
+        let remove_focus = window
+            .use_keyed_state((id.clone(), "remove-focus"), cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone();
-        let keyboard = within.contains_focused(window, cx) && window.last_input_was_keyboard();
+        let keyboard = remove_focus.is_focused(window) && window.last_input_was_keyboard();
         let escape = window
             .use_keyed_state((id.clone(), "escape"), cx, |_, _| Escape::default())
             .read(cx)
@@ -1157,7 +1160,7 @@ impl RenderOnce for ContextChip {
             .id((id.clone(), "text"))
             .flex()
             .min_w_0()
-            .child(super::reference::cut_reference(label((id.clone(), "label").into())).max_w(Width::RowSummary));
+            .child(super::reference::cut_reference(label((id.clone(), "label").into())));
         let text = Tip::new(
             ElementId::Name(format!("{id}-label").into()),
             self.label.clone(),
@@ -1173,7 +1176,6 @@ impl RenderOnce for ContextChip {
             .test_support()
             .role(Role::Label)
             .aria_label(self.label.clone())
-            .track_focus(&within)
             .on_key_down(move |event, window, cx| keys.on_key(event, window, cx))
             .relative()
             .max_w_full()
@@ -1201,7 +1203,7 @@ impl RenderOnce for ContextChip {
                     .flex_shrink_0()
                     .typography(Typography::Sm)
                     .text_color(muted)
-                    .child(ChipRemove::new((self.id, "remove"), label, handler))
+                    .child(ChipRemove::new((self.id, "remove"), label, handler).track_focus(&remove_focus))
             })))
         .refine_style(&style)
     }

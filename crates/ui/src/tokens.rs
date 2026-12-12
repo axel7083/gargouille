@@ -254,7 +254,8 @@ pub enum Width {
     /// default width.
     RowSummary,
     /// The narrowest what the agent says on a row gets after where it is and why: 120 px.
-    /// Narrower, it gives way whole rather than show a few words.
+    /// Narrower, it gives way whole rather than show a few words. The narrowest a chip is cut to
+    /// beside a fold's "+N more", too.
     RowBrief,
 }
 

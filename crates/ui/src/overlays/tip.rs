@@ -11,8 +11,8 @@ use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, AnyView, App, Bounds, ElementId, Entity, KeyDownEvent, Pixels, SharedString,
-    TestSupportExt as _, Window, anchored, canvas, deferred, div,
+    Anchor, AnyView, App, Bounds, ElementId, Entity, KeyDownEvent, Pixels, SharedString, TestSupportExt as _, Window,
+    anchored, canvas, deferred, div,
 };
 
 use crate::keyboard;
@@ -213,41 +213,6 @@ impl Tip {
                 )
             }))
     }
-}
-
-/// What a part's natural width was measured for (its text, the rem size) and that width.
-type Natural = Option<(SharedString, gpui_kit::Pixels, gpui_kit::Pixels)>;
-
-/// The width of the `part` of the element `id` saying `text`, laid out by `natural` at its natural
-/// width on one line: measured again only when its text or the rem size changes.
-pub(crate) fn natural_width(
-    id: &ElementId,
-    part: &'static str,
-    text: &SharedString,
-    natural: impl FnOnce(&mut Window, &mut App) -> AnyElement,
-    window: &mut Window,
-    cx: &mut App,
-) -> gpui_kit::Pixels {
-    let rem = window.rem_size();
-    let kept = window.use_keyed_state((id.clone(), part), cx, |_, _| Natural::None);
-    if let Some((measured, at, width)) = kept.read(cx).clone()
-        && measured == *text
-        && at == rem
-    {
-        return width;
-    }
-    let width = natural(window, cx)
-        .layout_as_root(
-            gpui_kit::size(
-                gpui_kit::AvailableSpace::MaxContent,
-                gpui_kit::AvailableSpace::MaxContent,
-            ),
-            window,
-            cx,
-        )
-        .width;
-    kept.update(cx, |kept, _| *kept = Some((text.clone(), rem, width)));
-    width
 }
 
 /// The tooltip drawn for `text`: the one kept, unless its text changed.

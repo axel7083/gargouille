@@ -25,7 +25,7 @@ pub(super) fn stories() -> Vec<Story> {
         story("composer-items-30-narrow", 26., 11., thirty_narrow),
         // "+26 more" pressed: all of them, then "Show fewer".
         story("composer-items-30-unfolded", 48., 36., thirty_unfolded),
-        // A cut reference's tooltip, as the keyboard on its × shows it.
+        // A cut reference's tooltip, as the pointer on it shows it.
         story("composer-items-tip", 48., 16., tip),
     ]
 }

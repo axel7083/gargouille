@@ -48,6 +48,13 @@ pub(super) fn stories() -> Vec<Story> {
             size: panel_size(420., 620.),
             render: inbox,
         },
+        // Narrower than any panel lets a row be: every text is cut inside it.
+        Story {
+            component: "ItemRow",
+            name: "item-row-narrow",
+            size: panel_size(220., 300.),
+            render: narrow,
+        },
         Story {
             component: "SelectionBar",
             name: "inbox-multi-select",
@@ -402,4 +409,43 @@ fn inbox_chosen(window: &mut Window, cx: &mut App) -> AnyElement {
 fn panel_size(width: f32, height: f32) -> Size<Rems> {
     let around = 2. * (8. + 4.);
     size(rems((width + around) / 14.), rems((height + around) / 14.))
+}
+
+/// Rows 220 pixels wide, narrower than the side panel gets: a long reference drawn whole (no
+/// short label) and a short one, each with why it is here, and rows told only where they are and the plain reason (`meta`),
+/// as the app's rows still are. Every text is cut with an ellipsis inside its row.
+fn narrow(_: &mut Window, cx: &mut App) -> AnyElement {
+    let rows = |at: usize, _: &mut Window, _: &mut App| {
+        let real = &NEEDS[[1, 2, 6, 4][at]];
+        let &(reference, item_type, state, title, author, (reason, tone), _, (short, full), status, count, _) = real;
+        let row = ItemRow::new(("narrow", at), item_type, state, title)
+            .source(samples::GITHUB)
+            .reference(reference)
+            .author(author, None)
+            .when_some(status, |row, (state, failed)| {
+                row.checks(checks_status(("narrow", at + 100), state, failed))
+            })
+            .comments(count, comments_label(count))
+            .time(RelativeTime::new(("narrow", at + 200), short, full));
+        // The first two say why they are here, the second with its short label; the others only
+        // where they are and the reason.
+        if at < 2 {
+            row.when(at == 1, |row| row.reference_label(reference_label(reference)))
+                .reason(reason, tone)
+        } else {
+            row.meta(format!("{reason} · {author}"))
+        }
+    };
+    div()
+        .size_full()
+        .bg(cx.surfaces().canvas)
+        .flex()
+        .p(Space::Xs)
+        .child(
+            SidePanel::new("inbox", "Inbox").flex_1().child(
+                GroupedList::new("narrow-list", "Inbox")
+                    .group(ListGroup::new("needs", "Needs you").count(4).open(true).rows(4, rows)),
+            ),
+        )
+        .into_any_element()
 }

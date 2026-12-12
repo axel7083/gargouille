@@ -192,7 +192,8 @@ impl ItemRow {
 
     /// Where it is, in full: `acme/widget#42`, `KEY-7`: in its accessible name and the title's
     /// tooltip, and leading its second line, muted, unless a shorter
-    /// [`reference_label`](Self::reference_label) is drawn there instead. It never gives way.
+    /// [`reference_label`](Self::reference_label) is drawn there instead. It never gives way:
+    /// only a row narrower than it cuts it, with an ellipsis.
     #[must_use]
     pub fn reference(mut self, reference: impl Into<SharedString>) -> Self {
         self.reference = Some(reference.into());
@@ -356,40 +357,63 @@ impl ItemRow {
     fn lead(&mut self, cx: &App) -> Option<gpui_kit::Div> {
         let id = self.id.clone();
         let reference = self.reference_label.clone().or_else(|| self.reference.clone());
-        let has_reference = reference.is_some();
         let muted = |text: SharedString, at: &'static str| {
             Label::new(text)
                 .id((id.clone(), at))
                 .typography(Typography::Sm)
                 .muted(true)
-                .flex_shrink_0()
         };
         match (self.reason.take(), self.meta.take()) {
-            (Some((reason, tone)), _) => Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .children(reference.map(|reference| muted(reference, "reference")))
-                    // The same separator as before the brief: a small gap, then the dot.
-                    .when(has_reference, |lead| {
-                        lead.child(muted("· ".into(), "reference-dot").ml(Space::Xs))
-                    })
-                    .child(
-                        // Never wider than the room left: truncated where even it doesn't fit.
-                        Label::new(reason)
-                            .id((id.clone(), "reason"))
-                            .typography(Typography::Sm)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(tone.text_color(cx))
-                            .min_w_0()
-                            .truncate(),
-                    ),
-            ),
+            (Some((reason, tone)), _) => {
+                let has_reference = reference.is_some();
+                Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_w_0()
+                        // Where it is stays whole while it fits, so why it is here gives way
+                        // first; narrower than itself, it is cut, never past the row.
+                        .children(
+                            reference
+                                .map(|reference| muted(reference, "reference").flex_shrink_0().max_w_full().truncate()),
+                        )
+                        // Why it is here, after its dot: the two cut together, so no dot is left
+                        // alone once where it is fills the line.
+                        .child(
+                            div()
+                                .id((id.clone(), "why"))
+                                .test_support()
+                                .flex()
+                                .items_center()
+                                .min_w_0()
+                                .overflow_hidden()
+                                // The same separator as before the brief: a small gap, then the
+                                // dot.
+                                .when(has_reference, |why| {
+                                    why.child(muted("· ".into(), "reference-dot").flex_shrink_0().ml(Space::Xs))
+                                })
+                                .child(
+                                    Label::new(reason)
+                                        .id((id.clone(), "reason"))
+                                        .typography(Typography::Sm)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(tone.text_color(cx))
+                                        .min_w_0()
+                                        .truncate(),
+                                ),
+                        ),
+                )
+            }
             (None, meta) => {
                 let meta = meta.filter(|_| self.brief.is_none());
                 let said = [reference, meta].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-                (!said.is_empty()).then(|| div().flex().min_w_0().child(muted(said.into(), "meta")))
+                // Cut at its end: where it is, first, stays whole the longest.
+                (!said.is_empty()).then(|| {
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .child(muted(said.into(), "meta").min_w_0().truncate())
+                })
             }
         }
     }

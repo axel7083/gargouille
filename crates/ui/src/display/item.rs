@@ -1,15 +1,15 @@
 use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Entity, FocusHandle, FontWeight, Role, SharedString, TestSupportExt as _,
-    Window, div,
+    AnyElement, App, ClickEvent, Div, ElementId, Entity, FocusHandle, FontWeight, Role, SharedString,
+    TestSupportExt as _, Window, div,
 };
 
 use crate::keyboard;
+use crate::overlays::{Drawn, Escape, Tip};
 use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, TypographyExt as _};
 use crate::{ContextMenu, Label, Menu};
 
@@ -68,8 +68,11 @@ pub struct Item {
     media: Option<AnyElement>,
     title: Option<AnyElement>,
     title_text: Option<SharedString>,
+    title_tip: Option<TitleTip>,
+    escape: Option<Escape>,
     description: Option<AnyElement>,
     value: Option<AnyElement>,
+    value_text: Option<SharedString>,
     actions: Vec<AnyElement>,
     actions_on_hover: bool,
     hover_actions: Vec<HoverAction>,
@@ -119,8 +122,11 @@ impl Item {
             media: None,
             title: None,
             title_text: None,
+            title_tip: None,
+            escape: None,
             description: None,
             value: None,
+            value_text: None,
             actions: Vec::new(),
             actions_on_hover: false,
             hover_actions: Vec::new(),
@@ -218,21 +224,8 @@ impl Item {
     /// tooltip. `{id}-value`, a text assistive technology reads after the title.
     #[must_use]
     pub fn value(mut self, value: impl Into<SharedString>) -> Self {
-        let value = value.into();
-        let tooltip = value.clone();
-        self.value = Some(
-            div()
-                .id((self.id.clone(), "value-text"))
-                .min_w_0()
-                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-                .child(
-                    Label::new(value)
-                        .id((self.id.clone(), "value-label"))
-                        .typography(Typography::Mono)
-                        .truncate(),
-                )
-                .into_any_element(),
-        );
+        self.value_text = Some(value.into());
+        self.value = None;
         self
     }
 
@@ -241,6 +234,26 @@ impl Item {
     #[must_use]
     pub fn value_element(mut self, value: impl IntoElement) -> Self {
         self.value = Some(value.into_any_element());
+        self.value_text = None;
+        self
+    }
+
+    /// `text`, what its title says whole, in a tooltip over the row while its title is drawn
+    /// narrower than `natural` draws it: its title not cut, built by the function that builds the
+    /// title (measured again when `text` or the rem size changes). On hover and while the
+    /// keyboard is on it; always, `shown`, for a story (with the ring the keyboard draws). Its
+    /// title is `{id}-title`, its tooltip `{id}-title-tip`.
+    pub(crate) fn title_tip(
+        mut self,
+        text: impl Into<SharedString>,
+        natural: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+        shown: bool,
+    ) -> Self {
+        self.title_tip = Some(TitleTip {
+            text: text.into(),
+            natural: Rc::new(natural),
+            shown,
+        });
         self
     }
 
@@ -327,16 +340,12 @@ impl Item {
         self
     }
 
-    /// Its title over its description.
-    fn content(
-        id: &ElementId,
-        size: ItemSize,
-        title: Option<AnyElement>,
-        title_text: Option<SharedString>,
-        description: Option<AnyElement>,
-    ) -> gpui_kit::Div {
-        let title = title.or_else(|| {
-            title_text.map(|text| {
+    /// Its title over its description, taken out of it; with its [`TitleTip`] while the title is
+    /// cut, as `tips` say.
+    fn content(&mut self, id: &ElementId, tips: Option<&Tips>, window: &mut Window, cx: &mut App) -> Div {
+        let size = self.size;
+        let title = self.title.take().or_else(|| {
+            self.title_text.clone().map(|text| {
                 Label::new(text)
                     .id((id.clone(), "title"))
                     .typography(if size == ItemSize::Xs {
@@ -349,6 +358,29 @@ impl Item {
                     .into_any_element()
             })
         });
+        let tip = self.title_tip.take();
+        let title = title.map(|title| {
+            let line = div().flex().items_center().gap(Space::Xs).min_w_0().child(title);
+            match tip.zip(tips) {
+                Some((tip, tips)) => {
+                    let natural = tip.natural.clone();
+                    let whole = natural_width(
+                        id,
+                        "title",
+                        &tip.text,
+                        move |window, cx| natural(window, cx),
+                        window,
+                        cx,
+                    );
+                    let tip_id = ElementId::Name(format!("{id}-title").into());
+                    tips.tip(tip_id.clone(), tip.text, whole)
+                        .shown(tip.shown)
+                        .wrap(line.id(tip_id), window, cx)
+                        .into_any_element()
+                }
+                None => line.into_any_element(),
+            }
+        });
         div()
             .flex_1()
             .min_w_0()
@@ -359,8 +391,104 @@ impl Item {
             } else {
                 Space::Xxs
             })
-            .children(title.map(|title| div().flex().items_center().gap(Space::Xs).min_w_0().child(title)))
-            .children(description)
+            .children(title)
+            .children(self.description.take())
+    }
+
+    /// Its value: an element, or its text cut and whole in a tooltip while cut, as `tips` say.
+    fn value_part(
+        &mut self,
+        id: &ElementId,
+        tips: Option<&Tips>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        let (Some(text), Some(tips)) = (self.value_text.take(), tips) else {
+            return self.value.take();
+        };
+        // The same label measured and drawn, cut only where it is drawn.
+        let label = |text: SharedString, id: ElementId| {
+            Label::new(text).id(id).typography(Typography::Mono).whitespace_nowrap()
+        };
+        let natural = {
+            let (text, id) = (text.clone(), id.clone());
+            move |_: &mut Window, _: &mut App| {
+                label(text.clone(), (id.clone(), "value-natural").into()).into_any_element()
+            }
+        };
+        let whole = natural_width(id, "value", &text, natural, window, cx);
+        let trigger = div()
+            .id((id.clone(), "value-text"))
+            .min_w_0()
+            .child(label(text.clone(), (id.clone(), "value-label").into()).truncate());
+        Some(
+            tips.tip(ElementId::Name(format!("{id}-value").into()), text, whole)
+                .wrap(trigger, window, cx)
+                .into_any_element(),
+        )
+    }
+
+    /// What its tooltips share, if it has any (none: nothing kept for them): where it was drawn
+    /// last frame, the tooltips going over it so they cover none of the rows after it (the ones
+    /// Down moves to); the [`Escape`] of what holds the keys, its group's or, when it is the tab
+    /// stop (`own`), its own; and whether the keyboard is on it (`keyboard`).
+    fn tips(&self, id: &ElementId, (keyboard, own): (bool, bool), window: &mut Window, cx: &mut App) -> Option<Tips> {
+        if self.title_tip.is_none() && self.value_text.is_none() {
+            return None;
+        }
+        let drawn = window
+            .use_keyed_state((id.clone(), "drawn"), cx, |_, _| Drawn::default())
+            .read(cx)
+            .clone();
+        let escape = match (&self.escape, own) {
+            (Some(escape), _) => escape.clone(),
+            (None, true) => {
+                let escape = window
+                    .use_keyed_state((id.clone(), "escape"), cx, |_, _| Escape::default())
+                    .read(cx)
+                    .clone();
+                escape.frame();
+                escape
+            }
+            // No key reaches it (a row its list's keys are not on): nothing to hide.
+            (None, false) => Escape::default(),
+        };
+        Some(Tips {
+            drawn,
+            escape,
+            keyboard,
+        })
+    }
+
+    /// Its parts with their tooltips, taken out of it: whether it shows its ring, its title over
+    /// its description, its value; its own Escape when it is the tab `stop` (the keys are its),
+    /// and what measures where it is drawn, for its tooltips.
+    fn drawn_parts(
+        &mut self,
+        id: &ElementId,
+        stop: Option<&(FocusHandle, bool)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Parts {
+        // A story shows its title's tooltip as the keyboard on it does: with its ring.
+        let ring = self.place.highlighted()
+            || stop.is_some_and(|(_, ring)| *ring)
+            || self.title_tip.as_ref().is_some_and(|tip| tip.shown);
+        let tips = self.tips(id, (ring, stop.is_some()), window, cx);
+        let content = self.content(id, tips.as_ref(), window, cx);
+        let value = self.value_part(id, tips.as_ref(), window, cx);
+        let escape = tips
+            .as_ref()
+            .filter(|_| stop.is_some() && self.escape.is_none())
+            .map(|tips| tips.escape.clone());
+        let measure = tips.map(|tips| measured(tips.drawn).into_any_element());
+        Parts {
+            ring,
+            content,
+            value,
+            escape,
+            measure,
+        }
     }
 
     /// Its tab stop and whether it shows its focus, if it is a button or link of its own (in a
@@ -475,7 +603,7 @@ impl RenderOnce for Item {
         let role = self.role();
 
         let (stop, within) = self.focus(&id, grouped, window, cx);
-        let content = Self::content(&id, self.size, self.title, self.title_text, self.description);
+        let parts = self.drawn_parts(&id, stop.as_ref(), window, cx);
         let (menu_open, opened) = crate::overlays::menu_state(&id, self.menu.is_some(), window, cx);
         // Hover shows its quiet actions; so do the focus in it, the keys of its list on it and
         // its open menu.
@@ -514,12 +642,11 @@ impl RenderOnce for Item {
                     .justify_center()
                     .child(media)
             }))
-            .child(content)
-            .children(self.value.take().map(|value| value_slot(&id, value)))
+            .child(parts.content)
+            .children(parts.value.map(|value| value_slot(&id, value)))
             .children(actions);
 
         let on_click = self.on_click;
-        let ring = self.place.highlighted() || stop.as_ref().is_some_and(|(_, ring)| *ring);
         let item = div()
             .id(id.clone())
             .test_support()
@@ -531,6 +658,9 @@ impl RenderOnce for Item {
             })
             .group(group)
             .when_some(within, |item, within| item.track_focus(&within))
+            .when_some(parts.escape, |item, escape| {
+                item.on_key_down(move |event, window, cx| escape.on_key(event, window, cx))
+            })
             .flex()
             .flex_col()
             .gap(gap)
@@ -557,9 +687,10 @@ impl RenderOnce for Item {
                         }
                     })
             })
-            .when(ring, |item| item.focus_ring_style(window, cx))
+            .when(parts.ring, |item| item.focus_ring_style(window, cx))
             .children(self.header)
             .child(row)
+            .when_some(parts.measure, |item, measure| item.relative().child(measure))
             .children(self.footer)
             .refine_style(&style);
         // The selected option of a list offers its menu to it, from the keyboard or a click.
@@ -731,11 +862,20 @@ impl RenderOnce for ItemGroup {
         let current = (*active.read(cx)).min(count.saturating_sub(1));
         let (focus, ring) = keyboard::tab_stop(&id, window, cx);
         let focused = interactive && focus.is_focused(window) && ring;
+        // Escape hides what the row the keys are on shows to them, the keys not in the row.
+        let escape = window
+            .use_keyed_state((id.clone(), "escape"), cx, |_, _| Escape::default())
+            .read(cx)
+            .clone();
+        escape.frame();
 
         let items = self.items.into_iter().enumerate().map(|(index, mut item)| {
             item.place = Place::Grouped {
                 highlighted: focused && index == current,
             };
+            if index == current {
+                item.escape = Some(escape.clone());
+            }
             let pointer = active.clone();
             // A click moves the arrows' place there too.
             div()
@@ -748,6 +888,7 @@ impl RenderOnce for ItemGroup {
                 .child(item)
         });
         let keys = active.clone();
+        let escaping = escape.clone();
         (div()
             .id(id)
             .test_support()
@@ -768,6 +909,9 @@ impl RenderOnce for ItemGroup {
                     let next = keyboard::moves(event).map(|to| step(&clickable, at, to));
                     if let Some(next) = next {
                         cx.stop_propagation();
+                        if next != at {
+                            escaping.reset();
+                        }
                         keys.update(cx, |active, cx| {
                             *active = next;
                             cx.notify();
@@ -777,6 +921,8 @@ impl RenderOnce for ItemGroup {
                     {
                         cx.stop_propagation();
                         handler(&ClickEvent::default(), window, cx);
+                    } else {
+                        escaping.on_key(event, window, cx);
                     }
                 })
             })
@@ -816,6 +962,84 @@ impl crate::ListOption for Item {
         self.position = Some((position, count));
         self
     }
+}
+
+/// What an [`Item::title_tip`] says, and its title not cut, which it is measured against.
+struct TitleTip {
+    text: SharedString,
+    natural: ElementBuilder,
+    shown: bool,
+}
+
+/// Draws an element: what is measured, not cut.
+type ElementBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
+/// The parts of an [`Item`] its tooltips go with: see [`Item::drawn_parts`].
+struct Parts {
+    ring: bool,
+    content: Div,
+    value: Option<AnyElement>,
+    escape: Option<Escape>,
+    measure: Option<AnyElement>,
+}
+
+/// What the tooltips of an [`Item`] share: see [`Item::tips`].
+struct Tips {
+    drawn: Drawn,
+    escape: Escape,
+    keyboard: bool,
+}
+
+impl Tips {
+    /// A tooltip `id` saying `text` while its trigger is narrower than `whole`, over the item.
+    fn tip(&self, id: ElementId, text: SharedString, whole: gpui_kit::Pixels) -> Tip {
+        Tip::new(id, text, self.escape.clone())
+            .when_narrower_than(whole)
+            .keyboard(self.keyboard)
+            .over(self.drawn.clone())
+    }
+}
+
+/// What a part's natural width was measured for (its text, the rem size) and that width.
+type Natural = Option<(SharedString, gpui_kit::Pixels, gpui_kit::Pixels)>;
+
+/// The width of the `part` of the item `id` saying `text`, laid out by `natural` at its natural
+/// width on one line: measured again only when its text or the rem size changes.
+fn natural_width(
+    id: &ElementId,
+    part: &'static str,
+    text: &SharedString,
+    natural: impl FnOnce(&mut Window, &mut App) -> AnyElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::Pixels {
+    let rem = window.rem_size();
+    let kept = window.use_keyed_state((id.clone(), part), cx, |_, _| Natural::None);
+    if let Some((measured, at, width)) = kept.read(cx).clone()
+        && measured == *text
+        && at == rem
+    {
+        return width;
+    }
+    let width = natural(window, cx)
+        .layout_as_root(
+            gpui_kit::size(
+                gpui_kit::AvailableSpace::MaxContent,
+                gpui_kit::AvailableSpace::MaxContent,
+            ),
+            window,
+            cx,
+        )
+        .width;
+    kept.update(cx, |kept, _| *kept = Some((text.clone(), rem, width)));
+    width
+}
+
+/// Keeps where the item is drawn in `drawn`, for its tooltips to go over it.
+fn measured(drawn: Drawn) -> impl IntoElement {
+    gpui_kit::canvas(move |bounds, _, _| drawn.set(Some(bounds)), |_, (), _, _| {})
+        .absolute()
+        .inset_0()
 }
 
 #[cfg(test)]

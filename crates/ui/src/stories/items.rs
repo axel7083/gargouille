@@ -214,6 +214,15 @@ fn agent_stories() -> Vec<Story> {
             size: size(rems(22.), rems(6.)),
             render: linked_items_long,
         },
+        // The keyboard on the cut row (its ring): what it says whole over it, covering the row
+        // before it, none after. The list at the right, as in a session's margin: the tooltip
+        // opens towards the window.
+        Story {
+            component: "LinkedItem",
+            name: "linked-items-long-tip",
+            size: size(rems(64.), rems(9.)),
+            render: linked_items_long_tip,
+        },
         Story {
             component: "Trace",
             name: "trace",
@@ -1321,6 +1330,42 @@ fn linked_items_long(_: &mut Window, _: &mut App) -> AnyElement {
             1634,
             "chore(eslint): remove prefer-promise-reject-errors, now in the shared config",
         ))
+        .into_any_element()
+}
+
+fn linked_items_long_tip(_: &mut Window, _: &mut App) -> AnyElement {
+    let row = |id: &'static str, number: u32, title: &'static str| {
+        hover_row(
+            id,
+            &format!("podman-desktop/extension-kubernetes-dashboard#{number}"),
+            ItemState::Merged,
+            None,
+            title,
+        )
+    };
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .items_end()
+        .child(
+            crate::ItemGroup::new("linked-long-tip", "Linked items")
+                .w(rems(22.))
+                .item(row(
+                    "tip-1633",
+                    1633,
+                    "build(deps): Bump cronstrue from 3.64.0 to 3.66.0",
+                ))
+                .item(
+                    row(
+                        "tip-1634",
+                        1634,
+                        "chore(eslint): remove prefer-promise-reject-errors, now in the shared config",
+                    )
+                    .show_tip(true),
+                ),
+        )
         .into_any_element()
 }
 

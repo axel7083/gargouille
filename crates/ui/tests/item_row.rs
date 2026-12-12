@@ -1,6 +1,7 @@
-//! An item's row with its facts: who wrote it, why it is here, its checks and comments. Its
-//! accessible name says them all; as the row narrows, the comment count goes first, then the
-//! avatar, and the checks and the time stay.
+//! An item's row with its facts: where it is, who wrote it, why it is here, what the agent says,
+//! its checks and comments. Its accessible name says them all; as the row narrows, the comment
+//! count goes first, then the avatar, then what the agent says, whole; where it is, its checks
+//! and the time stay.
 
 use gargouille_model::{ItemState, ItemType};
 use gargouille_ui::tokens::Width;
@@ -9,22 +10,29 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{Context, ElementId, Hsla, Rgba, TestAppContext, Window, div};
+use gpui_kit::{Context, ElementId, Hsla, Rems, Rgba, TestAppContext, Window, div};
 
 struct Row {
-    width: Width,
+    width: Rems,
     comments: u32,
     pending: bool,
     brief: bool,
+    label: bool,
 }
 
 impl Row {
     fn new(width: Width) -> Self {
+        Self::at(width.rems())
+    }
+
+    /// The row `width` wide.
+    fn at(width: Rems) -> Self {
         Self {
             width,
             comments: 5,
             pending: false,
             brief: true,
+            label: true,
         }
     }
 }
@@ -45,6 +53,7 @@ impl Row {
         )
         .state_label("Open pull request")
         .reference("podman-desktop/podman-desktop#20501")
+        .when(self.label, |row| row.reference_label("podman-desktop#20501"))
         .author("DeviceDidWhat", None)
         .reason("review requested", Tone::Primary)
         .when(self.brief, |row| {
@@ -113,48 +122,127 @@ fn a_row_says_its_facts_in_its_name(cx: &mut TestAppContext) {
     });
 }
 
-fn facts_at(width: Width, cx: &mut TestAppContext) -> (bool, bool, bool, bool) {
+/// The text the window drew.
+fn painted(window: &Window) -> Vec<String> {
+    gpui_kit::base::test_support::texts(window)
+        .iter()
+        .map(|text| text.text().to_owned())
+        .collect()
+}
+
+#[gpui_kit::test]
+fn a_row_draws_its_short_reference_and_says_its_full_one(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Row::new(Width::Sheet));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let painted = painted(window);
+        assert!(painted.iter().any(|text| text == "podman-desktop#20501"), "{painted:?}");
+        assert!(
+            !painted
+                .iter()
+                .any(|text| text.contains("podman-desktop/podman-desktop")),
+            "{painted:?}"
+        );
+        let name = window.find("row").label().unwrap_or_default().to_owned();
+        assert!(name.contains("podman-desktop/podman-desktop#20501"), "{name}");
+        // Where it is leads the second line, before why it is here.
+        let (reference, reason) = (
+            window.find(part("reference")).bounds(),
+            window.find(part("reason")).bounds(),
+        );
+        assert!(reference.right() <= reason.left(), "{reference:?} {reason:?}");
+        assert!(window.find(part("author")).bounds().right() <= reference.left());
+    });
+}
+
+#[gpui_kit::test]
+fn a_row_given_no_short_reference_draws_its_full_one(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Row {
+        label: false,
+        ..Row::new(Width::Sheet)
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let painted = painted(window);
+        assert!(
+            painted.iter().any(|text| text == "podman-desktop/podman-desktop#20501"),
+            "{painted:?}"
+        );
+    });
+}
+
+/// Whether its comment count, avatar, brief, reference, checks and time show.
+type Facts = (bool, bool, bool, bool, bool, bool);
+
+fn facts_at(width: Width, cx: &mut TestAppContext) -> Facts {
     init(cx);
     let (_, cx) = cx.add_window_view(move |_, _| Row::new(width));
     cx.update(|window, cx| {
         window.render_frame(cx);
-        (
-            shows(window, "first", part("comments")),
-            shows(window, "second", part("author")),
-            shows(window, "first", "row-checks"),
-            shows(window, "second", "row-time"),
-        )
+        facts(window)
     })
+}
+
+fn facts(window: &Window) -> Facts {
+    (
+        shows(window, "first", part("comments")),
+        shows(window, "second", part("author")),
+        shows(window, "second", part("brief")),
+        shows(window, "second", part("reference")),
+        shows(window, "first", "row-checks"),
+        shows(window, "second", "row-time"),
+    )
 }
 
 #[gpui_kit::test]
 fn a_wide_row_shows_every_fact(cx: &mut TestAppContext) {
-    assert_eq!(facts_at(Width::Sheet, cx), (true, true, true, true));
+    assert_eq!(facts_at(Width::Sheet, cx), (true, true, true, true, true, true));
 }
 
 #[gpui_kit::test]
-fn a_narrow_row_drops_its_comment_count_first(cx: &mut TestAppContext) {
+fn a_narrow_row_drops_its_comment_count_then_its_brief_whole(cx: &mut TestAppContext) {
     assert_eq!(
         facts_at(Width::ListPane, cx),
-        (false, true, true, true),
-        "comments, avatar, checks, time"
+        (false, true, false, true, true, true),
+        "comments, avatar, brief, reference, checks, time"
     );
 }
 
 #[gpui_kit::test]
-fn a_narrower_row_drops_its_avatar_too_and_keeps_its_checks_and_time(cx: &mut TestAppContext) {
+fn a_narrower_row_drops_its_avatar_too_and_keeps_its_reference_checks_and_time(cx: &mut TestAppContext) {
     assert_eq!(
         facts_at(Width::Sidebar, cx),
-        (false, false, true, true),
-        "comments, avatar, checks, time"
+        (false, false, false, true, true, true),
+        "comments, avatar, brief, reference, checks, time"
     );
+}
+
+#[gpui_kit::test]
+fn a_brief_that_shows_is_never_narrower_than_its_minimum(cx: &mut TestAppContext) {
+    // From wide to narrow: what the agent says shows at least its minimum wide, or not at all.
+    for step in 0..=24_u8 {
+        init(cx);
+        // From the sheet's width down to a little under the side panel's.
+        let width = Width::Sheet.times(1. - 0.45 * f32::from(step) / 24.);
+        let (_, cx) = cx.add_window_view(move |_, _| Row::at(width));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            if shows(window, "second", part("brief")) {
+                let brief = window.find((part("brief"), "line")).bounds().size.width;
+                let minimum = Width::RowBrief.rems().to_pixels(window.rem_size());
+                assert!(brief >= minimum, "{width:?}: {brief:?} < {minimum:?}");
+            }
+            assert!(shows(window, "second", part("reference")), "{width:?}");
+        });
+    }
 }
 
 #[gpui_kit::test]
 fn a_row_without_comments_neither_shows_nor_says_a_count(cx: &mut TestAppContext) {
     init(cx);
     let (_, cx) = cx.add_window_view(|_, _| Row {
-        width: Width::Sheet,
         comments: 0,
         ..Row::new(Width::Sheet)
     });

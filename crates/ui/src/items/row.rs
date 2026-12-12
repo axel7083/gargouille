@@ -72,14 +72,14 @@ type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 
 /// One item in a list: what it is and where it is from (its mark), its title, then its checks
-/// and comments; under them its author, why it is there and what the agent made of it, its
-/// labels, and when it changed. Always the density's [`Row::TwoLines`] height, so virtual lists
-/// can draw only what is visible.
+/// and comments; under them its author, where it is, why it is there and what the agent made of
+/// it, its labels, and when it changed. Always the density's [`Row::TwoLines`] height, so virtual
+/// lists can draw only what is visible.
 ///
 /// Narrow, its facts give way, the least needed first: its comment count once its title and checks
 /// would get narrower than [`Width::RowTitle`], then its author's avatar once its second line would get
-/// narrower than [`Width::RowSummary`]. Its checks and time stay. Its accessible name says them
-/// all.
+/// narrower than [`Width::RowSummary`], then what the agent made of it, whole, once narrower than
+/// [`Width::RowBrief`]. Where it is, its checks and time stay. Its accessible name says them all.
 ///
 /// An [`Item`] of size `Xs`, an [`option`](Item::option) of its list: follows
 /// [shadcn-svelte's item](https://www.shadcn-svelte.com/docs/components/item).
@@ -93,6 +93,7 @@ pub struct ItemRow {
     state_label: Option<SharedString>,
     source: Option<SourceIdentity>,
     reference: Option<SharedString>,
+    reference_label: Option<SharedString>,
     meta: Option<SharedString>,
     brief: Option<SharedString>,
     author: Option<(SharedString, Option<Arc<Path>>)>,
@@ -129,6 +130,7 @@ impl ItemRow {
             state_label: None,
             source: None,
             reference: None,
+            reference_label: None,
             meta: None,
             brief: None,
             author: None,
@@ -162,19 +164,28 @@ impl ItemRow {
         self
     }
 
-    /// What the agent made of it, in a line: replaces the reason on the second line.
+    /// What the agent made of it, in a line: after where it is and why on the second line.
     #[must_use]
     pub fn brief(mut self, headline: impl Into<SharedString>) -> Self {
         self.brief = Some(headline.into());
         self
     }
 
-    /// Where it is: `acme/widget#42`, `KEY-7`: in its accessible name and the title's tooltip.
-    /// Drawn only on a row not told why it is there (no [`reason`](Self::reason)): once it is,
-    /// its author and reason take the place.
+    /// Where it is, in full: `acme/widget#42`, `KEY-7`: in its accessible name and the title's
+    /// tooltip, and leading its second line, muted, unless a shorter
+    /// [`reference_label`](Self::reference_label) is drawn there instead. It never gives way.
     #[must_use]
     pub fn reference(mut self, reference: impl Into<SharedString>) -> Self {
         self.reference = Some(reference.into());
+        self
+    }
+
+    /// Where it is, as its second line draws it: `widget#42` where the list has a single
+    /// `widget`, `acme/widget#42` where two owners' share the name (the list knows, the row
+    /// doesn't). Its accessible name and tooltip keep the full [`reference`](Self::reference).
+    #[must_use]
+    pub fn reference_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.reference_label = Some(label.into());
         self
     }
 
@@ -308,34 +319,43 @@ impl ItemRow {
         .into()
     }
 
-    /// What leads the second line: why it is there, in its tone. A row not told why (no
-    /// [`reason`](Self::reason)) says where it is instead, then the plain reason where the agent
-    /// said nothing, as rows did before they had facts.
-    fn lead(&mut self, cx: &App) -> Option<Label> {
-        let id = &self.id;
+    /// What leads the second line: where it is, muted, then why it is there, in its tone. A row
+    /// not told why (no [`reason`](Self::reason)) says the plain reason after where it is where
+    /// the agent said nothing, as rows did before they had facts.
+    fn lead(&mut self, cx: &App) -> Option<gpui_kit::Div> {
+        let id = self.id.clone();
+        let reference = self.reference_label.take().or_else(|| self.reference.clone());
+        let has_reference = reference.is_some();
+        let muted = |text: SharedString, at: &'static str| {
+            Label::new(text)
+                .id((id.clone(), at))
+                .typography(Typography::Sm)
+                .muted(true)
+                .flex_shrink_0()
+        };
         match (self.reason.take(), self.meta.take()) {
             (Some((reason, tone)), _) => Some(
-                Label::new(reason)
-                    .id((id.clone(), "reason"))
-                    .typography(Typography::Sm)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(tone.text_color(cx))
-                    .flex_shrink_0(),
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .children(reference.map(|reference| muted(reference, "reference")))
+                    .when(has_reference, |lead| lead.child(muted(" · ".into(), "reference-dot")))
+                    .child(
+                        // Never wider than the room left: truncated where even it doesn't fit.
+                        Label::new(reason)
+                            .id((id.clone(), "reason"))
+                            .typography(Typography::Sm)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(tone.text_color(cx))
+                            .min_w_0()
+                            .truncate(),
+                    ),
             ),
             (None, meta) => {
                 let meta = meta.filter(|_| self.brief.is_none());
-                let said = [self.reference.clone(), meta]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                (!said.is_empty()).then(|| {
-                    Label::new(said)
-                        .id((id.clone(), "meta"))
-                        .typography(Typography::Sm)
-                        .muted(true)
-                        .flex_shrink_0()
-                })
+                let said = [reference, meta].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                (!said.is_empty()).then(|| div().flex().min_w_0().child(muted(said.into(), "meta")))
             }
         }
     }
@@ -429,17 +449,22 @@ impl RenderOnce for ItemRow {
                 comments.map(|(count, label)| CommentCount::new((id.clone(), "comments"), count, label).ml(Space::Sm)),
             );
         // What it says takes what is left, so its labels and the work running on it close the
-        // line, beside the time, with or without a brief.
+        // line, beside the time, with or without a brief. After where it is and why, the brief
+        // gives way whole once narrower than its minimum: it wraps under them, out of sight.
         let said = div()
             .flex()
+            .flex_wrap()
+            .content_start()
             .items_center()
             .gap(Space::Xs)
             .flex_1()
             .min_w_0()
+            .h(Typography::Sm.line_height())
+            .overflow_hidden()
             .children(lead)
             .children(
                 self.brief
-                    .map(|brief| brief_line((id.clone(), "brief"), &brief, has_lead)),
+                    .map(|brief| brief_line((id.clone(), "brief").into(), &brief, has_lead)),
             );
         let summary = div()
             .flex()
@@ -500,15 +525,30 @@ impl Styled for ItemRow {
 }
 
 /// The agent's headline on a row, after why it is there when it says.
-fn brief_line(id: impl Into<ElementId>, brief: &str, after: bool) -> gpui_kit::Div {
+///
+/// After them, it is never narrower than [`Width::RowBrief`]: narrower, it wraps out of sight
+/// rather than showing a few words. Alone, it takes the line and truncates.
+fn brief_line(id: ElementId, brief: &str, after: bool) -> impl IntoElement + use<> {
     let text = if after { format!("· {brief}") } else { brief.to_owned() };
-    div().flex_1().min_w_0().child(
-        Label::new(SharedString::from(text))
-            .id(id)
-            .truncate()
-            .typography(Typography::Sm)
-            .muted(true),
-    )
+    div()
+        .id((id.clone(), "line"))
+        .test_support()
+        .min_w_0()
+        .when(after, |brief| {
+            brief
+                .flex_grow_1()
+                .flex_shrink(1.)
+                .flex_basis(Width::RowBrief)
+                .min_w(Width::RowBrief)
+        })
+        .when(!after, |brief| brief.flex_1())
+        .child(
+            Label::new(SharedString::from(text))
+                .id(id)
+                .truncate()
+                .typography(Typography::Sm)
+                .muted(true),
+        )
 }
 
 impl std::fmt::Debug for ItemRow {

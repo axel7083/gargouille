@@ -253,6 +253,9 @@ pub enum Width {
     /// leads it gives way (its author's avatar): 200 px, so the side panel keeps it at its
     /// default width.
     RowSummary,
+    /// The narrowest what the agent says on a row gets after where it is and why: 120 px.
+    /// Narrower, it gives way whole rather than show a few words.
+    RowBrief,
 }
 
 impl Width {
@@ -273,6 +276,7 @@ impl Width {
             Self::HoverCard | Self::RowTitle => 360.,
             Self::Field => 160.,
             Self::RowSummary => 200.,
+            Self::RowBrief => 120.,
         })
     }
 }

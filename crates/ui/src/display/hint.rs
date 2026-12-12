@@ -7,12 +7,13 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, ElementId, Role, SharedString, StyleRefinement, TestSupportExt as _, Window, div};
 
 use crate::actions::ClickHandler;
-use crate::tokens::{ControlSize, Space, TypographyExt as _};
+use crate::tokens::{ControlSize, Space, Tone, TypographyExt as _};
 use crate::{Button, ButtonVariant};
 
-/// A quiet line about something the user may want to know, not a problem: what is off and how
-/// to turn it on ("Sorted by your rules only: choose a model in Settings › AI providers"), an
-/// action for it, and a close its owner remembers.
+/// A quiet line about something the user may want to know and can act on, not an error that
+/// stops them: what is off and how to turn it on ("Sorted by your rules only: choose a model in
+/// Settings › AI providers"), or work that failed and can be tried again (a brief, with its
+/// icon in the warning [`tone`](Self::tone)); an action for it, and a close its owner remembers.
 ///
 /// Quieter than an [`Alert`](crate::Alert): muted text, no colour wash, no border; an action
 /// besides the close. Role `Status`, named by its text. Its text has the width it needs: the
@@ -23,6 +24,7 @@ pub struct Hint {
     id: ElementId,
     text: SharedString,
     icon: IconName,
+    tone: Option<Tone>,
     action: Option<(SharedString, ClickHandler)>,
     close: Option<(SharedString, ClickHandler)>,
     style: StyleRefinement,
@@ -35,6 +37,7 @@ impl Hint {
             id: id.into(),
             text: text.into(),
             icon: IconName::Info,
+            tone: None,
             action: None,
             close: None,
             style: StyleRefinement::default(),
@@ -45,6 +48,14 @@ impl Hint {
     #[must_use]
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = icon;
+        self
+    }
+
+    /// Its icon's colour, from the tokens: muted as its text unless given ([`Tone::Warning`]
+    /// for work that failed).
+    #[must_use]
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = Some(tone);
         self
     }
 
@@ -90,7 +101,7 @@ impl Hint {
                     .test_support()
                     .flex_shrink_0()
                     .mt(inset)
-                    .child(Icon::new(self.icon)),
+                    .child(Icon::new(self.icon).when_some(self.tone, |icon, tone| icon.text_color(tone.color(cx)))),
             )
             .child(
                 div()

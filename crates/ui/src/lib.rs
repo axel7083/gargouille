@@ -52,8 +52,8 @@ pub use gpui_kit::component::searchable_list::{SearchableListDelegate, Searchabl
 pub use gpui_kit::component::select::{SelectEvent, SelectGroup, SelectState};
 pub use island::{ISLAND_GROUP, Island};
 pub use items::{
-    AgentState, AgentStatus, Author, BackgroundTask, BackgroundTasks, Brief, BriefOff, CheckRow, CheckState,
-    ChecksStatus, Comment, CommentCount, CommentEditor, CommentEditorEvent, CommentEditorState, Composer,
+    AgentState, AgentStatus, Author, BackgroundTask, BackgroundTasks, Brief, BriefFailed, BriefOff, CheckRow,
+    CheckState, ChecksStatus, Comment, CommentCount, CommentEditor, CommentEditorEvent, CommentEditorState, Composer,
     ComposerEvent, ComposerState, ComposerStatus, ConfigMenu, ConfigPicker, Confirmation, ContextChip, ContextUsage,
     Conversation, ConversationStart, ItemCard, ItemChip, ItemHeader, ItemIcon, ItemMark, ItemRow, LabelTag, LineStatus,
     LinkedItem, LinkedItems, Marker, MergeBox, Message, PendingBrief, Person, Plan, Prompt, QuestionEvent,

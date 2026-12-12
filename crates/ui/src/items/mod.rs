@@ -21,8 +21,8 @@ mod trace;
 mod turn;
 
 pub use agent::{
-    AgentState, AgentStatus, Author, Brief, BriefOff, ContextChip, Conversation, Message, PendingBrief, WhatWasWrong,
-    WhatWasWrongLabels,
+    AgentState, AgentStatus, Author, Brief, BriefFailed, BriefOff, ContextChip, Conversation, Message, PendingBrief,
+    WhatWasWrong, WhatWasWrongLabels,
 };
 pub use background::{BackgroundTask, BackgroundTasks};
 pub use comment_editor::{CommentEditor, CommentEditorEvent, CommentEditorState, Person};

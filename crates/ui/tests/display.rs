@@ -1278,3 +1278,131 @@ fn entry_shows(cx: &mut gpui_kit::VisualTestContext, label: &str) -> bool {
             .any(|entry| entry.role() == Some(Role::MenuItem))
     })
 }
+
+struct FailedRow;
+
+impl Render for FailedRow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().child(
+            gargouille_ui::ItemRow::new(
+                "row",
+                gargouille_model::ItemType::Issue,
+                gargouille_model::ItemState::Open,
+                "Crash on start",
+            )
+            .state_label("open")
+            .pending("Writing the brief")
+            .failed("The brief failed"),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_rows_failed_marker_is_named_and_replaces_the_spinner(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| FailedRow);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let mark = window.find((gpui_kit::ElementId::from("row"), "failed"));
+        assert_eq!(mark.role(), Some(Role::Image));
+        assert_eq!(mark.label(), Some("The brief failed"));
+        assert!(
+            window.try_find((gpui_kit::ElementId::from("row"), "pending")).is_none(),
+            "failed replaces the spinner: the last one given wins"
+        );
+        assert_eq!(
+            window.find("row").label(),
+            Some("Crash on start, open, The brief failed"),
+            "the failure joins the row's name"
+        );
+    });
+}
+
+struct RetriedRow;
+
+impl Render for RetriedRow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().child(
+            gargouille_ui::ItemRow::new(
+                "row",
+                gargouille_model::ItemType::Issue,
+                gargouille_model::ItemState::Open,
+                "Crash on start",
+            )
+            .state_label("open")
+            .failed("The brief failed")
+            .pending("Writing the brief"),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_row_written_again_after_failing_shows_the_spinner(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| RetriedRow);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find((gpui_kit::ElementId::from("row"), "pending")).label(),
+            Some("Writing the brief")
+        );
+        assert!(
+            window.try_find((gpui_kit::ElementId::from("row"), "failed")).is_none(),
+            "the last one given wins"
+        );
+        assert_eq!(
+            window.find("row").label(),
+            Some("Crash on start, open, Writing the brief")
+        );
+    });
+}
+
+struct Failed {
+    retried: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl Render for Failed {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let retried = self.retried.clone();
+        div().child(
+            gargouille_ui::Brief::failed("brief", "The brief couldn't be written")
+                .on_retry("Retry", move |_, _, _| retried.set(retried.get() + 1)),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_failed_brief_says_so_once_and_retries(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let retried = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = retried.clone();
+    let (_, cx) = cx.add_window_view(move |_, _| Failed { retried: seen });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let brief = window.find("brief");
+        assert_eq!(brief.role(), Some(Role::Status));
+        assert_eq!(brief.label(), Some("The brief couldn't be written"));
+        assert_eq!(
+            window.find_all_by_label("The brief couldn't be written").len(),
+            1,
+            "named once, on the card"
+        );
+        let retry = window.find("brief-action");
+        assert_eq!(retry.role(), Some(Role::Button));
+        assert_eq!(retry.label(), Some("Retry"));
+        window.click("brief-action", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(retried.get(), 1, "Retry is its owner's");
+}

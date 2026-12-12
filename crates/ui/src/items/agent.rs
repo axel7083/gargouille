@@ -370,29 +370,65 @@ impl Styled for PendingBrief {
     }
 }
 
-/// What shows where a [`Brief`] would, while briefs are off (no model chosen): the brief's card
-/// without its colour, saying so as a [`Hint`] does, a button to the settings that turn them on,
-/// and a close its owner remembers. A `Status` named by its text. Made with [`Brief::off`].
-#[derive(Debug, IntoElement)]
-pub struct BriefOff {
+/// What stands in a [`Brief`]'s place when there is none to show: the brief's card without its
+/// colour (nothing an agent wrote), a [`Hint`]'s line in it, a `Status` named by its text. One
+/// card for [`BriefOff`] and [`BriefFailed`], which differ in what their line says and offers.
+#[derive(Debug)]
+struct HintCard {
     id: ElementId,
     text: SharedString,
     hint: Hint,
     style: StyleRefinement,
 }
 
-impl Brief {
-    /// Briefs are off: `text` says so and how to turn them on, translated by its owner ("Briefs
-    /// are off: choose a model in Settings › AI providers").
-    pub fn off(id: impl Into<ElementId>, text: impl Into<SharedString>) -> BriefOff {
+impl HintCard {
+    fn new(id: impl Into<ElementId>, text: impl Into<SharedString>, icon: IconName) -> Self {
         let id = id.into();
         let text = text.into();
-        BriefOff {
-            hint: Hint::new(id.clone(), text.clone()).icon(IconName::Sparkles),
+        Self {
+            hint: Hint::new(id.clone(), text.clone()).icon(icon),
             id,
             text,
             style: StyleRefinement::default(),
         }
+    }
+
+    fn render(self, cx: &App) -> impl IntoElement {
+        (card(self.id, Tone::Neutral, cx)
+            .test_support()
+            .role(Role::Status)
+            .aria_label(self.text)
+            .child(self.hint.into_line(cx)))
+        .refine_style(&self.style)
+    }
+}
+
+/// What shows where a [`Brief`] would, while briefs are off (no model chosen): the brief's card
+/// without its colour, saying so as a [`Hint`] does, a button to the settings that turn them on,
+/// and a close its owner remembers. A `Status` named by its text. Made with [`Brief::off`].
+#[derive(Debug, IntoElement)]
+pub struct BriefOff(HintCard);
+
+/// What shows where a [`Brief`] would when it could not be written: the brief's card without
+/// its colour (nothing was written), saying so as a [`Hint`] does with its icon in the warning
+/// tone (as [`ItemRow::failed`](crate::ItemRow::failed)'s marker), and a Retry button its owner
+/// handles. A `Status` named by its text. Made with [`Brief::failed`].
+#[derive(Debug, IntoElement)]
+pub struct BriefFailed(HintCard);
+
+impl Brief {
+    /// Briefs are off: `text` says so and how to turn them on, translated by its owner ("Briefs
+    /// are off: choose a model in Settings › AI providers").
+    pub fn off(id: impl Into<ElementId>, text: impl Into<SharedString>) -> BriefOff {
+        BriefOff(HintCard::new(id, text, IconName::Sparkles))
+    }
+
+    /// The brief could not be written: `text` says so, translated by its owner ("The brief
+    /// couldn't be written"). A [`BriefFailed`], in the brief's place on the page.
+    pub fn failed(id: impl Into<ElementId>, text: impl Into<SharedString>) -> BriefFailed {
+        let mut card = HintCard::new(id, text, IconName::CircleAlert);
+        card.hint = card.hint.tone(crate::tokens::Tone::Warning);
+        BriefFailed(card)
     }
 }
 
@@ -404,7 +440,7 @@ impl BriefOff {
         label: impl Into<SharedString>,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.hint = self.hint.on_action(label, handler);
+        self.0.hint = self.0.hint.on_action(label, handler);
         self
     }
 
@@ -416,25 +452,45 @@ impl BriefOff {
         label: impl Into<SharedString>,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.hint = self.hint.on_close(label, handler);
+        self.0.hint = self.0.hint.on_close(label, handler);
+        self
+    }
+}
+
+impl BriefFailed {
+    /// A button named `label` ("Retry"), `{id}-action`, writing the brief again.
+    #[must_use]
+    pub fn on_retry(
+        mut self,
+        label: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.0.hint = self.0.hint.on_action(label, handler);
         self
     }
 }
 
 impl RenderOnce for BriefOff {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        (card(self.id, Tone::Neutral, cx)
-            .test_support()
-            .role(Role::Status)
-            .aria_label(self.text)
-            .child(self.hint.into_line(cx)))
-        .refine_style(&self.style)
+        self.0.render(cx)
+    }
+}
+
+impl RenderOnce for BriefFailed {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.0.render(cx)
     }
 }
 
 impl Styled for BriefOff {
     fn style(&mut self) -> &mut StyleRefinement {
-        &mut self.style
+        &mut self.0.style
+    }
+}
+
+impl Styled for BriefFailed {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.0.style
     }
 }
 

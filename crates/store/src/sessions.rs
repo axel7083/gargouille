@@ -477,7 +477,7 @@ impl Writer<'_> {
     }
 
     /// Session `key` works in a folder Gargouille made for it
-    /// ([`StartOptions::new_folder`](gargouille_model::agent::StartOptions::new_folder)): removed
+    /// ([`Workplace::NewFolderIn`](gargouille_model::agent::Workplace::NewFolderIn)): removed
     /// with it while still empty.
     ///
     /// # Errors

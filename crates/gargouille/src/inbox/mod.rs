@@ -564,9 +564,31 @@ impl InboxView {
             },
             move |items, _, cx| {
                 let items = items.to_vec();
-                let _ = starting.update(cx, |_, cx| cx.emit(StartWith(items)));
+                let _ = starting.update(cx, |view, cx| view.begin_start(items, cx));
             },
         );
+    }
+
+    /// The user asked to start a session with `items`: the bar says it is starting until
+    /// [`InboxView::start_ended`]; asked again meanwhile, nothing more starts.
+    fn begin_start(&mut self, items: Vec<ItemKey>, cx: &mut Context<Self>) {
+        if self.choice.starting() {
+            return;
+        }
+        self.choice.set_starting(true);
+        self.rechoose(cx);
+        cx.emit(StartWith(items));
+        cx.notify();
+    }
+
+    /// The session asked for started (the selection ends), or could not (it stays).
+    pub fn start_ended(&mut self, started: bool, cx: &mut Context<Self>) {
+        self.choice.set_starting(false);
+        if started {
+            self.clear_chosen(cx);
+        }
+        self.rechoose(cx);
+        cx.notify();
     }
 
     /// How many items the list shows: every group's, folded or not.

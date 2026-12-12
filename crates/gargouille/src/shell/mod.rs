@@ -15,18 +15,19 @@
 mod stopped;
 mod tabs;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use gargouille_model::agent::{SessionKey, StartOptions};
+use gargouille_model::agent::{ConfiguredAgent, SessionKey, StartOptions, Workplace};
 use gargouille_model::{ItemKey, ItemState, ItemType, SourceIdentity};
 use std::rc::Rc;
 
 use gargouille_engine::{Display, GroupBy, ViewDefinition, ViewId, ViewInfo, ViewQuery};
 use gargouille_ui::{
     AlertDialog, AlertVariant, AppFrame, Button, ButtonVariant, Collapsible, Composer, ComposerEvent, ComposerState,
-    ContextChip, ConversationStart, Document, DocumentHead, DropdownMenu, Empty, Hint, IconName, Item, ItemIcon,
-    ItemMark, ItemSize, Menu, MenuItem, Notification, PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark,
-    Spinner, Tab, TabBar, TabVariant, open_alert_dialog, push_notification,
+    ConversationStart, Document, DocumentHead, DropdownMenu, Empty, Hint, IconName, Item, ItemIcon, ItemMark, ItemSize,
+    Menu, MenuItem, Notification, PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark, Spinner, Tab, TabBar,
+    TabVariant, open_alert_dialog, push_notification,
     tokens::{ControlSize, Space, Width},
 };
 use gpui_kit::prelude::*;
@@ -41,8 +42,8 @@ use crate::inbox::{AddConnection, InboxView, OpenItem, StartWith};
 use crate::item::ItemPanel;
 use crate::review::{ReviewPage, SendToAgent};
 use crate::sessions::{
-    About, Listed, Margin, OpenHandler, OpenSession, SessionDetails, SessionPanel, SessionsView, StartSession,
-    StartedSession, new_session,
+    About, Listed, Margin, OpenHandler, OpenSession, Reads, SessionDetails, SessionPanel, SessionsView, StartSession,
+    StartedSession, conversation_start, new_session,
 };
 use crate::settings::{OpenPage, Section, Settings, SettingsPage, SettingsTab, add_connection, sections_panel};
 use crate::state::{Bridge, ItemModel, SessionModel, session_title};
@@ -305,8 +306,11 @@ pub struct Shell {
     /// too narrow for it: its place is selected in the rail and the status bar says why the list
     /// is hidden. The page keeps its room.
     list_wanted: bool,
-    /// A session being started with items chosen together ([`Shell::start_with`]).
-    starting_with: Option<Task<()>>,
+    /// The sessions being started with items chosen together ([`Shell::start_with`]), by
+    /// request; each leaves once it started or failed.
+    starting: HashMap<usize, Task<()>>,
+    /// The next start's request.
+    next_start: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -345,10 +349,10 @@ impl Shell {
             }),
             cx.subscribe_in(&inbox, window, |shell, inbox, StartWith(items), window, cx| {
                 let inbox = inbox.downgrade();
-                let clear = move |cx: &mut App| {
-                    let _ = inbox.update(cx, |inbox, cx| inbox.clear_chosen(cx));
+                let ended = move |started: bool, cx: &mut App| {
+                    let _ = inbox.update(cx, |inbox, cx| inbox.start_ended(started, cx));
                 };
-                shell.start_with(items.clone(), clear, window, cx);
+                shell.start_with(items.clone(), ended, window, cx);
             }),
             // A connection removed takes its tab with it; the tabs say what the settings say.
             cx.observe(&settings, |shell, settings, cx| {
@@ -404,7 +408,8 @@ impl Shell {
             tabs,
             pending_view: None,
             list_wanted: false,
-            starting_with: None,
+            starting: HashMap::new(),
+            next_start: 0,
             _subscriptions: subscriptions,
         }
     }
@@ -527,10 +532,10 @@ impl Shell {
         let observe = cx.observe(&page, |_, _, cx| cx.notify());
         let starts = cx.subscribe_in(&page, window, |shell, page, StartWith(items), window, cx| {
             let page = page.downgrade();
-            let clear = move |cx: &mut App| {
-                let _ = page.update(cx, |page, cx| page.clear_chosen(cx));
+            let ended = move |started: bool, cx: &mut App| {
+                let _ = page.update(cx, |page, cx| page.start_ended(started, cx));
             };
-            shell.start_with(items.clone(), clear, window, cx);
+            shell.start_with(items.clone(), ended, window, cx);
         });
         self.tabs.push(OpenTab::View(ViewTab {
             id,
@@ -1070,49 +1075,54 @@ impl Shell {
 
     /// Starts one session with `items`, chosen together in a list, at once: with the default
     /// agent, in a new empty folder under the root Settings names, linked to them all. Once it
-    /// started, `started` (the list's selection ends) and the session opens in its tab, on its
-    /// start: nothing is sent, the items are what its agent reads with the user's first message
-    /// ([`SessionPanel`]). Why it could not start is told; the selection stays. A start already
-    /// on its way is not asked twice.
+    /// started, `ended(true)` (the list's selection ends) and the session opens in its tab, on
+    /// its start: nothing is sent, the items are what its agent reads with the user's first
+    /// message ([`SessionPanel`]). When it cannot start, why is told and `ended(false)` (the
+    /// selection stays). Each list asks once at a time (its bar says it is starting); two lists
+    /// may start theirs together.
     pub fn start_with(
         &mut self,
         items: Vec<ItemKey>,
-        started: impl FnOnce(&mut App) + 'static,
+        ended: impl FnOnce(bool, &mut App) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.starting_with.is_some() {
-            return;
-        }
-        let agent = self.bridge.read(cx).sessions().read(cx).agent_for(None).cloned();
+        let refused = |said: SharedString, window: &mut Window, cx: &mut App| {
+            push_notification(
+                window,
+                cx,
+                Notification::new(AlertVariant::Destructive, said).title(text("session.new.failed")),
+            );
+        };
+        let agent = agent_to_start(self.bridge.read(cx).sessions().read(cx).agents()).cloned();
         let agent = match agent {
-            Some(agent) if agent.installed => agent,
-            Some(agent) => {
-                let said = rust_i18n::t!("session.error.not_installed", command = agent.command).into_owned();
-                push_notification(window, cx, Notification::new(AlertVariant::Destructive, said));
-                return;
-            }
-            None => {
-                let said = text("session.new.no_agent");
-                push_notification(window, cx, Notification::new(AlertVariant::Destructive, said));
+            Ok(agent) => agent,
+            Err(said) => {
+                refused(said, window, cx);
+                ended(false, cx);
                 return;
             }
         };
         let root = self.settings.read(cx).sessions_root();
         let options = StartOptions {
             links: items,
-            new_folder: true,
             ..StartOptions::default()
         };
-        let start = self.bridge.read(cx).engine().start_session(agent.id, root, options);
+        let start = self
+            .bridge
+            .read(cx)
+            .engine()
+            .start_session(agent.id, Workplace::NewFolderIn(root), options);
         let name = SharedString::from(agent.name);
-        self.starting_with = Some(cx.spawn_in(window, async move |shell, cx| {
+        let id = self.next_start;
+        self.next_start += 1;
+        let task = cx.spawn_in(window, async move |shell, cx| {
             let outcome = start.await;
             let _ = shell.update_in(cx, |shell, window, cx| {
-                shell.starting_with = None;
+                shell.starting.remove(&id);
                 match outcome {
                     Ok(key) => {
-                        started(cx);
+                        ended(true, cx);
                         let session = StartedSession {
                             key,
                             agent: name,
@@ -1121,16 +1131,13 @@ impl Shell {
                         shell.open_tab_of(key, Some(session), None, window, cx);
                     }
                     Err(error) => {
-                        let said = crate::sessions::explain(&error);
-                        push_notification(
-                            window,
-                            cx,
-                            Notification::new(AlertVariant::Destructive, said).title(text("session.new.failed")),
-                        );
+                        refused(crate::sessions::explain(&error), window, cx);
+                        ended(false, cx);
                     }
                 }
             });
-        }));
+        });
+        self.starting.insert(id, task);
     }
 
     /// Review comments picked to give the agent of the item's session: into its session (one
@@ -2110,28 +2117,24 @@ impl Shell {
         )
         .hint(text("session.composer.hint"))
         .agent(self.agent_picker(tab, cx));
-        let reads: SharedString = match &agent {
-            Some(agent) => rust_i18n::t!("start.reads", agent = agent).into_owned().into(),
-            None => text("start.reads_unknown"),
-        };
-        let mut start = ConversationStart::new(
+        let item = tab.key.clone();
+        let reads = Self::reads(tab, cx);
+        let mut start = conversation_start(
             "start",
             rust_i18n::t!("start.label", item = name).into_owned(),
             composer,
-        )
-        .context_label(reads);
-        for key in Self::reads(tab, cx) {
-            let reference = engine.reference(&key);
-            let (item, left) = (tab.key.clone(), key.clone());
-            start = start.context(
-                ContextChip::new(ElementId::Name(format!("start-chip-{key}").into()), reference.clone())
-                    .leading(self.mark_of(&key, cx))
-                    .on_remove(
-                        rust_i18n::t!("start.leave_out", item = reference).into_owned(),
-                        cx.listener(move |shell, _: &ClickEvent, _, cx| shell.leave_out(&item, left.clone(), cx)),
-                    ),
-            );
-        }
+            Reads {
+                agent: agent.as_deref(),
+                items: &reads,
+                chips: "start-chip",
+            },
+            self.bridge.read(cx),
+            |left| {
+                let item = item.clone();
+                cx.listener(move |shell, _: &ClickEvent, _, cx| shell.leave_out(&item, left.clone(), cx))
+            },
+            cx,
+        );
         let suggestions = tab.model.read(cx).view().map_or_default(crate::item::suggestions);
         for (index, said) in suggestions.into_iter().enumerate() {
             let item = tab.key.clone();
@@ -2194,11 +2197,6 @@ impl Shell {
                 )
             },
         )
-    }
-
-    /// The mark of item `key`: its kind and state as known, its source's mark.
-    fn mark_of(&self, key: &ItemKey, cx: &App) -> gpui_kit::AnyElement {
-        crate::item::mark_of(self.bridge.read(cx), key, cx)
     }
 
     /// The other sessions that link item `key` (`besides` the one its tab shows: started with it
@@ -2414,6 +2412,22 @@ fn view_slug(id: &ViewId) -> &'static str {
     }
 }
 
+/// The agent a session started with items chosen together starts with, among `agents`: the
+/// default one, installed; or why none can start.
+fn agent_to_start(agents: &[ConfiguredAgent]) -> Result<&ConfiguredAgent, SharedString> {
+    // Gargouille's own agents are always configured: none is that they are not read yet.
+    if agents.is_empty() {
+        return Err(text("start.agent.loading"));
+    }
+    match crate::state::agent_for(agents, None) {
+        Some(agent) if agent.installed => Ok(agent),
+        Some(agent) => Err(rust_i18n::t!("session.error.not_installed", command = agent.command)
+            .into_owned()
+            .into()),
+        None => Err(text("session.new.no_agent")),
+    }
+}
+
 /// The least the reading column gets beside the margin.
 const READING_LEAST: Width = Width::Dock;
 
@@ -2503,4 +2517,37 @@ fn review_tab_name(engine: &gargouille_engine::Engine, key: &ItemKey) -> SharedS
     rust_i18n::t!("review.tab", item = engine.reference(key))
         .into_owned()
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(id: &str, installed: bool, is_default: bool) -> ConfiguredAgent {
+        ConfiguredAgent {
+            id: id.into(),
+            name: id.into(),
+            command: format!("{id}-acp"),
+            installed,
+            is_default,
+            built_in: false,
+            provider: None,
+        }
+    }
+
+    #[test]
+    fn items_chosen_together_start_with_the_default_agent_or_say_why_not() {
+        let agents = [agent("one", true, false), agent("two", true, true)];
+        assert_eq!(agent_to_start(&agents).map(|agent| agent.id.as_str()), Ok("two"));
+        let missing = [agent("one", true, false), agent("two", false, true)];
+        assert_eq!(
+            agent_to_start(&missing).map(|agent| agent.id.as_str()),
+            Err(SharedString::from("two-acp is not installed."))
+        );
+        assert_eq!(
+            agent_to_start(&[]).map(|agent| agent.id.as_str()),
+            Err(text("start.agent.loading")),
+            "not read yet: not \"choose an agent\""
+        );
+    }
 }

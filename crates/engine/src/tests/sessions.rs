@@ -8,7 +8,7 @@ use std::time::Duration;
 use futures::executor::block_on;
 use gargouille_model::agent::{
     AgentDeletion, AgentFailure, Entry, MessageRole, SessionKey, SessionStatus, SessionSummary, StartOptions,
-    SystemPromptSent, ToolStatus, Transcript,
+    SystemPromptSent, ToolStatus, Transcript, Workplace,
 };
 
 use super::{TempDir, start_with_fake_agent};
@@ -341,9 +341,7 @@ fn after_a_restart_sessions_are_detached_and_resume_with_their_system_prompt_and
             additional_directories: directories.clone(),
             system_prompt: Some("Be brief.".into()),
             about: None,
-            worktree: None,
             links: Vec::new(),
-            new_folder: false,
         },
     );
     block_on(engine1.prompt_text(key, "hello".into())).unwrap();
@@ -708,12 +706,9 @@ fn a_session_in_a_new_folder_gets_one_of_its_own_removed_with_it_only_while_empt
     let dir = TempDir::new();
     let engine = engine_in(&dir, &["--delete"]);
     let root = dir.0.join("sessions").join("new");
-    let new_folder = || StartOptions {
-        new_folder: true,
-        ..StartOptions::default()
-    };
-    let first = block_on(engine.start_session("fake".into(), root.clone(), new_folder())).unwrap();
-    let second = block_on(engine.start_session("fake".into(), root.clone(), new_folder())).unwrap();
+    let new_folder = || Workplace::NewFolderIn(root.clone());
+    let first = block_on(engine.start_session("fake".into(), new_folder(), StartOptions::default())).unwrap();
+    let second = block_on(engine.start_session("fake".into(), new_folder(), StartOptions::default())).unwrap();
     let (one, two) = (summary(&engine, first).folder, summary(&engine, second).folder);
     assert_ne!(one, two, "each its own");
     for folder in [&one, &two] {
@@ -744,15 +739,14 @@ fn a_session_that_does_not_start_leaves_no_new_folder() {
     let dir = TempDir::new();
     let engine = engine_in(&dir, &[]);
     let root = dir.0.join("sessions");
-    let options = StartOptions {
-        new_folder: true,
-        ..StartOptions::default()
-    };
-    assert!(block_on(engine.start_session("missing".into(), root.clone(), options.clone())).is_err());
-    assert_eq!(folders_in(&root), Vec::<String>::new());
-    // The agent starts but fails.
+    let in_root = || Workplace::NewFolderIn(root.clone());
+    // An agent not configured: refused before anything is made, the root included.
+    assert!(block_on(engine.start_session("missing".into(), in_root(), StartOptions::default())).is_err());
+    assert!(!root.exists(), "nothing made");
+    // The agent starts but fails: the folder made for it goes, the root stays.
     let engine = engine_in(&dir, &["--fail-initialize"]);
-    let refused = block_on(engine.start_session("fake".into(), root.clone(), options));
+    let refused = block_on(engine.start_session("fake".into(), in_root(), StartOptions::default()));
     assert!(refused.is_err());
-    assert_eq!(folders_in(&root), Vec::<String>::new());
+    assert!(root.is_dir(), "the root was made");
+    assert_eq!(folders_in(&root), Vec::<String>::new(), "its folder removed");
 }

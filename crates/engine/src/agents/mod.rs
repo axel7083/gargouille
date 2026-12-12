@@ -53,7 +53,7 @@ use gargouille_model::Timestamp;
 use gargouille_model::agent::{
     AgentDeletion, AgentFailure, AgentSession, CheckedAgent, ConfigOption, ConfigValue, ConfiguredAgent, Event,
     MAX_SUBAGENTS, PermissionAnswer, PromptContent, PromptSupport, QuestionAnswer, RequestId, SessionEvent, SessionId,
-    SessionKey, SessionStatus, SessionSummary, StartOptions, StopReason, SystemPromptSent, Update,
+    SessionKey, SessionStatus, SessionSummary, StartOptions, StopReason, SystemPromptSent, Update, Workplace,
 };
 use gargouille_store::NewSession;
 use tokio::sync::broadcast;
@@ -638,44 +638,46 @@ fn absolute(path: &Path) -> Result<PathBuf> {
 pub(crate) async fn start(
     shared: Arc<Shared>,
     agent: String,
-    folder: PathBuf,
+    workplace: Workplace,
     options: StartOptions,
 ) -> Result<SessionKey> {
     let command = command(&shared, &agent)?;
-    let folder = absolute(&folder)?;
-    let Some(request) = options.worktree.clone() else {
-        if !options.new_folder {
-            return open(shared, agent, command, folder, options, None).await;
+    match workplace {
+        Workplace::Folder(folder) => open(shared, agent, command, absolute(&folder)?, options, None, false).await,
+        Workplace::NewFolderIn(root) => {
+            // A folder of its own, made for it: removed when it does not start.
+            let own = new_folder(&absolute(&root)?).await?;
+            let started = open(shared, agent, command, own.clone(), options, None, true).await;
+            if started.is_err()
+                && let Err(error) = tokio::fs::remove_dir(&own).await
+            {
+                tracing::warn!(
+                    "cannot remove {}, made for a session that did not start: {error}",
+                    own.display()
+                );
+            }
+            started
         }
-        // A folder of its own, made for it: removed when it does not start.
-        let own = new_folder(&folder).await?;
-        let started = open(shared, agent, command, own.clone(), options, None).await;
-        if started.is_err()
-            && let Err(error) = tokio::fs::remove_dir(&own).await
-        {
-            tracing::warn!(
-                "cannot remove {}, made for a session that did not start: {error}",
-                own.display()
-            );
+        Workplace::Worktree { clone, request } => {
+            // The session runs in a worktree of the clone, removed if it does not start.
+            let worktree = crate::git::prepare(&shared, &absolute(&clone)?, &request).await?;
+            let started = open(
+                Arc::clone(&shared),
+                agent,
+                command,
+                worktree.path.clone(),
+                options,
+                Some(worktree.clone()),
+                false,
+            )
+            .await;
+            match started {
+                Ok(key) => crate::git::session_started(&shared, key, &worktree).await,
+                Err(_) => crate::git::discard(&shared, &worktree).await,
+            }
+            started
         }
-        return started;
-    };
-    // The folder is the clone; the session runs in its worktree, removed if it does not start.
-    let worktree = crate::git::prepare(&shared, &folder, &request).await?;
-    let started = open(
-        Arc::clone(&shared),
-        agent,
-        command,
-        worktree.path.clone(),
-        options,
-        Some(worktree.clone()),
-    )
-    .await;
-    match started {
-        Ok(key) => crate::git::session_started(&shared, key, &worktree).await,
-        Err(_) => crate::git::discard(&shared, &worktree).await,
     }
-    started
 }
 
 /// A new empty folder under `root` (made too when missing), named for now
@@ -703,7 +705,7 @@ async fn new_folder(root: &Path) -> Result<PathBuf> {
 }
 
 /// Starts `command` in `folder` and opens a session with it there, stored with `options` and
-/// `worktree`, where it works in git.
+/// `worktree`, where it works in git; `own_folder` when Gargouille made `folder` for it.
 async fn open(
     shared: Arc<Shared>,
     agent: String,
@@ -711,6 +713,7 @@ async fn open(
     folder: PathBuf,
     options: StartOptions,
     worktree: Option<gargouille_model::agent::Worktree>,
+    own_folder: bool,
 ) -> Result<SessionKey> {
     let directories = options
         .additional_directories
@@ -769,7 +772,7 @@ async fn open(
             w.set_session_worktree(key, worktree)?;
         }
         w.link_from_start(key, &options.links, now)?;
-        if options.new_folder && worktree.is_none() {
+        if own_folder {
             w.set_session_owns_folder(key)?;
         }
         Ok(key)

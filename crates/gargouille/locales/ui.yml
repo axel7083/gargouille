@@ -404,6 +404,8 @@ selection.done:
   en: Done
 selection.start:
   en: "Start a session with %{count} items"
+selection.starting:
+  en: Starting a session…
 inbox.loading:
   en: Loading…
 inbox.empty.title:

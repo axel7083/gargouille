@@ -91,8 +91,9 @@ at once with the default agent, in a new empty folder made for it under `root`, 
 it starts (`2026-12-12T10-31-04Z`, `-2` after it when two start in the same second). Without
 `root`, that is the data directory's `sessions` (`~/.local/share/gargouille/sessions` on Linux).
 Deleting the session removes its folder only while it is still empty: what the agent wrote there
-stays. Settings › Agents shows the folder and changes it; writing the default there removes the
-key.
+stays. Should Gargouille stop between making the folder and storing the session (a crash), that
+empty folder stays under the root, Gargouille's no longer: nothing removes it. Settings › Agents
+shows the folder and changes it; writing the default there removes the key.
 
 Without the file, the defaults hold. A file without a `version`, with one there is none of, of
 another shape, with a `root` that is not an absolute path, or written by a newer Gargouille (its

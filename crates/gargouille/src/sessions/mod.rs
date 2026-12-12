@@ -16,6 +16,7 @@ mod links;
 mod panel;
 mod push;
 mod repository;
+mod start;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,7 +24,7 @@ use std::sync::Arc;
 use gargouille_engine::{AgentFailure, Engine, Error};
 use gargouille_model::agent::{
     ConfiguredAgent, SessionAbout, SessionKey, SessionState, SessionStatus, StartOptions, StopReason, UnsavedWork,
-    WorktreeAt, WorktreeRequest,
+    Workplace, WorktreeAt, WorktreeRequest,
 };
 use gargouille_model::{ItemKey, ItemRef, ItemState, ItemType, SourceIdentity};
 use gargouille_ui::{
@@ -39,6 +40,7 @@ pub use self::changes::SessionChanges;
 pub use self::details::SessionDetails;
 pub use self::links::{Listed, Margin, OpenHandler};
 pub use self::panel::{SessionPanel, SessionView};
+pub(crate) use self::start::{Reads, conversation_start};
 use crate::state::{Bridge, SessionList, SessionRow};
 use crate::text;
 
@@ -716,10 +718,13 @@ fn start_from(
     let in_git = worktree.is_some();
     let options = StartOptions {
         about: about.clone().map(SessionAbout::Item),
-        worktree,
         ..StartOptions::default()
     };
-    let start = engine.start_session(agent, folder, options);
+    let workplace = match worktree {
+        Some(request) => Workplace::Worktree { clone: folder, request },
+        None => Workplace::Folder(folder),
+    };
+    let start = engine.start_session(agent, workplace, options);
     let weak = form.downgrade();
     let task = window.spawn(cx, async move |cx| {
         let outcome = start.await;

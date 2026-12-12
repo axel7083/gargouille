@@ -13,14 +13,14 @@ use gargouille_model::agent::{
 };
 use gargouille_ui::{
     AgentStatus, Alert, AlertVariant, Button, ButtonVariant, Composer, ComposerEvent, ComposerState, ComposerStatus,
-    ConfigMenu, ContextChip, ContextUsage, Conversation, ConversationStart, DocumentHead, DropdownMenu, IconName, Menu,
-    MenuItem, MessageScrollerState, Prompt, QuestionEvent, QuestionFormState,
+    ConfigMenu, ContextUsage, Conversation, ConversationStart, DocumentHead, DropdownMenu, IconName, Menu, MenuItem,
+    MessageScrollerState, Prompt, QuestionEvent, QuestionFormState,
     tokens::{ControlSize, Space, Width},
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Context, ElementId, Entity, EventEmitter, Role, SharedString, Subscription, Task,
-    TestSupportExt as _, Window, div,
+    App, ClickEvent, Context, Entity, EventEmitter, Role, SharedString, Subscription, Task, TestSupportExt as _,
+    Window, div,
 };
 
 use super::background::SessionBackground;
@@ -99,9 +99,9 @@ pub struct SessionPanel {
     pushed: Option<gargouille_model::agent::Pushed>,
     /// In an item's tab: its brief changing, the row leading the conversation changes.
     brief_changes: Option<Subscription>,
-    /// On its start ([`SessionPanel::reads`]): the items the user left out of what the agent
-    /// reads.
-    left_out: Vec<ItemKey>,
+    /// On its start: the items the user removed the chip of, being unlinked
+    /// ([`SessionPanel::leave_out`]), until the session no longer lists them.
+    unlinking: HashMap<ItemKey, Task<()>>,
     /// The user sent the first message from its start: it is no longer on it.
     left_start: bool,
     subscriptions: Vec<Subscription>,
@@ -236,7 +236,7 @@ impl SessionPanel {
             background,
             pushed: None,
             brief_changes: None,
-            left_out: Vec::new(),
+            unlinking: HashMap::new(),
             left_start: false,
             subscriptions,
         };
@@ -343,6 +343,10 @@ impl SessionPanel {
 
     /// The model changed: the rows are built again, and the scroller told which changed.
     fn model_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(summary) = self.model.read(cx).summary() {
+            let linked = &summary.linked;
+            self.unlinking.retain(|item, _| linked.contains(item));
+        }
         if self.agent.is_empty() || self.model.read(cx).is_subagent() {
             self.name_agent(cx);
         }
@@ -525,8 +529,9 @@ impl SessionPanel {
 
     /// The items the agent reads with the first message the user writes, while the session is
     /// on its start: started with several items chosen together (linked to it from the start,
-    /// about none of them), nothing in its transcript yet. Those the user left out are not.
-    /// `None` for any other session, and once a message went.
+    /// about none of them), nothing in its transcript yet. The links are what it reads: a chip
+    /// removed unlinks its item. `None` for any other session, and
+    /// once a message went.
     #[must_use]
     pub fn reads(&self, cx: &App) -> Option<Vec<ItemKey>> {
         let model = self.model.read(cx);
@@ -544,18 +549,38 @@ impl SessionPanel {
             summary
                 .linked
                 .iter()
-                .filter(|item| !self.left_out.contains(item))
+                .filter(|item| !self.unlinking.contains_key(item))
                 .cloned()
                 .collect()
         })
     }
 
-    /// Leaves `item` out of what the agent reads with the first message.
+    /// Leaves `item` out of what the agent reads: it is unlinked from the session, through the
+    /// engine (dismissed: not offered again), so that the margin, the item's "Also in" and a
+    /// restart say the same. Its chip goes at once; why it could not be unlinked is said, and
+    /// it comes back.
     fn leave_out(&mut self, item: ItemKey, cx: &mut Context<Self>) {
-        if !self.left_out.contains(&item) {
-            self.left_out.push(item);
-            cx.notify();
+        if self.unlinking.contains_key(&item) {
+            return;
         }
+        let dismissed = self.engine.dismiss_link(self.model.read(cx).key(), item.clone());
+        let task = cx.spawn({
+            let item = item.clone();
+            async move |panel, cx| {
+                let outcome = dismissed.await;
+                // Unlinked, its chip stays away until the session no longer lists it
+                // ([`SessionPanel::model_changed`]); not unlinked, it comes back.
+                let _ = panel.update(cx, |panel, cx| {
+                    if let Err(error) = outcome {
+                        panel.unlinking.remove(&item);
+                        panel.error = Some(explain(&error));
+                    }
+                    cx.notify();
+                });
+            }
+        });
+        self.unlinking.insert(item, task);
+        cx.notify();
     }
 
     /// Sends what the user wrote in the composer: on the session's start, with the items its
@@ -582,29 +607,21 @@ impl SessionPanel {
 
     /// Where the session starts, before its first message: the composer in the middle of the
     /// column, the items its agent reads above it (`items`, each removable).
-    fn render_start(&self, items: Vec<ItemKey>, composer: Composer, cx: &mut Context<Self>) -> ConversationStart {
-        let reads: SharedString = if self.agent.is_empty() {
-            text("start.reads_unknown")
-        } else {
-            rust_i18n::t!("start.reads", agent = self.agent).into_owned().into()
-        };
-        let label = rust_i18n::t!("start.label_items", count = items.len()).into_owned();
+    fn render_start(&self, items: &[ItemKey], composer: Composer, cx: &mut Context<Self>) -> ConversationStart {
+        let agent = (!self.agent.is_empty()).then_some(self.agent.as_ref());
         let bridge = self.bridge.read(cx);
-        let chips: Vec<ContextChip> = items
-            .into_iter()
-            .map(|key| {
-                let reference = self.engine.reference(&key);
-                let mark = crate::item::mark_of(bridge, &key, cx);
-                let id = ElementId::Name(format!("session-start-chip-{key}").into());
-                ContextChip::new(id, reference.clone()).leading(mark).on_remove(
-                    rust_i18n::t!("start.leave_out", item = reference).into_owned(),
-                    cx.listener(move |panel, _: &ClickEvent, _, cx| panel.leave_out(key.clone(), cx)),
-                )
-            })
-            .collect();
-        chips.into_iter().fold(
-            ConversationStart::new("session-start", label, composer).context_label(reads),
-            ConversationStart::context,
+        super::conversation_start(
+            "session-start",
+            super::start::items_label(bridge, items),
+            composer,
+            super::Reads {
+                agent,
+                items,
+                chips: "session-start-chip",
+            },
+            bridge,
+            |key| cx.listener(move |panel, _: &ClickEvent, _, cx| panel.leave_out(key.clone(), cx)),
+            cx,
         )
     }
 
@@ -1276,7 +1293,7 @@ impl Render for SessionPanel {
                         .flex()
                         .flex_col()
                         .child(
-                            self.render_start(items, composer, cx)
+                            self.render_start(&items, composer, cx)
                                 .h_auto()
                                 .flex_grow(1.)
                                 .flex_shrink_0(),

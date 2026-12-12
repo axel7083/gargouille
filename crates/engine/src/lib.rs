@@ -65,7 +65,7 @@ use gargouille_model::SourceIdentity;
 use gargouille_model::agent::{
     AgentDeletion, AgentSession, AnswerError, CheckedAgent, ConfigError, ConfigOption, ConfigValue, ConfiguredAgent,
     PermissionAnswer, PromptContent, PromptError, PromptSupport, QuestionAnswer, RequestId, SessionEvent, SessionKey,
-    SessionSummary, StartOptions, StopReason, ToolCallContent, Transcript, TranscriptEntry, Window,
+    SessionSummary, StartOptions, StopReason, ToolCallContent, Transcript, TranscriptEntry, Window, Workplace,
 };
 use gargouille_model::{
     Action, Care, ChangeRange, Changes, Item, ItemKey, NewReviewDraft, ReviewDraft, Timestamp, Verdict,
@@ -1222,22 +1222,30 @@ impl Engine {
         self.spawn(move |shared| Box::pin(async move { agents::sign_out(&shared, &id).await }))
     }
 
-    /// Starts agent `agent` in `folder` and opens a session with it there, stored with `options`
-    /// (directories besides the folder, what it is about, a system prompt); its key. What the
-    /// agent streams arrives on [`Engine::agent_events`], and in the session's transcript; so do
-    /// its permission requests and questions, which wait for [`Engine::answer_permission`] and
+    /// Starts agent `agent` where `workplace` says and opens a session with it there, stored
+    /// with `options` (directories besides its folder, what it is about, a system prompt, the
+    /// items linked from the start); its key. What the agent streams arrives on
+    /// [`Engine::agent_events`], and in the session's transcript; so do its permission requests
+    /// and questions, which wait for [`Engine::answer_permission`] and
     /// [`Engine::answer_question`]. The system prompt goes as ACP's `systemPrompt` when the agent
     /// takes one, else before the text of the first prompt, once. Directories the agent does not
-    /// take fail the start ([`AgentFailure::Unsupported`]). With a worktree
-    /// ([`StartOptions::worktree`]), `folder` is a clone and the session runs in a new worktree
-    /// of it (at a pull or merge request's head, or at the default branch; fetched with the
+    /// take fail the start ([`AgentFailure::Unsupported`]). In a folder of the user's
+    /// ([`Workplace::Folder`], what a path converts to), it works there. In a new folder
+    /// ([`Workplace::NewFolderIn`]), it works in a new empty folder made under the root, removed
+    /// when it does not start. In git ([`Workplace::Worktree`]), it runs in a new worktree of the
+    /// clone (at a pull or merge request's head, or at the default branch; fetched with the
     /// connection's token, which the agent never gets) or in the clone itself
-    /// ([`Engine::worktree`]). With [`StartOptions::new_folder`], `folder` is a root: the session
-    /// works in a new empty folder made under it, removed when the session does not start. A failure is explained: [`Error::Agent`] with
+    /// ([`Engine::worktree`]). A failure is explained: [`Error::Agent`] with
     /// [`AgentFailure::NotInstalled`], [`AgentFailure::SignInRequired`]…, [`Error::Git`];
     /// nothing is stored then, and a worktree created for it is removed.
-    pub fn start_session(&self, agent: String, folder: PathBuf, options: StartOptions) -> Handle<SessionKey> {
-        self.spawn(move |shared| Box::pin(agents::start(shared, agent, folder, options)))
+    pub fn start_session(
+        &self,
+        agent: String,
+        workplace: impl Into<Workplace>,
+        options: StartOptions,
+    ) -> Handle<SessionKey> {
+        let workplace = workplace.into();
+        self.spawn(move |shared| Box::pin(agents::start(shared, agent, workplace, options)))
     }
 
     /// Every stored session but sub-agents' ([`Engine::subagents`] lists those of a session),
@@ -1491,7 +1499,7 @@ impl Engine {
     /// Deletes `session` and its transcript; its agent is stopped first when it runs. The agent
     /// is asked to delete it too (`session/delete`) when it can, started for that when needed:
     /// what became of it there is the answer ([`AgentDeletion`]), and the session is deleted here
-    /// whatever it is. A folder made for it ([`StartOptions::new_folder`]) goes with it while it
+    /// whatever it is. A folder made for it ([`Workplace::NewFolderIn`]) goes with it while it
     /// is empty; what the agent wrote there stays.
     pub fn delete_session(&self, session: SessionKey) -> Handle<AgentDeletion> {
         self.spawn(move |shared| Box::pin(agents::delete(shared, session)))

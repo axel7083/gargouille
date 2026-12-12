@@ -1115,7 +1115,7 @@ impl Shell {
                 return;
             }
         };
-        let root = self.settings.read(cx).sessions_root();
+        let root = self.settings.read(cx).sessions_root(cx);
         let options = StartOptions {
             links: items,
             ..StartOptions::default()

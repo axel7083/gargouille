@@ -28,6 +28,7 @@ pub mod review;
 pub mod sessions;
 pub mod settings;
 mod setup;
+pub mod shared_settings;
 pub mod shell;
 pub mod state;
 pub mod status;
@@ -41,6 +42,7 @@ pub use setup::{Setup, Vault};
 
 use crate::background::Background;
 use crate::settings::Settings;
+use crate::shared_settings::SharedSettings;
 use crate::shell::{Place, SettingsCarry, Shell, SidePanelCollapsed, Stopped};
 use crate::state::Bridge;
 use crate::ui_state::{BriefsOffDismissed, UiState, UiStateFile};
@@ -239,6 +241,8 @@ fn open_workspace_window(
         )),
         ..WindowOptions::default()
     };
+    // Every window looks as `settings.toml` says from its first frame.
+    SharedSettings::install(setup.settings.clone(), cx);
     gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| {
             let ui_state = UiStateFile::load(setup.ui_state.clone());
@@ -256,6 +260,13 @@ fn open_workspace_window(
             // When what had the focus goes (the list of a place left, a tab closed, the frame of a
             // restart), the workspace takes it back: its shortcuts would stop reaching it.
             let focus_lost = cx.on_focus_lost(window, |workspace, window, cx| window.focus(&workspace.focus, cx));
+            // The desktop turned light or dark: the System theme follows it.
+            let appearance = cx.observe_window_appearance(window, |_, window, cx| {
+                if let Some(shared) = SharedSettings::global(cx) {
+                    let appearance = window.appearance();
+                    shared.update(cx, |shared, cx| shared.desktop_changed(appearance, cx));
+                }
+            });
             let weak = cx.weak_entity();
             let settings = cx.new(|cx| Settings::new(Arc::clone(&setup), weak, cx));
             let mut workspace = Workspace {
@@ -276,6 +287,7 @@ fn open_workspace_window(
                 _collapsed: collapsed,
                 _dismissed: dismissed,
                 _focus_lost: focus_lost,
+                _appearance: appearance,
             };
             // Something has the focus, so the window's shortcuts reach the workspace.
             window.focus(&workspace.focus, cx);
@@ -328,6 +340,8 @@ pub struct Workspace {
     _collapsed: Subscription,
     _dismissed: Subscription,
     _focus_lost: Subscription,
+    /// Following the desktop's light or dark, for the System theme.
+    _appearance: Subscription,
 }
 
 impl std::fmt::Debug for Workspace {

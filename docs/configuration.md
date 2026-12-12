@@ -10,7 +10,7 @@ on Windows). Each has a required `version` ([guidelines](guidelines.md)).
 | `agents.toml` | The coding agents a session can start with, over the ones Gargouille knows |
 | `providers.toml` | The LLM providers: where a model is reached, and in which API forms |
 | `notifications.toml` | Background mode, starting at login, the tray icon; changed by Settings › Notifications |
-| `settings.toml` | The app's own settings: where new sessions' folders are made; changed by Settings › Agents |
+| `settings.toml` | The app's own settings: where new sessions' folders are made, how the windows look; changed by Settings › Agents and Settings › Appearance |
 
 Gargouille keeps how the window was left in the state directory (`~/.local/state/gargouille`
 on Linux, `state` in the data directory on macOS and Windows): `ui.toml`. It is the app's, written
@@ -84,6 +84,10 @@ version = 1
 
 [sessions]
 root = "/home/me/work/sessions" # where new sessions' folders are made; absolute
+
+[appearance]
+theme = "dark"                  # "system" (the default), "light" or "dark"
+density = "comfortable"         # "compact" (the default) or "comfortable"
 ```
 
 A session started with several items chosen together (the inbox's selection, a view's) starts
@@ -95,10 +99,15 @@ stays. Should Gargouille stop between making the folder and storing the session 
 empty folder stays under the root, Gargouille's no longer: nothing removes it. Settings › Agents
 shows the folder and changes it; writing the default there removes the key.
 
+`[appearance]` is how every window looks, changed by Settings › Appearance and applied at once to
+every window. `theme = "system"` follows the desktop's light or dark while Gargouille runs;
+`density` is how tightly the lists and controls are packed. A default is no key.
+
 Without the file, the defaults hold. A file without a `version`, with one there is none of, of
-another shape, with a `root` that is not an absolute path, or written by a newer Gargouille (its
-`version` is read first) is not read: Gargouille goes on with the defaults and never writes over
-it (Settings › Agents says so: changes there hold until it quits). Gargouille changes the file in
+another shape, with a `root` that is not an absolute path, a `theme` or `density` there is none
+of, or written by a newer Gargouille (its `version` is read first) is not read: Gargouille goes
+on with the defaults and never writes over it (Settings › Agents and Settings › Appearance say
+so: changes there hold until it quits). Gargouille changes the file in
 place: your comments and the keys this version does not know (logged) stay.
 
 ## `agents.toml`

@@ -21,8 +21,8 @@ use crate::text;
 impl Settings {
     /// Where new sessions' folders are made: the root `settings.toml` sets, or the data
     /// directory's `sessions`.
-    pub(crate) fn sessions_root(&self) -> PathBuf {
-        self.app.settings().sessions_root(&self.setup.data())
+    pub(crate) fn sessions_root(&self, cx: &App) -> PathBuf {
+        self.app.read(cx).settings().sessions_root(&self.setup.data())
     }
 
     /// Where they are made when `settings.toml` does not say.
@@ -34,10 +34,16 @@ impl Settings {
     /// `settings.toml`. It holds for this run even when the file cannot be written; why it was
     /// not is the error.
     fn set_sessions_root(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) -> Result<(), SharedString> {
-        let written = self.app.save(AppSettings { sessions_root: root });
+        let written = self.app.update(cx, |shared, cx| {
+            let settings = AppSettings {
+                sessions_root: root,
+                ..shared.settings().clone()
+            };
+            shared.save(settings, cx)
+        });
         cx.notify();
         written.map_err(|error| {
-            tracing::warn!("cannot write {}: {error}", self.app.path().display());
+            tracing::warn!("cannot write {}: {error}", self.app.read(cx).file().path().display());
             rust_i18n::t!("settings.sessions.root.unwritten", error = error.to_string())
                 .into_owned()
                 .into()
@@ -48,7 +54,7 @@ impl Settings {
 impl SettingsPageView {
     /// The Agents page's Sessions section: where new sessions' folders are made.
     pub(super) fn sessions_section(&self, settings: &Settings, cx: &App) -> AnyElement {
-        let root = settings.sessions_root().display().to_string();
+        let root = settings.sessions_root(cx).display().to_string();
         let entity = self.settings.clone();
         let row = Item::new("sessions-root")
             .size(ItemSize::Sm)
@@ -66,12 +72,13 @@ impl SettingsPageView {
                 .on_click(move |_, window, cx| edit_sessions_root(&entity, window, cx)),
             );
         let rows = ItemGroup::new("sessions-rows", text("settings.sessions")).item(row);
-        let refused = (!settings.app.writable()).then(|| {
+        let file = settings.app.read(cx).file();
+        let refused = (!file.writable()).then(|| {
             problem_line(
                 "sessions-file-refused".into(),
                 rust_i18n::t!(
                     "settings.sessions.file_refused",
-                    path = settings.app.path().display().to_string()
+                    path = file.path().display().to_string()
                 )
                 .into_owned()
                 .into(),
@@ -127,7 +134,7 @@ impl RootForm {
 fn edit_sessions_root(settings: &Entity<Settings>, window: &mut Window, cx: &mut App) {
     let (now, default) = {
         let settings = settings.read(cx);
-        (settings.sessions_root(), settings.default_sessions_root())
+        (settings.sessions_root(cx), settings.default_sessions_root())
     };
     let path = cx.new(|cx| {
         InputState::new(window, cx)

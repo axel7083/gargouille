@@ -1058,8 +1058,36 @@ settings.notifications.paused:
   en: Paused
 settings.notifications.not_paused:
   en: "Off"
-settings.later:
-  en: These settings come in a later version of Gargouille.
+settings.appearance.theme:
+  en: Theme
+settings.appearance.theme.system:
+  en: System
+settings.appearance.theme.light:
+  en: Light
+settings.appearance.theme.dark:
+  en: Dark
+settings.appearance.layout:
+  en: Text and layout
+settings.appearance.density:
+  en: Density
+settings.appearance.density.description:
+  en: Compact fits more rows in the lists.
+settings.appearance.density.comfortable:
+  en: Comfortable
+settings.appearance.density.compact:
+  en: Compact
+settings.appearance.languages:
+  en: Language
+settings.appearance.language:
+  en: Language
+settings.appearance.language.value:
+  en: Same as the system (English)
+settings.appearance.language.description:
+  en: More languages will come.
+settings.appearance.file_refused:
+  en: "Your settings.toml cannot be changed by this version of Gargouille (a newer one wrote it, or it could not be read): changes here hold until Gargouille quits."
+settings.appearance.unwritten:
+  en: "Used until Gargouille quits, but not saved: %{error}"
 settings.unreadable:
   en: sources.toml cannot be read
 settings.none:

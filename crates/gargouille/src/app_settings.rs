@@ -1,7 +1,8 @@
 //! `settings.toml`, in the config directory: the app's own settings that belong to no other file,
-//! as Settings shows them. Today the folder new sessions about several items are made in
-//! (`[sessions] root`). Read at start, written by the app when the user changes it; like every
-//! file of Gargouille's, it has a required `version` (docs/configuration.md).
+//! as Settings shows them: the folder new sessions about several items are made in
+//! (`[sessions] root`), and how the windows look (`[appearance]`). Read at start, written by the
+//! app when the user changes it; like every file of Gargouille's, it has a required `version`
+//! (docs/configuration.md).
 
 use std::path::{Path, PathBuf};
 
@@ -22,6 +23,62 @@ pub struct AppSettings {
     /// Where a session started with several items gets its new empty folder; `None`: the data
     /// directory's `sessions` ([`AppSettings::sessions_root`]).
     pub sessions_root: Option<PathBuf>,
+    /// How every window looks.
+    pub appearance: Appearance,
+}
+
+/// How every window looks: `[appearance]`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Appearance {
+    /// Light or dark.
+    pub theme: Theme,
+    /// How tightly the interface is packed.
+    pub density: Density,
+}
+
+/// The colours of every window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Theme {
+    /// The desktop's, light or dark, followed while Gargouille runs.
+    #[default]
+    System,
+    /// Always light.
+    Light,
+    /// Always dark.
+    Dark,
+}
+
+/// How tightly the interface is packed: the kit's density.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Density {
+    /// As much on screen as stays readable, like an IDE.
+    #[default]
+    Compact,
+    /// More room around everything.
+    Comfortable,
+}
+
+impl Theme {
+    /// As `settings.toml` writes it.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
+impl Density {
+    /// As `settings.toml` writes it.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Comfortable => "comfortable",
+        }
+    }
 }
 
 impl AppSettings {
@@ -47,6 +104,7 @@ pub type AppSettingsFile = TomlFile<AppSettings>;
 #[derive(Deserialize)]
 struct File {
     sessions: Option<Sessions>,
+    appearance: Option<AppearanceTable>,
     /// Anything else (`version` included, read first): a newer version's additions, or a typo.
     #[serde(flatten)]
     other: toml::Table,
@@ -60,11 +118,21 @@ struct Sessions {
     other: toml::Table,
 }
 
+/// Its `[appearance]` table.
+#[derive(Deserialize)]
+struct AppearanceTable {
+    theme: Option<Theme>,
+    density: Option<Density>,
+    #[serde(flatten)]
+    other: toml::Table,
+}
+
 impl VersionedFile for AppSettings {
     const FILE: &'static str = "settings.toml";
     const VERSION: u32 = SETTINGS_VERSION;
 
-    /// A root that is not an absolute path is refused with the file.
+    /// A root that is not an absolute path is refused with the file, as is a theme or a density
+    /// there is none of.
     fn read(table: toml::Table) -> Result<(Self, Vec<String>), String> {
         let file: File = table.try_into().map_err(|error| format!("settings.toml: {error}"))?;
         let mut warnings = unknown_keys(Self::FILE, "", &file.other);
@@ -83,24 +151,56 @@ impl VersionedFile for AppSettings {
                 root.display()
             ));
         }
-        Ok((Self { sessions_root: root }, warnings))
+        let appearance = match file.appearance {
+            Some(table) => {
+                warnings.extend(unknown_keys(Self::FILE, "appearance.", &table.other));
+                let defaults = Appearance::default();
+                Appearance {
+                    theme: table.theme.unwrap_or(defaults.theme),
+                    density: table.density.unwrap_or(defaults.density),
+                }
+            }
+            None => Appearance::default(),
+        };
+        Ok((
+            Self {
+                sessions_root: root,
+                appearance,
+            },
+            warnings,
+        ))
     }
 
-    /// A root not set is no key.
+    /// A root not set is no key, nor is a default theme or density; a table left empty goes.
     fn write(&self, document: &mut toml_edit::DocumentMut) {
-        match &self.sessions_root {
-            Some(root) => {
-                if !document.contains_table("sessions") {
-                    document["sessions"] = toml_edit::table();
-                }
-                document["sessions"]["root"] = toml_edit::value(root.display().to_string());
+        let defaults = Appearance::default();
+        let theme = (self.appearance.theme != defaults.theme).then(|| self.appearance.theme.as_str());
+        let density = (self.appearance.density != defaults.density).then(|| self.appearance.density.as_str());
+        set_or_remove(document, "appearance", "theme", theme.map(toml_edit::value));
+        set_or_remove(document, "appearance", "density", density.map(toml_edit::value));
+        let root = self
+            .sessions_root
+            .as_ref()
+            .map(|root| toml_edit::value(root.display().to_string()));
+        set_or_remove(document, "sessions", "root", root);
+    }
+}
+
+/// Sets `table`'s `key` to `value`, making the table if needed; `None` removes the key, and the
+/// table once it is empty.
+fn set_or_remove(document: &mut toml_edit::DocumentMut, table: &str, key: &str, value: Option<toml_edit::Item>) {
+    match value {
+        Some(value) => {
+            if !document.contains_table(table) {
+                document[table] = toml_edit::table();
             }
-            None => {
-                if let Some(sessions) = document.get_mut("sessions").and_then(toml_edit::Item::as_table_mut) {
-                    sessions.remove("root");
-                    if sessions.is_empty() {
-                        document.remove("sessions");
-                    }
+            document[table][key] = value;
+        }
+        None => {
+            if let Some(held) = document.get_mut(table).and_then(toml_edit::Item::as_table_mut) {
+                held.remove(key);
+                if held.is_empty() {
+                    document.remove(table);
                 }
             }
         }
@@ -126,6 +226,7 @@ mod tests {
         let mine = absolute("mine");
         let set = AppSettings {
             sessions_root: Some(mine.clone()),
+            ..AppSettings::default()
         };
         assert_eq!(set.sessions_root(&data), mine);
         assert!(matches!(
@@ -152,6 +253,7 @@ mod tests {
         );
         let changed = AppSettings {
             sessions_root: Some(absolute("sessions")),
+            ..AppSettings::default()
         };
         let written = changed.to_toml();
         assert!(written.starts_with("version = 1\n"), "{written}");
@@ -164,6 +266,97 @@ mod tests {
     }
 
     #[test]
+    fn the_appearance_round_trips_and_its_defaults_are_no_key() {
+        let (settings, warnings) = AppSettings::parse(
+            "version = 1\n[appearance]\ntheme = \"dark\"\ndensity = \"comfortable\"\nfont = \"big\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            settings.appearance,
+            Appearance {
+                theme: Theme::Dark,
+                density: Density::Comfortable,
+            }
+        );
+        assert_eq!(
+            warnings,
+            ["settings.toml: `appearance.font` is unknown to this version, left out"]
+        );
+        for theme in [Theme::System, Theme::Light, Theme::Dark] {
+            for density in [Density::Compact, Density::Comfortable] {
+                let changed = AppSettings {
+                    appearance: Appearance { theme, density },
+                    ..AppSettings::default()
+                };
+                assert_eq!(AppSettings::parse(&changed.to_toml()).unwrap().0, changed);
+            }
+        }
+        assert_eq!(Appearance::default().theme, Theme::System, "follows the desktop");
+        assert_eq!(Appearance::default().density, Density::Compact, "the kit's default");
+        let light = AppSettings {
+            appearance: Appearance {
+                theme: Theme::Light,
+                density: Density::Compact,
+            },
+            ..AppSettings::default()
+        };
+        assert_eq!(
+            light.to_toml(),
+            "version = 1\n\n[appearance]\ntheme = \"light\"\n",
+            "the default density is no key"
+        );
+    }
+
+    #[test]
+    fn an_appearance_value_there_is_none_of_is_refused() {
+        for text in [
+            "version = 1\n[appearance]\ntheme = \"sepia\"\n",
+            "version = 1\n[appearance]\ndensity = \"roomy\"\n",
+            "version = 1\n[appearance]\ntheme = 1\n",
+            "version = 1\nappearance = \"dark\"\n",
+        ] {
+            assert!(matches!(AppSettings::parse(text), Err(Refused::Invalid(_))), "{text}");
+        }
+    }
+
+    #[test]
+    fn back_to_the_default_appearance_removes_its_table_and_keeps_the_sessions_root() {
+        let dir = std::env::temp_dir().join(format!("gargouille-settings-appearance-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.toml");
+        let root = absolute("kept");
+        std::fs::write(
+            &path,
+            format!("version = 1\n\n[sessions]\nroot = {:?}\n", root.display().to_string()),
+        )
+        .unwrap();
+        let mut file = AppSettingsFile::load(path.clone());
+        let dark = AppSettings {
+            appearance: Appearance {
+                theme: Theme::Dark,
+                density: Density::Comfortable,
+            },
+            ..file.settings().clone()
+        };
+        file.save(dark).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            written.contains("[appearance]\ntheme = \"dark\"\ndensity = \"comfortable\""),
+            "{written}"
+        );
+        let back = AppSettings {
+            appearance: Appearance::default(),
+            ..file.settings().clone()
+        };
+        file.save(back).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(!written.contains("appearance"), "{written}");
+        assert_eq!(AppSettingsFile::load(path).settings().sessions_root, Some(root));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn going_back_to_the_default_removes_the_key_and_keeps_the_rest() {
         let dir = std::env::temp_dir().join(format!("gargouille-settings-default-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -173,6 +366,7 @@ mod tests {
         let mut file = AppSettingsFile::load(path.clone());
         file.save(AppSettings {
             sessions_root: Some(absolute("elsewhere")),
+            ..AppSettings::default()
         })
         .unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().contains("[sessions]"));

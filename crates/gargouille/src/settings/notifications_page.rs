@@ -151,7 +151,7 @@ pub(super) fn notifications(cx: &App) -> AnyElement {
 
 /// A warning on the page, `said`. The kit's alert says nothing to assistive technology: its
 /// wrapper does.
-fn warning(id: &'static str, said: SharedString) -> AnyElement {
+pub(super) fn warning(id: &'static str, said: SharedString) -> AnyElement {
     div()
         .id(id)
         .test_support()

@@ -12,6 +12,7 @@
 mod agent_start;
 mod agents;
 mod agents_page;
+mod appearance_page;
 mod connection;
 mod feeds;
 mod layout;
@@ -46,8 +47,8 @@ pub use self::page::SettingsPageView;
 pub(crate) use self::page::feed_about;
 use self::providers::ProviderCheck;
 pub use self::providers::{add_provider, confirm_remove_provider};
-use crate::app_settings::AppSettingsFile;
 use crate::setup::off_the_ui;
+use crate::shared_settings::SharedSettings;
 use crate::state::SyncStatus;
 use crate::{Setup, Workspace, text};
 
@@ -207,8 +208,10 @@ pub struct Settings {
     choosing_model: Option<(Option<ModelChoice>, Task<()>)>,
     /// The model chosen while another was written: written next.
     queued_model: Option<providers::Queued>,
-    /// `settings.toml`: where new sessions' folders are made.
-    app: AppSettingsFile,
+    /// `settings.toml`: where new sessions' folders are made, how the windows look.
+    app: Entity<SharedSettings>,
+    /// Following `settings.toml`'s changes.
+    _app_changes: Subscription,
 }
 
 impl std::fmt::Debug for Settings {
@@ -222,7 +225,8 @@ impl std::fmt::Debug for Settings {
 impl Settings {
     /// The settings of `setup`; a change restarts `workspace`'s engine.
     pub fn new(setup: Arc<Setup>, workspace: WeakEntity<Workspace>, cx: &mut Context<Self>) -> Self {
-        let app = AppSettingsFile::load(setup.settings.clone());
+        let app = SharedSettings::install(setup.settings.clone(), cx);
+        let app_changes = cx.observe(&app, |_, _, cx| cx.notify());
         let mut settings = Self {
             setup,
             workspace,
@@ -252,6 +256,7 @@ impl Settings {
             choosing_model: None,
             queued_model: None,
             app,
+            _app_changes: app_changes,
         };
         settings.reload(cx);
         settings.follow_programs(cx);

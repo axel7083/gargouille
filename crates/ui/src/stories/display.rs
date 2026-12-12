@@ -157,6 +157,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: empty,
         },
         Story {
+            component: "Empty",
+            name: "empty-shortcuts",
+            size: size(rems(30.), rems(22.)),
+            render: empty_shortcuts,
+        },
+        Story {
             component: "Alert",
             name: "alerts",
             size: size(rems(36.), rems(22.)),
@@ -338,6 +344,18 @@ fn empty(_: &mut Window, _: &mut App) -> AnyElement {
     Empty::new("empty", IconName::Inbox, "Nothing needs you")
         .description("New notifications show up here as they arrive.")
         .action(Button::new("refresh", "Refresh").leading_icon(IconName::RefreshCw))
+        .into_any_element()
+}
+
+/// Nothing open in the main area: what to do, and the main shortcuts.
+fn empty_shortcuts(_: &mut Window, _: &mut App) -> AnyElement {
+    let keys = |key: &'static str| gpui_kit::Keystroke::parse(key).expect("a valid keystroke");
+    Empty::new("nothing-open", IconName::Inbox, "Nothing open")
+        .description("Open an item from the inbox or a view, or start a session.")
+        .action(Button::new("new-session", "New session").leading_icon(IconName::MessageSquarePlus))
+        .shortcut("Inbox", keys("ctrl-1"))
+        .shortcut("Agents", keys("ctrl-2"))
+        .shortcut("Settings", keys("ctrl-,"))
         .into_any_element()
 }
 

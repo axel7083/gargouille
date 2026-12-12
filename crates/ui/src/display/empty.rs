@@ -5,10 +5,15 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::empty::{
     Empty as KitEmpty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
 };
+use gpui_kit::component::kbd::Kbd as KitKbd;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
+use gpui_kit::{AnyElement, App, ElementId, Keystroke, Role, SharedString, TestSupportExt as _, Window, div};
 
-/// A place with nothing in it: what it is for, and what to do about it.
+use crate::tokens::Space;
+use crate::{Kbd, Label};
+
+/// A place with nothing in it: what it is for, and what to do about it; under it, the main
+/// shortcuts, each a label and its keys.
 ///
 /// Follows [shadcn-svelte's empty](https://www.shadcn-svelte.com/docs/components/empty).
 #[derive(IntoElement)]
@@ -19,6 +24,7 @@ pub struct Empty {
     title: SharedString,
     description: Option<SharedString>,
     action: Option<AnyElement>,
+    shortcuts: Vec<(SharedString, Keystroke)>,
 }
 
 impl Empty {
@@ -31,6 +37,7 @@ impl Empty {
             title: title.into(),
             description: None,
             action: None,
+            shortcuts: Vec::new(),
         }
     }
 
@@ -45,6 +52,16 @@ impl Empty {
     #[must_use]
     pub fn action(mut self, action: impl IntoElement) -> Self {
         self.action = Some(action.into_any_element());
+        self
+    }
+
+    /// A shortcut under the text and the action: `label` ("Inbox"), then `keystroke` as a
+    /// [`Kbd`], written for the platform. Repeat for several: they line up as one block, centred,
+    /// a list whose rows are named "label, keys" ("Inbox, Ctrl+1"). Hints, not buttons: no tab
+    /// stop.
+    #[must_use]
+    pub fn shortcut(mut self, label: impl Into<SharedString>, keystroke: Keystroke) -> Self {
+        self.shortcuts.push((label.into(), keystroke));
         self
     }
 }
@@ -64,8 +81,9 @@ impl RenderOnce for Empty {
             header = header.description(EmptyDescription::new().child(description));
         }
         let mut empty = KitEmpty::new().header(header);
-        if let Some(action) = self.action {
-            empty = empty.content(EmptyContent::new().child(action));
+        let shortcuts = shortcuts(&self.id, std::mem::take(&mut self.shortcuts));
+        if self.action.is_some() || shortcuts.is_some() {
+            empty = empty.content(EmptyContent::new().children(self.action).children(shortcuts));
         }
         (div()
             .id(self.id)
@@ -79,6 +97,37 @@ impl RenderOnce for Empty {
             .child(empty))
         .refine_style(&style)
     }
+}
+
+/// The list of `shortcuts` of the empty place `id`, if any: a row each, its label muted as the
+/// description, its keys at the end of the block, the rows as wide as the widest.
+fn shortcuts(id: &ElementId, shortcuts: Vec<(SharedString, Keystroke)>) -> Option<AnyElement> {
+    (!shortcuts.is_empty()).then(|| {
+        div()
+            .id((id.clone(), "shortcuts"))
+            .test_support()
+            .role(Role::List)
+            .mt(Space::Sm)
+            .flex()
+            .flex_col()
+            .gap(Space::Xs)
+            .children(shortcuts.into_iter().enumerate().map(|(at, (label, keystroke))| {
+                let row = ElementId::Name(format!("{id}-shortcut-{at}").into());
+                let name = format!("{label}, {}", KitKbd::format(&keystroke));
+                div()
+                    .id(row.clone())
+                    .test_support()
+                    .role(Role::ListItem)
+                    .aria_label(name)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(Space::Xl)
+                    .child(Label::secondary(label))
+                    .child(Kbd::new((row, "keys"), keystroke))
+            }))
+            .into_any_element()
+    })
 }
 
 impl Styled for Empty {

@@ -216,7 +216,7 @@ impl std::fmt::Debug for AppFrame {
 /// when it links nothing, the item alone ([`Document::margin_item`]).
 ///
 /// To assistive technology the margin is a complementary landmark, named by
-/// [`Document::margin`].
+/// [`Document::margin`] or [`Document::margin_item`].
 #[derive(IntoElement)]
 pub struct Document {
     style: StyleRefinement,
@@ -225,7 +225,15 @@ pub struct Document {
     head: Option<DocumentHead>,
     wide: bool,
     children: Vec<AnyElement>,
-    margin: Option<(SharedString, Option<AnyElement>, AnyElement)>,
+    margin: Option<Margin>,
+}
+
+/// A document's margin: what names it, the items it links on top (none when it links nothing),
+/// the chosen one's facts.
+struct Margin {
+    label: SharedString,
+    top: Option<AnyElement>,
+    item: AnyElement,
 }
 
 impl Document {
@@ -262,7 +270,11 @@ impl Document {
     /// `label` names it ("Linked to acme/infra!88").
     #[must_use]
     pub fn margin(mut self, label: impl Into<SharedString>, top: impl IntoElement, item: impl IntoElement) -> Self {
-        self.margin = Some((label.into(), Some(top.into_any_element()), item.into_any_element()));
+        self.margin = Some(Margin {
+            label: label.into(),
+            top: Some(top.into_any_element()),
+            item: item.into_any_element(),
+        });
         self
     }
 
@@ -270,7 +282,11 @@ impl Document {
     /// linked items nor the rule under it (an item that links nothing); `label` names it.
     #[must_use]
     pub fn margin_item(mut self, label: impl Into<SharedString>, item: impl IntoElement) -> Self {
-        self.margin = Some((label.into(), None, item.into_any_element()));
+        self.margin = Some(Margin {
+            label: label.into(),
+            top: None,
+            item: item.into_any_element(),
+        });
         self
     }
 }
@@ -285,7 +301,7 @@ impl RenderOnce for Document {
     fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
         let id = self.id.clone();
-        let margin = self.margin.map(|(label, top, item)| {
+        let margin = self.margin.map(|Margin { label, top, item }| {
             div()
                 .id((id.clone(), "margin"))
                 .test_support()

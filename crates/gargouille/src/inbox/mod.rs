@@ -344,11 +344,10 @@ impl InboxView {
             .unwrap_or(&self.inbox)
     }
 
-    /// Whether the inbox is sorted by its rules only, no model briefing its items, as read: said
-    /// under its header while there is a connection (without one, its empty state asks for one).
+    /// Whether there is no connection: its empty state asks for one.
     #[must_use]
-    pub fn rules_only(&self, cx: &App) -> bool {
-        !self.no_connections && self.inbox.read(cx).rules_only()
+    pub fn no_connections(&self) -> bool {
+        self.no_connections
     }
 
     /// Whether the search field is open.

@@ -47,6 +47,14 @@ impl BriefsOffDismissed {
     }
 }
 
+/// Whether the notice that briefs are off shows, the inbox's hint and an item page's card alike:
+/// no model briefs the items, as `inbox` (the whole inbox) read it, and the user did not dismiss
+/// it. The one rule for both.
+#[must_use]
+pub fn briefs_off_shown(inbox: &crate::state::LiveQuery, cx: &gpui_kit::App) -> bool {
+    inbox.rules_only() && !BriefsOffDismissed::get(cx)
+}
+
 /// The file as written.
 #[derive(Deserialize)]
 struct File {

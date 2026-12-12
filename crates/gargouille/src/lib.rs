@@ -519,7 +519,8 @@ impl Workspace {
     }
 
     /// The side panels were resized, the side panel collapsed or shown, or the notice that briefs
-    /// are off dismissed: saved once the resizing stops. Back to what is on disk, nothing is; a width never changed is not written.
+    /// are off dismissed: saved half a second after the last change. Back to what is on disk,
+    /// nothing is; a width never changed is not written.
     fn ui_state_changed(&mut self, cx: &mut Context<Self>) {
         let saved = self.ui_state.state();
         let width = SidePanelWidth::get(cx);

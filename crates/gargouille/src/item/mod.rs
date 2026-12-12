@@ -26,7 +26,7 @@ use gpui_kit::{
 
 use crate::state::{Bridge, ItemModel, LiveQuery};
 use crate::text;
-use crate::ui_state::BriefsOffDismissed;
+use crate::ui_state::{BriefsOffDismissed, briefs_off_shown};
 use actions::{ActionShown, Place};
 use sections::{Extras, FactValue, Part, TimeShown};
 pub(crate) use sections::{full_time, short_time};
@@ -119,8 +119,8 @@ enum Shows {
     PreviewBody,
 }
 
-/// What closes a preview.
-type CloseHandler = std::rc::Rc<dyn Fn(&mut Window, &mut gpui_kit::App)>;
+/// What a click does in the window: close a preview, open the settings.
+type WindowHandler = std::rc::Rc<dyn Fn(&mut Window, &mut gpui_kit::App)>;
 
 /// The panel showing one item. Several panels may show the same [`ItemModel`].
 pub struct ItemPanel {
@@ -141,10 +141,10 @@ pub struct ItemPanel {
     /// What it shows of the item.
     shows: Shows,
     /// What closes it, as a view's preview.
-    on_close: Option<CloseHandler>,
+    on_close: Option<WindowHandler>,
     /// Opens the settings where a model for the briefs is chosen, from the card saying they are
     /// off.
-    on_brief_settings: Option<CloseHandler>,
+    on_brief_settings: Option<WindowHandler>,
     /// Facts its view knows of the item, after its own: why it is there, its board's column.
     view_facts: Vec<(SharedString, SharedString)>,
     /// The write in flight (done, reopen): dropping the panel cancels waiting for it.
@@ -544,7 +544,7 @@ impl ItemPanel {
             }
         });
         let inbox = bridge.read(cx).inbox().clone();
-        let briefs_off = Self::briefs_off_now(&inbox, cx);
+        let briefs_off = briefs_off_shown(inbox.read(cx), cx);
         let rules_only = cx.observe(&inbox, |panel, inbox, cx| panel.set_briefs_off(&inbox, cx));
         let dismissed = cx.observe_global::<BriefsOffDismissed>(|panel, cx| {
             let inbox = panel.bridge.read(cx).inbox().clone();
@@ -819,15 +819,9 @@ impl ItemPanel {
         cx.notify();
     }
 
-    /// Whether the brief's place says briefs are off: no model briefs the items, as `inbox` read
-    /// it, and the user did not dismiss saying so.
-    fn briefs_off_now(inbox: &Entity<LiveQuery>, cx: &gpui_kit::App) -> bool {
-        inbox.read(cx).rules_only() && !BriefsOffDismissed::get(cx)
-    }
-
     /// Follows whether briefs are off, redrawn only when it changes.
     fn set_briefs_off(&mut self, inbox: &Entity<LiveQuery>, cx: &mut Context<Self>) {
-        let off = Self::briefs_off_now(inbox, cx);
+        let off = briefs_off_shown(inbox.read(cx), cx);
         if self.briefs_off != off {
             self.briefs_off = off;
             cx.notify();

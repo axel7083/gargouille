@@ -24,9 +24,9 @@ use std::rc::Rc;
 use gargouille_engine::{Display, GroupBy, ViewDefinition, ViewId, ViewInfo, ViewQuery};
 use gargouille_ui::{
     AlertDialog, AlertVariant, AppFrame, Button, ButtonVariant, Collapsible, Composer, ComposerEvent, ComposerState,
-    ContextChip, ConversationStart, Document, DocumentHead, DropdownMenu, Empty, Hint, IconName, Item, ItemIcon, ItemMark,
-    ItemSize, Menu, MenuItem, Notification, PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark, Tab, TabBar,
-    TabVariant, open_alert_dialog, push_notification,
+    ContextChip, ConversationStart, Document, DocumentHead, DropdownMenu, Empty, Hint, IconName, Item, ItemIcon,
+    ItemMark, ItemSize, Menu, MenuItem, Notification, PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark, Tab,
+    TabBar, TabVariant, open_alert_dialog, push_notification,
     tokens::{ControlSize, Space, Width},
 };
 use gpui_kit::prelude::*;
@@ -47,7 +47,7 @@ use crate::sessions::{
 use crate::settings::{OpenPage, Section, Settings, SettingsPage, SettingsTab, add_connection, sections_panel};
 use crate::state::{Bridge, ItemModel, SessionModel, session_title};
 use crate::status::StatusBarView;
-use crate::ui_state::BriefsOffDismissed;
+use crate::ui_state::{BriefsOffDismissed, briefs_off_shown};
 use crate::views::{FormDone, FormOpening, ItemHandler, OpenView, ViewPage, ViewsPanel, open_view_form};
 use crate::{OpenSettings, Setup, ToggleSidePanel, text};
 
@@ -1579,7 +1579,9 @@ impl Shell {
         match place {
             Place::Inbox => {
                 let searching = self.inbox.read(cx).is_searching();
-                let rules_only = self.inbox.read(cx).rules_only(cx) && !BriefsOffDismissed::get(cx);
+                // Without a connection, the inbox's empty state asks for one: no hint above it.
+                let rules_only = !self.inbox.read(cx).no_connections()
+                    && briefs_off_shown(self.bridge.read(cx).inbox().read(cx), cx);
                 panel
                     .header(
                         header

@@ -2492,9 +2492,10 @@ fn without_a_model_the_inbox_hints_it_is_sorted_by_the_rules_until_dismissed(cx:
     let written = std::fs::read_to_string(ui_state_file(&dir)).expect("ui.toml is written");
     assert!(written.contains("briefs_off_dismissed = true"), "{written}");
 
-    // The next window reads it.
+    // The next window reads it: forgotten in memory, only the file says it was dismissed.
     cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
     cx.run_until_parked();
+    cx.update(|cx| gargouille::ui_state::BriefsOffDismissed::set(false, cx));
     let next = open(cx, setup);
     wait_until(cx, next, |window, _| window.try_find(row_id(1)).is_some());
     cx.run_until_parked();

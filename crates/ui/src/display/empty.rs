@@ -5,7 +5,6 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::empty::{
     Empty as KitEmpty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
 };
-use gpui_kit::component::kbd::Kbd as KitKbd;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Keystroke, Role, SharedString, TestSupportExt as _, Window, div};
 
@@ -107,13 +106,15 @@ fn shortcuts(id: &ElementId, shortcuts: Vec<(SharedString, Keystroke)>) -> Optio
             .id((id.clone(), "shortcuts"))
             .test_support()
             .role(Role::List)
+            // No wider than the place: a long label wraps.
+            .max_w_full()
             .mt(Space::Sm)
             .flex()
             .flex_col()
             .gap(Space::Xs)
             .children(shortcuts.into_iter().enumerate().map(|(at, (label, keystroke))| {
                 let row = ElementId::Name(format!("{id}-shortcut-{at}").into());
-                let name = format!("{label}, {}", KitKbd::format(&keystroke));
+                let name = format!("{label}, {}", Kbd::name(&keystroke));
                 div()
                     .id(row.clone())
                     .test_support()
@@ -123,8 +124,9 @@ fn shortcuts(id: &ElementId, shortcuts: Vec<(SharedString, Keystroke)>) -> Optio
                     .items_center()
                     .justify_between()
                     .gap(Space::Xl)
-                    .child(Label::secondary(label))
-                    .child(Kbd::new((row, "keys"), keystroke))
+                    // Flush left when it wraps: the empty place centres its text.
+                    .child(Label::secondary(label).min_w_0().text_left())
+                    .child(div().flex_shrink_0().child(Kbd::new((row, "keys"), keystroke)))
             }))
             .into_any_element()
     })

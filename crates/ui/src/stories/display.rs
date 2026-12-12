@@ -163,6 +163,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: empty_shortcuts,
         },
         Story {
+            component: "Empty",
+            name: "empty-shortcuts-narrow",
+            size: size(rems(16.), rems(26.)),
+            render: empty_shortcuts_narrow,
+        },
+        Story {
             component: "Alert",
             name: "alerts",
             size: size(rems(36.), rems(22.)),
@@ -355,6 +361,17 @@ fn empty_shortcuts(_: &mut Window, _: &mut App) -> AnyElement {
         .action(Button::new("new-session", "New session").leading_icon(IconName::MessageSquarePlus))
         .shortcut("Inbox", keys("ctrl-1"))
         .shortcut("Agents", keys("ctrl-2"))
+        .shortcut("Settings", keys("ctrl-,"))
+        .into_any_element()
+}
+
+/// A narrow pane: a long label wraps, flush left, its keys beside it.
+fn empty_shortcuts_narrow(_: &mut Window, _: &mut App) -> AnyElement {
+    let keys = |key: &'static str| gpui_kit::Keystroke::parse(key).expect("a valid keystroke");
+    Empty::new("nothing-open-narrow", IconName::Inbox, "Nothing open")
+        .description("Open an item, or start a session.")
+        .shortcut("Inbox", keys("ctrl-1"))
+        .shortcut("Open the most recent review session", keys("ctrl-shift-r"))
         .shortcut("Settings", keys("ctrl-,"))
         .into_any_element()
 }

@@ -1542,8 +1542,25 @@ fn an_empty_places_shortcuts_are_a_list_of_named_hints_not_tab_stops(cx: &mut Te
             settings.label().map(str::to_owned),
             Some(format!("Settings, {}", format("ctrl-,")))
         );
-        // One block: the keys line up at its end, the rows as wide as each other.
-        assert_eq!(inbox.bounds().size.width, settings.bounds().size.width);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(settings.label(), Some("Settings, Ctrl+,"));
+        // One block: the keys line up at its end.
+        let keys = |row: &'static str| window.find((gpui_kit::ElementId::from(row), "keys")).bounds();
+        assert_eq!(keys("empty-shortcut-0").right(), keys("empty-shortcut-1").right());
+        assert!(
+            keys("empty-shortcut-0").left() > inbox.bounds().left(),
+            "the keys after the label"
+        );
+        // As wide as its rows, centred in the empty place, under its text.
+        let (block, empty) = (
+            window.find((gpui_kit::ElementId::from("empty"), "shortcuts")).bounds(),
+            window.find("empty").bounds(),
+        );
+        assert!(block.size.width < empty.size.width / 2., "fits its rows: {block:?}");
+        assert!(
+            f32::from(block.center().x - empty.center().x).abs() <= 1.,
+            "centred: {block:?} {empty:?}"
+        );
         window.focus_next(cx);
         assert!(window.focused(cx).is_none(), "hints, not tab stops");
     });

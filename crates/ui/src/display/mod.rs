@@ -12,6 +12,7 @@ mod icon;
 mod item;
 mod key_value_item;
 mod label;
+mod language;
 mod markdown;
 mod progress;
 mod secret;

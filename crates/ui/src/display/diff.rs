@@ -71,11 +71,18 @@ fn counts<'text>(diff: &TextDiff<'text, 'text, str>) -> (usize, usize) {
 /// The kit refuses a whole patch when one hunk's header counts more or fewer lines than the hunk
 /// has (a patch cut at a size limit, or written by hand), and a diff of no file is blank: its
 /// frame without a line (#380). Such a patch is read again with each hunk's header counted from
-/// its lines.
+/// its lines. Each file is highlighted as its path says ([`language`](super::language::language)),
+/// where gpui-kit's own guess misses it.
 pub(crate) fn parse(patch: &str) -> Vec<DiffFile> {
     DiffFile::parse(patch)
         .or_else(|_| DiffFile::parse(&recounted(patch)))
         .unwrap_or_default()
+        .into_iter()
+        .map(|file| match super::language::language(file.path()) {
+            Some(language) => file.with_language(language),
+            None => file,
+        })
+        .collect()
 }
 
 /// `patch` with each hunk's header counting the lines the hunk has: a hunk is its header's

@@ -128,6 +128,14 @@ pub(super) fn stories() -> Vec<Story> {
             44.,
             review_diff_highlighted,
         ),
+        // Files known by their name, not their extension: a lock file and a shell start-up file.
+        story(
+            "ReviewDiff",
+            "review-diff-highlighted-by-name",
+            60.,
+            24.,
+            review_diff_highlighted_by_name,
+        ),
         story("ReviewDiff", "review-diff-not-shown", 60., 18., review_diff_not_shown),
         story("ReviewThread", "review-thread", 44., 44., review_threads),
         story(
@@ -339,6 +347,46 @@ fn review_diff_highlighted(window: &mut Window, cx: &mut App) -> AnyElement {
                 .on_viewed(|_, _, _, _| {})
                 .on_comment_file(|_, _, _| {}),
         )
+        .into_any_element()
+}
+
+/// A dependency bump in `Cargo.lock` and a line added to `.zshrc`: highlighted as TOML and as
+/// Bash, though neither has an extension that says so.
+fn review_diff_highlighted_by_name(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = window.use_keyed_state("rd-by-name", cx, |_, cx| {
+        ReviewDiffState::new(
+            [
+                ReviewFile::new(
+                    "Cargo.lock",
+                    FileStatus::Modified,
+                    concat!(
+                        "@@ -1,5 +1,5 @@\n",
+                        " [[package]]\n",
+                        " name = \"memchr\"\n",
+                        "-version = \"2.7.4\"\n",
+                        "+version = \"2.7.5\"\n",
+                        " source = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+                        "-checksum = \"78ca9ab1\"\n",
+                        "+checksum = \"32a282da\"\n",
+                    ),
+                ),
+                ReviewFile::new(
+                    "home/.zshrc",
+                    FileStatus::Modified,
+                    concat!(
+                        "@@ -1,2 +1,3 @@\n",
+                        " export EDITOR=\"nvim\"\n",
+                        "+alias gs='git status --short'\n",
+                        " [ -f \"$HOME/.cargo/env\" ] && . \"$HOME/.cargo/env\"\n",
+                    ),
+                ),
+            ],
+            cx,
+        )
+    });
+    div()
+        .size_full()
+        .child(ReviewDiff::new("rd-by-name", &state, review_diff_labels()))
         .into_any_element()
 }
 

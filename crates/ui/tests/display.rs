@@ -1793,3 +1793,20 @@ fn a_cut_value_shows_whole_to_the_keyboard(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[gpui_kit::test]
+fn a_changes_lock_file_is_highlighted_as_toml(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        let patch = "diff --git a/Cargo.lock b/Cargo.lock\n--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -1 +1 @@\n-version = 3\n+version = 4\n";
+        let state = gargouille_ui::Diff::state(patch, cx);
+        let languages: Vec<String> = state
+            .read(cx)
+            .files()
+            .iter()
+            .map(|file| file.language().to_string())
+            .collect();
+        // `DiffStat` reads its patch the same way when opened.
+        assert_eq!(languages, ["toml"]);
+    });
+}

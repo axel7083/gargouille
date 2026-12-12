@@ -1,5 +1,6 @@
-//! The inbox's rows with their facts, on real public items as they stood on 10 December 2026:
-//! in the side panel at its usual width and at a narrow one, where the facts give way.
+//! The inbox's rows with their facts, on real public items as they stood on 10 and 11 December
+//! 2026: in the side panel at its usual width and at a narrow one, where the facts give way. Two
+//! of the repositories share a name (`e2e`): their rows say their owner.
 
 #![expect(
     clippy::disallowed_methods,
@@ -38,13 +39,13 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             component: "ItemRow",
             name: "item-rows-facts",
-            size: panel_size(600., 500.),
+            size: panel_size(600., 620.),
             render: inbox,
         },
         Story {
             component: "ItemRow",
             name: "item-rows-facts-narrow",
-            size: panel_size(420., 500.),
+            size: panel_size(420., 620.),
             render: inbox,
         },
         Story {
@@ -109,7 +110,7 @@ type Real = (
     bool,
 );
 
-const NEEDS: [Real; 6] = [
+const NEEDS: [Real; 7] = [
     (
         "podman-desktop/podman-desktop#20501",
         ItemType::PullRequest,
@@ -147,6 +148,19 @@ const NEEDS: [Real; 6] = [
         ("5h", "10 December 2026, 11:02"),
         Some((CheckState::Success, 0)),
         1,
+        true,
+    ),
+    (
+        "podman-desktop/e2e#747",
+        ItemType::PullRequest,
+        ItemState::Draft,
+        "feat(windows): stream remote script output into step log while awaiting",
+        "ScrewTSW",
+        ("mentioned", Tone::Info),
+        "Draft: Windows steps stream their output while they run",
+        ("1h", "11 December 2026, 17:21"),
+        Some((CheckState::Pending, 0)),
+        0,
         true,
     ),
     (
@@ -190,7 +204,7 @@ const NEEDS: [Real; 6] = [
     ),
 ];
 
-const FYI: [Real; 2] = [
+const FYI: [Real; 3] = [
     (
         "podman-desktop/podman-desktop#20502",
         ItemType::PullRequest,
@@ -217,7 +231,41 @@ const FYI: [Real; 2] = [
         0,
         false,
     ),
+    (
+        "efficientgo/e2e#81",
+        ItemType::PullRequest,
+        ItemState::Open,
+        "CI: Upgrade actions and go versions",
+        "saswatamcode",
+        ("subscribed", Tone::Muted),
+        "Bumps the CI actions and Go; nothing for you yet",
+        ("6w", "29 October 2026, 12:47"),
+        None,
+        0,
+        false,
+    ),
 ];
+
+/// Where an item is, as its row draws it: `podman-desktop#20501`, its owner only where another
+/// owner's repository of the same name is in the inbox (`podman-desktop/e2e#747`,
+/// `efficientgo/e2e#81`). Only these GitHub samples are abbreviated here: in the app, an item's
+/// source writes its short form.
+fn reference_label(reference: &str) -> String {
+    let repository = |reference: &'static str| reference.split_once('#').map_or(reference, |(repo, _)| repo);
+    let name = |repository: &str| {
+        repository
+            .split_once('/')
+            .map_or(repository.to_owned(), |(_, name)| name.to_owned())
+    };
+    let (repo, number) = reference.split_once('#').unwrap_or((reference, ""));
+    let shared = NEEDS
+        .iter()
+        .chain(&FYI)
+        .map(|real| repository(real.0))
+        .any(|other| other != repo && name(other) == name(repo));
+    let shown = if shared { repo.to_owned() } else { name(repo) };
+    format!("{shown}#{number}")
+}
 
 fn row(group: &'static str, at: usize, real: &Real) -> ItemRow {
     let &(reference, item_type, state, title, author, (reason, tone), brief, (short, full), status, count, unread) =
@@ -225,6 +273,7 @@ fn row(group: &'static str, at: usize, real: &Real) -> ItemRow {
     ItemRow::new((group, at), item_type, state, title)
         .source(samples::GITHUB)
         .reference(reference)
+        .reference_label(reference_label(reference))
         .author(author, None)
         .reason(reason, tone)
         .brief(brief)

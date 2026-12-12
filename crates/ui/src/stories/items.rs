@@ -209,6 +209,12 @@ fn agent_stories() -> Vec<Story> {
             render: linked_items_hover,
         },
         Story {
+            component: "LinkedItem",
+            name: "linked-items-long",
+            size: size(rems(22.), rems(6.)),
+            render: linked_items_long,
+        },
+        Story {
             component: "Trace",
             name: "trace",
             size: size(rems(40.), rems(24.)),
@@ -1223,20 +1229,25 @@ fn linked_items(_: &mut Window, _: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-/// The items linked to podman-desktop#19939, real and public: the fix and its backport. The
-/// pointer rests on the first row ([`pointer`](super::pointer)): its "Open in the browser" and
-/// its menu show; the other row's are hidden, their place kept.
-fn linked_items_hover(_: &mut Window, _: &mut App) -> AnyElement {
-    let row = |id: &'static str, number: u32, state: ItemState, relation: &'static str, title: &'static str| {
-        let reference = format!("podman-desktop/podman-desktop#{number}");
-        LinkedItem::new(
-            id,
-            ItemMark::new(ItemType::PullRequest, state, samples::GITHUB),
-            reference.clone(),
-            title,
-        )
-        .relation(relation)
-        .on_click(|_, _, _| {})
+/// A linked row with "Open in the browser" and its menu shown on hover and focus, as in a
+/// session's Linked list.
+fn hover_row(
+    id: &'static str,
+    reference: &str,
+    state: ItemState,
+    relation: Option<&'static str>,
+    title: &'static str,
+) -> LinkedItem {
+    let mut row = LinkedItem::new(
+        id,
+        ItemMark::new(ItemType::PullRequest, state, samples::GITHUB),
+        reference.to_owned(),
+        title,
+    );
+    if let Some(relation) = relation {
+        row = row.relation(relation);
+    }
+    row.on_click(|_, _, _| {})
         .context_menu(super::fake::item_menu)
         .hover_action(
             Button::icon(
@@ -1253,22 +1264,62 @@ fn linked_items_hover(_: &mut Window, _: &mut App) -> AnyElement {
                 .size(ControlSize::Sm),
             super::fake::item_menu,
         ))
+}
+
+/// The items linked to podman-desktop#19939, real and public: the fix and its backport. The
+/// pointer rests on the first row ([`pointer`](super::pointer)): its "Open in the browser" and
+/// its menu show; the other row's are hidden, their place kept.
+fn linked_items_hover(_: &mut Window, _: &mut App) -> AnyElement {
+    let row = |id: &'static str, number: u32, relation: &'static str, title: &'static str| {
+        hover_row(
+            id,
+            &format!("podman-desktop/podman-desktop#{number}"),
+            ItemState::Merged,
+            Some(relation),
+            title,
+        )
     };
     crate::ItemGroup::new("linked-hover", "Linked items")
         .w_full()
         .item(row(
             "hover-20063",
             20063,
-            ItemState::Merged,
             "fixed by",
             "fix(extension/podman): warn when WSL is too old for the installed Podman version",
         ))
         .item(row(
             "hover-20170",
             20170,
-            ItemState::Merged,
             "backport",
             "fix(extension/podman): warn when WSL is too old for the installed Podman version (backport #20063)",
+        ))
+        .into_any_element()
+}
+
+/// References longer than a narrow Linked list, real and public: each is cut (…) before the row's
+/// end, and before its actions where they show. The pointer rests on the first row
+/// ([`pointer`](super::pointer)); the second has its actions hidden, their place kept.
+fn linked_items_long(_: &mut Window, _: &mut App) -> AnyElement {
+    let row = |id: &'static str, number: u32, title: &'static str| {
+        hover_row(
+            id,
+            &format!("podman-desktop/extension-kubernetes-dashboard#{number}"),
+            ItemState::Merged,
+            None,
+            title,
+        )
+    };
+    crate::ItemGroup::new("linked-long", "Linked items")
+        .w_full()
+        .item(row(
+            "long-1633",
+            1633,
+            "build(deps): Bump cronstrue from 3.64.0 to 3.66.0",
+        ))
+        .item(row(
+            "long-1634",
+            1634,
+            "chore(eslint): remove prefer-promise-reject-errors, now in the shared config",
         ))
         .into_any_element()
 }

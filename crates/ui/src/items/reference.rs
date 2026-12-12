@@ -12,6 +12,17 @@ use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{Radius, Space};
 use crate::{ContextMenu, HoverCard, Label};
 
+/// How a reference too long for its place is cut: in its middle, so that both its owner and its
+/// number show ("podman-desktop/ext…dashboard#1633"), the parts that tell items apart. It gives way
+/// to the room left (`min_w_0`). Its owner says it whole in a tooltip and the accessible name.
+pub(crate) fn cut_reference(reference: Label) -> Label {
+    reference
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis_middle()
+}
+
 /// What an item is, at a glance: its mark, reference and state over its title. The content of
 /// every item's [`HoverCard`].
 #[derive(Debug, IntoElement)]

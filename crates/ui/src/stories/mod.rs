@@ -58,6 +58,17 @@ const POINTERS: &[(&str, &str)] = &[
     ("linked-items-long", "long-1633"),
 ];
 
+/// The stories drawn with the pointer resting on a part of an element (its id, the part's name)
+/// past the tooltip delay: the tooltip it shows.
+const RESTS: &[(&str, (&str, &str))] = &[("panel-header-collapse-shortcut", ("collapse-keys", "collapse"))];
+
+/// The part of an element the pointer rests on, past the tooltip delay, while the story `name`
+/// is captured, if any.
+#[must_use]
+pub fn rest(name: &str) -> Option<(&'static str, &'static str)> {
+    RESTS.iter().find_map(|(story, part)| (*story == name).then_some(*part))
+}
+
 /// The id of the element the pointer rests on while the story `name` is captured, if any.
 #[must_use]
 pub fn pointer(name: &str) -> Option<&'static str> {

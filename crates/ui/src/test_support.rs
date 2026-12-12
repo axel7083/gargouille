@@ -39,7 +39,8 @@ pub fn headless_app() -> HeadlessAppContext {
 }
 
 /// Draws `story` in `mode` at its size, the pointer on the element it names
-/// ([`pointer`](crate::stories::pointer)), and returns the pixels.
+/// ([`pointer`](crate::stories::pointer)) or resting on a part past the tooltip delay
+/// ([`rest`](crate::stories::rest)), and returns the pixels.
 ///
 /// # Errors
 ///
@@ -70,6 +71,26 @@ pub fn render_story(cx: &mut HeadlessAppContext, story: &Story, mode: ThemeMode)
                 cx,
             );
         })?;
+        cx.run_until_parked();
+    }
+    if let Some((element, part)) = crate::stories::rest(story.name) {
+        cx.update_window(handle, |_, window, cx| {
+            let position = window
+                .find((gpui_kit::ElementId::from(element), part))
+                .bounds()
+                .center();
+            window.dispatch_event(
+                gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                    position,
+                    pressed_button: None,
+                    modifiers: gpui_kit::Modifiers::default(),
+                }),
+                cx,
+            );
+        })?;
+        // Past the delay a tooltip waits before it shows.
+        let delay = cx.update(|cx| gpui_kit::base::TooltipDefaults::global(cx).show_delay());
+        cx.advance_clock(delay * 2);
         cx.run_until_parked();
     }
     let image = cx.capture_screenshot(handle);

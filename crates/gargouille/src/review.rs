@@ -11,6 +11,8 @@
 //! Everything is read through the bridge's [`ReviewModel`]; every write (a draft, a file viewed,
 //! the review, a reply) goes through the engine, and comes back through the bridge.
 
+mod language;
+
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -962,7 +964,8 @@ fn send_form(page: &WeakEntity<ReviewPage>, cx: &mut App) -> AnyElement {
 }
 
 /// The files of `files` as the diff shows them, in the order of the files at the left in
-/// `mode`: a file without a patch (binary, too large) keeps its header and says why.
+/// `mode`, each highlighted as its path says ([`language::language`]): a file without a patch
+/// (binary, too large) keeps its header and says why.
 fn review_files(files: &ReviewFiles, mode: FileTreeMode) -> Vec<ReviewFile> {
     let mut listed: Vec<&gargouille_model::ChangedFile> = files.changes.files.iter().collect();
     listed.sort_by(|a, b| tree_order(&a.path, &b.path, mode));
@@ -973,8 +976,12 @@ fn review_files(files: &ReviewFiles, mode: FileTreeMode) -> Vec<ReviewFile> {
                 Some(patch) => ReviewFile::new(file.path.clone(), file.status, patch.clone()),
                 None => ReviewFile::not_shown(file.path.clone(), file.status, text("review.file_not_shown")),
             };
-            match &file.old_path {
+            let shown = match &file.old_path {
                 Some(old) => shown.old_path(old.clone()),
+                None => shown,
+            };
+            match language::language(&file.path) {
+                Some(language) => shown.language(language),
                 None => shown,
             }
         })
@@ -1329,7 +1336,45 @@ impl ReviewPage {
 
 #[cfg(test)]
 mod tests {
+    use gargouille_model::{Changes, FileStatus};
+
     use super::*;
+
+    fn changed(path: &str, hunks: &str) -> ChangedFile {
+        ChangedFile {
+            path: path.into(),
+            old_path: None,
+            status: FileStatus::Modified,
+            added: 1,
+            removed: 1,
+            patch: Some(hunks.into()),
+        }
+    }
+
+    #[test]
+    fn a_reviews_files_take_the_language_their_paths_say() {
+        let files = ReviewFiles::new(Changes {
+            files: vec![
+                changed("src/lib.rs", "@@ -1 +1 @@\n-fn old() {}\n+pub fn new() -> u32 { 1 }\n"),
+                changed("Cargo.lock", "@@ -1 +1 @@\n-version = 3\n+version = 4\n"),
+                changed("Dockerfile", "@@ -1 +1 @@\n-FROM a\n+FROM b\n"),
+            ],
+            ..Changes::default()
+        });
+        let shown = review_files(&files, FileTreeMode::List);
+        let languages: Vec<(&str, Option<&str>)> = shown
+            .iter()
+            .map(|file| (file.path.as_ref(), file.language.as_deref()))
+            .collect();
+        assert_eq!(
+            languages,
+            [
+                ("Cargo.lock", Some("toml")),
+                ("Dockerfile", None),
+                ("src/lib.rs", Some("rust"))
+            ]
+        );
+    }
 
     #[test]
     fn a_files_name_is_after_its_last_slash() {

@@ -11,12 +11,18 @@ use crate::http::{Method, Request, Response, Transport, check};
 /// A recorded answer: a response, or the reason the source cannot be reached.
 type Recording = std::result::Result<Response, String>;
 
+/// A method and a path, as requests are matched.
+type Route = (Method, String);
+
 /// Answers each request with the next response recorded for its method and path, and keeps the
 /// requests. A full URL is matched by its path and query (`https://api.github.com/x?page=2` is
-/// `/x?page=2`); a request nothing was recorded for panics, naming it.
+/// `/x?page=2`); a request nothing was recorded for panics, naming it. A response recorded for a
+/// body ([`Replay::on_body`]) answers the first request carrying it, before the others.
 #[derive(Debug, Default)]
 pub struct Replay {
-    routes: Mutex<HashMap<(Method, String), VecDeque<Recording>>>,
+    routes: Mutex<HashMap<Route, VecDeque<Recording>>>,
+    /// Recorded for a method, a path and a text the request's body carries, in order.
+    by_body: Mutex<Vec<(Route, String, Recording)>>,
     sent: Mutex<Vec<Request>>,
 }
 
@@ -36,6 +42,21 @@ impl Replay {
         self
     }
 
+    /// Records `response` for the next `method` request on `path` with a string in its JSON body
+    /// that contains `text` (as written, not as escaped in JSON), whatever order the requests come
+    /// in: concurrent requests each get their own answer.
+    ///
+    /// # Panics
+    ///
+    /// When another test thread panicked holding the routes.
+    pub fn on_body(&self, method: Method, path: &str, text: &str, response: Response) -> &Self {
+        self.by_body
+            .lock()
+            .unwrap()
+            .push(((method, path.to_owned()), text.to_owned(), Ok(response)));
+        self
+    }
+
     /// Records that the next `method` request on `path` cannot reach the source (`reason`): no
     /// network, VPN down.
     ///
@@ -50,6 +71,21 @@ impl Replay {
             .or_default()
             .push_back(Err(reason.to_owned()));
         self
+    }
+
+    /// The texts of the [`Replay::on_body`] recordings no request carried yet, in order.
+    ///
+    /// # Panics
+    ///
+    /// When another test thread panicked holding them.
+    #[must_use]
+    pub fn unused_on_body(&self) -> Vec<String> {
+        self.by_body
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, text, _)| text.clone())
+            .collect()
     }
 
     /// The requests sent so far, in order.
@@ -71,13 +107,40 @@ impl Transport for Replay {
                 .map_or_else(|| "/".to_owned(), |at| rest[at..].to_owned()),
             None => request.path.clone(),
         };
-        let response = self
-            .routes
-            .lock()
-            .unwrap()
-            .get_mut(&(request.method, path.clone()))
-            .and_then(VecDeque::pop_front)
-            .unwrap_or_else(|| panic!("no recorded response for {:?} {path}", request.method));
+        let route = (request.method, path);
+        let mut strings = Vec::new();
+        if let Some(body) = &request.body {
+            strings_of(body, &mut strings);
+        }
+        let response = {
+            let mut by_body = self.by_body.lock().unwrap();
+            let at = by_body
+                .iter()
+                .position(|(to, text, _)| *to == route && strings.iter().any(|string| string.contains(text.as_str())));
+            match at {
+                Some(at) => by_body.remove(at).2,
+                None => self
+                    .routes
+                    .lock()
+                    .unwrap()
+                    .get_mut(&route)
+                    .and_then(VecDeque::pop_front)
+                    .unwrap_or_else(|| {
+                        // A body recording that matched nothing (its text out of date) names itself.
+                        let waiting: Vec<_> = by_body
+                            .iter()
+                            .filter(|(to, _, _)| *to == route)
+                            .map(|(_, text, _)| format!("{text:?}"))
+                            .collect();
+                        let waiting = if waiting.is_empty() {
+                            String::new()
+                        } else {
+                            format!("; recorded for bodies carrying: {}", waiting.join(", "))
+                        };
+                        panic!("no recorded response for {:?} {}{waiting}", route.0, route.1)
+                    }),
+            }
+        };
         let max_body = request.max_body;
         self.sent.lock().unwrap().push(request);
         Box::pin(async move {
@@ -92,6 +155,16 @@ impl Transport for Replay {
                 Err(reason) => Err(crate::Error::Unreachable(reason)),
             }
         })
+    }
+}
+
+/// Adds the strings in `value`, at any depth, to `strings`.
+fn strings_of<'a>(value: &'a serde_json::Value, strings: &mut Vec<&'a str>) {
+    match value {
+        serde_json::Value::String(string) => strings.push(string),
+        serde_json::Value::Array(values) => values.iter().for_each(|value| strings_of(value, strings)),
+        serde_json::Value::Object(fields) => fields.values().for_each(|value| strings_of(value, strings)),
+        _ => {}
     }
 }
 
@@ -154,5 +227,61 @@ mod tests {
             answer.map(|answer| answer.body.len())
         );
         assert!(futures::executor::block_on(replay.send(Request::get("/big").max_body(100))).is_ok());
+    }
+
+    #[test]
+    fn a_response_recorded_for_a_body_answers_the_request_carrying_it_whatever_the_order() {
+        let replay = Replay::default();
+        replay
+            .on_body(Method::Post, "/ask", "item 1", ok("one", &[]))
+            .on_body(Method::Post, "/ask", "item 2", ok("two", &[]))
+            .on(Method::Post, "/ask", ok("any", &[]));
+        let ask = |item: &str| {
+            let request = Request::new(Method::Post, "/ask").json(serde_json::json!({ "about": item }));
+            String::from_utf8(futures::executor::block_on(replay.send(request)).unwrap().body).unwrap()
+        };
+        assert_eq!(ask("item 2"), "two");
+        assert_eq!(ask("item 1"), "one");
+        assert_eq!(ask("item 2"), "any", "each answers once, then the plain ones");
+        assert_eq!(replay.sent().len(), 3, "all kept");
+    }
+
+    #[test]
+    fn a_body_text_is_found_in_the_bodys_strings_as_written_not_as_escaped() {
+        let replay = Replay::default();
+        replay.on_body(Method::Post, "/ask", "say \"hi\"\nthen", ok("quoted", &[]));
+        let request = Request::new(Method::Post, "/ask")
+            .json(serde_json::json!({ "messages": [{ "content": "first say \"hi\"\nthen go" }] }));
+        let answer = futures::executor::block_on(replay.send(request)).unwrap();
+        assert_eq!(answer.body, b"quoted");
+        assert!(replay.unused_on_body().is_empty(), "taken");
+    }
+
+    #[test]
+    fn the_body_texts_no_request_carried_are_told() {
+        let replay = Replay::default();
+        replay.on_body(Method::Post, "/ask", "item 1", ok("one", &[])).on_body(
+            Method::Post,
+            "/ask",
+            "item 2",
+            ok("two", &[]),
+        );
+        let request = Request::new(Method::Post, "/ask").json(serde_json::json!({ "about": "item 1" }));
+        futures::executor::block_on(replay.send(request)).unwrap();
+        assert_eq!(replay.unused_on_body(), ["item 2"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "no recorded response for Post /ask; recorded for bodies carrying: \"item 2\"")]
+    fn a_request_nothing_answers_names_the_body_texts_waiting_on_its_route() {
+        let replay = Replay::default();
+        replay.on_body(Method::Post, "/ask", "item 2", ok("two", &[])).on_body(
+            Method::Post,
+            "/other",
+            "item 3",
+            ok("three", &[]),
+        );
+        let request = Request::new(Method::Post, "/ask").json(serde_json::json!({ "about": "Item: 1" }));
+        let _ = futures::executor::block_on(replay.send(request));
     }
 }

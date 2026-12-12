@@ -276,7 +276,8 @@ fn a_round_writes_every_brief_due_while_calls_are_left() {
 /// The items `numbers` to brief, whose answers each wait for a permit, `sent` brief calls already
 /// made today; the round runs in a thread.
 fn held_round(numbers: &[u64], sent: u64) -> HeldRound {
-    held_round_of(script(numbers, failed()), &vec!["needs_you"; numbers.len()], sent)
+    let groups: Vec<_> = numbers.iter().map(|&number| (number, "needs_you")).collect();
+    held_round_of(script(numbers, failed()), &groups, sent)
 }
 
 /// An engine, its provider, the permits its answers wait for and its source.
@@ -288,15 +289,18 @@ type HeldRound = (
     Arc<Script>,
 );
 
-/// [`held_round`] on `script`, the model putting the items in `groups`, in the order it is asked.
-fn held_round_of(script: Arc<Script>, groups: &[&str], sent: u64) -> HeldRound {
+/// [`held_round`] on `script`, the model putting each item in its group of `groups` (item number,
+/// group), whatever order it is asked in.
+fn held_round_of(script: Arc<Script>, groups: &[(u64, &str)], sent: u64) -> HeldRound {
     let dir = TempDir::new();
     providers(&dir, MODELS);
     let provider = Arc::new(Provider::default());
-    for group in groups {
-        provider.anthropic.on(
+    for &(number, group) in groups {
+        // The prompt names its item first (`gargouille_brief::prompt`): each item its own answer.
+        provider.anthropic.on_body(
             Method::Post,
             "/v1/messages",
+            &format!("The item: {}.", gargouille_source::plain_reference(&key(number))),
             answer(&written("Checks failed", group, &json!([]))),
         );
     }
@@ -365,7 +369,7 @@ fn the_briefs_progress_is_published_as_they_are_written_a_few_at_once() {
 
 #[test]
 fn a_new_item_is_not_listed_until_its_brief_places_it() {
-    let (_dir, _provider, permits, engine, _script) = held_round_of(script(&[1], failed()), &["fyi"], 0);
+    let (_dir, _provider, permits, engine, _script) = held_round_of(script(&[1], failed()), &[(1, "fyi")], 0);
     briefs_when(&engine, |status| status.writing == [key(1)]);
 
     let inbox = list(&engine);
@@ -487,7 +491,9 @@ fn a_new_notification_and_a_different_brief_move_an_item_even_while_open() {
     let (_dir, provider, permits, engine, script) = held_round(&[1], 0);
     briefs_when(&engine, |status| status.writing == [key(1)]);
     permits.add_permits(1);
-    super::eventually(|| rows(&engine).first().is_some_and(|row| row.brief.is_some()));
+    // The round's end, not the brief shown: the status says the brief is written only after it
+    // is stored, so a wait for the next one below would read this one's `writing`.
+    briefs_when(&engine, |status| *status == BriefsStatus::default());
     assert_eq!(row(&engine, 1).brief.unwrap().group, Some(BriefGroup::NeedsYou));
 
     // A new notification, the item open in its tab: its details read again, its next brief says
@@ -534,8 +540,8 @@ fn an_item_is_notified_once_its_brief_places_it_in_needs_you() {
         ],
         "e1",
     )));
-    // Change 2, the newest, is asked first: handled; change 1 needs the user.
-    let (_dir, _provider, permits, engine, script) = held_round_of(script, &["handled", "needs_you"], 0);
+    // Change 2 is handled; change 1 needs the user. Both are asked at once, in either order.
+    let (_dir, provider, permits, engine, script) = held_round_of(script, &[(1, "needs_you"), (2, "handled")], 0);
     let mut notifications = engine.notifications();
     briefs_when(&engine, |status| status.writing.len() == 2);
     // The feed read told what it could before we listened: read what was recorded.
@@ -551,6 +557,10 @@ fn an_item_is_notified_once_its_brief_places_it_in_needs_you() {
 
     permits.add_permits(2);
     briefs_when(&engine, |status| *status == BriefsStatus::default());
+    assert!(
+        provider.anthropic.unused_on_body().is_empty(),
+        "each item got its own answer"
+    );
     super::eventually(|| told(1));
     let notification = notifications.try_recv().expect("told once placed");
     assert_eq!(notification.key, key(1));
@@ -583,12 +593,11 @@ fn a_model_brief_stays_until_the_next_one_replaces_it() {
     );
     briefs_when(&engine, |status| status.writing == [key(1)]);
     permits.add_permits(1);
-    super::eventually(|| {
-        rows(&engine)
-            .first()
-            .is_some_and(|row| row.brief.as_ref().is_some_and(|brief| brief.written.is_some()))
-    });
+    // The round's end, not the brief shown: the status says the brief is written only after it
+    // is stored, so a wait for the next one below would read this one's `writing`.
+    briefs_when(&engine, |status| *status == BriefsStatus::default());
     let first = row(&engine, 1).brief.expect("the model's brief");
+    assert!(first.written.is_some(), "written by the model");
 
     // Opened: its details changed, its brief is written again (#581).
     let mut fresh = failed();
@@ -707,12 +716,11 @@ fn an_item_updated_keeps_its_brief_shown_until_the_next_one_is_written() {
     );
     briefs_when(&engine, |status| status.writing == [key(1)]);
     permits.add_permits(1);
-    super::eventually(|| {
-        rows(&engine)
-            .first()
-            .is_some_and(|row| row.brief.as_ref().is_some_and(|brief| brief.written.is_some()))
-    });
+    // The round's end, not the brief shown: the status says the brief is written only after it
+    // is stored, so a wait for the next one below would read this one's `writing`.
+    briefs_when(&engine, |status| *status == BriefsStatus::default());
     let first = row(&engine, 1).brief.expect("the model's brief");
+    assert!(first.written.is_some(), "written by the model");
 
     // A comment: the feed lists it updated, its details changed.
     let mut fresh = failed();

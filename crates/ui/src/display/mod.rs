@@ -39,4 +39,5 @@ pub use secret::{SecretLabels, SecretValue};
 pub use separator::Separator;
 pub use skeleton::Skeleton;
 pub use spinner::Spinner;
+pub(crate) use tag::ChipRemove;
 pub use tag::{Tag, TagVariant};

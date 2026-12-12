@@ -12,7 +12,6 @@ use gargouille_model::agent::{
 };
 use gargouille_model::{ItemState, ItemType};
 use gpui_kit::base::input::Position;
-use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, Hsla, Window, div, rems, size};
 
@@ -872,8 +871,8 @@ fn composer(window: &mut Window, cx: &mut App) -> AnyElement {
     );
     Composer::new("composer", &state, "Message to Claude", "Send", "Stop")
         .attachment(
-            ContextChip::new("file", "release.yaml")
-                .leading(Icon::new(IconName::File))
+            AttachmentChip::file("file", "release.yaml")
+                .detail("YAML · 2 KB")
                 .on_remove("Remove release.yaml", |_, _, _| {}),
         )
         .agent(agent_menu())
@@ -899,6 +898,7 @@ fn composer_attachments(window: &mut Window, cx: &mut App) -> AnyElement {
         )))
     };
     Composer::new("composer-attachments", &state, "Message to Claude", "Send", "Stop")
+        .takes_attachments(true)
         .attachment(
             AttachmentChip::image("attached-shot", "screenshot.png", screenshot())
                 .detail("PNG · 240 KB")
@@ -1370,7 +1370,7 @@ fn composer_stories() -> Vec<Story> {
         Story {
             component: "Composer",
             name: "composer",
-            size: size(rems(48.), rems(10.)),
+            size: size(rems(48.), rems(12.)),
             render: composer,
         },
         Story {

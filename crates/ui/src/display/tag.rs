@@ -115,10 +115,8 @@ impl RenderOnce for Tag {
             TagVariant::Warning => KitTag::warning(),
             TagVariant::Info => KitTag::info(),
         };
-        let remove = self.on_remove.map(|(label, handler)| Remove {
-            id: ElementId::Name(format!("{}-remove", self.id).into()),
-            label,
-            handler,
+        let remove = self.on_remove.map(|(label, handler)| {
+            ChipRemove::new(ElementId::Name(format!("{}-remove", self.id).into()), label, handler)
         });
         let has_remove = remove.is_some();
         (div()
@@ -137,17 +135,31 @@ impl RenderOnce for Tag {
     }
 }
 
-/// A tag's ×, drawn inside gpui-kit's tag: it takes the tag's text as it finds it, its line
-/// and its colour, so a removable tag is as tall as a plain one and the × is in the tag's colour
-/// at every size and variant, with no copy of the kit's numbers.
+/// The × that removes a chip (a [`Tag`], a [`ContextChip`](crate::ContextChip), an
+/// [`AttachmentChip`](crate::AttachmentChip)), named `label`, its tooltip too: a tab stop; Enter,
+/// Space, Backspace or Delete on it removes the chip (the keyboard's removal passes a default
+/// `ClickEvent`). It takes the text around it as it finds it, its line and its colour, so a
+/// removable chip is as tall as a plain one and the × is in the chip's colour at every size and
+/// variant, with no copy of the kit's numbers.
 #[derive(IntoElement)]
-struct Remove {
+pub(crate) struct ChipRemove {
     id: ElementId,
     label: SharedString,
     handler: ClickHandler,
 }
 
-impl RenderOnce for Remove {
+impl ChipRemove {
+    /// The × `id`, named `label`, doing `handler`.
+    pub(crate) fn new(id: impl Into<ElementId>, label: SharedString, handler: ClickHandler) -> Self {
+        Self {
+            id: id.into(),
+            label,
+            handler,
+        }
+    }
+}
+
+impl RenderOnce for ChipRemove {
     fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let text = window.text_style();
         // The line as the text lays it out: not `line_height_in_pixels`, which rounds it.

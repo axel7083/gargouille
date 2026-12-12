@@ -7,16 +7,14 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gargouille_ui::{
-    Attached, AttachmentChip, Composer, ComposerEvent, ComposerState, ComposerStatus, ContextChip, Prompt,
-};
+use gargouille_ui::{Attached, AttachmentChip, Composer, ComposerEvent, ComposerState, ComposerStatus, Prompt};
 use gpui_kit::component::input::Paste;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    ClipboardItem, Context, ElementId, Entity, ExternalPaths, FileDropEvent, Image, ImageFormat, ImageSource,
-    TestAppContext, Window, div,
+    ClipboardEntry, ClipboardItem, ClipboardString, Context, ElementId, Entity, ExternalPaths, FileDropEvent, Image,
+    ImageFormat, ImageSource, TestAppContext, Window, div,
 };
 
 struct Session {
@@ -53,7 +51,7 @@ impl Render for Session {
                     ComposerStatus::Ready
                 })
                 .attachment(
-                    ContextChip::new("file", "release.yaml")
+                    AttachmentChip::file("file", "release.yaml")
                         .on_remove("Remove release.yaml", move |_, _, _| removed.set(true)),
                 ),
         )
@@ -180,6 +178,10 @@ fn the_mention_list_stays_over_a_narrow_composer(cx: &mut TestAppContext) {
 struct Attaching {
     composer: Entity<ComposerState>,
     attached: Vec<Attached>,
+    /// Whether it takes attachments at all.
+    takes: bool,
+    /// Whether the agent can be written to.
+    unavailable: bool,
 }
 
 impl Attaching {
@@ -195,6 +197,8 @@ impl Attaching {
         Self {
             composer,
             attached: Vec::new(),
+            takes: true,
+            unavailable: false,
         }
     }
 }
@@ -219,10 +223,17 @@ impl Render for Attaching {
                 }),
             )
         });
-        div().size_full().child(chips.fold(
-            Composer::new("composer", &self.composer, "Message to Claude", "Send", "Stop"),
-            Composer::attachment,
-        ))
+        let composer = Composer::new("composer", &self.composer, "Message to Claude", "Send", "Stop")
+            .takes_attachments(self.takes)
+            .status(if self.unavailable {
+                ComposerStatus::Unavailable {
+                    reason: "Claude isn't signed in".into(),
+                    action: None,
+                }
+            } else {
+                ComposerStatus::Ready
+            });
+        div().size_full().child(chips.fold(composer, Composer::attachment))
     }
 }
 
@@ -290,11 +301,7 @@ fn pasted_text_is_written_and_attaches_nothing(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn dropped_files_are_attached_and_a_chip_s_button_removes_one(cx: &mut TestAppContext) {
     let (owner, cx) = attaching(cx);
-    let position = cx.update(|window, _| window.find("composer").bounds().center());
-    let paths = ExternalPaths(vec![PathBuf::from("release.yaml"), PathBuf::from("notes.md")].into());
-    cx.simulate_event(FileDropEvent::Entered { position, paths });
-    cx.simulate_event(FileDropEvent::Submit { position });
-    cx.run_until_parked();
+    drop_files(cx, &["release.yaml", "notes.md"]);
     cx.read(|cx| {
         assert_eq!(
             owner.read(cx).attached,
@@ -326,4 +333,93 @@ fn the_placeholder_changes_once_the_agent_is_known(cx: &mut TestAppContext) {
         let input = owner.read(cx).composer.read(cx).input().clone();
         assert_eq!(input.read(cx).presentation().placeholder().as_ref(), "Ask Claude");
     });
+}
+
+/// Drops `paths` in the middle of the composer.
+fn drop_files(cx: &mut gpui_kit::VisualTestContext, paths: &[&str]) {
+    let position = cx.update(|window, _| window.find("composer").bounds().center());
+    let paths = ExternalPaths(paths.iter().map(PathBuf::from).collect());
+    cx.simulate_event(FileDropEvent::Entered { position, paths });
+    cx.simulate_event(FileDropEvent::Submit { position });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn text_with_a_picture_of_it_is_written_not_attached(cx: &mut TestAppContext) {
+    let (owner, cx) = attaching(cx);
+    // As Windows gives cells copied from a spreadsheet: their text and a picture of them.
+    cx.write_to_clipboard(ClipboardItem {
+        entries: vec![
+            ClipboardEntry::String(ClipboardString::new("A1 B1".into())),
+            ClipboardEntry::Image(png()),
+        ],
+    });
+    cx.dispatch_action(Paste);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let owner = owner.read(cx);
+        assert!(owner.attached.is_empty(), "nothing attached");
+        assert_eq!(owner.composer.read(cx).input().read(cx).value().as_ref(), "A1 B1");
+    });
+}
+
+#[gpui_kit::test]
+fn copied_files_are_attached_not_their_names(cx: &mut TestAppContext) {
+    let (owner, cx) = attaching(cx);
+    // As macOS gives copied files: their paths, and their names as text.
+    cx.write_to_clipboard(ClipboardItem {
+        entries: vec![
+            ClipboardEntry::ExternalPaths(ExternalPaths(vec![PathBuf::from("release.yaml")].into())),
+            ClipboardEntry::String(ClipboardString::new("release.yaml".into())),
+        ],
+    });
+    cx.dispatch_action(Paste);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let owner = owner.read(cx);
+        assert_eq!(owner.attached, [Attached::File(PathBuf::from("release.yaml"))]);
+        assert!(owner.composer.read(cx).is_empty(cx), "nothing written");
+    });
+}
+
+#[gpui_kit::test]
+fn a_composer_that_takes_no_attachments_writes_a_paste_and_takes_no_drop(cx: &mut TestAppContext) {
+    let (owner, cx) = attaching(cx);
+    cx.update(|_, cx| {
+        owner.update(cx, |owner, cx| {
+            owner.takes = false;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.write_to_clipboard(ClipboardItem {
+        entries: vec![
+            ClipboardEntry::ExternalPaths(ExternalPaths(vec![PathBuf::from("release.yaml")].into())),
+            ClipboardEntry::String(ClipboardString::new("release.yaml".into())),
+        ],
+    });
+    cx.dispatch_action(Paste);
+    drop_files(cx, &["notes.md"]);
+    cx.read(|cx| {
+        let owner = owner.read(cx);
+        assert!(owner.attached.is_empty(), "nothing taken that would be lost");
+        assert_eq!(
+            owner.composer.read(cx).input().read(cx).value().as_ref(),
+            "release.yaml"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn nothing_is_dropped_on_an_unavailable_composer(cx: &mut TestAppContext) {
+    let (owner, cx) = attaching(cx);
+    cx.update(|_, cx| {
+        owner.update(cx, |owner, cx| {
+            owner.unavailable = true;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    drop_files(cx, &["notes.md"]);
+    cx.read(|cx| assert!(owner.read(cx).attached.is_empty(), "nothing attached"));
 }

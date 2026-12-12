@@ -10,6 +10,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, div,
 };
 
+use crate::display::ChipRemove;
 use crate::keyboard;
 use crate::theme::ActiveSurfaces as _;
 use gpui_kit::component::bubble::{Bubble, BubbleVariant};
@@ -1074,7 +1075,10 @@ impl ContextChip {
         }
     }
 
-    /// A button that removes it, named `label` ("Remove release.yaml"), and what it does.
+    /// A × that removes it, named `label` ("Leave out KEY-1288"), its tooltip too, and what it
+    /// does: Enter, Space, Backspace or Delete on it removes it too. The owner should move the
+    /// focus to the next chip's × (the previous one's for the last), so the keyboard keeps its
+    /// place.
     #[must_use]
     pub fn on_remove(
         mut self,
@@ -1094,11 +1098,11 @@ impl ContextChip {
 }
 
 impl RenderOnce for ContextChip {
-    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
         let theme = cx.theme();
-        let (background, border) = (theme.background, theme.border);
+        let (background, border, muted) = (theme.background, theme.border, theme.muted_foreground);
         (div()
             .id(self.id.clone())
             .test_support()
@@ -1120,39 +1124,15 @@ impl RenderOnce for ContextChip {
                     .typography(Typography::Sm),
             )
             .when(self.remove.is_some(), |chip| chip.pr(Space::Xs))
-            .children(
-                self.remove
-                    .map(|(label, handler)| remove_button((self.id, "remove").into(), label, handler, window, cx)),
-            ))
+            .children(self.remove.map(|(label, handler)| {
+                // The × a line of the chip's text tall, in its quiet colour.
+                div()
+                    .typography(Typography::Sm)
+                    .text_color(muted)
+                    .child(ChipRemove::new((self.id, "remove"), label, handler))
+            })))
         .refine_style(&style)
     }
-}
-
-/// The button that removes a chip, named `label`: a tab stop of its own, Enter or Space removes
-/// it as a click does.
-pub(super) fn remove_button(
-    id: ElementId,
-    label: SharedString,
-    handler: ClickHandler,
-    window: &mut Window,
-    cx: &mut App,
-) -> impl IntoElement {
-    let theme = cx.theme();
-    let (muted, hover, foreground) = (theme.muted_foreground, theme.list_hover, theme.foreground);
-    let (focus, ring) = keyboard::tab_stop(&id, window, cx);
-    div()
-        .id(id)
-        .test_support()
-        .role(Role::Button)
-        .aria_label(label)
-        .cursor_pointer()
-        .rounded(Radius::Sm.get(cx))
-        .text_color(muted)
-        .hover(move |button| button.bg(hover).text_color(foreground))
-        .track_focus(&focus)
-        .when(ring, |button| button.focus_ring_style(window, cx))
-        .on_click(move |event, window, cx| handler(event, window, cx))
-        .child(Icon::new(IconName::Close).size(Space::Md))
 }
 
 impl Styled for ContextChip {

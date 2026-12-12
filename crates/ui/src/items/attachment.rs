@@ -11,8 +11,8 @@ use gpui_kit::{
     Window, div, img,
 };
 
-use super::agent::remove_button;
 use crate::Label;
+use crate::display::ChipRemove;
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -81,7 +81,10 @@ impl AttachmentChip {
         self
     }
 
-    /// A button that removes it, named `label` ("Remove screenshot.png"), and what it does.
+    /// A × that removes it, named `label` ("Remove screenshot.png"), its tooltip too, and what it
+    /// does: Enter, Space, Backspace or Delete on it removes it too. The owner should move the
+    /// focus to the next attachment's × (the previous one's for the last), so the keyboard keeps
+    /// its place.
     #[must_use]
     pub fn on_remove(
         mut self,
@@ -94,7 +97,7 @@ impl AttachmentChip {
 }
 
 impl RenderOnce for AttachmentChip {
-    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
         let theme = cx.theme();
@@ -126,17 +129,17 @@ impl RenderOnce for AttachmentChip {
             (Some(problem), _) => Some(
                 div()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap(Space::Xxs)
                     .text_color(warning)
                     .child(Icon::new(IconName::CircleAlert).size(Typography::Xs.line_height()))
                     .child(
-                        // Said whole: what keeps it from being sent is never cut short.
+                        // Said whole, on as many lines as it takes: never cut short.
                         Label::new(problem)
                             .id((id.clone(), "problem"))
                             .typography(Typography::Xs)
                             .text_color(warning)
-                            .whitespace_nowrap(),
+                            .min_w_0(),
                     )
                     .into_any_element(),
             ),
@@ -144,7 +147,6 @@ impl RenderOnce for AttachmentChip {
                 Label::secondary(detail)
                     .id((id.clone(), "detail"))
                     .typography(Typography::Xs)
-                    .max_w(Width::Field)
                     .truncate()
                     .into_any_element(),
             ),
@@ -170,19 +172,22 @@ impl RenderOnce for AttachmentChip {
                     .flex()
                     .flex_col()
                     .min_w_0()
+                    .max_w(Width::Field)
                     .child(
                         Label::new(self.name)
                             .id((id.clone(), "name"))
                             .typography(Typography::Sm)
-                            .max_w(Width::Field)
                             .truncate(),
                     )
                     .children(second),
             )
-            .children(
-                self.remove
-                    .map(|(label, handler)| remove_button((id, "remove").into(), label, handler, window, cx)),
-            ))
+            .children(self.remove.map(|(label, handler)| {
+                // The × a line of the chip's text tall, in its quiet colour.
+                div()
+                    .typography(Typography::Sm)
+                    .text_color(muted)
+                    .child(ChipRemove::new((id, "remove"), label, handler))
+            })))
         .refine_style(&style)
     }
 }

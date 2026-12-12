@@ -50,12 +50,26 @@ pub struct Prompt {
 
 /// Something the user gave the composer to attach: its owner decides what it takes, and shows it
 /// as an [`AttachmentChip`](crate::AttachmentChip).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Attached {
     /// An image pasted from the clipboard.
     Image(Arc<Image>),
     /// A file dropped on the composer, or copied and pasted.
     File(PathBuf),
+}
+
+impl std::fmt::Debug for Attached {
+    /// An image as its format and size, never its bytes.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Image(image) => f
+                .debug_struct("Image")
+                .field("format", &image.format)
+                .field("bytes", &image.bytes.len())
+                .finish(),
+            Self::File(path) => f.debug_tuple("File").field(path).finish(),
+        }
+    }
 }
 
 /// What a composer asks of its owner.
@@ -394,6 +408,7 @@ pub struct Composer {
     status: ComposerStatus,
     attachments: Vec<AnyElement>,
     attach: Option<AnyElement>,
+    takes_attachments: bool,
     agent: Option<AnyElement>,
     settings: Vec<AnyElement>,
     usage: Option<AnyElement>,
@@ -421,6 +436,7 @@ impl Composer {
             status: ComposerStatus::Ready,
             attachments: Vec::new(),
             attach: None,
+            takes_attachments: false,
             agent: None,
             settings: Vec::new(),
             usage: None,
@@ -450,17 +466,28 @@ impl Composer {
         self
     }
 
-    /// Adds what is attached, above the text: an [`AttachmentChip`](crate::AttachmentChip) (an
-    /// image, a file) or a [`ContextChip`](crate::ContextChip), with a remove button.
+    /// Adds what is attached to the message, above the text: an
+    /// [`AttachmentChip`](crate::AttachmentChip) (an image, a file), with its remove button.
     #[must_use]
     pub fn attachment(mut self, attachment: impl IntoElement) -> Self {
         self.attachments.push(attachment.into_any_element());
         self
     }
 
+    /// Whether its owner takes attachments: a pasted image or copied files, and files dropped on
+    /// it (its edge shows where while they are dragged over it), go to the owner as
+    /// [`ComposerEvent::Attach`]. Off by default: a paste is written as text and nothing can be
+    /// dropped, so nothing is taken that would then be lost.
+    #[must_use]
+    pub fn takes_attachments(mut self, takes: bool) -> Self {
+        self.takes_attachments = takes;
+        self
+    }
+
     /// The button that attaches files, first under the text: a ghost icon [`Button`] opening the
     /// system's file picker. What it picks goes back through [`Composer::attachment`], as what is
-    /// pasted or dropped does through [`ComposerEvent::Attach`].
+    /// pasted or dropped does through [`ComposerEvent::Attach`]
+    /// ([`Composer::takes_attachments`]).
     #[must_use]
     pub fn attach_button(mut self, button: impl IntoElement) -> Self {
         self.attach = Some(button.into_any_element());
@@ -539,8 +566,13 @@ impl RenderOnce for Composer {
             .bare(true)
             .size(ControlSize::Md)
             .disabled(unavailable)
-            .token(move |token, _, _| token_chip(token, font, line))
-            .on_paste(paste(&self.state));
+            .token(move |token, _, _| token_chip(token, font, line));
+        let field = if self.takes_attachments {
+            field.on_paste(paste(&self.state))
+        } else {
+            field
+        };
+        let takes_drops = self.takes_attachments && !unavailable;
 
         let button = action_button(
             &id,
@@ -566,7 +598,7 @@ impl RenderOnce for Composer {
             .border_1()
             .border_color(border)
             .map(|composer| keyboard(composer, &self.state, working))
-            .when(!unavailable, |composer| file_drop(composer, &self.state, cx))
+            .when(takes_drops, |composer| file_drop(composer, &self.state, cx))
             .when(!self.attachments.is_empty(), |composer| {
                 composer.child(div().flex().flex_wrap().gap(Space::Xs).children(self.attachments))
             })
@@ -660,7 +692,7 @@ fn field_area(field: Textarea, list: Option<Div>, min_lines: Option<u16>, focus:
         .children(list)
 }
 
-/// What a paste brings: images and copied files are attached, not written; text is written as
+/// What a paste brings: copied files and images are attached, not written; text is written as
 /// always.
 fn paste(state: &Entity<ComposerState>) -> impl Fn(&ClipboardItem, &mut Window, &mut App) -> bool + 'static {
     let state = state.clone();
@@ -685,14 +717,31 @@ fn file_drop<E: InteractiveElement>(composer: E, state: &Entity<ComposerState>, 
 }
 
 /// The images and files of a paste, in order; none for text.
+///
+/// Copied files win over their names written as text (macOS, Windows); text wins over a picture
+/// of it (Windows puts both for cells or a paragraph copied from an office suite): what Linux and
+/// macOS give alone.
 fn attachments_in(clipboard: &ClipboardItem) -> Vec<Attached> {
-    clipboard
-        .entries()
+    let entries = clipboard.entries();
+    let files: Vec<Attached> = entries
         .iter()
-        .flat_map(|entry| match entry {
-            ClipboardEntry::Image(image) => vec![Attached::Image(Arc::new(image.clone()))],
-            ClipboardEntry::ExternalPaths(paths) => paths.paths().iter().cloned().map(Attached::File).collect(),
-            ClipboardEntry::String(_) => Vec::new(),
+        .filter_map(|entry| match entry {
+            ClipboardEntry::ExternalPaths(paths) => Some(paths.paths().iter().cloned().map(Attached::File)),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    if !files.is_empty() {
+        return files;
+    }
+    if entries.iter().any(|entry| matches!(entry, ClipboardEntry::String(_))) {
+        return Vec::new();
+    }
+    entries
+        .iter()
+        .filter_map(|entry| match entry {
+            ClipboardEntry::Image(image) => Some(Attached::Image(Arc::new(image.clone()))),
+            _ => None,
         })
         .collect()
 }

@@ -282,6 +282,51 @@ fn a_head_keeps_one_height_with_or_without_actions(cx: &mut TestAppContext) {
     });
 }
 
+/// Two heads: one says where its tab lives, the other nothing (a Settings tab), each over a
+/// line of content.
+struct EmptyHead;
+
+impl Render for EmptyHead {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let tabs = |id: &'static str| TabBar::new(id, "Open").selected(0).tab(Tab::new("acme/widget#42"));
+        let column = |head: DocumentHead, content: &'static str| {
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .child(head)
+                .child(div().id(content).test_support().child(Label::new("Content")))
+        };
+        div()
+            .size_full()
+            .flex()
+            .gap_4()
+            .child(column(
+                DocumentHead::new("full-head", tabs("full-tabs")).part(Icon::new(IconName::FolderGit2), "acme/widget"),
+                "full-content",
+            ))
+            .child(column(
+                DocumentHead::new("empty-head", tabs("empty-tabs")),
+                "empty-content",
+            ))
+    }
+}
+
+#[gpui_kit::test]
+fn a_head_with_nothing_in_its_row_keeps_the_rows_height(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| EmptyHead);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let full = window.find("full-head").bounds().size.height;
+        let empty = window.find("empty-head").bounds().size.height;
+        assert_eq!(full, empty, "the same height: {full:?} and {empty:?}");
+        let full = window.find("full-content").bounds().top();
+        let empty = window.find("empty-content").bounds().top();
+        assert_eq!(full, empty, "the content under them starts at the same top");
+    });
+}
+
 /// A document whose margin holds only an item: it links nothing.
 struct Alone;
 

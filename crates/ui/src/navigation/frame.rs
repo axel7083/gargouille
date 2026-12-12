@@ -472,7 +472,9 @@ impl std::fmt::Debug for SidePanel {
 }
 
 /// The head of what is open in the centre: the tabs, then where it lives (as an editor shows a
-/// file's project and branch), then a rule: the content starts under it.
+/// file's project and branch), then a rule: the content starts under it. Its second row keeps
+/// its height with nothing in it (a Settings tab), so the content starts at the same place in
+/// every tab.
 #[derive(IntoElement)]
 pub struct DocumentHead {
     style: StyleRefinement,
@@ -534,10 +536,8 @@ impl RenderOnce for DocumentHead {
         let style = std::mem::take(&mut self.style);
 
         let id = self.id.clone();
-        // Nothing to say where it lives: no row for it, the rule right under the tabs.
-        let empty = self.parts.is_empty() && self.status.is_none() && self.trailing.is_empty();
-        // As tall as a small control whatever it holds: a tab's actions or state, once there,
-        // move nothing under the head.
+        // As tall as a small control whatever it holds, even nothing: a tab's actions or state,
+        // once there, move nothing under the head, nor does switching to a tab that has none.
         let context: Div = div().px(Space::Lg).py(Space::Sm).child(
             div()
                 .h(ControlSize::Sm.height())
@@ -567,7 +567,7 @@ impl RenderOnce for DocumentHead {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(self.tabs)
-            .when(!empty, |head| head.child(context)))
+            .child(context))
         .refine_style(&style)
     }
 }

@@ -20,7 +20,7 @@ use gpui_kit::{
 
 use super::ReviewThread;
 use super::child;
-use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
+use crate::tokens::{ControlSize, Space, TypographyExt as _};
 use crate::{Button, ButtonVariant, Checkbox, IconName};
 
 type ThreadBuilder = Rc<dyn Fn(&mut Window, &mut App) -> ReviewThread>;
@@ -609,7 +609,7 @@ impl RenderOnce for ReviewDiff {
             }
         });
         let mut diff = KitDiff::new(&state)
-            .typography(Typography::Mono)
+            .code_font(cx)
             .hover_highlight(DiffHoverHighlight::Both)
             .annotations(annotations)
             .render_annotation(move |annotation, window, cx| {

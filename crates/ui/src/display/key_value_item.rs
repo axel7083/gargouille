@@ -4,7 +4,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ClickEvent, ElementId, SharedString, Window};
 
 use crate::forms::NoteLine;
-use crate::tokens::{ControlSize, Typography, TypographyExt as _};
+use crate::tokens::ControlSize;
 use crate::{Button, ButtonVariant, DropdownMenu, IconName, Item, ItemSize, Label, Menu, SecretValue};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -118,7 +118,7 @@ impl From<KeyValueItem> for Item {
         let mut item = Item::new(id.clone())
             .label(row.name.clone())
             .size(ItemSize::Sm)
-            .title_element(Label::new(row.name).id(part("name")).typography(Typography::Mono));
+            .title_element(Label::code(row.name).id(part("name")));
         if let Some(line) = NoteLine::new(id.clone(), row.note, row.origin, row.modified) {
             item = item.description_element(line);
         }

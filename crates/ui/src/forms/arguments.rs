@@ -251,7 +251,7 @@ impl RenderOnce for ArgumentList {
                     )
                     .child(
                         Input::new(part("input"), &row.state, format!("{} {place}", self.label))
-                            .typography(Typography::Mono)
+                            .code_font(cx)
                             .w(Width::RowSummary)
                             .flex_none(),
                     )
@@ -280,9 +280,8 @@ impl RenderOnce for ArgumentList {
             add_button(&id, label, &focus, move |event, window, cx| handler(event, window, cx))
         });
         let preview = self.preview.map(|line| {
-            Label::new(line)
+            Label::code(line)
                 .id(ElementId::Name(format!("{id}-preview").into()))
-                .typography(Typography::Mono)
                 .text_color(muted)
         });
         // The list holds the arguments only; what adds one and the line they make follow it.

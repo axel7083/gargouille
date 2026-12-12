@@ -273,7 +273,7 @@ impl RenderOnce for Diff {
             .overflow_hidden()
             .border_1()
             .border_color(cx.theme().border)
-            .child(KitDiff::new(&self.state).typography(Typography::Mono))
+            .child(KitDiff::new(&self.state).code_font(cx))
             .refine_style(&self.style)
     }
 }

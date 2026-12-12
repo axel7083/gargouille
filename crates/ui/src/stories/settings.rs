@@ -1238,12 +1238,7 @@ fn command_row(start: &mut Start, cx: &App) -> Item {
                             .items_center()
                             .gap(Space::Xs)
                             .child(Label::secondary("Install it with").id("start-install-words"))
-                            .child(
-                                Label::new(start.install)
-                                    .id("start-install")
-                                    .typography(Typography::Mono)
-                                    .text_color(muted),
-                            )
+                            .child(Label::code(start.install).id("start-install").text_color(muted))
                             .child(tool("start-install-copy", IconName::Copy, "Copy the install command")),
                     ),
             )
@@ -1366,7 +1361,7 @@ fn agent_command(window: &mut Window, cx: &mut App) -> AnyElement {
                 .gap(Space::Sm)
                 .child(
                     Input::new("start-command-input", &command, "Command")
-                        .typography(Typography::Mono)
+                        .code_font(cx)
                         .w(Width::Margin),
                 )
                 .child(Button::new("start-command-choose", "Choose a file…").size(ControlSize::Sm)),
@@ -1439,7 +1434,7 @@ fn variable_fields(window: &mut Window, cx: &mut App, form: VariableForm) -> Any
             (false, _) => "Value",
         })
     });
-    let value_input = Input::new("variable-value-input", &value, "Value").typography(Typography::Mono);
+    let value_input = Input::new("variable-value-input", &value, "Value").code_font(cx);
     let value_input = if form.secret {
         value_input.secret(secret_labels())
     } else {
@@ -1449,7 +1444,7 @@ fn variable_fields(window: &mut Window, cx: &mut App, form: VariableForm) -> Any
         .error(form.name_error.map(Into::into))
         .control(
             Input::new("variable-name-input", &name, "Name")
-                .typography(Typography::Mono)
+                .code_font(cx)
                 .invalid(form.name_error.is_some()),
         );
     let name_field = if looks_secret(form.name) && form.name_error.is_none() {

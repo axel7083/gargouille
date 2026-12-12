@@ -279,9 +279,8 @@ fn pending_list(id: &ElementId, pending: &[PendingComment], name: SharedString, 
                     .tone(IconTone::Muted),
             )
             .child(
-                Label::new(comment.location.clone())
+                Label::code(comment.location.clone())
                     .id(child(id, format!("pending-{at}-at")))
-                    .typography(Typography::Mono)
                     .flex_shrink_0(),
             )
             .child(

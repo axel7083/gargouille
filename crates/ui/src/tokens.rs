@@ -159,7 +159,9 @@ impl Typography {
 
 /// Sets text in a step of the [`Typography`] scale.
 pub trait TypographyExt: Styled + Sized {
-    /// The size and line height of `step`, and for `Mono` the monospace font.
+    /// The size and line height of `step`, and for `Mono` the bundled monospace font
+    /// ([`theme::MONO_FAMILY`]). Code and identifiers take [`code_font`](Self::code_font)
+    /// instead, which follows the user's choice.
     #[must_use]
     fn typography(self, step: Typography) -> Self {
         let styled = self.text_size(step.size()).line_height(step.line_height());
@@ -168,6 +170,13 @@ pub trait TypographyExt: Styled + Sized {
         } else {
             styled
         }
+    }
+
+    /// Code, an identifier, a shortcut: the [`Mono`](Typography::Mono) step in the code font the
+    /// user chose ([`theme::code_font`]).
+    #[must_use]
+    fn code_font(self, cx: &App) -> Self {
+        self.typography(Typography::Mono).font_family(theme::code_font(cx))
     }
 }
 

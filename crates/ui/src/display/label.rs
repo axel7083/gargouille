@@ -15,6 +15,7 @@ use crate::tokens::{Typography, TypographyExt as _};
 /// ```ignore
 /// Label::new(text("item.brief")).typography(Typography::Lg).font_weight(FontWeight::SEMIBOLD)
 /// Label::new(text("inbox.updated")).typography(Typography::Sm).muted(true)
+/// Label::code(commit.sha)
 /// ```
 #[derive(Debug, IntoElement)]
 pub struct Label {
@@ -48,6 +49,15 @@ impl Label {
         label
     }
 
+    /// Code or an identifier: a branch, a commit, a variable's name. [`Typography::Mono`], in
+    /// the code font the user chose ([`theme::code_font`](crate::theme::code_font)).
+    #[track_caller]
+    pub fn code(text: impl Into<SharedString>) -> Self {
+        let mut label = Self::new(text);
+        label.step = Typography::Mono;
+        label
+    }
+
     /// Replaces the element id.
     #[must_use]
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
@@ -74,7 +84,10 @@ impl RenderOnce for Label {
         let muted = cx.theme().muted_foreground;
         KitLabel::new(self.text)
             .id(self.id)
-            .typography(self.step)
+            .map(|label| match self.step {
+                Typography::Mono => label.code_font(cx),
+                step => label.typography(step),
+            })
             .when(self.muted, |label| label.text_color(muted))
             .refine_style(&self.style)
     }

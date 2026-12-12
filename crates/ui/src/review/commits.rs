@@ -487,9 +487,8 @@ fn commit_details(
         );
     }
     parts.push(
-        Label::new(commit.sha.clone())
+        Label::code(commit.sha.clone())
             .id(child(id, format!("commit-{at}-sha")))
-            .typography(Typography::Mono)
             .text_color(muted)
             .into_any_element(),
     );
@@ -645,9 +644,8 @@ impl RenderOnce for PointPicker {
                         mark.child(Icon::new(IconName::Check).size(IconSize::Sm))
                     }))
                     .child(
-                        Label::new(value.clone())
+                        Label::code(value.clone())
                             .id(child(&id, format!("choice-{at}-value")))
-                            .typography(Typography::Mono)
                             .font_weight(FontWeight::MEDIUM),
                     )
                     .when_some(detail.clone(), |row, detail| {

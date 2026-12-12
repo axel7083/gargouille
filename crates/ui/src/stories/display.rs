@@ -221,7 +221,7 @@ fn labels(_: &mut Window, _: &mut App) -> AnyElement {
                 .typography(Typography::Sm)
                 .font_weight(FontWeight::MEDIUM),
         )
-        .child(Label::new("acme/widget#42").typography(Typography::Mono))
+        .child(Label::code("acme/widget#42"))
         .into_any_element()
 }
 

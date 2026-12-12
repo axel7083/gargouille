@@ -342,6 +342,8 @@ details.linked.done:
   en: Merged or closed
 details.linked.browse:
   en: "Open %{item} in the browser"
+details.linked.tab:
+  en: "Open %{item} in a tab"
 details.linked.more:
   en: "More on %{item}"
 margin.label:

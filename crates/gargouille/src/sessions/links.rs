@@ -2,7 +2,7 @@
 //! first, the items it links, then those a session's turns opened or pushed (offered in a section
 //! of their own, each linked or dismissed by the user, never linked by itself) and those linked
 //! to the session. Choosing one shows it under the list, which does not move. A row opens its
-//! item in the browser and has its menu on hover and focus.
+//! item in a tab and in the browser and has its menu on hover and focus.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -105,8 +105,8 @@ fn over(state: ItemState) -> bool {
 impl Margin<'_> {
     /// The row of `key`: its mark, reference and title as known (`otherwise` when its title is
     /// not), and whether it is over. Chosen when it is shown, a click shows it. On hover and
-    /// focus, it opens its item in the browser (when it has a page on the web) and has its menu
-    /// (⋯, the same as a right click), which opens it in a tab.
+    /// focus, it opens its item in a tab and in the browser (when it has a page on the web) and
+    /// has its menu (⋯, the same as a right click).
     fn row(&self, key: &ItemKey, source: SourceIdentity, otherwise: SharedString, cx: &App) -> (LinkedItem, bool) {
         let known = self.live.item(key).map(|item| item.read(cx).clone());
         let (item_type, state, title) = match known {
@@ -124,6 +124,18 @@ impl Margin<'_> {
         )
         .selected(self.chosen == Some(key))
         .on_click(move |_, window, cx| choose(&chosen, window, cx));
+        // Its tab, one click away: the item shown under the list names itself only here.
+        let (open, opened) = (Rc::clone(self.open), key.clone());
+        row = row.hover_action(
+            Button::icon(
+                (ElementId::Name(id.clone()), "tab"),
+                IconName::PanelRight,
+                rust_i18n::t!("details.linked.tab", item = reference.as_str()).into_owned(),
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .on_click(move |_, window, cx| open(&opened, window, cx)),
+        );
         // Only a page on the web opens: never what another scheme would start.
         if let Some(url) = self.live.web_url(key) {
             row = row.hover_action(

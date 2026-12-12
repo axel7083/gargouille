@@ -88,7 +88,7 @@ impl SelectionBar {
 
     /// Shows the shortened primary action's tooltip without hover or focus: for a story.
     #[must_use]
-    pub(crate) fn show_tip(mut self, show: bool) -> Self {
+    pub fn show_tip(mut self, show: bool) -> Self {
         self.show_tip = show;
         self
     }

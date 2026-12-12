@@ -65,7 +65,7 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             component: "ItemHeader",
             name: "item-header-without-reference",
-            size: size(rems(32.), rems(21.)),
+            size: size(rems(32.), rems(25.)),
             render: item_header_without_reference,
         },
         Story {
@@ -368,7 +368,8 @@ fn item_header_author_avatar(_: &mut Window, _: &mut App) -> AnyElement {
 
 /// The same item's header with its reference line, then without it, as under a Linked list
 /// that shows it already: the title first, its state and tools at the end of its first line. Real
-/// public pull requests of podman-desktop, a long title and a short one.
+/// public pull requests of podman-desktop: a long title with its byline and label, as in a
+/// session's margin, and a title that fits on one line.
 fn item_header_without_reference(_: &mut Window, _: &mut App) -> AnyElement {
     const LONG: &str =
         "fix(extension/podman): warn when WSL is too old for the installed Podman version (backport #20063)";
@@ -409,7 +410,19 @@ fn item_header_without_reference(_: &mut Window, _: &mut App) -> AnyElement {
                 20170,
                 LONG,
             )
-            .without_reference(),
+            .without_reference()
+            .author("mergify[bot]", None)
+            .byline(
+                line()
+                    .child(person("unreferenced-long-author", "mergify[bot]"))
+                    .child(Label::secondary("merged 2 commits into"))
+                    .child(branch("unreferenced-long-base", "1.30.x")),
+            )
+            .label_tag(LabelTag::new(
+                "unreferenced-long-label",
+                "domain/containers/reviewed",
+                forge_color(0.33),
+            )),
         )
         .child(
             header(
@@ -419,8 +432,8 @@ fn item_header_without_reference(_: &mut Window, _: &mut App) -> AnyElement {
                     "unreferenced-short-open",
                     "unreferenced-short-more",
                 ],
-                20063,
-                "fix(extension/podman): warn when WSL is too old",
+                15878,
+                "chore: update SECURITY.md",
             )
             .without_reference(),
         )

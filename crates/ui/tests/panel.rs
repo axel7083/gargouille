@@ -784,11 +784,12 @@ fn an_item_header_without_its_reference_starts_with_its_title(cx: &mut TestAppCo
             + gargouille_ui::tokens::Typography::Lg
                 .line_height()
                 .to_pixels(window.rem_size());
+        let middle = title.top() + (line - title.top()) / 2.;
         for kept in ["head-state", "head-open"] {
             let bounds = window.find(kept).bounds();
             assert!(
-                bounds.center().y < line && bounds.left() >= title.right(),
-                "{kept} keeps its place, at the end of the title's first line"
+                (bounds.center().y - middle).abs() < gpui_kit::Pixels::from(1.) && bounds.left() >= title.right(),
+                "{kept} keeps its place, centred on the title's first line, after it"
             );
         }
         assert!(
@@ -798,8 +799,8 @@ fn an_item_header_without_its_reference_starts_with_its_title(cx: &mut TestAppCo
         assert_eq!(
             window.find("head").label(),
             Some(
-                "fix(extension/podman): warn when WSL is too old for the installed Podman version (backport #20063), \
-                 podman-desktop/podman-desktop#20170"
+                "podman-desktop/podman-desktop#20170, \
+                 fix(extension/podman): warn when WSL is too old for the installed Podman version (backport #20063)"
             ),
             "its name still says the reference"
         );

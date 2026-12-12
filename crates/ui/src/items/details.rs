@@ -128,7 +128,8 @@ impl ItemHeader {
         self
     }
 
-    /// What a click on its reference does: open the item.
+    /// What a click on its reference does: open the item. No effect
+    /// [`without_reference`](Self::without_reference): there is no reference to click.
     #[must_use]
     pub fn on_reference(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_reference = Some(Rc::new(handler));
@@ -148,33 +149,31 @@ impl RenderOnce for ItemHeader {
         let style = std::mem::take(&mut self.style);
 
         let id = self.id.clone();
-        let mut reference = TextLink::new((id.clone(), "reference"), self.reference.clone());
-        if let Some(handler) = self.on_reference {
-            reference = reference.on_click(move |event, window, cx| handler(event, window, cx));
-        }
         let title = Label::new(self.title.clone())
             .id((id.clone(), "title"))
             .typography(Typography::Lg)
             .font_weight(FontWeight::SEMIBOLD)
             .line_clamp(3);
         let title = match self.menu.clone() {
-            Some(menu) => {
-                reference = reference.context_menu({
-                    let menu = menu.clone();
-                    move |window, cx| menu(window, cx)
-                });
-                crate::ContextMenu::new(
-                    (id.clone(), "title-menu"),
-                    self.title.clone(),
-                    title,
-                    move |window, cx| menu(window, cx),
-                )
-                .into_any_element()
-            }
+            Some(menu) => crate::ContextMenu::new(
+                (id.clone(), "title-menu"),
+                self.title.clone(),
+                title,
+                move |window, cx| menu(window, cx),
+            )
+            .into_any_element(),
             None => title.into_any_element(),
         };
         let tools = div().flex().items_center().gap(Space::Xxs).children(self.tools);
         let (name, head): (SharedString, _) = if self.reference_shown {
+            // Built only where it shows: its click and its menu, the item's.
+            let mut reference = TextLink::new((id.clone(), "reference"), self.reference.clone());
+            if let Some(handler) = self.on_reference {
+                reference = reference.on_click(move |event, window, cx| handler(event, window, cx));
+            }
+            if let Some(menu) = self.menu {
+                reference = reference.context_menu(move |window, cx| menu(window, cx));
+            }
             let line = div()
                 .flex()
                 .items_center()
@@ -200,7 +199,8 @@ impl RenderOnce for ItemHeader {
                 .children(self.state)
                 .child(tools);
             (
-                format!("{}, {}", self.title, self.reference).into(),
+                // As every item of the kit says itself: its reference first, then its title.
+                format!("{}, {}", self.reference, self.title).into(),
                 div()
                     .flex()
                     .items_start()

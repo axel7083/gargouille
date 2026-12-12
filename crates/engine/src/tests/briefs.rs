@@ -276,7 +276,8 @@ fn a_round_writes_every_brief_due_while_calls_are_left() {
 /// The items `numbers` to brief, whose answers each wait for a permit, `sent` brief calls already
 /// made today; the round runs in a thread.
 fn held_round(numbers: &[u64], sent: u64) -> HeldRound {
-    held_round_of(script(numbers, failed()), &vec!["needs_you"; numbers.len()], sent)
+    let groups: Vec<_> = numbers.iter().map(|&number| (number, "needs_you")).collect();
+    held_round_of(script(numbers, failed()), &groups, sent)
 }
 
 /// An engine, its provider, the permits its answers wait for and its source.
@@ -288,15 +289,18 @@ type HeldRound = (
     Arc<Script>,
 );
 
-/// [`held_round`] on `script`, the model putting the items in `groups`, in the order it is asked.
-fn held_round_of(script: Arc<Script>, groups: &[&str], sent: u64) -> HeldRound {
+/// [`held_round`] on `script`, the model putting each item in its group of `groups` (item number,
+/// group), whatever order it is asked in.
+fn held_round_of(script: Arc<Script>, groups: &[(u64, &str)], sent: u64) -> HeldRound {
     let dir = TempDir::new();
     providers(&dir, MODELS);
     let provider = Arc::new(Provider::default());
-    for group in groups {
-        provider.anthropic.on(
+    for &(number, group) in groups {
+        // The prompt names its item first (`gargouille_brief::prompt`): each item its own answer.
+        provider.anthropic.on_body(
             Method::Post,
             "/v1/messages",
+            &format!("The item: {}.", gargouille_source::plain_reference(&key(number))),
             answer(&written("Checks failed", group, &json!([]))),
         );
     }
@@ -365,7 +369,7 @@ fn the_briefs_progress_is_published_as_they_are_written_a_few_at_once() {
 
 #[test]
 fn a_new_item_is_not_listed_until_its_brief_places_it() {
-    let (_dir, _provider, permits, engine, _script) = held_round_of(script(&[1], failed()), &["fyi"], 0);
+    let (_dir, _provider, permits, engine, _script) = held_round_of(script(&[1], failed()), &[(1, "fyi")], 0);
     briefs_when(&engine, |status| status.writing == [key(1)]);
 
     let inbox = list(&engine);
@@ -534,8 +538,8 @@ fn an_item_is_notified_once_its_brief_places_it_in_needs_you() {
         ],
         "e1",
     )));
-    // Change 2, the newest, is asked first: handled; change 1 needs the user.
-    let (_dir, _provider, permits, engine, script) = held_round_of(script, &["handled", "needs_you"], 0);
+    // Change 2 is handled; change 1 needs the user. Both are asked at once, in either order.
+    let (_dir, _provider, permits, engine, script) = held_round_of(script, &[(1, "needs_you"), (2, "handled")], 0);
     let mut notifications = engine.notifications();
     briefs_when(&engine, |status| status.writing.len() == 2);
     // The feed read told what it could before we listened: read what was recorded.

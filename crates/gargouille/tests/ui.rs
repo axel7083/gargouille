@@ -6091,6 +6091,64 @@ fn nothing_open_shows_what_to_do_and_no_tab_bar(cx: &mut TestAppContext) {
     });
 }
 
+/// With nothing open the centre lists the main shortcuts, a place each, as the app binds them:
+/// each row's keys are those of its action in the keymap, and pressing them shows the place.
+#[gpui_kit::test]
+fn nothing_open_lists_the_places_shortcuts_as_bound(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let places: [(&str, Box<dyn gpui_kit::Action>, &str); 4] = [
+        ("Inbox", Box::new(gargouille::ShowInbox), "place-inbox"),
+        ("Agents", Box::new(gargouille::ShowAgents), "place-agents"),
+        ("Views", Box::new(gargouille::ShowViews), "place-views"),
+        ("Settings", Box::new(OpenSettings), "place-settings"),
+    ];
+    let bound: Vec<gpui_kit::Keystroke> = cx.update(|cx| {
+        let keymap = cx.key_bindings();
+        let keymap = keymap.borrow();
+        places
+            .iter()
+            .map(|(label, action, _)| {
+                let binding = keymap
+                    .bindings_for_action(action.as_ref())
+                    .last()
+                    .unwrap_or_else(|| panic!("{label} is bound"));
+                binding.keystrokes()[0].inner().clone()
+            })
+            .collect()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let list = window.find(child("center-none", "shortcuts"));
+        assert_eq!(list.role(), Some(Role::List));
+        for (at, ((label, _, _), keys)) in places.iter().zip(&bound).enumerate() {
+            let row = window.find(format!("center-none-shortcut-{at}"));
+            assert_eq!(row.role(), Some(Role::ListItem));
+            let name = format!("{label}, {}", gpui_kit::component::kbd::Kbd::format(keys));
+            assert_eq!(row.label(), Some(name.as_str()), "row {at}");
+        }
+        assert!(
+            window
+                .try_find(format!("center-none-shortcut-{}", places.len()))
+                .is_none(),
+            "only the places"
+        );
+    })
+    .unwrap();
+
+    // Each shortcut shown does what it says: pressing its keys shows its place.
+    for ((label, _, place), keys) in places.iter().zip(&bound) {
+        cx.dispatch_keystroke(window, keys.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find(*place).selected(), Some(true), "{label}");
+        })
+        .unwrap();
+    }
+}
+
 #[gpui_kit::test]
 fn switching_places_moves_nothing(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));

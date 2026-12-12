@@ -7,13 +7,14 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
 use crate::Label;
-use crate::tokens::{ActiveDensity as _, ControlSize, Typography, TypographyExt as _};
+use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
 
 /// Facts as names and values: an item's repository, author, dates.
 ///
 /// gpui-kit's description list; shadcn-svelte has none (its closest is a table of two columns).
 /// For assistive technology and tests, fact `index` is a term `{id}-name-{index}` and a
-/// definition `{id}-value-{index}`, named by its text when the value is one.
+/// definition `{id}-value-{index}`, named by its text when the value is one. A text value
+/// longer than its column wraps inside it, whole, breaking inside a word where it must.
 #[derive(IntoElement)]
 pub struct DescriptionList {
     style: StyleRefinement,
@@ -49,7 +50,8 @@ impl DescriptionList {
     }
 
     /// Adds a fact whose value is more than a text: people, labels, a link, a reference;
-    /// repeat for several.
+    /// repeat for several. An element that wraps places its own lines: beside the name, only a
+    /// text value ([`item`](Self::item)) puts its first line on the name's.
     #[must_use]
     pub fn entry(mut self, name: impl Into<SharedString>, value: impl IntoElement) -> Self {
         self.items.push((name.into(), Value::Element(value.into_any_element())));
@@ -104,12 +106,14 @@ impl RenderOnce for DescriptionList {
         // Beside each other, a name and its value share one height, whatever the value holds
         // (text, avatars, tags), so the facts line up.
         let vertical = self.vertical;
+        // The line a name and a one-line value sit on, and the step of a text value on it.
+        let step = ControlSize::Sm;
         let line = |element: AnyElement| -> AnyElement {
             if vertical {
                 element
             } else {
                 div()
-                    .min_h(ControlSize::Sm.height())
+                    .min_h(step.height())
                     .flex()
                     .items_center()
                     .min_w_0()
@@ -136,12 +140,18 @@ impl RenderOnce for DescriptionList {
                     .test_text(name);
                 let value_id = ElementId::Name(format!("{id}-value-{index}").into());
                 let value = match value {
+                    // As wide as its column at most: a long text wraps inside it, breaking
+                    // inside a word (a branch, an address) where it must. A text's narrowest is
+                    // otherwise its longest word, which no column could hold. Beside its name,
+                    // its first line sits where a one-line value does.
                     Value::Text(text) => div()
                         .id(value_id.clone())
                         .test_support()
                         .role(Role::Definition)
                         .aria_label(text.clone())
-                        .child(Label::new(text).id((value_id, "text")).typography(Typography::Sm)),
+                        .min_w_0()
+                        .when(!vertical, |value| value.py(step.text_inset()))
+                        .child(Label::new(text).id((value_id, "text")).typography(step.typography())),
                     Value::Element(element) => div()
                         .id(value_id)
                         .test_support()

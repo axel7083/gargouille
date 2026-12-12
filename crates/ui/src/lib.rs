@@ -33,11 +33,12 @@ pub use card::Card;
 pub use display::{
     Alert, AlertVariant, Avatar, AvatarGroup, Badge, Change, ChangeCounts, DescriptionList, Diff, DiffStat, Empty,
     Hint, HoverAction, Icon, IconSize, IconTone, Item, ItemGroup, ItemSize, ItemVariant, Label, Markdown, Progress,
-    Separator, Skeleton, Spinner, Tag, TagVariant, change, line_changes, patch_rows, unified_patch,
+    SecretValue, Separator, Skeleton, Spinner, Tag, TagVariant, change, line_changes, patch_rows, unified_patch,
 };
 pub use forms::typeahead;
 pub use forms::{
-    Checkbox, ChoiceCard, Combobox, Field, FieldRow, Form, FormSection, Input, RadioGroup, Select, Switch, Textarea,
+    ArgumentList, ArgumentRow, Checkbox, ChoiceCard, Combobox, Field, FieldRow, Form, FormSection, Input, KeyValueList,
+    KeyValueRow, RadioGroup, Select, Switch, Textarea,
 };
 /// The icons components take: Lucide's, those registered in [`Assets`].
 pub use gpui_kit::assets::IconName;

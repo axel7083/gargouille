@@ -12709,6 +12709,60 @@ fn the_item_chosen_in_a_sessions_linked_list_is_not_named_again_above_its_title(
             Some("acme/widget#12, Change 12"),
             "its name still says its reference"
         );
+        assert_eq!(
+            window.find(child_of(&twelve, "tab")).label(),
+            Some("Open acme/widget#12 in a tab")
+        );
+    })
+    .unwrap();
+    // Its tab, one click away on its row.
+    click(cx, window, child_of(&twelve, "tab"));
+    assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#12".to_owned(), true)));
+}
+
+/// A session about one item that links nothing: no list over the item, so its header names it.
+#[gpui_kit::test]
+fn a_sessions_item_alone_in_its_margin_keeps_its_reference(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    write_first_message(cx, window, "hello");
+    cx.update_window(window, |_, window, cx| {
+        window.click("new-session-folder-input", cx);
+        window.press(&format!("{SECONDARY}-a"), cx);
+        window.input(&dir.0.display().to_string(), cx);
+        window.click(gpui_kit::ElementId::from(("dialog-action", 1usize)), cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    let key = cx
+        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .expect("the session shows in the item's tab");
+    // Its item's tab closed, the session opens in a tab of its own, the item in its margin.
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+    click(cx, window, "place-agents");
+    let row = format!("session-row-{}", key.0);
+    wait_until(cx, window, |window, _| window.try_find(row.clone()).is_some());
+    click(cx, window, row);
+    wait_until(cx, window, |window, _| {
+        window.try_find("session-panel").is_some() && in_margin(window, &"item-header".into())
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("linked").is_none(), "no list over the item");
+        assert_eq!(
+            window.find(child_of("item-header", "reference")).label(),
+            Some("acme/widget#1"),
+            "its header names it"
+        );
     })
     .unwrap();
 }
@@ -13797,7 +13851,7 @@ fn a_chosen_item_no_longer_linked_keeps_the_list_until_the_tabs_item_is_chosen_a
         window
             .try_find("item-header")
             .and_then(|header| header.label().map(str::to_owned))
-            == Some("Change 2".into())
+            == Some("acme/widget#2, Change 2".into())
     });
 
     // The item, read again, links nothing any more.
@@ -13810,6 +13864,11 @@ fn a_chosen_item_no_longer_linked_keeps_the_list_until_the_tabs_item_is_chosen_a
             window.find("item-header").label(),
             Some("Change 2"),
             "what was chosen is still shown"
+        );
+        assert_eq!(
+            window.find(child_of("item-header", "reference")).label(),
+            Some("acme/widget#2"),
+            "no row names it now: its header does"
         );
         assert!(
             window.try_find(link_of(1)).is_some(),

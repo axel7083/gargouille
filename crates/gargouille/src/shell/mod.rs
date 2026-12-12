@@ -790,9 +790,8 @@ impl Shell {
         }
     }
 
-    /// An item's panel, for the margin, placed as `placement` says: an item tab's own under its
-    /// links, or under the list that names it (only an item of a configured source has a row
-    /// there: one of none keeps its reference). A click on its reference opens it in its tab.
+    /// An item's panel, for the margin, placed as `placement` says (an item tab's own under its
+    /// links). A click on its reference, when its header shows it, opens it in its tab.
     fn item_panel(
         &self,
         model: Entity<ItemModel>,
@@ -801,10 +800,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Entity<ItemPanel> {
         let source = self.source(model.read(cx).key());
-        let placement = match placement {
-            Placement::Listed if source.is_none() => Placement::Alone,
-            placement => placement,
-        };
         let bridge = self.bridge.clone();
         let (open, review, settings) = (
             cx.entity().downgrade(),
@@ -1366,7 +1361,7 @@ impl Shell {
         });
         let home = about.map(|about| {
             let model = self.bridge.update(cx, |bridge, cx| bridge.open(about.clone(), cx));
-            (about, self.item_panel(model, Placement::Listed, window, cx))
+            (about, self.item_panel(model, Placement::Alone, window, cx))
         });
         let item = home.as_ref().map(|(about, _)| about.clone());
         self.tabs.push(OpenTab::Session(Box::new(SessionTab {
@@ -1474,7 +1469,7 @@ impl Shell {
             None
         } else {
             let model = self.bridge.update(cx, |bridge, cx| bridge.open(key.clone(), cx));
-            let panel = self.item_panel(model, Placement::Listed, window, cx);
+            let panel = self.item_panel(model, Placement::Alone, window, cx);
             Some(Chosen {
                 key: key.clone(),
                 panel,
@@ -2278,10 +2273,15 @@ impl Shell {
                 .child(linked.linked)
                 .children(also_in)
         });
+        // A row drawn above the item shown names it: its header doesn't again.
+        let named_above = !repeats_only_its_item && chosen_key.is_some_and(|key| linked.listed.contains(key));
         let panel = chosen
             .map(|chosen| &chosen.panel)
             .or(shown.own.map(|(_, panel)| panel))
             .cloned();
+        if let Some(panel) = &panel {
+            panel.update(cx, |panel, cx| panel.set_named_above(named_above, cx));
+        }
         let item = div()
             .flex()
             .flex_col()

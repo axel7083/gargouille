@@ -142,17 +142,15 @@ const NO_COLOR: Hsla = Hsla {
     a: 1.,
 };
 
-/// Where a panel shows its item: what a list above it says already is not said again.
+/// Where a panel shows its item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Placement {
-    /// On its own: its links as a section, its reference in its header.
+    /// Anywhere else: its links as a section; under a margin's row naming it, its header leaves
+    /// its reference out ([`ItemPanel::set_named_above`]).
     Alone,
     /// An item tab's own item, in its margin: its links listed above it, not again as a
-    /// section; its reference in its header.
+    /// section; its header always names it, as its tab is about it.
     Own,
-    /// Under the margin's list that names it (a session's item, an item chosen in the list): its
-    /// header starts with its title, its reference said in its name only.
-    Listed,
 }
 
 /// What a panel shows of its item.
@@ -195,8 +193,10 @@ pub struct ItemPanel {
     on_reference: Option<WorkHandler>,
     /// Opens the item's review, offered when its source reviews it.
     on_review: Option<WorkHandler>,
-    /// Where it shows its item: what a list above it says already is not said again.
+    /// Where it shows its item.
     placement: Placement,
+    /// A row of the margin's list above it names the item.
+    named_above: bool,
     /// What it shows of the item.
     shows: Shows,
     /// What closes it, as a view's preview.
@@ -624,6 +624,7 @@ impl ItemPanel {
             on_review: None,
             on_reference: None,
             placement: Placement::Alone,
+            named_above: false,
             shows: Shows::Whole,
             on_close: None,
             on_brief_settings: None,
@@ -744,6 +745,19 @@ impl ItemPanel {
     pub fn placed(mut self, placement: Placement) -> Self {
         self.placement = placement;
         self
+    }
+
+    /// Whether a row of the margin's list above it names the item, as the margin draws it now.
+    pub fn set_named_above(&mut self, named: bool, cx: &mut Context<Self>) {
+        if self.named_above != named {
+            self.named_above = named;
+            cx.notify();
+        }
+    }
+
+    /// Its header leaves the reference out: a row right above says it (its name still does).
+    fn reference_left_out(&self) -> bool {
+        self.named_above && self.placement != Placement::Own
     }
 
     /// Shows the item as a view's preview does, on top of the margin: its head, "Start a
@@ -1589,7 +1603,7 @@ impl ItemPanel {
             shown.reference.clone(),
             shown.title.clone(),
         );
-        if self.placement == Placement::Listed {
+        if self.reference_left_out() {
             header = header.without_reference();
         }
         // A preview says its state in its byline, as a list row does.
@@ -1748,7 +1762,7 @@ impl Render for ItemPanel {
                     reference,
                     load_error.unwrap_or_else(|| text("item.loading")),
                 );
-                if self.placement == Placement::Listed {
+                if self.reference_left_out() {
                     header = header.without_reference();
                 }
                 match self.on_reference.clone() {

@@ -13584,19 +13584,11 @@ fn the_first_message_starts_a_session_and_the_item_stays_in_the_margin(cx: &mut 
         );
         assert!(painted(window).contains("what does it fix?"), "the first message");
         assert!(in_margin(window, &"item-header".into()), "the item stays in the margin");
-        // Where it was, under a head that may have grown: the session's actions join it (the
-        // head keeping one height is #486's).
+        // Exactly where it was: the session's state and actions joined the head, which kept its
+        // height (#616).
         let (margin, gap) = under_head(window);
         assert_eq!(gap, margin_before.1, "right under the head, as it was");
-        assert_eq!(
-            (margin.left(), margin.size.width, margin.bottom()),
-            (
-                margin_before.0.left(),
-                margin_before.0.size.width,
-                margin_before.0.bottom()
-            ),
-            "where it was"
-        );
+        assert_eq!(margin, margin_before.0, "where it was, its top included");
     })
     .unwrap();
     // The agent read the item, not what was left out.
@@ -15795,6 +15787,57 @@ fn review_code_opens_the_changes_in_a_tab_with_their_files_and_threads(cx: &mut 
     .unwrap();
     assert_eq!(*fake.changes_read.lock().unwrap(), [gargouille_model::ChangeRange::All]);
     assert_eq!(performed(&fake), [], "reading writes nothing");
+}
+
+/// A view's, an item's and a review's tab heads are the same height, so the page under them
+/// starts at the same place whichever tab is shown (#580).
+#[gpui_kit::test]
+fn a_views_an_items_and_a_reviews_heads_are_the_same_height(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_review(cx, &dir, &fake);
+    click(cx, window, "place-views");
+    wait_until(cx, window, |window, _| {
+        window.try_find(view_entry("review_requests")).is_some()
+    });
+    click(cx, window, view_entry("review_requests"));
+    wait_until(cx, window, |window, _| window.try_find(view_row(1)).is_some());
+    let mut heads = Vec::new();
+    for (tab, kind) in [("tabs-tab-0", "item"), ("tabs-tab-1", "review"), ("tabs-tab-2", "view")] {
+        click(cx, window, tab);
+        wait_until(cx, window, |window, _| window.find(tab).selected() == Some(true));
+        let bounds = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                // The row under the tabs is a small control tall whatever it holds: what it
+                // holds is no taller, or it would spill over the head's rule.
+                let small = gargouille_ui::tokens::ControlSize::Sm
+                    .height()
+                    .to_pixels(window.rem_size());
+                let (head, tabs) = (gpui_kit::ElementId::from("head"), gpui_kit::ElementId::from("tabs"));
+                let tall: Vec<String> = window
+                    .elements()
+                    .iter()
+                    .filter(|element| {
+                        let path = element.path();
+                        path.contains(&head) && path.last() != Some(&head) && !path.contains(&tabs)
+                    })
+                    .filter(|element| element.bounds().size.height > small)
+                    .map(|element| format!("{:?}", element.path().last()))
+                    .collect();
+                assert_eq!(tall, Vec::<String>::new(), "the {kind}'s head: only small controls");
+                window.find("head").bounds()
+            })
+            .unwrap();
+        heads.push((kind, bounds));
+    }
+    let (_, first) = heads[0];
+    for (kind, bounds) in &heads[1..] {
+        assert_eq!(
+            (bounds.top(), bounds.size.height),
+            (first.top(), first.size.height),
+            "the {kind}'s head: as tall as the item's, from the same top"
+        );
+    }
 }
 
 #[gpui_kit::test]

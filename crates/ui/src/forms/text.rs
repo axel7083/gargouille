@@ -7,7 +7,7 @@ use gpui_kit::component::input::{
     IndentInline, InlineTokenContext, Input as KitInput, InputState, OutdentInline, Textarea as KitTextarea,
     TextareaState,
 };
-use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Entity, SharedString, Window, div};
 
@@ -18,6 +18,10 @@ use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
 /// Follows [shadcn-svelte's input](https://www.shadcn-svelte.com/docs/components/input) and
 /// [input group](https://www.shadcn-svelte.com/docs/components/input-group) (an icon before, an
 /// element after). Its text, placeholder and events live in an [`InputState`].
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a builder's independent switches, one method each"
+)]
 #[derive(IntoElement)]
 pub struct Input {
     style: StyleRefinement,
@@ -29,6 +33,8 @@ pub struct Input {
     cleanable: bool,
     disabled: bool,
     bare: bool,
+    invalid: bool,
+    readonly: bool,
     size: Option<ControlSize>,
 }
 
@@ -46,6 +52,8 @@ impl Input {
             cleanable: false,
             disabled: false,
             bare: false,
+            invalid: false,
+            readonly: false,
             size: None,
         }
     }
@@ -91,6 +99,22 @@ impl Input {
         self.size = Some(size);
         self
     }
+
+    /// Whether its value can be read, focused, selected and copied but not changed: a value that
+    /// is given. Unlike [`Input::disabled`], it keeps its look and its tab stop.
+    #[must_use]
+    pub fn readonly(mut self, readonly: bool) -> Self {
+        self.readonly = readonly;
+        self
+    }
+
+    /// Whether its value is wrong: its border in the danger colour (the focus ring still shows
+    /// over it). What is wrong is said beside it, by its [`Field`](crate::Field)'s error.
+    #[must_use]
+    pub fn invalid(mut self, invalid: bool) -> Self {
+        self.invalid = invalid;
+        self
+    }
 }
 
 impl RenderOnce for Input {
@@ -104,6 +128,7 @@ impl RenderOnce for Input {
             .with_size(size.content())
             .cleanable(self.cleanable)
             .disabled(self.disabled)
+            .readonly(self.readonly)
             .appearance(!self.bare)
             .h(size.height())
             .typography(size.typography());
@@ -112,6 +137,9 @@ impl RenderOnce for Input {
         }
         if let Some(trailing) = self.trailing {
             input = input.suffix(trailing);
+        }
+        if self.invalid && !self.bare {
+            input = input.border_color(cx.theme().danger);
         }
         (input).refine_style(&style)
     }

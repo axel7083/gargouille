@@ -4,7 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button as KitButton, ButtonVariant as KitVariant, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ClickEvent, ElementId, SharedString, StyleRefinement, Window};
+use gpui_kit::{App, ClickEvent, ElementId, FocusHandle, SharedString, StyleRefinement, Window};
 
 use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
 
@@ -62,6 +62,7 @@ pub struct Button {
     tooltip: Option<SharedString>,
     on_click: Option<ClickHandler>,
     tab_order: TabOrder,
+    focus: Option<FocusHandle>,
     style: StyleRefinement,
 }
 
@@ -87,6 +88,7 @@ impl Button {
             tooltip: None,
             on_click: None,
             tab_order: TabOrder::In,
+            focus: None,
             style: StyleRefinement::default(),
         }
     }
@@ -172,6 +174,12 @@ impl Button {
         self
     }
 
+    /// Tracks its focus with its owner's `focus` handle, so the owner can give it the focus.
+    pub(crate) fn track_focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
+    }
+
     pub(crate) fn into_kit(self, size: ControlSize) -> KitButton {
         let variant = match self.variant {
             ButtonVariant::Primary => KitVariant::Primary,
@@ -191,6 +199,9 @@ impl Button {
             .loading(self.loading)
             .selected(self.selected)
             .tab_stop(self.tab_order == TabOrder::In);
+        if let Some(focus) = &self.focus {
+            button = button.track_focus(focus);
+        }
         if self.variant == ButtonVariant::Outline {
             button = button.outline();
         }

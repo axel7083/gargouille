@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -68,6 +69,7 @@ pub struct Item {
     title: Option<AnyElement>,
     title_text: Option<SharedString>,
     description: Option<AnyElement>,
+    value: Option<AnyElement>,
     actions: Vec<AnyElement>,
     actions_on_hover: bool,
     hover_actions: Vec<HoverAction>,
@@ -118,6 +120,7 @@ impl Item {
             title: None,
             title_text: None,
             description: None,
+            value: None,
             actions: Vec::new(),
             actions_on_hover: false,
             hover_actions: Vec::new(),
@@ -207,6 +210,37 @@ impl Item {
     #[must_use]
     pub fn action(mut self, action: impl IntoElement) -> Self {
         self.actions.push(action.into_any_element());
+        self
+    }
+
+    /// Its value at its end, before its actions: a path, a setting's value. In the monospace
+    /// font, on one line; it takes at most half the row and, longer, is cut (…), whole in its
+    /// tooltip. `{id}-value`, a text assistive technology reads after the title.
+    #[must_use]
+    pub fn value(mut self, value: impl Into<SharedString>) -> Self {
+        let value = value.into();
+        let tooltip = value.clone();
+        self.value = Some(
+            div()
+                .id((self.id.clone(), "value-text"))
+                .min_w_0()
+                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                .child(
+                    Label::new(value)
+                        .id((self.id.clone(), "value-label"))
+                        .typography(Typography::Mono)
+                        .truncate(),
+                )
+                .into_any_element(),
+        );
+        self
+    }
+
+    /// Its value at its end, before its actions, as an element: a [`SecretValue`](crate::SecretValue),
+    /// a muted word ("None"). It takes at most half the row, as [`Item::value`] does.
+    #[must_use]
+    pub fn value_element(mut self, value: impl IntoElement) -> Self {
+        self.value = Some(value.into_any_element());
         self
     }
 
@@ -481,6 +515,7 @@ impl RenderOnce for Item {
                     .child(media)
             }))
             .child(content)
+            .children(self.value.take().map(|value| value_slot(&id, value)))
             .children(actions);
 
         let on_click = self.on_click;
@@ -597,6 +632,20 @@ impl std::fmt::Debug for HoverAction {
             HoverKind::Menu(menu) => f.debug_tuple("HoverAction").field(menu).finish(),
         }
     }
+}
+
+/// The value at the end of the item `id`, before its actions: at most half the row.
+fn value_slot(id: &ElementId, value: AnyElement) -> impl IntoElement {
+    div()
+        .id((id.clone(), "value"))
+        .test_support()
+        .flex_initial()
+        .min_w_0()
+        .max_w(gpui_kit::relative(0.5))
+        .flex()
+        .items_center()
+        .justify_end()
+        .child(value)
 }
 
 /// The focus handle of the item `id` that holds the focus of its controls, so its quiet actions

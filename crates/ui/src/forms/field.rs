@@ -71,18 +71,15 @@ impl RenderOnce for Field {
 
         let theme = cx.theme();
         let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let error = self.error.clone();
         let under = match (self.error, self.description) {
-            (Some(error), _) => Some(
-                Label::new(error)
-                    .id((self.id.clone(), "error"))
-                    .typography(Typography::Sm)
-                    .text_color(danger),
-            ),
+            (Some(error), _) => Some(error_text((self.id.clone(), "error").into(), error, danger).into_any_element()),
             (None, Some(description)) => Some(
                 Label::new(description)
                     .id((self.id.clone(), "description"))
                     .typography(Typography::Sm)
-                    .muted(true),
+                    .muted(true)
+                    .into_any_element(),
             ),
             (None, None) => None,
         };
@@ -91,6 +88,8 @@ impl RenderOnce for Field {
             .test_support()
             .role(Role::Group)
             .aria_label(self.label.clone())
+            // What is wrong is read as the focus enters it, not by its colour alone.
+            .when_some(error, |group, error| group.aria_description(error))
             .flex()
             .flex_col()
             .gap(Space::Xs)
@@ -115,6 +114,17 @@ impl RenderOnce for Field {
             .children(under))
         .refine_style(&style)
     }
+}
+
+/// What is wrong with a value, under its field, `id`: in the danger colour, inside an alert
+/// (`{id}` then `alert`) so that it is said as it appears. Its group says it too
+/// (`aria_description`), as the focus enters.
+pub(crate) fn error_text(id: ElementId, error: SharedString, danger: gpui_kit::Hsla) -> impl IntoElement {
+    div()
+        .id((id.clone(), "alert"))
+        .test_support()
+        .role(Role::Alert)
+        .child(Label::new(error).id(id).typography(Typography::Sm).text_color(danger))
 }
 
 impl Styled for Field {

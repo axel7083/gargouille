@@ -1,6 +1,6 @@
 use gpui_kit::component::kbd::Kbd as KitKbd;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, Keystroke, Role, TestSupportExt as _, Window, div};
+use gpui_kit::{App, ElementId, Keystroke, Role, SharedString, TestSupportExt as _, Window, div};
 
 /// A keyboard shortcut, written the way the platform writes it (`Ctrl+K`, `⌘K`).
 ///
@@ -19,6 +19,11 @@ impl Kbd {
             keystroke,
         }
     }
+
+    /// What `keystroke` is called: its accessible name, written as the platform writes it.
+    pub(crate) fn name(keystroke: &Keystroke) -> SharedString {
+        KitKbd::format(keystroke).into()
+    }
 }
 
 impl RenderOnce for Kbd {
@@ -27,7 +32,7 @@ impl RenderOnce for Kbd {
             .id(self.id)
             .test_support()
             .role(Role::Label)
-            .aria_label(KitKbd::format(&self.keystroke))
+            .aria_label(Self::name(&self.keystroke))
             .child(KitKbd::new(self.keystroke))
     }
 }

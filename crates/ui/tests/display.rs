@@ -1501,3 +1501,67 @@ fn a_long_reference_is_cut_before_the_rows_actions(cx: &mut TestAppContext) {
         );
     });
 }
+
+struct NothingOpen;
+
+impl Render for NothingOpen {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let keys = |key: &'static str| gpui_kit::Keystroke::parse(key).expect("a keystroke");
+        div().size_full().child(
+            gargouille_ui::Empty::new("empty", gargouille_ui::IconName::Inbox, "Nothing open")
+                .description("Open an item, or start a session.")
+                .shortcut("Inbox", keys("ctrl-1"))
+                .shortcut("Settings", keys("ctrl-,")),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn an_empty_places_shortcuts_are_a_list_of_named_hints_not_tab_stops(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| NothingOpen);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find((gpui_kit::ElementId::from("empty"), "shortcuts")).role(),
+            Some(Role::List)
+        );
+        let (inbox, settings) = (window.find("empty-shortcut-0"), window.find("empty-shortcut-1"));
+        assert_eq!(inbox.role(), Some(Role::ListItem));
+        let format = |key: &'static str| {
+            gpui_kit::component::kbd::Kbd::format(&gpui_kit::Keystroke::parse(key).expect("a keystroke"))
+        };
+        assert_eq!(
+            inbox.label().map(str::to_owned),
+            Some(format!("Inbox, {}", format("ctrl-1")))
+        );
+        assert_eq!(
+            settings.label().map(str::to_owned),
+            Some(format!("Settings, {}", format("ctrl-,")))
+        );
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(settings.label(), Some("Settings, Ctrl+,"));
+        // One block: the keys line up at its end.
+        let keys = |row: &'static str| window.find((gpui_kit::ElementId::from(row), "keys")).bounds();
+        assert_eq!(keys("empty-shortcut-0").right(), keys("empty-shortcut-1").right());
+        assert!(
+            keys("empty-shortcut-0").left() > inbox.bounds().left(),
+            "the keys after the label"
+        );
+        // As wide as its rows, centred in the empty place, under its text.
+        let (block, empty) = (
+            window.find((gpui_kit::ElementId::from("empty"), "shortcuts")).bounds(),
+            window.find("empty").bounds(),
+        );
+        assert!(block.size.width < empty.size.width / 2., "fits its rows: {block:?}");
+        assert!(
+            f32::from(block.center().x - empty.center().x).abs() <= 1.,
+            "centred: {block:?} {empty:?}"
+        );
+        window.focus_next(cx);
+        assert!(window.focused(cx).is_none(), "hints, not tab stops");
+    });
+}

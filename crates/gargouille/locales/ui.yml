@@ -1334,6 +1334,122 @@ settings.agent.remove.title:
   en: "Remove %{agent}?"
 settings.agent.remove.description:
   en: It is taken out of agents.toml.
+settings.agent.start:
+  en: How it starts
+settings.agent.start.applies:
+  en: Kept in agents.toml. A change applies to the agent's next session.
+settings.agent.start.outdated.one:
+  en: One running session uses the old settings until it is started again.
+settings.agent.start.outdated.other:
+  en: "%{count} running sessions use the old settings until they are started again."
+settings.agent.start.program:
+  en: Program
+settings.agent.start.command:
+  en: Command
+settings.agent.start.found_at:
+  en: "Found at %{path}"
+settings.agent.start.not_found:
+  en: Not found in your login shell's PATH
+settings.agent.start.install:
+  en: Install it with
+settings.agent.start.install.copy:
+  en: Copy the install command
+settings.agent.start.choose:
+  en: Choose a file…
+settings.agent.start.choose.prompt:
+  en: Choose the agent's program
+settings.agent.start.command.edit:
+  en: Edit the command
+settings.agent.start.command.about:
+  en: A name looked up in your login shell's PATH, or a path.
+settings.agent.start.command.empty:
+  en: A command is needed.
+settings.agent.start.arguments:
+  en: Arguments
+settings.agent.start.arguments.about:
+  en: After the command, in order
+settings.agent.start.arguments.none:
+  en: None
+settings.agent.start.arguments.edit:
+  en: Edit the arguments
+settings.agent.start.arguments.add:
+  en: Add an argument
+settings.agent.start.arguments.up:
+  en: Move up
+settings.agent.start.arguments.down:
+  en: Move down
+settings.agent.start.arguments.remove:
+  en: Remove
+settings.agent.start.cancel:
+  en: Cancel
+settings.agent.start.save:
+  en: Save
+settings.agent.start.reset:
+  en: Reset
+settings.agent.start.reset_built_in:
+  en: Reset to the built-in
+settings.agent.start.origin.built_in:
+  en: Built in
+settings.agent.start.origin.changed:
+  en: Changed from the built-in
+settings.agent.start.origin.yours:
+  en: Added by you
+settings.agent.start.origin.yours_secret:
+  en: Added by you, kept in the system keychain
+settings.agent.start.variables:
+  en: Environment variables
+settings.agent.start.variables.none:
+  en: No variables.
+settings.agent.start.variable.more:
+  en: More
+settings.agent.start.variable.edit:
+  en: Edit…
+settings.agent.start.variable.remove:
+  en: Remove
+settings.agent.start.variable.add:
+  en: Add a variable…
+settings.agent.start.secret.show:
+  en: Show the value
+settings.agent.start.secret.hide:
+  en: Hide the value
+settings.agent.start.secret.hidden:
+  en: Hidden
+settings.agent.variable.add.title:
+  en: Add a variable
+settings.agent.variable.add.description:
+  en: "For %{agent}'s next session."
+settings.agent.variable.add.ok:
+  en: Add
+settings.agent.variable.edit.title:
+  en: Edit a variable
+settings.agent.variable.edit.description:
+  en: "For %{agent}'s next session. A running session keeps the old value until it restarts."
+settings.agent.variable.edit.ok:
+  en: Save
+settings.agent.variable.name:
+  en: Name
+settings.agent.variable.value:
+  en: Value
+settings.agent.variable.secret:
+  en: Secret
+settings.agent.variable.secret.about:
+  en: Kept in the system keychain; agents.toml keeps only a reference to it.
+settings.agent.variable.secret.public:
+  en: Its value will be written to agents.toml, in clear, and removed from the keychain.
+settings.agent.variable.secret.kept:
+  en: Kept in the system keychain. Type to replace it.
+settings.agent.variable.secret.again:
+  en: "Type it again: it is not read back from the keychain."
+settings.agent.variable.looks_secret:
+  en: "A name ending in _KEY, _TOKEN or _SECRET usually holds a secret: check Secret below."
+settings.agent.variable.error.name:
+  en: "Letters, digits and _ only, not starting with a digit: MY_VARIABLE, for example."
+settings.agent.variable.error.forget:
+  en: "The secret is no longer in agents.toml, but it could not be removed from the system keychain: %{error}"
+settings.agent.variable.error.not_saved:
+  en: agents.toml could not be saved; the system keychain keeps what it held.
+settings.agent.variable.error.taken:
+  en: "%{agent} already has this variable: edit it instead."
 settings.providers.none:
   en: No AI provider. Agents use their own sign-in; briefs and suggestions are off.
 settings.providers.reading:

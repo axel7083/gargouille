@@ -62,7 +62,7 @@ use gargouille_store::NewSession;
 use tokio::sync::broadcast;
 
 pub(crate) use attachments::send;
-pub use config::{AGENTS_VERSION, AgentConfig, AgentsConfig};
+pub use config::{AGENTS_VERSION, AgentConfig, AgentsConfig, EnvValue, secret_account, valid_variable_name};
 pub use context::{DETAILS_WAIT, MAX_CONTEXT_BYTES, MAX_ITEMS_EMBEDDED};
 pub(crate) use context::{item_context, items_prompt};
 pub use file::{AgentsFile, NewAgent};
@@ -96,6 +96,17 @@ struct Running {
     agent: String,
     agent_session: SessionId,
     generation: u64,
+    /// Its agent as configured when it started, and its secrets' revision then: compared with
+    /// `agents.toml` and the revision now, whether it runs with old settings.
+    launch: Launch,
+}
+
+/// What an agent was started with: its configuration, and the revision of its secrets' values
+/// ([`Engine::secret_written`](crate::Engine::secret_written)).
+#[derive(Clone)]
+struct Launch {
+    config: Arc<AgentConfig>,
+    secrets: u64,
 }
 
 impl Sessions {
@@ -169,45 +180,80 @@ pub(crate) async fn written<T: Send + 'static>(
     Ok(value)
 }
 
-/// Every configured agent, and whether its program is found.
+/// Every configured agent, whether its program is found, and how many of its sessions run with
+/// old settings.
 pub(crate) fn list(shared: &Shared) -> Vec<ConfiguredAgent> {
-    let path = gargouille_platform::ProgramPath::from_env();
-    shared
-        .agents
+    let config = shared.agents();
+    let running: Vec<Running> = shared.sessions.lock().values().cloned().collect();
+    config
         .agents
         .iter()
         .map(|agent| ConfiguredAgent {
             id: agent.id.clone(),
             name: agent.name.clone(),
             command: agent.command.clone(),
-            installed: path.find(&agent.command).is_some(),
-            is_default: shared.agents.default.as_ref() == Some(&agent.id),
+            installed: shared.programs.find(&agent.command).is_some(),
+            is_default: config.default.as_ref() == Some(&agent.id),
             built_in: agent.built_in,
             provider: agent.provider.clone(),
+            outdated_sessions: running
+                .iter()
+                .filter(|running| {
+                    running.agent == agent.id
+                        && (!running.launch.config.starts_like(agent)
+                            || running.launch.secrets != shared.secret_revision(&agent.id))
+                })
+                .count(),
         })
         .collect()
 }
 
-/// How to start agent `id`: its program found, its arguments and environment.
-fn command(shared: &Shared, id: &str) -> Result<AgentCommand> {
+/// How to start agent `id`, as `agents.toml` says now: its program found on the login shell's
+/// `PATH`, its arguments, its environment (its secrets read from the keychain; that `PATH`, unless
+/// it sets its own); and that configuration, which the session keeps.
+async fn command(shared: &Shared, id: &str) -> Result<(AgentCommand, Launch)> {
+    let secrets = shared.secret_revision(id);
     let agent = shared
-        .agents
+        .agents()
         .agent(id)
+        .cloned()
         .ok_or_else(|| Error::UnknownAgent(id.to_owned()))?;
-    let program = gargouille_platform::find_program(&agent.command).ok_or_else(|| {
+    let programs = shared.programs.current();
+    let program = programs.find(&agent.command).ok_or_else(|| {
         Error::Agent(AgentFailure::NotInstalled {
             command: agent.command.clone(),
         })
     })?;
-    Ok(AgentCommand {
+    let mut env = Vec::new();
+    for (name, value) in &agent.env {
+        let value = match value {
+            EnvValue::Plain(value) => value.clone(),
+            EnvValue::Keychain(account) => shared.tokens.get(account).await?.ok_or_else(|| {
+                Error::Config(format!(
+                    "agent {id:?}: the value of {name} is kept in the system keychain, and is not there: \
+                     set it again in Settings › Agents"
+                ))
+            })?,
+        };
+        env.push((name.clone(), value));
+    }
+    // Found on the login shell's `PATH`, started with it: an adapter's `#!/usr/bin/env node`
+    // finds its interpreter as in a terminal. The agent's own `PATH` wins.
+    if !agent.env.contains_key("PATH") && !programs.path().is_empty() {
+        env.push(("PATH".to_owned(), programs.path().to_string_lossy().into_owned()));
+    }
+    let command = AgentCommand {
         program,
         args: agent.args.clone(),
-        env: agent
-            .env
-            .iter()
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect(),
-    })
+        env,
+    };
+    Ok((
+        command,
+        Launch {
+            config: Arc::new(agent),
+            secrets,
+        },
+    ))
 }
 
 /// How many events about a session are held until the agent's session is known.
@@ -592,7 +638,8 @@ async fn spawn(shared: &Shared, command: &AgentCommand, folder: &Path) -> Result
 /// Agent `id`, started for a question about itself: in the temporary directory, no session. What
 /// it asks meanwhile (signing in, say) is published.
 async fn started(shared: &Shared, id: &str) -> Result<Arc<Connection>> {
-    let (connection, _) = spawn(shared, &command(shared, id)?, &std::env::temp_dir()).await?;
+    let (command, _) = command(shared, id).await?;
+    let (connection, _) = spawn(shared, &command, &std::env::temp_dir()).await?;
     Ok(connection)
 }
 
@@ -645,13 +692,13 @@ pub(crate) async fn start(
     workplace: Workplace,
     options: StartOptions,
 ) -> Result<SessionKey> {
-    let command = command(&shared, &agent)?;
+    let launch = command(&shared, &agent).await?;
     match workplace {
-        Workplace::Folder(folder) => open(shared, agent, command, absolute(&folder)?, options, None, false).await,
+        Workplace::Folder(folder) => open(shared, launch, absolute(&folder)?, options, None, false).await,
         Workplace::NewFolderIn(root) => {
             // A folder of its own, made for it: removed when it does not start.
             let own = new_folder(&absolute(&root)?).await?;
-            let started = open(shared, agent, command, own.clone(), options, None, true).await;
+            let started = open(shared, launch, own.clone(), options, None, true).await;
             if started.is_err()
                 && let Err(error) = tokio::fs::remove_dir(&own).await
             {
@@ -667,8 +714,7 @@ pub(crate) async fn start(
             let worktree = crate::git::prepare(&shared, &absolute(&clone)?, &request).await?;
             let started = open(
                 Arc::clone(&shared),
-                agent,
-                command,
+                launch,
                 worktree.path.clone(),
                 options,
                 Some(worktree.clone()),
@@ -712,8 +758,7 @@ async fn new_folder(root: &Path) -> Result<PathBuf> {
 /// `worktree`, where it works in git; `own_folder` when Gargouille made `folder` for it.
 async fn open(
     shared: Arc<Shared>,
-    agent: String,
-    command: AgentCommand,
+    (command, launch): (AgentCommand, Launch),
     folder: PathBuf,
     options: StartOptions,
     worktree: Option<gargouille_model::agent::Worktree>,
@@ -728,15 +773,11 @@ async fn open(
     let system_prompt = options
         .system_prompt
         .filter(|prompt| !prompt.trim().is_empty())
-        .or_else(|| {
-            shared
-                .agents
-                .agent(&agent)
-                .and_then(|config| config.system_prompt.clone())
-        });
+        .or_else(|| launch.config.system_prompt.clone());
+    let agent = launch.config.id.clone();
     let (connection, publish) = spawn(&shared, &command, &folder).await?;
     // Its provider, before any session: none set, no session.
-    if let Err(error) = route::apply(&shared, &agent, &connection).await {
+    if let Err(error) = route::apply(&shared, &launch.config, &connection).await {
         end(connection).await;
         return Err(error);
     }
@@ -794,7 +835,7 @@ async fn open(
         key,
         in_worktree.then(|| crate::git::Watcher::new(&shared, key)),
     );
-    register(&shared, key, connection, agent, session);
+    register(&shared, key, connection, (agent, session), launch);
     Ok(key)
 }
 
@@ -804,8 +845,8 @@ fn register(
     shared: &Arc<Shared>,
     key: SessionKey,
     connection: Arc<Connection>,
-    agent: String,
-    agent_session: SessionId,
+    (agent, agent_session): (String, SessionId),
+    launch: Launch,
 ) {
     let generation = shared.sessions.generation.fetch_add(1, Ordering::Relaxed);
     let ended = connection.ended();
@@ -816,6 +857,7 @@ fn register(
             agent,
             agent_session,
             generation,
+            launch,
         },
     );
     if let Some(replaced) = replaced {
@@ -823,6 +865,9 @@ fn register(
         tracing::debug!(%key, "the session was attached twice");
         drop(replaced);
     }
+    // What the agents' lists count (sessions on old settings) changed.
+    let told = Arc::clone(shared);
+    tokio::spawn(async move { told.agents_changed().await });
     let shared = Arc::downgrade(shared);
     tokio::spawn(async move {
         ended.await;
@@ -837,6 +882,7 @@ fn register(
             ours.then(|| running.remove(&key))
         };
         if gone.is_some() {
+            shared.agents_changed().await;
             shared.transcripts.flush().await;
             let now = Timestamp::now();
             if let Err(error) = written(&shared, move |w| {
@@ -1045,7 +1091,7 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
     }
     let summary = top_level(&shared, key).await?;
     let system_prompt = shared.store(move |store| store.read(|r| r.system_prompt(key))).await?;
-    let command = command(&shared, &summary.agent)?;
+    let (command, launch) = command(&shared, &summary.agent).await?;
     let in_worktree = crate::git::worktree_of(&shared, key).await.is_some();
     let (connection, publish) = spawn(&shared, &command, &summary.folder).await?;
     publish.own(
@@ -1066,7 +1112,7 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
         .await;
     }
     // Its provider, set again on this process: none set, not resumed.
-    if let Err(error) = route::apply(&shared, &summary.agent, &connection).await {
+    if let Err(error) = route::apply(&shared, &launch.config, &connection).await {
         end(connection).await;
         return Err(error);
     }
@@ -1110,7 +1156,7 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
         end(connection).await;
         return Err(error);
     }
-    register(&shared, key, connection, summary.agent, summary.agent_session);
+    register(&shared, key, connection, (summary.agent, summary.agent_session), launch);
     Ok(())
 }
 
@@ -1145,6 +1191,7 @@ pub(crate) async fn close(shared: &Shared, key: SessionKey) -> Result<()> {
     }
     let running = shared.sessions.take(key);
     if let Some(running) = running {
+        shared.agents_changed().await;
         if running.connection.report().sessions.close
             && let Err(error) = running.connection.close_session(&running.agent_session).await
         {
@@ -1174,6 +1221,7 @@ pub(crate) async fn delete(shared: Arc<Shared>, key: SessionKey) -> Result<Agent
     let summary = top_level(&shared, key).await?;
     let at_agent = match shared.sessions.take(key) {
         Some(running) => {
+            shared.agents_changed().await;
             if running.connection.report().sessions.close
                 && let Err(error) = running.connection.close_session(&running.agent_session).await
             {
@@ -1265,7 +1313,7 @@ pub(crate) async fn list_sessions(
 /// can be resumed. Already stored: its key.
 pub(crate) async fn import(shared: &Shared, agent: String, session: AgentSession) -> Result<SessionKey> {
     shared
-        .agents
+        .agents()
         .agent(&agent)
         .ok_or_else(|| Error::UnknownAgent(agent.clone()))?;
     let folder = absolute(&session.folder)?;

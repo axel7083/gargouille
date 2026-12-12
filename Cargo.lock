@@ -2634,6 +2634,7 @@ dependencies = [
  "keyring",
  "oo7 0.7.3",
  "png",
+ "rustix",
  "thiserror 2.0.21",
  "tokio",
  "tray-icon",

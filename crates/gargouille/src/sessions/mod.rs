@@ -1012,6 +1012,7 @@ mod tests {
             is_default,
             built_in: false,
             provider: None,
+            outdated_sessions: 0,
         }
     }
 

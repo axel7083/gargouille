@@ -52,33 +52,79 @@ impl Settings {
 
     /// Whether agent `id`'s program was found, the last time it was looked up.
     pub(super) fn installed(&self, id: &str) -> bool {
-        self.installed.contains(id)
+        self.found.contains_key(id)
     }
 
-    /// Reads `agents.toml` again, and looks each agent's program up.
+    /// Where agent `id`'s program was found on the login shell's `PATH`, the last time it was
+    /// looked up.
+    pub(super) fn found_at(&self, id: &str) -> Option<&std::path::Path> {
+        self.found.get(id).map(std::path::PathBuf::as_path)
+    }
+
+    /// Reads `agents.toml` again, and looks each agent's program up on the login shell's `PATH`
+    /// as resolved (never waiting for it).
     pub(super) fn reload_agents(&mut self) {
         self.agents = AgentsConfig::load(&self.setup.agents).map_err(|error| error.to_string().into());
-        let found: Vec<String> = self
+        let programs = self.setup.programs.current();
+        self.found = self
             .agents()
             .iter()
-            .filter(|agent| self.setup.programs.find(&agent.command).is_some())
-            .map(|agent| agent.id.clone())
+            .filter_map(|agent| programs.find(&agent.command).map(|found| (agent.id.clone(), found)))
             .collect();
-        self.installed = found.into_iter().collect();
+    }
+
+    /// Once the login shell's `PATH` is resolved (it is, off the UI thread, as the app starts),
+    /// the agents' programs are looked up on it, and those found since are asked what they are.
+    pub(super) fn follow_programs(&mut self, cx: &mut Context<Self>) {
+        let programs = self.setup.programs.clone();
+        let resolved = cx.background_executor().spawn(async move { programs.wait_resolved() });
+        self.resolving = Some(cx.spawn(async move |settings, cx| {
+            resolved.await;
+            let _ = settings.update(cx, |settings, cx| settings.programs_changed(cx));
+        }));
+    }
+
+    /// The login shell's `PATH` changed: looked up again; an agent found since is asked what it
+    /// is, one no longer found says nothing.
+    fn programs_changed(&mut self, cx: &mut Context<Self>) {
+        let before: Vec<String> = self.found.keys().cloned().collect();
+        self.reload_agents();
+        self.agent_checks.retain(|id, _| self.found.contains_key(id));
+        let new: Vec<String> = self.found.keys().filter(|id| !before.contains(id)).cloned().collect();
+        for id in new {
+            self.check_agent(&id, cx);
+        }
+        cx.notify();
+    }
+
+    /// The command row's "Check again": the login shell asked again (an install added a
+    /// directory to it), `agents.toml` read again and given to the running engine, then agent
+    /// `id` asked what it is.
+    pub(super) fn look_again(&mut self, id: &str, cx: &mut Context<Self>) {
+        let programs = self.setup.programs.clone();
+        let refreshed = cx.background_executor().spawn(async move { programs.refresh() });
+        let id = id.to_owned();
+        self.resolving = Some(cx.spawn(async move |settings, cx| {
+            refreshed.await;
+            let _ = settings.update(cx, |settings, cx| {
+                settings.agents_written(cx);
+                settings.check_agent(&id, cx);
+            });
+        }));
     }
 
     /// Asks the running engine what agent `id` says about itself: the "Check again". Its program
     /// is looked up first; one not found is not started.
     pub fn check_agent(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(agent) = self.agent(id) else { return };
-        if self.setup.programs.find(&agent.command).is_none() {
-            self.installed.remove(id);
+        let Some(found) = self.setup.programs.find(&agent.command) else {
+            self.found.remove(id);
             self.agent_checks.remove(id);
             self.agent_checking.remove(id);
             cx.notify();
             return;
-        }
-        self.installed.insert(id.to_owned());
+        };
+        self.found.insert(id.to_owned(), found);
         let Some((engine, _)) = &self.engine else {
             self.agent_checks
                 .insert(id.to_owned(), AgentCheck::Failed(text("settings.agent.no_engine")));
@@ -127,9 +173,59 @@ impl Settings {
         }
     }
 
-    /// Changes `agents.toml` with `change`, saves it and starts the engine again on it; or says
+    /// `agents.toml` was written: read again, and given to the running engine, which keeps
+    /// running: an agent's next session starts as the file now says, a running one keeps what it
+    /// started with.
+    pub(super) fn agents_written(&mut self, cx: &mut Context<Self>) {
+        let before: Vec<AgentConfig> = self.agents().to_vec();
+        self.reload_agents();
+        // What an agent said is of how it started: one added, or started otherwise now, is asked
+        // again; one gone says nothing.
+        let changed: Vec<String> = self
+            .agents()
+            .iter()
+            .filter(|agent| !before.iter().any(|old| old.id == agent.id && old.starts_like(agent)))
+            .map(|agent| agent.id.clone())
+            .collect();
+        self.agent_checks.retain(|id, _| {
+            !changed.contains(id) && self.agents.as_ref().is_ok_and(|agents| agents.agent(id).is_some())
+        });
+        if let (Some((engine, _)), Ok(config)) = (&self.engine, &self.agents) {
+            let call = engine.set_agents(config.clone());
+            self.applying_agents = Some(cx.spawn(async move |settings, cx| {
+                if call.await.is_ok() {
+                    let _ = settings.update(cx, |settings, cx| {
+                        for id in changed {
+                            if settings.installed(&id) {
+                                settings.check_agent(&id, cx);
+                            }
+                        }
+                    });
+                }
+            }));
+        }
+        cx.notify();
+    }
+
+    /// How many sessions of agent `id` run with old settings: the engine's agents, as the
+    /// workspace's bridge reads them (again on each change of `agents.toml`, and as sessions start
+    /// and end).
+    pub(super) fn outdated(&self, id: &str, cx: &App) -> usize {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return 0;
+        };
+        let workspace = workspace.read(cx);
+        let Some(shell) = workspace.shell() else { return 0 };
+        let list = shell.read(cx).sessions().read(cx).list().read(cx);
+        list.agents()
+            .iter()
+            .find(|agent| agent.id == id)
+            .map_or(0, |agent| agent.outdated_sessions)
+    }
+
+    /// Changes `agents.toml` with `change`, saves it and gives it to the running engine; or says
     /// why not. Whether it was saved.
-    fn change_agents(
+    pub(super) fn change_agents(
         &mut self,
         change: impl FnOnce(&mut AgentsFile) -> gargouille_engine::Result<()>,
         window: &mut Window,
@@ -141,7 +237,7 @@ impl Settings {
         });
         match changed {
             Ok(()) => {
-                self.changed(cx);
+                self.agents_written(cx);
                 true
             }
             Err(error) => {
@@ -264,7 +360,7 @@ impl AgentForm {
         });
         match added {
             Ok(()) => {
-                let _ = self.settings.update(cx, |settings, cx| settings.changed(cx));
+                let _ = self.settings.update(cx, |settings, cx| settings.agents_written(cx));
                 true
             }
             Err(error) => {
@@ -275,8 +371,8 @@ impl AgentForm {
     }
 }
 
-/// Opens the "add an agent" dialog; once added, the agent is in `agents.toml` and the engine
-/// starts again with it.
+/// Opens the "add an agent" dialog; once added, the agent is in `agents.toml` and the running
+/// engine has it.
 pub fn add_agent(settings: &Entity<Settings>, window: &mut Window, cx: &mut App) {
     let setup = Arc::clone(settings.read(cx).setup());
     let name = cx.new(|cx| InputState::new(window, cx));

@@ -15,9 +15,9 @@ use gargouille_model::agent::SessionKey;
 use gargouille_model::{
     Action, Care, Discussion, FeedEntry, Item, ItemKey, ItemState, ItemType, Reason, Section, Timestamp,
 };
-use gargouille_platform::ProgramPath;
 use gargouille_platform::desktop::Desktop;
 use gargouille_platform::tray::{Tray, TrayEntry, TrayMenu};
+use gargouille_platform::{ProgramPath, Programs};
 use gargouille_source::http::{Authorization, Request, Response, Transport, check};
 use gargouille_source::{
     Account, ChangeRequest, ConnectionConfig, Connector, FeedConfig, FeedKind, FeedLimit, FeedState, Fetched,
@@ -535,6 +535,11 @@ impl Vault for FakeVault {
         let has = self.0.lock().unwrap().contains_key(&account);
         Box::pin(async move { Ok(has) })
     }
+
+    fn read(&self, account: String) -> BoxFuture<'static, Result<Option<String>, String>> {
+        let secret = self.0.lock().unwrap().get(&account).cloned();
+        Box::pin(async move { Ok(secret) })
+    }
 }
 
 /// A keychain that blocks whoever asks it until it is let answer (or 3 s pass), as macOS's and
@@ -588,6 +593,11 @@ impl Vault for SlowVault {
     fn has(&self, _account: String) -> BoxFuture<'static, Result<bool, String>> {
         self.block();
         Box::pin(async { Ok(true) })
+    }
+
+    fn read(&self, _account: String) -> BoxFuture<'static, Result<Option<String>, String>> {
+        self.block();
+        Box::pin(async { Ok(None) })
     }
 }
 
@@ -864,8 +874,9 @@ fn setup_full(
         pictures: Arc::new(FakePictures(Arc::clone(fake))),
         poll_interval: Duration::from_secs(3600),
         git_environment,
-        // Programs are looked up in the test's own `bin` (see `fake_login_cli`), never the user's.
-        programs: ProgramPath::new(dir.0.join("bin").into_os_string(), None),
+        // Programs are looked up in the test's own `bin` (see `fake_login_cli`), never the user's:
+        // the login shell's `PATH`, as resolved, without a shell.
+        programs: Programs::fixed(ProgramPath::new(dir.0.join("bin").into_os_string(), None)),
         desktop,
     })
 }
@@ -7994,8 +8005,8 @@ fn an_agents_row_opens_its_tab_with_what_it_supports(cx: &mut TestAppContext) {
         let program = said(window, "agent-program").unwrap_or_default();
         assert!(program.starts_with("fake-agent "), "{program}");
         assert!(
-            window.try_find("agent-command").is_none(),
-            "no command line: a path is long and local"
+            window.try_find("agent-start-command").is_some(),
+            "how it starts: its command, arguments and variables"
         );
         assert_eq!(said(window, "agent-prompts").as_deref(), Some("Text, images"));
         assert_eq!(said(window, "agent-sessions").as_deref(), Some("Resume, list, close"));
@@ -8057,7 +8068,11 @@ fn an_agent_is_made_the_default_in_agents_toml(cx: &mut TestAppContext) {
     let written = std::fs::read_to_string(&path).unwrap();
     assert!(written.contains("default = \"old\""), "{written}");
     cx.run_until_parked();
-    assert_ne!(engine_of(cx, &workspace), before, "the engine starts again on it");
+    assert_eq!(
+        engine_of(cx, &workspace),
+        before,
+        "the running engine takes it: running sessions keep going"
+    );
     click(cx, window, "settings-section-agents");
     wait_until(cx, window, |window, _| {
         said(window, "agent-note-old").as_deref() == Some("Default")
@@ -8103,7 +8118,7 @@ fn an_agent_is_added_in_a_dialog_and_removed_from_its_tab(cx: &mut TestAppContex
     let written = std::fs::read_to_string(&path).unwrap();
     assert!(written.contains("id = \"mine\""), "{written}");
     assert!(written.contains("args = [\"--protocol\", \"2\"]"), "{written}");
-    assert_ne!(engine_of(cx, &workspace), before, "the engine starts again with it");
+    assert_eq!(engine_of(cx, &workspace), before, "the running engine takes it");
 
     click(cx, window, agent_row("mine"));
     wait_until(cx, window, |window, _| window.try_find("agent-remove").is_some());
@@ -8136,11 +8151,417 @@ fn an_agent_is_added_in_a_dialog_and_removed_from_its_tab(cx: &mut TestAppContex
     .unwrap();
     click(cx, window, "settings-section-agents");
     click(cx, window, agent_row("claude"));
-    wait_until(cx, window, |window, _| window.try_find("agent-check").is_some());
+    // Not installed here: its page says how it starts, and offers Make default only.
+    wait_until(cx, window, |window, _| window.try_find("agent-make-default").is_some());
     cx.update_window(window, |_, window, _| {
         assert!(window.try_find("agent-remove").is_none(), "comes with Gargouille");
     })
     .unwrap();
+}
+
+/// Opens the tab of agent `id` from the Agents.
+fn open_agent(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+    click(cx, window, "settings-section-agents");
+    wait_until(cx, window, |window, _| window.try_find("agents-page").is_some());
+    click(cx, window, agent_row(id));
+    wait_until(cx, window, |window, _| window.try_find("agent-start-applies").is_some());
+}
+
+/// The value at the end of row `id`.
+fn row_value(window: &Window, id: &str) -> Option<String> {
+    said_label(window, child_of(id, "value-label"))
+}
+
+/// The row of agent variable `name`.
+fn variable(name: &str) -> String {
+    format!("agent-variable-{name}")
+}
+
+#[gpui_kit::test]
+fn an_agents_page_says_how_it_starts(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_settings_agents(&dir);
+    let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    open_agent(cx, window, "fake");
+    let path = fake_agent().display().to_string();
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            said(window, "agent-start-applies").as_deref(),
+            Some("Kept in agents.toml. A change applies to the agent's next session.")
+        );
+        assert_eq!(row_value(window, "agent-start-command").as_deref(), Some(path.as_str()));
+        assert_eq!(
+            said(window, "agent-start-command-found"),
+            Some(format!("Found at {path}")),
+            "where it was found"
+        );
+        assert!(
+            row_value(window, "agent-start-arguments")
+                .unwrap_or_default()
+                .starts_with("--protocol 2 --sign-in"),
+            "its arguments, in order"
+        );
+        assert!(window.try_find("agent-start-variables-none").is_some());
+        assert!(
+            window.try_find("agent-start-command-reset").is_none(),
+            "the user's own: nothing to reset to"
+        );
+    })
+    .unwrap();
+
+    // A built-in agent whose command is not found: what to do, and its built-in variable with
+    // what it does.
+    open_agent(cx, window, "claude");
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            said(window, "agent-start-command-missing").as_deref(),
+            Some("Not found in your login shell's PATH")
+        );
+        assert_eq!(
+            said(window, "agent-start-install").as_deref(),
+            Some("npm install -g @agentclientprotocol/claude-agent-acp")
+        );
+        assert!(window.try_find("agent-start-command-choose").is_some());
+        assert!(window.try_find("agent-start-command-check").is_some());
+        assert!(
+            window.try_find("agent-problem").is_none() && window.try_find("agent-check").is_none(),
+            "said once, in the command's row"
+        );
+        assert_eq!(said(window, "agent-start-arguments-none").as_deref(), Some("None"));
+        let todo = variable("CLAUDE_CODE_ENABLE_TODO_TOOLS");
+        assert_eq!(row_value(window, &todo).as_deref(), Some("1"));
+        assert_eq!(
+            said_label(window, format!("{todo}-note")).as_deref(),
+            Some("Turns on Claude Code's todo tools, shown as the session's plan")
+        );
+        assert_eq!(
+            said_label(window, format!("{todo}-origin")).as_deref(),
+            Some("Built in")
+        );
+        assert!(window.try_find(format!("{todo}-reset")).is_none(), "as it comes");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_built_in_variable_is_changed_and_reset_without_stopping_the_engine(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let path = write_settings_agents(&dir);
+    let before_file = std::fs::read_to_string(&path).unwrap();
+    let (window, workspace) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    open_agent(cx, window, "claude");
+    let engine = engine_of(cx, &workspace);
+    let todo = variable("CLAUDE_CODE_ENABLE_TODO_TOOLS");
+
+    let items = menu_items(cx, window, &format!("{todo}-more"));
+    assert_eq!(labels(&items), ["Edit…"], "a built-in variable is never removed");
+    click(cx, window, items[0].1.clone());
+    wait_until(cx, window, |window, _| {
+        window.try_find("agent-variable-value").is_some()
+    });
+    replace_in(cx, window, "agent-variable-value", "0");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| {
+        window.try_find("agent-variable-value").is_none() && row_value(window, &todo).as_deref() == Some("0")
+    });
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        written.contains("id = \"claude\"\nenv = { CLAUDE_CODE_ENABLE_TODO_TOOLS = \"0\" }"),
+        "only what changed: {written}"
+    );
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            said_label(window, format!("{todo}-origin")).as_deref(),
+            Some("Changed from the built-in")
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        engine_of(cx, &workspace),
+        engine,
+        "the engine keeps running: sessions keep going"
+    );
+
+    click(cx, window, format!("{todo}-reset"));
+    wait_until(cx, window, |window, _| row_value(window, &todo).as_deref() == Some("1"));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        before_file,
+        "reset to the built-in"
+    );
+}
+
+#[gpui_kit::test]
+fn a_secret_variable_is_kept_in_the_keychain_and_shown_only_when_asked(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let path = write_settings_agents(&dir);
+    let setup = setup(&dir, &fake, SOURCES);
+    let vault = Arc::clone(&setup.vault);
+    let (window, _) = open_settings(cx, setup);
+    open_agent(cx, window, "fake");
+
+    click(cx, window, "agent-start-add-variable");
+    wait_until(cx, window, |window, _| window.try_find("agent-variable-name").is_some());
+    type_in(cx, window, "agent-variable-name", "2FA");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| {
+        said(window, child_of("agent-variable-name-field", "error")).is_some()
+    });
+    replace_in(cx, window, "agent-variable-name", "MINE_API_KEY");
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            said(window, child_of("agent-variable-name-field", "description"))
+                .unwrap_or_default()
+                .contains("check Secret"),
+            "a hint, never ticked for the user"
+        );
+        assert_eq!(window.find("agent-variable-secret").checked(), Some(false));
+    })
+    .unwrap();
+    click(cx, window, "agent-variable-secret");
+    type_in(cx, window, "agent-variable-value", "s3cret-value");
+    click(cx, window, dialog_action(1));
+    let row = variable("MINE_API_KEY");
+    wait_until(cx, window, |window, _| {
+        window.try_find("agent-variable-name").is_none() && window.try_find(row.clone()).is_some()
+    });
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        written.contains("MINE_API_KEY = { keychain = \"agent/fake/MINE_API_KEY\" }"),
+        "a reference only: {written}"
+    );
+    assert!(!written.contains("s3cret-value"), "the value is not in agents.toml");
+    let kept = futures::executor::block_on(vault.get("agent/fake/MINE_API_KEY")).unwrap();
+    assert!(kept.as_deref() == Some("s3cret-value"), "the value is in the keychain");
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            said_label(window, format!("{row}-origin")).as_deref(),
+            Some("Added by you, kept in the system keychain")
+        );
+        assert!(
+            said_label(window, row.clone()).is_none_or(|said| !said.contains("s3cret-value")),
+            "hidden"
+        );
+    })
+    .unwrap();
+
+    let secret = "agent-variable-secret-MINE_API_KEY";
+    click(cx, window, child_of(secret, "toggle"));
+    wait_until(cx, window, |window, _| {
+        said_label(window, child_of(secret, "value")).as_deref() == Some("s3cret-value")
+    });
+    click(cx, window, child_of(secret, "toggle"));
+    wait_until(cx, window, |window, _| {
+        said_label(window, child_of(secret, "value")).as_deref() != Some("s3cret-value")
+    });
+
+    // Removed: from agents.toml and the keychain.
+    let items = menu_items(cx, window, &format!("{row}-more"));
+    assert_eq!(labels(&items), ["Edit…", "Remove"]);
+    click(cx, window, items[1].1.clone());
+    wait_until(cx, window, |window, _| window.try_find(row.clone()).is_none());
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("MINE_API_KEY"));
+    cx.run_until_parked();
+    let kept = futures::executor::block_on(vault.get("agent/fake/MINE_API_KEY")).unwrap();
+    assert!(kept.is_none(), "gone from the keychain");
+}
+
+/// Opens the Edit dialog of agent variable `name`.
+fn edit_variable(cx: &mut TestAppContext, window: AnyWindowHandle, name: &str) {
+    let items = menu_items(cx, window, &format!("{}-more", variable(name)));
+    click(cx, window, items[0].1.clone());
+    wait_until(cx, window, |window, _| {
+        window.try_find("agent-variable-value").is_some()
+    });
+}
+
+/// What the keychain keeps under `account`.
+fn kept(vault: &Arc<dyn Vault>, account: &str) -> Option<String> {
+    futures::executor::block_on(vault.get(account)).unwrap()
+}
+
+#[gpui_kit::test]
+fn a_kept_secret_is_written_never_read_back_and_made_public_on_request(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let path = write_settings_agents(&dir);
+    let mut file = gargouille_engine::AgentsFile::open(&path).unwrap();
+    let account = gargouille_engine::secret_account("fake", "MINE_API_KEY");
+    file.set_variable(
+        "fake",
+        "MINE_API_KEY",
+        &gargouille_engine::EnvValue::Keychain(account.clone()),
+    )
+    .unwrap();
+    file.save().unwrap();
+    let setup = setup(&dir, &fake, SOURCES);
+    let vault = Arc::clone(&setup.vault);
+    futures::executor::block_on(vault.set(account.clone(), "old-value".into())).unwrap();
+    let (window, _) = open_settings(cx, setup);
+    open_agent(cx, window, "fake");
+    let secret = "agent-variable-secret-MINE_API_KEY";
+    let shown = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, _| said_label(window, child_of(secret, "value")))
+            .unwrap()
+    };
+    click(cx, window, child_of(secret, "toggle"));
+    wait_until(cx, window, |window, _| {
+        said_label(window, child_of(secret, "value")).as_deref() == Some("old-value")
+    });
+
+    // Edit opens it empty; saved empty, the keychain keeps it.
+    edit_variable(cx, window, "MINE_API_KEY");
+    cx.update_window(window, |_, window, _| {
+        assert!(value_in(window, "agent-variable-value").is_empty(), "never read back");
+        assert_eq!(window.find("agent-variable-secret").checked(), Some(true));
+    })
+    .unwrap();
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| {
+        window.try_find("agent-variable-value").is_none()
+    });
+    assert!(kept(&vault, &account).as_deref() == Some("old-value"), "kept as it was");
+
+    // Replaced: the old value shown goes.
+    edit_variable(cx, window, "MINE_API_KEY");
+    type_in(cx, window, "agent-variable-value", "new-value");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| {
+        window.try_find("agent-variable-value").is_none()
+    });
+    assert!(
+        kept(&vault, &account).as_deref() == Some("new-value"),
+        "replaced in the keychain"
+    );
+    assert!(
+        shown(cx).as_deref() != Some("old-value"),
+        "the old value is no longer shown"
+    );
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("new-value"));
+
+    // Made public: written in clear, gone from the keychain.
+    edit_variable(cx, window, "MINE_API_KEY");
+    click(cx, window, "agent-variable-secret");
+    type_in(cx, window, "agent-variable-value", "public-value");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| {
+        window.try_find("agent-variable-value").is_none()
+    });
+    cx.run_until_parked();
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("MINE_API_KEY = \"public-value\""),
+        "in agents.toml, in clear"
+    );
+    assert!(kept(&vault, &account).is_none(), "removed from the keychain");
+}
+
+#[gpui_kit::test]
+fn a_running_session_on_old_settings_is_counted_until_it_ends(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_settings_agents(&dir);
+    let (window, workspace) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    let engine = engine(cx, &workspace);
+    let session = futures::executor::block_on(engine.start_session(
+        "old".into(),
+        dir.0.clone(),
+        gargouille_model::agent::StartOptions::default(),
+    ))
+    .unwrap();
+    open_agent(cx, window, "old");
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("agent-start-outdated").is_none(), "as it started");
+    })
+    .unwrap();
+
+    click(cx, window, "agent-start-add-variable");
+    wait_until(cx, window, |window, _| window.try_find("agent-variable-name").is_some());
+    type_in(cx, window, "agent-variable-name", "FAKE_MODE");
+    type_in(cx, window, "agent-variable-value", "new");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| {
+        said(window, "agent-start-outdated").as_deref()
+            == Some("One running session uses the old settings until it is started again.")
+    });
+
+    futures::executor::block_on(engine.close_session(session)).unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("agent-start-outdated").is_none()
+    });
+}
+
+#[gpui_kit::test]
+fn the_command_and_arguments_are_edited_in_place_and_reset(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let path = write_settings_agents(&dir);
+    let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    open_agent(cx, window, "opencode");
+
+    click(cx, window, "agent-start-arguments-edit");
+    wait_until(cx, window, |window, _| {
+        window.try_find("agent-start-argument-list").is_some()
+    });
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window.try_find("agent-start-command-edit").is_none(),
+            "one row at a time"
+        );
+    })
+    .unwrap();
+    click(cx, window, "agent-start-argument-list-add");
+    cx.update_window(window, |_, window, cx| {
+        window.input("--print-logs", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.press("alt-up", cx))
+        .unwrap();
+    cx.run_until_parked();
+    click(cx, window, "agent-start-arguments-save");
+    wait_until(cx, window, |window, _| {
+        row_value(window, "agent-start-arguments").as_deref() == Some("--print-logs acp")
+    });
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        written.contains("id = \"opencode\"\nargs = [\"--print-logs\", \"acp\"]"),
+        "{written}"
+    );
+    click(cx, window, "agent-start-arguments-reset");
+    wait_until(cx, window, |window, _| {
+        row_value(window, "agent-start-arguments").as_deref() == Some("acp")
+    });
+
+    click(cx, window, "agent-start-command-edit");
+    wait_until(cx, window, |window, _| {
+        window.try_find("agent-start-command-input").is_some()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("agent-start-command-input", cx);
+        window.press("secondary-a", cx);
+        window.press("backspace", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    click(cx, window, "agent-start-command-save");
+    wait_until(cx, window, |window, _| {
+        said(window, child_of("agent-start-command-field", "error")).is_some()
+    });
+    replace_in(cx, window, "agent-start-command-input", "/opt/opencode/bin/opencode");
+    click(cx, window, "agent-start-command-save");
+    wait_until(cx, window, |window, _| {
+        row_value(window, "agent-start-command").as_deref() == Some("/opt/opencode/bin/opencode")
+    });
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("id = \"opencode\"\ncommand = \"/opt/opencode/bin/opencode\"")
+    );
+    click(cx, window, "agent-start-command-reset");
+    wait_until(cx, window, |window, _| {
+        row_value(window, "agent-start-command").as_deref() == Some("opencode")
+    });
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("opencode"));
 }
 
 #[gpui_kit::test]
@@ -11573,7 +11994,14 @@ fn open_on_forge(
     .unwrap();
     file.set_default(Some("fake")).unwrap();
     file.save().unwrap();
-    let (window, workspace) = open_workspace(cx, setup_with_git(&dir, &fake, SOURCES, forge.environment()));
+    // The agent runs git in its worktree: the resolved `PATH` it starts with holds git's
+    // directory, besides the test's own `bin`.
+    let mut setup = Arc::try_unwrap(setup_with_git(&dir, &fake, SOURCES, forge.environment()))
+        .unwrap_or_else(|_| unreachable!("only held here"));
+    let git = gargouille_platform::find_program("git").expect("git, for the forge");
+    let path = std::env::join_paths([dir.0.join("bin"), git.parent().unwrap().to_owned()]).unwrap();
+    setup.programs = Programs::fixed(ProgramPath::new(path, None));
+    let (window, workspace) = open_workspace(cx, Arc::new(setup));
     (dir, fake, window, workspace)
 }
 
@@ -17204,11 +17632,17 @@ fn a_session_that_cannot_start_says_why_and_the_items_stay_chosen(cx: &mut TestA
 fn the_bar_says_a_session_is_starting_until_it_opens(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt as _;
     let (_dir, window, workspace) = inbox_of_three_with_agent(cx, &|dir| {
-        // The agent takes a while to start.
+        // The agent takes a while to start. It starts with the resolved `PATH` (the test's own
+        // `bin`), so `sleep` is named by its path.
         let script = dir.0.join("slow-agent");
+        let sleep = gargouille_platform::find_program("sleep").expect("sleep");
         std::fs::write(
             &script,
-            format!("#!/bin/sh\nsleep 1\nexec '{}' \"$@\"\n", fake_agent().display()),
+            format!(
+                "#!/bin/sh\n'{}' 1\nexec '{}' \"$@\"\n",
+                sleep.display(),
+                fake_agent().display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();

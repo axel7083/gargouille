@@ -61,6 +61,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
+use gargouille_platform::Programs;
+
 use gargouille_model::SourceIdentity;
 use gargouille_model::agent::{
     AgentDeletion, AgentSession, AnswerError, Attachment, AttachmentError, CheckedAgent, ConfigError, ConfigOption,
@@ -77,8 +79,8 @@ use serde_json::Value;
 use tokio::sync::{broadcast, watch};
 
 pub use agents::{
-    AGENTS_VERSION, AgentConfig, AgentsConfig, AgentsFile, DETAILS_WAIT, MAX_CONTEXT_BYTES, MAX_ITEMS_EMBEDDED,
-    MAX_REVIEW_COMMENTS_BYTES, NewAgent, agent_route,
+    AGENTS_VERSION, AgentConfig, AgentsConfig, AgentsFile, DETAILS_WAIT, EnvValue, MAX_CONTEXT_BYTES,
+    MAX_ITEMS_EMBEDDED, MAX_REVIEW_COMMENTS_BYTES, NewAgent, agent_route, secret_account, valid_variable_name,
 };
 pub use attention::{Attention, Facts, ReviewFacts, Why, attention, care};
 pub use briefs::{BriefText, BriefsStatus, ItemBrief, agent_group};
@@ -137,6 +139,9 @@ pub struct EngineOptions {
     /// How a person's picture off every connection's host (the source's avatar host, a CDN) is
     /// reached: without credentials ([`HttpFetch`]; recorded answers in tests).
     pub pictures: Arc<dyn Fetch>,
+    /// Where agents' programs are looked up, and the `PATH` they start with: the user's login
+    /// shell's ([`Programs::login_shell`]), shared with the app; a fixed one in tests.
+    pub programs: Programs,
 }
 
 impl std::fmt::Debug for EngineOptions {
@@ -379,7 +384,14 @@ pub(crate) struct Shared {
     sources: SourcesConfig,
     /// The feeds of the connections' default views the engine added to `sources`, by id.
     default_views: HashMap<String, &'static gargouille_source::DefaultView>,
-    agents: AgentsConfig,
+    /// The agents, replaced whole when `agents.toml` changes ([`Engine::set_agents`]): a running
+    /// session keeps what it started with.
+    agents: RwLock<Arc<AgentsConfig>>,
+    /// Where agents' programs are looked up, and the `PATH` they start with.
+    programs: Programs,
+    /// Each agent's secrets' revision, bumped when one of their values is written: a session
+    /// started before uses the old value.
+    secret_revisions: std::sync::Mutex<HashMap<String, u64>>,
     /// `providers.toml`.
     providers: PathBuf,
     /// How providers are reached when tested.
@@ -447,6 +459,27 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    /// The agents, as `agents.toml` says now.
+    fn agents(&self) -> Arc<AgentsConfig> {
+        Arc::clone(&self.agents.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Agent `id`'s secrets' revision.
+    fn secret_revision(&self, id: &str) -> u64 {
+        self.secret_revisions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Tells the frontends what the agents' list says changed: `agents.toml`, a session on old
+    /// settings started or ended.
+    async fn agents_changed(&self) {
+        self.publish_unrecorded(Changed::Agents, String::new()).await;
+    }
+
     /// The lock of `connection`'s state ([`Shared`]'s `connection_locks`).
     fn connection_lock(&self, connection: &str) -> Arc<tokio::sync::Mutex<()>> {
         Arc::clone(
@@ -599,7 +632,9 @@ impl Engine {
             store,
             sources,
             default_views,
-            agents: options.agents,
+            agents: RwLock::new(Arc::new(options.agents)),
+            programs: options.programs,
+            secret_revisions: std::sync::Mutex::default(),
             providers: options.providers,
             llm: options.llm,
             tokens: Arc::clone(&options.tokens),
@@ -1202,6 +1237,40 @@ impl Engine {
     /// program found), which is the default.
     pub fn agents(&self) -> Handle<Vec<ConfiguredAgent>> {
         self.spawn(|shared| Box::pin(async move { Ok(agents::list(&shared)) }))
+    }
+
+    /// `agents.toml` changed: its agents from now on, without stopping anything. The next
+    /// session of an agent starts as it now says; a running one keeps what it started with
+    /// ([`ConfiguredAgent::outdated_sessions`] counts them), until it is started again. The
+    /// frontends are told ([`Changed::Agents`]).
+    pub fn set_agents(&self, agents: AgentsConfig) -> Handle<()> {
+        // Taken now, in the caller's order: two changes in a row never land the other way round.
+        *self.shared.agents.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(agents);
+        self.spawn(|shared| {
+            Box::pin(async move {
+                shared.agents_changed().await;
+                Ok(())
+            })
+        })
+    }
+
+    /// A value of agent `id`'s secret variables was written to the keychain: its next session
+    /// reads it; a running one keeps the old one, and is counted as on old settings
+    /// ([`ConfiguredAgent::outdated_sessions`]).
+    pub fn secret_written(&self, id: String) -> Handle<()> {
+        *self
+            .shared
+            .secret_revisions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(id)
+            .or_default() += 1;
+        self.spawn(|shared| {
+            Box::pin(async move {
+                shared.agents_changed().await;
+                Ok(())
+            })
+        })
     }
 
     /// Starts agent `id` and tells what it says about itself (who it is, what it can do, how to

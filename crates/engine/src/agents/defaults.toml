@@ -1,21 +1,26 @@
-# The agents Gargouille knows out of the box. The user's agents.toml adds agents, and replaces one
-# of these by giving its id. An agent is offered when its command is found.
-version = 1
+# The agents Gargouille knows out of the box. The user's agents.toml adds agents, and changes one
+# of these by giving its id and only what changes. An agent is offered when its command is found.
+# What each agent needs is data here: its command, arguments, variables, a one-line note per
+# variable (`notes`) and how its command is installed (`install`).
+version = 2
 
 [[agent]]
 id = "opencode"
 name = "OpenCode"
 command = "opencode"
 args = ["acp"]
+install = "npm install -g opencode-ai"
 
 [[agent]]
 id = "claude"
 name = "Claude"
 command = "claude-agent-acp"
-# Turns on Claude Code's todo tools, which claude-agent-acp reports as the session's plan.
+install = "npm install -g @agentclientprotocol/claude-agent-acp"
 env = { CLAUDE_CODE_ENABLE_TODO_TOOLS = "1" }
+notes = { CLAUDE_CODE_ENABLE_TODO_TOOLS = "Turns on Claude Code's todo tools, shown as the session's plan" }
 
 [[agent]]
 id = "codex"
 name = "Codex"
 command = "codex-acp"
+install = "npm install -g @zed-industries/codex-acp"

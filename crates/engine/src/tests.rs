@@ -467,6 +467,9 @@ fn entry(number: u64, reason: Reason, updated_at: Timestamp) -> FeedEntry {
 
 // ----- a token store and a temp folder -----
 
+/// The value the keychain keeps for agent `fake`'s secret variable `FAKE_API_KEY`.
+const AGENT_SECRET: &str = "agent-secret-value";
+
 /// The keychain: `read-token` for connection `fake`, and its write token when there is one.
 #[derive(Default)]
 struct FakeTokens(Option<&'static str>);
@@ -476,6 +479,8 @@ impl TokenStore for FakeTokens {
         let token = match account {
             "fake" => Some("read-token"),
             "fake:write" => self.0,
+            // A secret variable of agent `fake`'s.
+            "agent/fake/FAKE_API_KEY" => Some(AGENT_SECRET),
             _ => None,
         };
         Box::pin(async move { Ok(token.map(str::to_owned)) })
@@ -548,6 +553,20 @@ fn start_with_tokens(
     agents: AgentsConfig,
     tokens: FakeTokens,
 ) -> Engine {
+    let programs = gargouille_platform::Programs::fixed(gargouille_platform::ProgramPath::from_env());
+    start_with_programs(dir, script, sources, agents, tokens, programs)
+}
+
+/// An engine on `sources` with `agents` and `tokens`, agents found on `programs`, reading its
+/// feeds only when asked.
+fn start_with_programs(
+    dir: &TempDir,
+    script: &Arc<Script>,
+    sources: &str,
+    agents: AgentsConfig,
+    tokens: FakeTokens,
+    programs: gargouille_platform::Programs,
+) -> Engine {
     Engine::start(EngineOptions {
         database: dir.0.join("gargouille.db"),
         sources: SourcesConfig::parse(sources).unwrap(),
@@ -560,6 +579,7 @@ fn start_with_tokens(
         git: crate::GitOptions::new(dir.0.join("data")),
         avatars: dir.0.join("avatars"),
         pictures: Arc::new(Pictures(Arc::clone(&script.pictures))),
+        programs,
     })
     .unwrap()
 }
@@ -2068,6 +2088,166 @@ fn a_session_streams_its_updates_and_ends_its_turn() {
         futures::executor::block_on(engine.prompt_text(session, "hello".into())),
         Err(Error::NotRunning(_))
     ));
+}
+
+/// What the agent of session `session` answers `prompt`: its last message.
+fn answer(engine: &Engine, session: gargouille_model::agent::SessionKey, prompt: &str) -> String {
+    use gargouille_model::agent::{Entry, MessageRole};
+
+    futures::executor::block_on(engine.prompt_text(session, prompt.into())).unwrap();
+    futures::executor::block_on(engine.session(session))
+        .unwrap()
+        .unwrap()
+        .entries
+        .into_iter()
+        .rev()
+        .find_map(|entry| match entry.entry {
+            Entry::Message {
+                role: MessageRole::Agent,
+                text,
+                ..
+            } => Some(text),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// How many sessions of agent `id` run with old settings.
+fn outdated(engine: &Engine, id: &str) -> usize {
+    futures::executor::block_on(engine.agents())
+        .unwrap()
+        .into_iter()
+        .find(|agent| agent.id == id)
+        .unwrap()
+        .outdated_sessions
+}
+
+#[test]
+fn changed_agents_apply_to_the_next_session_and_a_running_one_keeps_the_old_settings() {
+    use crate::{EnvValue, secret_account};
+
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &[]);
+    let mut changes = engine.changes();
+    let first = start_session(&engine, &dir).unwrap();
+    assert!(!answer(&engine, first, "env").contains("FAKE_MODE="));
+    assert_eq!(outdated(&engine, "fake"), 0);
+
+    let path = dir.0.join("agents.toml");
+    let mut file = crate::AgentsFile::open(&path).unwrap();
+    file.set_variable("fake", "FAKE_MODE", &EnvValue::Plain("new".into()))
+        .unwrap();
+    file.set_variable(
+        "fake",
+        "FAKE_API_KEY",
+        &EnvValue::Keychain(secret_account("fake", "FAKE_API_KEY")),
+    )
+    .unwrap();
+    file.save().unwrap();
+    futures::executor::block_on(engine.set_agents(AgentsConfig::load(&path).unwrap())).unwrap();
+
+    let told = std::iter::from_fn(|| changes.try_recv().ok()).any(|commit| {
+        commit
+            .changes
+            .iter()
+            .any(|change| change.entity == crate::Changed::Agents)
+    });
+    assert!(told, "the frontends are told the agents changed");
+    assert_eq!(
+        outdated(&engine, "fake"),
+        1,
+        "the running session keeps the old settings"
+    );
+    assert!(
+        !answer(&engine, first, "env").contains("FAKE_MODE="),
+        "not stopped, nor started again"
+    );
+
+    let second = start_session(&engine, &dir).unwrap();
+    let environment = answer(&engine, second, "env");
+    assert!(environment.contains("FAKE_MODE=new"), "the new variable");
+    assert!(
+        environment.contains(&format!("FAKE_API_KEY={AGENT_SECRET}")),
+        "the secret is read from the keychain when the agent starts"
+    );
+    assert_eq!(outdated(&engine, "fake"), 1, "the new one is up to date");
+    futures::executor::block_on(engine.close_session(first)).unwrap();
+    assert_eq!(outdated(&engine, "fake"), 0);
+    futures::executor::block_on(engine.close_session(second)).unwrap();
+}
+
+#[test]
+fn an_agent_starts_with_the_path_it_was_found_on_unless_it_sets_its_own() {
+    use crate::EnvValue;
+
+    let dir = TempDir::new();
+    let fake = fake_agent();
+    let bin = fake.parent().unwrap().to_owned();
+    // The login shell's `PATH`, as resolved: the agent's directory and another one.
+    let resolved = std::env::join_paths([bin.clone(), dir.0.join("tools")]).unwrap();
+    let path = dir.0.join("agents.toml");
+    let mut file = crate::AgentsFile::open(&path).unwrap();
+    for id in ["fake", "own"] {
+        file.set_agent(&crate::NewAgent {
+            id: id.into(),
+            name: id.into(),
+            // A name, found on the resolved `PATH` only.
+            command: fake.file_name().unwrap().to_string_lossy().into_owned(),
+            args: Vec::new(),
+            env: Vec::new(),
+        })
+        .unwrap();
+    }
+    file.set_variable("own", "PATH", &EnvValue::Plain("/its/own".into()))
+        .unwrap();
+    file.save().unwrap();
+    let programs = gargouille_platform::Programs::fixed(gargouille_platform::ProgramPath::new(resolved.clone(), None));
+    let engine = start_with_programs(
+        &dir,
+        &Arc::new(Script::default()),
+        SOURCES,
+        AgentsConfig::load(&path).unwrap(),
+        FakeTokens::default(),
+        programs,
+    );
+    let start = |agent: &str| {
+        futures::executor::block_on(engine.start_session(
+            agent.into(),
+            dir.0.clone(),
+            gargouille_model::agent::StartOptions::default(),
+        ))
+        .unwrap()
+    };
+    let found = start("fake");
+    let environment = answer(&engine, found, "env");
+    assert!(
+        environment
+            .lines()
+            .any(|line| line == format!("PATH={}", resolved.to_string_lossy())),
+        "the login shell's PATH: {environment}"
+    );
+    let own = start("own");
+    assert!(
+        answer(&engine, own, "env").lines().any(|line| line == "PATH=/its/own"),
+        "its own PATH wins"
+    );
+}
+
+#[test]
+fn a_secret_variable_missing_from_the_keychain_says_so() {
+    use crate::EnvValue;
+
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &[]);
+    let path = dir.0.join("agents.toml");
+    let mut file = crate::AgentsFile::open(&path).unwrap();
+    file.set_variable("fake", "GONE_KEY", &EnvValue::Keychain("agent/fake/GONE_KEY".into()))
+        .unwrap();
+    file.save().unwrap();
+    futures::executor::block_on(engine.set_agents(AgentsConfig::load(&path).unwrap())).unwrap();
+
+    let error = start_session(&engine, &dir).unwrap_err().to_string();
+    assert!(error.contains("GONE_KEY") && error.contains("keychain"), "{error}");
 }
 
 #[test]

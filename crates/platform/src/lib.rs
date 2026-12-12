@@ -17,7 +17,7 @@ mod secrets;
 pub mod tray;
 
 pub use install::Install;
-pub use programs::{ProgramPath, find_program};
+pub use programs::{ProgramPath, Programs, find_program};
 pub use secrets::{Keychain, SecretsError};
 
 /// The app's identity. One id names the app everywhere: the Flatpak, the desktop file and icon,

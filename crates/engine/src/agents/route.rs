@@ -190,11 +190,8 @@ async fn set(agent: &AgentConfig, connection: &Connection, resolved: &Resolved) 
 
 /// Sets agent `agent`'s provider on `connection`, just started, when it has one: before any
 /// session. A failure says why; the caller stops the agent.
-pub(super) async fn apply(shared: &Shared, agent: &str, connection: &Connection) -> Result<()> {
-    let config = shared
-        .agents
-        .agent(agent)
-        .ok_or_else(|| Error::UnknownAgent(agent.to_owned()))?;
+pub(super) async fn apply(shared: &Shared, config: &AgentConfig, connection: &Connection) -> Result<()> {
+    let agent = config.id.as_str();
     let Some(resolved) = resolve(shared, config, connection.report()).await? else {
         return Ok(());
     };
@@ -213,9 +210,11 @@ pub(super) async fn apply(shared: &Shared, agent: &str, connection: &Connection)
 /// by itself.
 pub(super) async fn access(shared: &Shared, agent: &str, connection: &Connection) -> Result<ModelAccess> {
     let config = shared
-        .agents
+        .agents()
         .agent(agent)
+        .cloned()
         .ok_or_else(|| Error::UnknownAgent(agent.to_owned()))?;
+    let config = &config;
     let report = connection.report();
     let Some(id) = &config.provider else {
         return Ok(report
@@ -270,7 +269,7 @@ pub(super) async fn access(shared: &Shared, agent: &str, connection: &Connection
 /// The names of the agents reaching their model through provider `id`.
 pub(crate) fn users(shared: &Shared, id: &str) -> Vec<String> {
     shared
-        .agents
+        .agents()
         .agents
         .iter()
         .filter(|agent| agent.provider.as_deref() == Some(id))

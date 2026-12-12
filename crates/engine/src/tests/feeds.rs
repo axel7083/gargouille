@@ -52,6 +52,7 @@ fn start(dir: &TempDir, script: &Arc<Script>, sources: &str) -> Engine {
         git: crate::GitOptions::new(dir.0.join("data")),
         avatars: dir.0.join("avatars"),
         pictures: Arc::new(super::Offline),
+        programs: gargouille_platform::Programs::fixed(gargouille_platform::ProgramPath::from_env()),
     })
     .unwrap()
 }

@@ -460,7 +460,7 @@ pub fn add_connection(settings: &Entity<Settings>, window: &mut Window, cx: &mut
     let name = cx.new(|cx| InputState::new(window, cx));
     let email = cx.new(|cx| InputState::new(window, cx).placeholder("me@example.com"));
     let token = cx.new(|cx| InputState::new(window, cx).masked(true));
-    let programs = setup.programs.clone();
+    let programs = setup.programs.current();
     let form = cx.new(|cx| {
         let subscriptions = vec![
             cx.subscribe_in(
@@ -848,7 +848,7 @@ fn token_dialog(settings: &Entity<Settings>, id: &str, usage: TokenUse, window: 
         .kind(&connection.kind)
         .and_then(|kind| kind.login_cli(&connection.url))
         .filter(|_| usage == TokenUse::Read)
-        .and_then(|cli| LoginClis::new(setup.programs.clone()).find(cli));
+        .and_then(|cli| LoginClis::new(setup.programs.current()).find(cli));
     let token = cx.new(|cx| InputState::new(window, cx).masked(true));
     let form = cx.new(|_| TokenForm {
         settings: settings.downgrade(),

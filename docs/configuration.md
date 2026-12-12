@@ -104,7 +104,7 @@ place: your comments and the keys this version does not know (logged) stay.
 ## `agents.toml`
 
 ```toml
-version = 1
+version = 2
 default = "claude"          # optional: the agent a session starts with, unless another is chosen
 
 [[agent]]
@@ -112,18 +112,57 @@ id = "mine"
 name = "My agent"
 command = "my-agent"        # a name looked up on PATH, or a path
 args = ["--acp"]            # optional
-env = { MY_AGENT_LOG = "1" } # optional, added to Gargouille's environment
+env = { MY_AGENT_LOG = "1", MY_AGENT_KEY = { keychain = "agent/mine/MY_AGENT_KEY" } } # optional
 provider = "company"        # optional: reaches its model through this provider of providers.toml
 system_prompt = """
 Answer in French.
 """                         # optional: instructions for every session it starts
+notes = { MY_AGENT_LOG = "Logs every request" } # optional: what each variable does, one line
+install = "npm install -g my-agent" # optional: how its command is installed
+
+# A known agent: only what changes.
+[[agent]]
+id = "claude"
+env = { CLAUDE_CODE_ENABLE_TODO_TOOLS = "0" }
 ```
 
 Gargouille knows OpenCode (`opencode acp`), Claude (`claude-agent-acp`) and Codex (`codex-acp`)
-([defaults](../crates/engine/src/agents/defaults.toml)). The file adds agents; an agent with the
-id of a known one (`opencode`, `claude`, `codex`) replaces it whole. Without the file, the known
-ones are all there is. An agent is installed when its `command` is found: a path that exists, or a
-name on `PATH` (on Windows, with the extensions of `PATHEXT`).
+([defaults](../crates/engine/src/agents/defaults.toml): each with its command, arguments,
+variables, a one-line note per variable and how to install its command; data, nothing in the code
+knows one agent from another). The file adds agents; an entry with the id of a known one
+(`opencode`, `claude`, `codex`) changes it field by field: what it gives (`name`, `command`,
+`args`, `provider`, `system_prompt`, `install`) replaces the known agent's, and its variables and
+notes are merged by name, so a known variable is changed, never dropped. An agent of the user's
+needs a `name` and a `command`. Without the file, the known ones are all there is.
+
+**Versions.** This is version 2. Version 1 read an entry with a known id as replacing that agent
+whole, required its `name` and `command`, and took only strings as variables' values; a version 1
+file is still read that way, and written as version 2 the first time Gargouille changes it (an entry
+with a known id then merges over it: the known variables it left out come back). An older
+Gargouille reading version 2 says it was written by a newer one. `notes` and `install` are
+additive keys.
+
+An agent is installed when its `command` is found: a path that exists, or a name on the `PATH` of
+the user's login shell, on Windows with the extensions of `PATHEXT`, and it is **started with that
+`PATH`** (unless its `env` sets its own), so that an adapter's `#!/usr/bin/env node` finds the
+`node` a terminal would. The `PATH` is resolved once, off the UI thread, when Gargouille starts
+(`$SHELL -i -l`: interactive too, as VS Code and Zed ask, because version managers such as nvm set
+it in `.bashrc`/`.zshrc`, which a non-interactive shell skips; in its own process group, stopped
+whole after 3 s), and asked again by the command row's **Check again** (an install added a
+directory to it). Until it is in, and when there is no such shell (Windows) or it fails, this
+process's `PATH`.
+
+A variable's value is a string written in the file, or, for a secret the user marked so,
+`{ keychain = "agent/<id>/<name>" }`: the value is kept in the system keychain under the
+variable's own account, read each time the agent starts, never written to the file or the log. Any
+other account is refused: a reference never hands the agent a provider's key or a connection's
+token, and removing the variable deletes only its own account. Settings › Agents shows an agent's
+command (where it was found, or how to install it), arguments and variables (each with its note
+and whether it is built in, changed from the built-in or the user's) and edits them in place: each
+field is reset to the built-in on its own. Writing a secret writes the keychain first, then the
+file, and puts the keychain's old value back if the file cannot be saved. A change is given to the
+running engine: the agent's next session starts with it, and the sessions running keep what they
+started with until they are started again (the page says how many, a secret's new value included).
 
 Agents speak the [Agent Client Protocol](https://agentclientprotocol.com). Gargouille always asks
 for version 2 (in Preview: ready to build on, not frozen); there is no setting for it. An agent
@@ -137,8 +176,8 @@ speak v2; OpenCode, Gemini CLI and Goose speak v1. An agent answering another ve
 An agent reaches its model by its own sign-in, unless it names a `provider` of
 [`providers.toml`](#providerstoml) (an optional key of version 1: a file without it reads as before,
 and an older Gargouille leaves it out with a warning). Choosing one in the settings for a built-in
-agent writes that agent whole into the file, with the provider; choosing its own sign-in again
-takes it out when it is then the same as the built-in one. The agent keeps a provider for its
+agent writes its id and the provider into the file; choosing its own sign-in again takes the
+provider off, and the entry with it when nothing else is left. The agent keeps a provider for its
 process only, so Gargouille sets it (ACP `providers/set`, ACP v2's) each time it starts the agent,
 after `initialize` and before any session: the first provider the agent lists that takes one of
 the forms the provider was recorded speaking, with the provider's base URL in that form's

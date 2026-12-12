@@ -542,6 +542,9 @@ pub struct ConfiguredAgent {
     /// The provider of Gargouille's it reaches its model through (its id in `providers.toml`);
     /// `None`: its own sign-in.
     pub provider: Option<String>,
+    /// How many of its sessions run with what it was started with before `agents.toml` last
+    /// changed it: they keep the old settings until they are started again.
+    pub outdated_sessions: usize,
 }
 
 /// What an agent said about itself when it was started, and how it reaches its model.

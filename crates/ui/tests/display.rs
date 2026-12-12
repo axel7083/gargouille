@@ -1597,13 +1597,15 @@ fn a_long_text_value_wraps_inside_its_column(cx: &mut TestAppContext) {
         let term = window.find("facts-name-0").bounds();
         let short = window.find("facts-value-2").bounds();
         for (index, text) in [BRANCH, LINK, "Open"].into_iter().enumerate() {
-            let value = window.find(format!("facts-value-{index}")).bounds();
+            // The text drawn, not only its box, lies inside the list.
+            let id = gpui_kit::ElementId::Name(format!("facts-value-{index}").into());
+            let drawn = window.find((id.clone(), "text")).bounds();
             assert!(
-                value.left() >= list.left() && value.right() <= list.right(),
-                "{text}: {value:?} runs past the list at {list:?}"
+                drawn.left() >= list.left() && drawn.right() <= list.right() && drawn.bottom() <= list.bottom(),
+                "{text}: {drawn:?} runs past the list at {list:?}"
             );
-            // Said whole, cut nowhere: its name is the whole value.
-            assert_eq!(window.find(format!("facts-value-{index}")).label(), Some(text));
+            // Its name stays the whole value.
+            assert_eq!(window.find(id).label(), Some(text));
         }
         let branch = window.find("facts-value-0").bounds();
         assert!(

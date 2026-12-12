@@ -410,6 +410,8 @@ inbox.empty.description:
   en: New notifications show up here as your sources are read.
 inbox.search:
   en: Search
+inbox.search.landmark:
+  en: Search the inbox
 inbox.filter:
   en: Search the inbox
 inbox.no_match.title:

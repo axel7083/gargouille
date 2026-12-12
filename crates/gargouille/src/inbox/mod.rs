@@ -27,7 +27,8 @@ use gargouille_ui::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Window, div,
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Role, SharedString, Subscription,
+    TestSupportExt as _, Window, div,
 };
 
 gpui_kit::actions!(
@@ -837,7 +838,21 @@ impl Render for InboxView {
             .size_full()
             .flex()
             .flex_col()
-            .child(div().flex_shrink_0().px(Space::Sm).pb(Space::Xs).child(field))
+            .child(
+                // A search landmark, for assistive technology.
+                div()
+                    .id("inbox-search")
+                    .test_support()
+                    .role(Role::Search)
+                    .aria_label(text("inbox.search.landmark"))
+                    .flex_shrink_0()
+                    // Inset on every side, as the kit lays out a focused search at the top of
+                    // its panel: the panel's content scrolls and cuts what passes its top edge,
+                    // the field's focus ring included.
+                    .px(Space::Sm)
+                    .py(Space::Xs)
+                    .child(field),
+            )
             .child(div().flex_1().min_h_0().child(list))
             .into_any_element()
     }

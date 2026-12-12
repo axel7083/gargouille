@@ -1129,6 +1129,48 @@ fn the_inbox_is_searched_with_free_text_and_qualifiers(cx: &mut TestAppContext) 
     assert_eq!(inbox_rows(cx, window), all);
 }
 
+/// The width of the focus ring gpui-component draws outside a control's border
+/// (`gpui_component::styled::FOCUS_RING_WIDTH`, crate-private): an ancestor that clips its content
+/// cuts it unless the control leaves it this much room.
+fn focus_ring_width() -> Pixels {
+    Pixels::from(3.0)
+}
+
+/// The search field sits in its panel's scrolling content, which cuts what passes its edges: the
+/// field leaves its focus ring room on the top and the sides, whole under the panel's header
+/// (#584). Its search landmark is named after what it searches.
+#[gpui_kit::test]
+fn the_inbox_search_field_has_room_for_its_focus_ring(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::Mention)];
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    // Without the notice under the header, the content starts where the header ends.
+    click(cx, window, "inbox-rules-only-close");
+    click(cx, window, "inbox-filter");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("inbox-rules-only").is_none(), "no notice");
+        let search = window.find("inbox-search");
+        assert_eq!(search.role(), Some(Role::Search), "a search landmark");
+        assert_eq!(search.label(), Some("Search the inbox"));
+        let content_top = window.find("inbox-header").bounds().bottom();
+        let panel = window.find("inbox-panel").bounds();
+        let field = window.find("inbox-search-input").bounds();
+        assert!(
+            field.top() - focus_ring_width() >= content_top,
+            "the ring's top shows: the field at {:?}, the content from {:?}",
+            field.top(),
+            content_top
+        );
+        assert!(
+            field.left() - focus_ring_width() >= panel.left() && field.right() + focus_ring_width() <= panel.right(),
+            "the ring's sides show: the field {field:?} in the panel {panel:?}"
+        );
+    })
+    .unwrap();
+}
+
 /// A search follows the engine, as the inbox does.
 #[gpui_kit::test]
 fn the_inbox_searched_follows_the_engine(cx: &mut TestAppContext) {

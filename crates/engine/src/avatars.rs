@@ -1,8 +1,7 @@
 //! People's pictures (#521): the avatars the sources name (a reviewer's, a comment author's, an
 //! item's author's), read in the background and kept on disk, in the cache directory, for the
 //! app to draw from a local file. Nothing is read on the UI thread: an item's people's once it is
-//! opened, the authors of a feed's entries once the feed is read (#600), so that the lists' rows
-//! draw them too.
+//! opened, the authors of the rows a list returns once it is read (#600), in the background.
 //!
 //! A picture on a connection's own host (a self-hosted instance's) is read through the
 //! connection, with its token ([`Connector::picture`]); any other (the source's avatar host, a
@@ -24,7 +23,7 @@ use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _};
 use gargouille_model::{Item, ItemKey, ReviewThread, Section, Timestamp};
 use gargouille_source::http::{Fetch, MAX_PICTURE, Request, Response};
-use gargouille_source::{Connector, FeedConfig};
+use gargouille_source::Connector;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -40,7 +39,8 @@ const RETRY_AFTER: i64 = 60 * 60 * 1000;
 /// How long reading one picture may take.
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// How many pictures one read reads at the same time, at most (a feed's authors may be many).
+/// How many pictures are read at the same time, at most, across every read (a list's authors
+/// may be many).
 const AT_ONCE: usize = 4;
 
 /// How long after a picture is shown the index is written down: the pictures shown meanwhile
@@ -68,6 +68,21 @@ pub(crate) struct Avatars {
     reads: Mutex<Reads>,
     /// Whether the index is to be written down, [`SHOWN_SAVED_AFTER`] after a picture was shown.
     saving: Arc<AtomicBool>,
+    /// The reads in flight, across every caller: [`AT_ONCE`] at most.
+    permits: tokio::sync::Semaphore,
+    /// What the lists asked for, not read yet ([`Avatars::want`]).
+    lists: Mutex<Lists>,
+    /// Wakes [`run_lists`] when the lists ask for a picture.
+    lists_wake: tokio::sync::Notify,
+}
+
+/// The pictures the lists' rows asked for, each once, in the order they asked.
+#[derive(Debug, Default)]
+struct Lists {
+    wanted: Vec<(String, ItemKey, String)>,
+    asked: std::collections::HashSet<(String, ItemKey, String)>,
+    /// When the earliest of their rows was shown.
+    since: Option<Timestamp>,
 }
 
 impl std::fmt::Debug for Avatars {
@@ -130,6 +145,9 @@ impl Avatars {
             index: Arc::new(tokio::sync::Mutex::new(None)),
             reads: Mutex::default(),
             saving: Arc::new(AtomicBool::new(false)),
+            permits: tokio::sync::Semaphore::new(AT_ONCE),
+            lists: Mutex::default(),
+            lists_wake: tokio::sync::Notify::new(),
         }
     }
 
@@ -183,15 +201,35 @@ impl Avatars {
         });
     }
 
-    /// Reads the pictures of `urls`, named by item `key`, not kept yet or kept for longer than a
-    /// day, through `connector` (their source's connection) on its host, without credentials
-    /// elsewhere. The items whose pictures are new or changed: `key`, and the items that asked
-    /// for one of them while it was read for `key`. A picture another item is reading is not read
-    /// again: `key` is told with that item.
-    pub(crate) async fn fetch(&self, connector: &dyn Connector, key: &ItemKey, urls: Vec<String>) -> Vec<ItemKey> {
-        self.fetch_at(connector, key, urls, Timestamp::now()).await
+    /// Asks for the pictures `wanted` names, each by the connection and the item of a row a list
+    /// returned shown at `shown_at`, not kept: read by [`run_lists`], one read at a time.
+    pub(crate) fn want(&self, wanted: Vec<(String, ItemKey, String)>, shown_at: Timestamp) {
+        if wanted.is_empty() {
+            return;
+        }
+        {
+            let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
+            lists.since = Some(lists.since.map_or(shown_at, |since| since.min(shown_at)));
+            for one in wanted {
+                if lists.asked.insert(one.clone()) {
+                    lists.wanted.push(one);
+                }
+            }
+        }
+        self.lists_wake.notify_one();
     }
 
+    /// What the lists asked for since last taken, in the order they asked, and since when their
+    /// rows were shown.
+    fn take_wanted(&self) -> (Vec<(String, ItemKey, String)>, Option<Timestamp>) {
+        let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
+        lists.asked.clear();
+        (std::mem::take(&mut lists.wanted), lists.since.take())
+    }
+
+    /// Reads, the same way, each picture `wanted` names for an item: [`fetch_each`](Self::fetch_each)
+    /// at `now`; the items whose pictures are new or changed.
+    #[cfg(test)]
     pub(crate) async fn fetch_at(
         &self,
         connector: &dyn Connector,
@@ -200,90 +238,81 @@ impl Avatars {
         now: Timestamp,
     ) -> Vec<ItemKey> {
         let wanted = urls.into_iter().map(|url| (key.clone(), url)).collect();
-        self.fetch_for_at(connector, wanted, now).await
+        let mut told: Vec<ItemKey> = Vec::new();
+        self.fetch_each(connector, wanted, now, now, &mut |keys| {
+            for key in keys {
+                if !told.contains(&key) {
+                    told.push(key);
+                }
+            }
+        })
+        .await;
+        told
     }
 
-    /// Reads the pictures `wanted` names, each by an item that shows it (a feed's entries, their
-    /// authors'), as [`fetch`](Self::fetch) does: each URL once, however many items show it. The
-    /// items whose pictures are new or changed.
-    pub(crate) async fn fetch_for(&self, connector: &dyn Connector, wanted: Vec<(ItemKey, String)>) -> Vec<ItemKey> {
-        self.fetch_for_at(connector, wanted, Timestamp::now()).await
-    }
-
-    pub(crate) async fn fetch_for_at(
+    /// Reads the pictures `wanted` names, each by an item that shows it, through `connector`
+    /// (their source's connection) on its host, without credentials elsewhere: those not kept
+    /// yet, or kept for longer than a day. Each URL is read once however many items show it, and
+    /// not while another read reads it (its items are told with that one); [`AT_ONCE`] at most
+    /// at the same time across every read.
+    ///
+    /// Each picture new or changed is `told` with its items as soon as it is kept, in the order
+    /// the reads end. What is shown since `shown_since` stays: a picture is neither read once it
+    /// fills the cache nor kept when it would not fit beside it ([`MAX_BYTES`]), so that a list
+    /// larger than the cache does not read its pictures over and over.
+    pub(crate) async fn fetch_each(
         &self,
         connector: &dyn Connector,
         wanted: Vec<(ItemKey, String)>,
         now: Timestamp,
-    ) -> Vec<ItemKey> {
-        let due: Vec<(String, Option<String>)> = {
-            let mut index = self.index.lock().await;
-            let index = self.loaded(&mut index).await;
-            let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
-            reads.failed.retain(|_, at| now.0.saturating_sub(at.0) < RETRY_AFTER);
-            let mut due = Vec::new();
-            for (key, url) in wanted {
-                // Being read (here for another item, or by another read): told with it.
-                if let Some(waiting) = reads.reading.get_mut(&url) {
-                    if !waiting.contains(&key) {
-                        waiting.push(key);
-                    }
-                    continue;
-                }
-                let kept = index.pictures.get(&url);
-                if !is_https(&url)
-                    || reads.failed.contains_key(&url)
-                    || kept.is_some_and(|kept| now.0.saturating_sub(kept.read_at.0) < FRESH_FOR)
-                {
-                    continue;
-                }
-                reads.reading.insert(url.clone(), vec![key]);
-                due.push((url, kept.and_then(|kept| kept.etag.clone())));
-            }
-            due
-        };
-        if due.is_empty() {
-            return Vec::new();
+        shown_since: Timestamp,
+        told: &mut (dyn FnMut(Vec<ItemKey>) + Send),
+    ) {
+        let wanted = by_url(wanted);
+        if wanted.is_empty() {
+            return;
         }
-        let reads: Vec<BoxFuture<'_, gargouille_source::Result<Response>>> = due
-            .iter()
-            .map(|(url, etag)| self.read(connector, url, etag.as_deref()).boxed())
+        self.reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .failed
+            .retain(|_, at| now.0.saturating_sub(at.0) < RETRY_AFTER);
+        // Each URL is claimed once its read may start: an item opened meanwhile reads (or waits
+        // for) its own pictures without waiting for the ones queued before them here. Everything
+        // that takes the index happens in these futures, all polled together: none waits for
+        // one that is not polled.
+        let reads: Vec<BoxFuture<'_, Option<(Vec<ItemKey>, Option<String>)>>> = wanted
+            .into_iter()
+            .map(|(url, keys)| {
+                async move {
+                    let permit = self.permits.acquire().await.ok()?;
+                    let etag = self.claim(&url, keys, now, shown_since).await?;
+                    let read = self.read(connector, &url, etag.as_deref()).await;
+                    drop(permit);
+                    Some(self.settle(&url, read, now, shown_since).await)
+                }
+                .boxed()
+            })
             .collect();
-        let read: Vec<_> = futures::stream::iter(reads).buffered(AT_ONCE).collect().await;
-
+        let mut reads = futures::stream::iter(reads).buffer_unordered(AT_ONCE);
+        let mut replaced = Vec::new();
+        let mut settled = false;
+        while let Some(done) = reads.next().await {
+            let Some((keys, previous)) = done else {
+                continue;
+            };
+            settled = true;
+            replaced.extend(previous);
+            if !keys.is_empty() {
+                told(keys);
+            }
+        }
+        drop(reads);
+        if !settled {
+            return;
+        }
         let mut index = self.index.lock().await;
         let index = self.loaded(&mut index).await;
-        let mut told: Vec<ItemKey> = Vec::new();
-        let mut replaced = Vec::new();
-        for ((url, _), read) in due.into_iter().zip(read) {
-            let waiting = self
-                .reads
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .reading
-                .remove(&url)
-                .unwrap_or_default();
-            match read {
-                Ok(response) if response.not_modified() => {
-                    if let Some(kept) = index.pictures.get_mut(&url) {
-                        kept.read_at = now;
-                    }
-                }
-                Ok(response) if is_picture(&response.body) => match self.keep(index, &url, &response, now).await {
-                    Ok(previous) => {
-                        replaced.extend(previous);
-                        for waiting in waiting {
-                            if !told.contains(&waiting) {
-                                told.push(waiting);
-                            }
-                        }
-                    }
-                    Err(error) => tracing::warn!("cannot keep a picture: {error}"),
-                },
-                Ok(_) => self.failed(&url, now, "not a picture"),
-                Err(error) => self.failed(&url, now, &error.to_string()),
-            }
-        }
         let evicted = evict(index, self.max_bytes);
         if let Err(error) = save(&self.dir, index).await {
             tracing::warn!("cannot write the pictures' index: {error}");
@@ -294,7 +323,92 @@ impl Avatars {
                 let _ = tokio::fs::remove_file(self.dir.join(&file)).await;
             }
         }
-        told
+    }
+
+    /// Whether `url` is to be read now for `keys`: its `ETag` when it is (the read is then
+    /// `url`'s, `keys` told when it ends). Not when another read reads it (`keys` then wait for
+    /// that one), it is no HTTPS, it failed a while ago, it is kept and fresh, or what is shown
+    /// since `shown_since` fills the cache.
+    async fn claim(
+        &self,
+        url: &str,
+        keys: Vec<ItemKey>,
+        now: Timestamp,
+        shown_since: Timestamp,
+    ) -> Option<Option<String>> {
+        let mut index = self.index.lock().await;
+        let index = self.loaded(&mut index).await;
+        let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(waiting) = reads.reading.get_mut(url) {
+            for key in keys {
+                if !waiting.contains(&key) {
+                    waiting.push(key);
+                }
+            }
+            return None;
+        }
+        let kept = index.pictures.get(url);
+        if !is_https(url)
+            || reads.failed.contains_key(url)
+            || kept.is_some_and(|kept| now.0.saturating_sub(kept.read_at.0) < FRESH_FOR)
+            || shown_weight(index, shown_since, url) >= self.max_bytes
+        {
+            return None;
+        }
+        let etag = kept.and_then(|kept| kept.etag.clone());
+        reads.reading.insert(url.to_owned(), keys);
+        Some(etag)
+    }
+
+    /// Keeps what was `read` of `url`: the items to tell, those that waited for it, when it is
+    /// new or changed; and the file it had before, when another.
+    async fn settle(
+        &self,
+        url: &str,
+        read: gargouille_source::Result<Response>,
+        now: Timestamp,
+        shown_since: Timestamp,
+    ) -> (Vec<ItemKey>, Option<String>) {
+        let mut index = self.index.lock().await;
+        let index = self.loaded(&mut index).await;
+        let waiting = self
+            .reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reading
+            .remove(url)
+            .unwrap_or_default();
+        match read {
+            Ok(response) if response.not_modified() => {
+                if let Some(kept) = index.pictures.get_mut(url) {
+                    kept.read_at = now;
+                }
+                (Vec::new(), None)
+            }
+            Ok(response) if is_picture(&response.body) => {
+                let size = u64::try_from(response.body.len()).unwrap_or(u64::MAX);
+                // It would push out a picture shown: left to the initials for a while.
+                if shown_weight(index, shown_since, url).saturating_add(size) > self.max_bytes {
+                    self.failed(url, now, "no room beside the pictures shown");
+                    return (Vec::new(), None);
+                }
+                match self.keep(index, url, &response, now).await {
+                    Ok(previous) => (waiting, previous),
+                    Err(error) => {
+                        tracing::warn!("cannot keep a picture: {error}");
+                        (Vec::new(), None)
+                    }
+                }
+            }
+            Ok(_) => {
+                self.failed(url, now, "not a picture");
+                (Vec::new(), None)
+            }
+            Err(error) => {
+                self.failed(url, now, &error.to_string());
+                (Vec::new(), None)
+            }
+        }
     }
 
     /// Reads `url`: through `connector` on its host, without credentials elsewhere.
@@ -516,33 +630,29 @@ pub(crate) async fn opened(shared: Arc<crate::Shared>, key: ItemKey) {
     read(&shared, &item.connection, &key, urls).await;
 }
 
-/// Reads the pictures of the authors of `feed`'s entries (as stored, once it was read) not kept
-/// yet, through its connection: the inbox's and the views' rows draw them without their items
-/// being opened (#600). Publishes [`Changed::Avatars`] for each item whose author's is new or
-/// changed. Failures are left to the initials.
+/// Reads the pictures the lists' rows asked for ([`Avatars::want`]), one read at a time, through
+/// their connections; publishes [`Changed::Avatars`] for each item as soon as its author's is
+/// new or changed. Failures are left to the initials. Runs for as long as the engine.
 ///
 /// [`Changed::Avatars`]: crate::Changed::Avatars
-pub(crate) async fn listed(shared: Arc<crate::Shared>, feed: FeedConfig) {
-    let id = feed.id.clone();
-    let rows = match shared.store(move |store| store.read(|r| r.feed(&id))).await {
-        Ok(rows) => rows,
-        Err(error) => {
-            tracing::warn!(feed = feed.id, "cannot read a feed's authors: {error}");
-            return;
+pub(crate) async fn run_lists(shared: Arc<crate::Shared>) {
+    loop {
+        shared.avatars.lists_wake.notified().await;
+        let (wanted, since) = shared.avatars.take_wanted();
+        let Some(since) = since else {
+            continue;
+        };
+        let mut by_connection: Vec<(String, Vec<(ItemKey, String)>)> = Vec::new();
+        for (connection, key, url) in wanted {
+            match by_connection.iter_mut().find(|(known, _)| *known == connection) {
+                Some((_, wanted)) => wanted.push((key, url)),
+                None => by_connection.push((connection, vec![(key, url)])),
+            }
         }
-    };
-    let wanted: Vec<(ItemKey, String)> = rows
-        .into_iter()
-        .filter_map(|row| Some((row.item.key, row.item.author_avatar?)))
-        .collect();
-    if wanted.is_empty() {
-        return;
+        for (connection, wanted) in by_connection {
+            fetch_and_tell(&shared, &connection, wanted, since).await;
+        }
     }
-    let Ok(connector) = shared.connector(&feed.connection) else {
-        return;
-    };
-    let told = shared.avatars.fetch_for(connector.as_ref(), wanted).await;
-    tell(&shared, told).await;
 }
 
 /// Reads the pictures of `urls`, named by item `key` (of `connection`), not kept yet, through
@@ -551,22 +661,76 @@ pub(crate) async fn listed(shared: Arc<crate::Shared>, feed: FeedConfig) {
 ///
 /// [`Changed::Avatars`]: crate::Changed::Avatars
 pub(crate) async fn read(shared: &crate::Shared, connection: &str, key: &ItemKey, urls: Vec<String>) {
-    if urls.is_empty() {
+    let wanted = urls.into_iter().map(|url| (key.clone(), url)).collect();
+    fetch_and_tell(shared, connection, wanted, Timestamp::now()).await;
+}
+
+/// Reads the pictures `wanted` names through `connection` ([`Avatars::fetch_each`], what is
+/// shown since `shown_since` kept), publishing [`Changed::Avatars`] for the items of each
+/// picture kept as soon as it is.
+///
+/// [`Changed::Avatars`]: crate::Changed::Avatars
+async fn fetch_and_tell(
+    shared: &crate::Shared,
+    connection: &str,
+    wanted: Vec<(ItemKey, String)>,
+    shown_since: Timestamp,
+) {
+    if wanted.is_empty() {
         return;
     }
     let Ok(connector) = shared.connector(connection) else {
         return;
     };
-    let told = shared.avatars.fetch(connector.as_ref(), key, urls).await;
-    tell(shared, told).await;
+    let (sender, mut receiver) = futures::channel::mpsc::unbounded::<Vec<ItemKey>>();
+    let fetching = async move {
+        shared
+            .avatars
+            .fetch_each(connector.as_ref(), wanted, Timestamp::now(), shown_since, &mut |keys| {
+                let _ = sender.unbounded_send(keys);
+            })
+            .await;
+        // The sender goes: the telling below ends.
+    };
+    let telling = async {
+        while let Some(keys) = receiver.next().await {
+            let keys = keys.iter().map(ItemKey::to_string).collect();
+            shared.publish_unrecorded_all(crate::Changed::Avatars, keys).await;
+        }
+    };
+    futures::join!(fetching, telling);
 }
 
-/// Publishes [`Changed::Avatars`] for each of `told`, in one commit.
-///
-/// [`Changed::Avatars`]: crate::Changed::Avatars
-async fn tell(shared: &crate::Shared, told: Vec<ItemKey>) {
-    let keys = told.iter().map(ItemKey::to_string).collect();
-    shared.publish_unrecorded_all(crate::Changed::Avatars, keys).await;
+/// `wanted` by URL, each once with the items that show it, in the order first asked.
+fn by_url(wanted: Vec<(ItemKey, String)>) -> Vec<(String, Vec<ItemKey>)> {
+    let mut urls: Vec<(String, Vec<ItemKey>)> = Vec::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for (key, url) in wanted {
+        match at.get(&url) {
+            Some(&index) => {
+                if !urls[index].1.contains(&key) {
+                    urls[index].1.push(key);
+                }
+            }
+            None => {
+                at.insert(url.clone(), urls.len());
+                urls.push((url, vec![key]));
+            }
+        }
+    }
+    urls
+}
+
+/// What the pictures shown since `since` weigh, `url`'s left out (a file two URLs share counted
+/// once): what stays in the cache.
+fn shown_weight(index: &Index, since: Timestamp, url: &str) -> u64 {
+    let mut files: HashMap<&str, u64> = HashMap::new();
+    for (shown, kept) in &index.pictures {
+        if shown != url && kept.used_at >= since {
+            files.insert(&kept.file, kept.size);
+        }
+    }
+    files.values().sum()
 }
 
 /// The pictures the comments of `threads` name, each once.

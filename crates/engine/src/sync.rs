@@ -9,7 +9,7 @@ use gargouille_source::{Auth, Error as SourceError, FeedConfig, FeedState, Poll,
 use gargouille_store::{FeedCursor, StillFailing, Tier};
 
 use crate::tokens::{TokenStore, Tokens};
-use crate::{Notification, Shared, avatars, briefs, details, inbox};
+use crate::{Notification, Shared, briefs, details, inbox};
 
 /// The longest wait after repeated failures.
 const MAX_BACKOFF: Duration = Duration::from_mins(30);
@@ -83,13 +83,12 @@ async fn run_details(shared: Arc<Shared>) {
     }
 }
 
-/// Reads every feed once, all at the same time, then their authors' pictures not kept yet.
+/// Reads every feed once, all at the same time.
 pub(crate) async fn once(shared: &Arc<Shared>) {
     let feeds = shared.sources.feeds.clone();
     futures::future::join_all(feeds.iter().map(|feed| async {
         if let Some(connector) = connector(shared, feed) {
             poll_once(shared, connector.as_ref(), feed, &mut 0).await;
-            avatars::listed(Arc::clone(shared), feed.clone()).await;
         }
     }))
     .await;
@@ -108,8 +107,7 @@ fn connector(shared: &Shared, feed: &FeedConfig) -> Option<Arc<dyn gargouille_so
     connector
 }
 
-/// Polls `feed` forever: store what it returns, tell the frontends, read its authors' pictures
-/// not kept yet (in the background), wait, again.
+/// Polls `feed` forever: store what it returns, tell the frontends, wait, again.
 async fn run_feed(shared: Arc<Shared>, feed: FeedConfig) {
     let Some(connector) = connector(&shared, &feed) else {
         return;
@@ -129,7 +127,6 @@ async fn run_feed(shared: Arc<Shared>, feed: FeedConfig) {
         // What arrives from now on wakes the next wait; an earlier request is served by this poll.
         wake.mark_unchanged();
         let wait = poll_once(&shared, connector.as_ref(), &feed, &mut failures).await;
-        tokio::spawn(avatars::listed(Arc::clone(&shared), feed.clone()));
         tokio::select! {
             () = tokio::time::sleep(wait) => {}
             _ = wake.changed() => {}

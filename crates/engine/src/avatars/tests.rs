@@ -441,13 +441,16 @@ async fn an_index_naming_a_file_outside_the_directory_starts_again() {
     std::fs::remove_file(outside).unwrap();
 }
 
-/// Counts the reads in flight, and the most at once; each answers a picture after a few turns
-/// of the runtime (so that reads started together overlap).
+/// Counts the reads in flight, and the most at once; each answers a picture of `size` bytes
+/// after a few turns of the runtime (so that reads started together overlap). A read of a URL in
+/// `held` waits until `release` is notified.
 #[derive(Default)]
 struct Counting {
     now: std::sync::atomic::AtomicUsize,
     most: std::sync::atomic::AtomicUsize,
     sent: std::sync::Mutex<Vec<String>>,
+    held: Vec<String>,
+    release: tokio::sync::Notify,
 }
 
 impl Fetch for Counting {
@@ -457,44 +460,148 @@ impl Fetch for Counting {
             let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
             self.most.fetch_max(now, Ordering::SeqCst);
             self.sent.lock().unwrap().push(request.path.clone());
+            if self.held.contains(&request.path) {
+                self.release.notified().await;
+            }
             for _ in 0..10 {
                 tokio::task::yield_now().await;
             }
             self.now.fetch_sub(1, Ordering::SeqCst);
-            Ok(png(&request.path, None))
+            // Each picture as large as the others: its URL's last character tells them apart.
+            Ok(png(&request.path[request.path.len() - 1..], None))
         })
     }
 }
 
-/// A feed's authors (#600): each picture read once however many items show it, a bounded
-/// number at once, every item that shows a new one told.
-#[tokio::test]
-async fn a_feeds_authors_pictures_are_read_once_each_a_few_at_once() {
-    let dir = std::env::temp_dir().join(format!("gargouille-avatars-feed-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let counting = Arc::new(Counting::default());
-    let avatars = Avatars::new(dir.clone(), Arc::clone(&counting) as Arc<dyn Fetch>);
-    let forge = Forge {
-        read: Arc::new(Replay::default()),
-    };
-    let url = |person: u64| format!("https://avatars.example.net/u/{person}");
-    // Twenty items by ten people: two items each.
-    let wanted: Vec<(ItemKey, String)> = (1..=20).map(|number| (key(number), url(number % 10))).collect();
+/// An Avatars on `fetch`, in a directory of its own.
+struct Alone {
+    dir: std::path::PathBuf,
+    forge: Forge,
+}
 
-    let mut told = avatars.fetch_for_at(&forge, wanted.clone(), at(0)).await;
+impl Alone {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("gargouille-avatars-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Self {
+            dir,
+            forge: Forge {
+                read: Arc::new(Replay::default()),
+            },
+        }
+    }
 
-    assert_eq!(counting.sent.lock().unwrap().len(), 10, "each person's once");
-    let most = counting.most.load(std::sync::atomic::Ordering::SeqCst);
-    assert!(most <= super::AT_ONCE, "at most {} at once, not {most}", super::AT_ONCE);
+    fn avatars(&self, fetch: &Arc<Counting>, max_bytes: u64) -> Avatars {
+        Avatars::new(self.dir.clone(), Arc::clone(fetch) as Arc<dyn Fetch>).max_bytes(max_bytes)
+    }
+}
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Reads `wanted` at `now`, the pictures shown since `now` kept: the items told, as they were.
+async fn fetch_all(avatars: &Avatars, forge: &Forge, wanted: Vec<(ItemKey, String)>, now: Timestamp) -> Vec<ItemKey> {
+    let mut told = Vec::new();
+    avatars
+        .fetch_each(forge, wanted, now, now, &mut |keys| told.extend(keys))
+        .await;
     told.sort_by_key(ToString::to_string);
+    told
+}
+
+fn person(number: u64) -> String {
+    format!("https://avatars.example.net/u/{number}")
+}
+
+/// A list's authors (#600): each picture read once however many items show it, a bounded
+/// number at once across every read, every item that shows a new one told.
+#[tokio::test]
+async fn a_lists_authors_pictures_are_read_once_each_a_few_at_once() {
+    let alone = Alone::new("list");
+    let counting = Arc::new(Counting::default());
+    let avatars = alone.avatars(&counting, super::MAX_BYTES);
+    // Twenty items by ten people, two items each; and two reads at the same time.
+    let wanted: Vec<(ItemKey, String)> = (1..=20).map(|number| (key(number), person(number % 10))).collect();
+    let others: Vec<(ItemKey, String)> = (21..=30).map(|number| (key(number), person(number))).collect();
+
+    let (told, _) = tokio::join!(
+        fetch_all(&avatars, &alone.forge, wanted.clone(), at(0)),
+        fetch_all(&avatars, &alone.forge, others, at(0)),
+    );
+
+    assert_eq!(counting.sent.lock().unwrap().len(), 20, "each person's once");
+    let most = counting.most.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(most <= super::AT_ONCE, "at most {} at once in all, not {most}", super::AT_ONCE);
     let mut every: Vec<ItemKey> = (1..=20).map(key).collect();
     every.sort_by_key(ToString::to_string);
     assert_eq!(told, every, "every item told");
 
     assert!(
-        avatars.fetch_for_at(&forge, wanted, at(1)).await.is_empty(),
+        fetch_all(&avatars, &alone.forge, wanted, at(1)).await.is_empty(),
         "kept: nothing new"
     );
-    assert_eq!(counting.sent.lock().unwrap().len(), 10, "nor read again");
-    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(counting.sent.lock().unwrap().len(), 20, "nor read again");
+}
+
+/// Each picture is told as soon as it is kept: a slow one holds back neither the others' items
+/// nor an item opened meanwhile (#600).
+#[tokio::test]
+async fn each_picture_is_told_once_kept_not_after_the_whole_read() {
+    let alone = Alone::new("each");
+    let counting = Arc::new(Counting {
+        held: vec![person(1)],
+        ..Counting::default()
+    });
+    let avatars = alone.avatars(&counting, super::MAX_BYTES);
+    let wanted = vec![(key(1), person(1)), (key(2), person(2))];
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+
+    let ((), ()) = tokio::join!(
+        async {
+            avatars
+                .fetch_each(&alone.forge, wanted, at(0), at(0), &mut |keys| {
+                    sender.send(keys).unwrap();
+                })
+                .await;
+        },
+        async {
+            assert_eq!(receiver.recv().await.unwrap(), [key(2)], "the quick one, while the slow one is read");
+            // An item opened meanwhile: its picture read and told while the slow one still is.
+            assert_eq!(
+                fetch_all(&avatars, &alone.forge, vec![(key(3), person(3))], at(0)).await,
+                [key(3)]
+            );
+            counting.release.notify_one();
+            assert_eq!(receiver.recv().await.unwrap(), [key(1)], "then the slow one");
+        }
+    );
+}
+
+/// A read never keeps more than the cache can hold of what is shown: past it, a picture is not
+/// read (or not kept), and a list shown again reads nothing more: no endless eviction (#600).
+#[tokio::test]
+async fn a_list_larger_than_the_cache_does_not_read_it_over_and_over() {
+    let alone = Alone::new("room");
+    let counting = Arc::new(Counting::default());
+    let size = u64::try_from(png("0", None).body.len()).unwrap();
+    // Room for two pictures.
+    let avatars = alone.avatars(&counting, 2 * size);
+    let wanted: Vec<(ItemKey, String)> = (1..=8).map(|number| (key(number), person(number))).collect();
+    let urls: Vec<String> = wanted.iter().map(|(_, url)| url.clone()).collect();
+
+    let told = fetch_all(&avatars, &alone.forge, wanted.clone(), at(0)).await;
+
+    assert_eq!(told.len(), 2, "two kept, two told");
+    assert_eq!(avatars.cached_at(&urls, at(0)).await.len(), 2);
+    let read = counting.sent.lock().unwrap().len();
+    assert!(read <= 2 + super::AT_ONCE, "no read once the cache is full: {read}");
+
+    // The list read again, its pictures shown: nothing read, nothing told, nothing evicted.
+    let shown = avatars.cached_at(&urls, at(1)).await;
+    assert!(fetch_all(&avatars, &alone.forge, wanted, at(1)).await.is_empty());
+    assert_eq!(counting.sent.lock().unwrap().len(), read, "not read again");
+    assert_eq!(avatars.cached_at(&urls, at(1)).await, shown, "what was shown stays");
 }

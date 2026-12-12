@@ -631,6 +631,7 @@ impl Engine {
             kinds: options.kinds.clone(),
         });
         runtime.spawn(sync::start(Arc::clone(&shared), options.kinds, options.tokens));
+        runtime.spawn(avatars::run_lists(Arc::clone(&shared)));
         Ok(Self {
             shared,
             runtime: Some(runtime),

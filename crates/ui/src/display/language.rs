@@ -17,6 +17,7 @@ const NAMES: &[(&str, &str)] = &[
     (".envrc", "bash"),
     ("pkgbuild", "bash"),
     ("apkbuild", "bash"),
+    ("bsdmakefile", "make"),
     // Lock files and manifests written in TOML.
     ("cargo.lock", "toml"),
     ("uv.lock", "toml"),
@@ -44,6 +45,19 @@ const EXTENSIONS: &[(&str, &str)] = &[
     ("ksh", "bash"),
     ("bats", "bash"),
     ("ebuild", "bash"),
+    ("mk", "make"),
+    // C++ headers and template bodies.
+    ("hh", "cpp"),
+    ("h++", "cpp"),
+    ("c++", "cpp"),
+    ("ipp", "cpp"),
+    ("tpp", "cpp"),
+    ("inl", "cpp"),
+    ("tcc", "cpp"),
+    // C++20 modules.
+    ("cppm", "cpp"),
+    ("ixx", "cpp"),
+    ("xhtml", "html"),
     ("pyw", "python"),
     ("markdown", "markdown"),
     ("mkd", "markdown"),
@@ -107,6 +121,8 @@ mod tests {
         assert_eq!(language(r"dir\PKGBUILD"), Some("bash"));
         assert_eq!(language("notes.Markdown"), Some("markdown"));
         assert_eq!(language("app.ebuild"), Some("bash"));
+        assert_eq!(language("build/rules.mk"), Some("make"));
+        assert_eq!(language("include/Ring.HH"), Some("cpp"));
         // Its only dot first: a name, not an extension.
         assert_eq!(language(".zsh"), None);
         // A format that varies, and what gpui-kit knows: its own guess.
@@ -120,6 +136,9 @@ mod tests {
         assert_eq!(highlighted_as("src/lib.rs"), "rust");
         assert_eq!(highlighted_as("Cargo.lock"), "toml");
         assert_eq!(highlighted_as("home/.zshrc"), "bash");
+        assert_eq!(highlighted_as("build/flags.mk"), "make");
+        assert_eq!(highlighted_as("include/ring.hh"), "cpp");
+        assert_eq!(highlighted_as("BSDmakefile"), "make");
         assert_eq!(highlighted_as("notes.unknown"), "text");
     }
 
@@ -143,13 +162,34 @@ mod tests {
             renamed_highlighted_as("tooling/clang-format.json", ".clang-format"),
             "text"
         );
+        // The same language both sides, the old path one gpui-kit knows: the table can't say
+        // the old side's language, so none is given and the new side, which only the table
+        // knows, stays plain. gpui-kit guessing each side (#665) would highlight it.
+        assert_eq!(renamed_highlighted_as("Makefile", "build/rules.mk"), "text");
     }
 
     #[test]
     fn every_grammar_of_the_build_is_reached_by_some_path() {
         // The paths a review reads: those named here, and gpui-kit's extensions.
         let kit = [
-            "a.rs", "a.ts", "a.tsx", "a.js", "a.go", "a.py", "a.java", "a.yaml", "a.json", "a.toml", "a.md", "a.sh",
+            "a.rs",
+            "a.ts",
+            "a.tsx",
+            "a.js",
+            "a.go",
+            "a.py",
+            "a.java",
+            "a.yaml",
+            "a.json",
+            "a.toml",
+            "a.md",
+            "a.sh",
+            "a.c",
+            "a.cpp",
+            "a.html",
+            "a.css",
+            "Makefile",
+            "CMakeLists.txt",
         ];
         let reached: BTreeSet<String> = NAMES
             .iter()

@@ -864,6 +864,19 @@ mod tests {
             "Cargo.toml",
             "README.md",
             "scripts/release.sh",
+            // #638: C, C++, HTML, CSS, Make, CMake.
+            "src/ring.c",
+            "include/ring.h",
+            "src/ring.cpp",
+            "include/ring.hpp",
+            "include/ring.hh",
+            "web/index.html",
+            "web/site.css",
+            "web/site.scss",
+            "Makefile",
+            "build/flags.mk",
+            "CMakeLists.txt",
+            "cmake/Ring.cmake",
         ];
         for path in paths {
             let file = ReviewFile::new(path, FileStatus::Modified, "@@ -1 +1 @@\n-a\n+b\n");

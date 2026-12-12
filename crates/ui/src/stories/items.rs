@@ -88,6 +88,12 @@ fn item_stories() -> Vec<Story> {
             render: item_rows_pending,
         },
         Story {
+            component: "ItemRow",
+            name: "item-rows-brief-failed",
+            size: size(rems(32.), rems(7.5)),
+            render: item_rows_brief_failed,
+        },
+        Story {
             component: "CheckRow",
             name: "check-rows",
             size: size(rems(30.), rems(12.)),
@@ -165,6 +171,12 @@ fn agent_stories() -> Vec<Story> {
             name: "brief-pending",
             size: size(rems(36.), rems(7.)),
             render: brief_pending,
+        },
+        Story {
+            component: "BriefFailed",
+            name: "brief-failed",
+            size: size(rems(36.), rems(5.)),
+            render: brief_failed,
         },
         Story {
             component: "Message",
@@ -320,6 +332,43 @@ fn item_rows_pending(_: &mut Window, _: &mut App) -> AnyElement {
             .reference("KEY-1288")
             .time(RelativeTime::new("pending-2-time", "1d", "1 December 2026, 09:45"))
             .pending("Writing the brief"),
+        )
+        .into_any_element()
+}
+
+/// Rows whose brief could not be written: the quiet marker where the spinner was, with or
+/// without an earlier brief.
+fn item_rows_brief_failed(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .w(Width::ListPane)
+        .flex()
+        .flex_col()
+        .child(
+            ItemRow::new(
+                "failed-1",
+                ItemType::PullRequest,
+                ItemState::Open,
+                "Add a cache in front of the notifications reader",
+            )
+            .source(samples::GITHUB)
+            .reference("acme/widget#42")
+            .meta("review requested")
+            .time(RelativeTime::new("failed-1-time", "2h", "2 December 2026, 14:03"))
+            .failed("The brief failed")
+            .unread(true),
+        )
+        .child(
+            ItemRow::new(
+                "failed-2",
+                ItemType::Ticket,
+                ItemState::Open,
+                "Release new version of the extension",
+            )
+            .source(samples::JIRA)
+            .brief("Waiting on the 1.3 pipeline; nothing for you yet")
+            .reference("KEY-1288")
+            .time(RelativeTime::new("failed-2-time", "1d", "1 December 2026, 09:45"))
+            .failed("The brief failed"),
         )
         .into_any_element()
 }
@@ -630,6 +679,12 @@ fn inbox_rules_only_hint(_: &mut Window, _: &mut App) -> AnyElement {
 /// A brief being written: the placeholder, before the agent answers.
 fn brief_pending(_: &mut Window, _: &mut App) -> AnyElement {
     Brief::pending("brief-pending", "Writing the brief…").into_any_element()
+}
+
+fn brief_failed(_: &mut Window, _: &mut App) -> AnyElement {
+    Brief::failed("brief-failed", "The brief couldn't be written")
+        .on_retry("Retry", |_, _, _| {})
+        .into_any_element()
 }
 
 fn messages(_: &mut Window, cx: &mut App) -> AnyElement {

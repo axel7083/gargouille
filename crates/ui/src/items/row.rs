@@ -14,7 +14,9 @@ use gpui_kit::component::tooltip::Tooltip;
 
 use super::{ChecksStatus, CommentCount, ItemIcon, ItemMark, RelativeTime};
 use crate::tokens::{ActiveDensity as _, ControlSize, Row, Space, Tone, Typography, TypographyExt as _, Width};
-use crate::{Avatar, Choice, Item, ItemSize, ItemVariant, Label, ListOption, Menu, OptionFocus};
+use crate::{
+    Avatar, Choice, Icon, IconName, IconSize, Item, ItemSize, ItemVariant, Label, ListOption, Menu, OptionFocus,
+};
 
 /// Whether a row is selected, and the keys of its list on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +112,24 @@ pub struct ItemRow {
     on_click: Option<ClickHandler>,
     menu: Option<MenuBuilder>,
     position: Option<(usize, usize)>,
-    pending: Option<SharedString>,
+    work: Option<Work>,
+}
+
+/// Work on a row's item, quietly at the end of its second line: a brief being written, or one
+/// that could not be.
+enum Work {
+    /// Running, named ("Writing the brief").
+    Running(SharedString),
+    /// Failed, named ("The brief failed").
+    Failed(SharedString),
+}
+
+impl Work {
+    fn label(&self) -> &SharedString {
+        match self {
+            Self::Running(label) | Self::Failed(label) => label,
+        }
+    }
 }
 
 impl ItemRow {
@@ -146,7 +165,7 @@ impl ItemRow {
             on_click: None,
             menu: None,
             position: None,
-            pending: None,
+            work: None,
         }
     }
 
@@ -249,7 +268,18 @@ impl ItemRow {
     /// brief") and joins the row's accessible name.
     #[must_use]
     pub fn pending(mut self, label: impl Into<SharedString>) -> Self {
-        self.pending = Some(label.into());
+        self.work = Some(Work::Running(label.into()));
+        self
+    }
+
+    /// A quiet marker where [`pending`](Self::pending)'s shows that the work on it failed (its
+    /// brief could not be written): a small warning icon, `label` ("The brief failed") its name
+    /// and its tooltip, joining the row's accessible name. Retrying is its owner's: on the
+    /// item's page ([`Brief::failed`](crate::Brief::failed)), in the status bar. Instead of
+    /// `pending`: the last one given wins.
+    #[must_use]
+    pub fn failed(mut self, label: impl Into<SharedString>) -> Self {
+        self.work = Some(Work::Failed(label.into()));
         self
     }
 
@@ -305,7 +335,7 @@ impl ItemRow {
         [
             Some(self.title.clone()),
             self.state_label.clone(),
-            self.pending.clone(),
+            self.work.as_ref().map(|work| work.label().clone()),
             self.reason.as_ref().map(|(reason, _)| reason.clone()),
             self.author.as_ref().map(|(name, _)| name.clone()),
             self.reference.clone().or_else(|| self.reference_label.clone()),
@@ -411,6 +441,23 @@ fn line(id: ElementId, height: gpui_kit::Rems, from_end: bool) -> impl IntoEleme
         .items_center()
 }
 
+/// The marker of work that failed on the row `id`: a small warning icon named `label`, with
+/// `label` as its tooltip.
+fn failed_marker(id: &ElementId, label: SharedString) -> AnyElement {
+    let tooltip = label.clone();
+    div()
+        .id((id.clone(), "failed-tip"))
+        .flex_shrink_0()
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .child(
+            Icon::new(IconName::CircleAlert)
+                .size(IconSize::Sm)
+                .tone(Tone::Warning)
+                .label((id.clone(), "failed"), label),
+        )
+        .into_any_element()
+}
+
 /// The part of a line that stays: as wide as it can, no narrower than `narrowest` before the
 /// rest gives way.
 fn kept(narrowest: Width) -> gpui_kit::Div {
@@ -432,11 +479,13 @@ impl RenderOnce for ItemRow {
         let id = self.id.clone();
         let comments = self.comments.take().filter(|(count, _)| *count > 0);
         let name = self.name(comments.as_ref());
-        // Work running on it, quietly at the end of what the agent says.
-        let pending = self
-            .pending
-            .take()
-            .map(|label| crate::Spinner::new((id.clone(), "pending"), label).size(ControlSize::Sm));
+        // Work on it, quietly at the end of what the agent says: running, or failed.
+        let work = self.work.take().map(|work| match work {
+            Work::Running(label) => crate::Spinner::new((id.clone(), "pending"), label)
+                .size(ControlSize::Sm)
+                .into_any_element(),
+            Work::Failed(label) => failed_marker(&id, label),
+        });
         let lead = self.lead(cx);
         let has_lead = lead.is_some();
         // What it is and where it comes from in one mark, as on its tab: the second line is left
@@ -479,7 +528,7 @@ impl RenderOnce for ItemRow {
             .min_w_0()
             .child(said)
             .children(self.trailing)
-            .children(pending);
+            .children(work);
         // The second line: the author's avatar, which gives way, then why it is there and what
         // the agent says, its labels, and when it changed.
         let second = line((id.clone(), "second").into(), Typography::Sm.line_height(), true)

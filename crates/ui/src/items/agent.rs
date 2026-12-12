@@ -396,6 +396,62 @@ impl Brief {
     }
 }
 
+impl Brief {
+    /// The brief could not be written: `text` says so, translated by its owner ("The brief
+    /// couldn't be written"). A [`BriefFailed`], in the brief's place on the page.
+    pub fn failed(id: impl Into<ElementId>, text: impl Into<SharedString>) -> BriefFailed {
+        let id = id.into();
+        let text = text.into();
+        BriefFailed {
+            hint: Hint::new(id.clone(), text.clone()).icon(IconName::CircleAlert),
+            id,
+            text,
+            style: StyleRefinement::default(),
+        }
+    }
+}
+
+/// What shows where a [`Brief`] would when it could not be written: the brief's card without
+/// its colour (nothing was written), saying so as a [`Hint`] does, and a Retry button its owner
+/// handles. A `Status` named by its text. Made with [`Brief::failed`].
+#[derive(Debug, IntoElement)]
+pub struct BriefFailed {
+    id: ElementId,
+    text: SharedString,
+    hint: Hint,
+    style: StyleRefinement,
+}
+
+impl BriefFailed {
+    /// A button named `label` ("Retry"), `{id}-action`, writing the brief again.
+    #[must_use]
+    pub fn on_retry(
+        mut self,
+        label: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.hint = self.hint.on_action(label, handler);
+        self
+    }
+}
+
+impl RenderOnce for BriefFailed {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        (card(self.id, Tone::Neutral, cx)
+            .test_support()
+            .role(Role::Status)
+            .aria_label(self.text)
+            .child(self.hint.into_line(cx)))
+        .refine_style(&self.style)
+    }
+}
+
+impl Styled for BriefFailed {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
 impl BriefOff {
     /// A button named `label` ("Open settings"), `{id}-action`, opening the settings.
     #[must_use]

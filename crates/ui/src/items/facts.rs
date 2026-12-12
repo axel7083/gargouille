@@ -7,7 +7,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, FontWeight, Hsla, Role, SharedString, TestSupportExt as _, Window, div};
 
 use crate::Label;
-use crate::overlays::Tip;
+use crate::overlays::{Escape, Tip};
 use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, TypographyExt as _};
 
 /// A label of an item, as its forge colours it: a dot of its colour and its name, quiet enough
@@ -21,7 +21,7 @@ pub struct LabelTag {
     id: ElementId,
     name: SharedString,
     color: Hsla,
-    keyboard: bool,
+    show_tip: bool,
 }
 
 impl LabelTag {
@@ -32,15 +32,14 @@ impl LabelTag {
             id: id.into(),
             name: name.into(),
             color,
-            keyboard: false,
+            show_tip: false,
         }
     }
 
-    /// Whether the keyboard is on what holds it (a row, a card): a cut name's tooltip then shows
-    /// as it does under the pointer, the label taking no focus of its own.
+    /// Shows its tooltip as hover does, while its name is cut, without the pointer: for a story.
     #[must_use]
-    pub fn keyboard(mut self, on: bool) -> Self {
-        self.keyboard = on;
+    pub fn show_tip(mut self, show: bool) -> Self {
+        self.show_tip = show;
         self
     }
 }
@@ -66,9 +65,15 @@ impl RenderOnce for LabelTag {
                 .text_color(fg)
                 .truncate(),
         );
-        let name = Tip::new(self.id.clone(), self.name.clone())
+        // Under the pointer only: the label takes no focus, and the keys of what holds it are
+        // its owner's (#668).
+        let escape = window
+            .use_keyed_state((self.id.clone(), "escape"), cx, |_, _| Escape::default())
+            .read(cx)
+            .clone();
+        let name = Tip::new(self.id.clone(), self.name.clone(), escape)
             .when_narrower_than(whole)
-            .keyboard(self.keyboard)
+            .shown(self.show_tip)
             .wrap(name, window, cx);
         // Never shrunk by its neighbours, never wider than its line: a name longer than the line
         // is cut with an ellipsis, its dot whole.

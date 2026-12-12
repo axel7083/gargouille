@@ -1811,7 +1811,7 @@ fn a_diff_of_a_lock_file_is_highlighted_as_toml(cx: &mut TestAppContext) {
 }
 
 /// A label longer than its line, and a short one, wrapping in a column the side panel's
-/// narrowest wide, the keyboard on what holds them; and the short one alone, unconstrained.
+/// narrowest wide, their tooltips shown as hover does; and the short one alone, unconstrained.
 struct NarrowLabels;
 
 const LONG_LABEL: &str = "kind/a-very-long-label-name-without-any-space-in-it-at-all";
@@ -1828,8 +1828,8 @@ impl Render for NarrowLabels {
                     .w(gargouille_ui::tokens::Width::Sidebar)
                     .flex()
                     .flex_wrap()
-                    .child(gargouille_ui::LabelTag::new("long", LONG_LABEL, gpui_kit::Hsla::default()).keyboard(true))
-                    .child(gargouille_ui::LabelTag::new("bug", "kind/bug", gpui_kit::Hsla::default()).keyboard(true)),
+                    .child(gargouille_ui::LabelTag::new("long", LONG_LABEL, gpui_kit::Hsla::default()).show_tip(true))
+                    .child(gargouille_ui::LabelTag::new("bug", "kind/bug", gpui_kit::Hsla::default()).show_tip(true)),
             )
             .child(div().flex().child(gargouille_ui::LabelTag::new(
                 "free",

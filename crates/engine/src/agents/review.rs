@@ -219,6 +219,7 @@ mod tests {
                     author_is_bot: false,
                     body: body.into(),
                     at: Timestamp(1),
+                    avatar: None,
                 },
                 Comment {
                     id: "2".into(),
@@ -226,6 +227,7 @@ mod tests {
                     author_is_bot: true,
                     body: "Agreed.".into(),
                     at: Timestamp(2),
+                    avatar: None,
                 },
             ],
         })
@@ -353,6 +355,7 @@ mod tests {
                 author_is_bot: false,
                 body: format!("comment number {n}."),
                 at: Timestamp(n),
+                avatar: None,
             })
             .collect();
         let comments = [

@@ -79,6 +79,7 @@ fn a_fold_goes_with_its_comment_when_the_item_no_longer_has_it() {
         author_is_bot: true,
         body: "Coverage".into(),
         at: Timestamp(10),
+        avatar: None,
     };
     let discussion = |ids: &[&str]| vec![Section::Discussion(ids.iter().map(said).collect())];
     store

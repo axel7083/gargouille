@@ -96,6 +96,7 @@ pub(crate) async fn ticket(connector: &JiraConnector, key: &str) -> Result<Vec<S
         .map(|comment| Comment {
             id: comment.id,
             author_is_bot: comment.author.as_ref().is_some_and(api::User::is_bot),
+            avatar: comment.author.as_ref().and_then(api::User::avatar),
             author: comment.author.map_or_default(|author| author.display_name),
             body: text::plain(&comment.body),
             at: time(&comment.created).unwrap_or(Timestamp(0)),

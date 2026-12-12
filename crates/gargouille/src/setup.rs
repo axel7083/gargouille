@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use futures::future::BoxFuture;
 use gargouille_engine::{
-    AgentsConfig, Connect, Engine, EngineOptions, GitOptions, HttpConnect, SourcesConfig, TokenStore,
+    AgentsConfig, Connect, Engine, EngineOptions, Fetch, GitOptions, HttpConnect, HttpFetch, SourcesConfig, TokenStore,
 };
 use gargouille_platform::desktop::{Desktop, SystemDesktop};
 use gargouille_platform::{AppIdentity, Keychain, Paths, ProgramPath};
@@ -96,6 +96,11 @@ pub struct Setup {
     pub vault: Arc<dyn Vault>,
     /// How AI providers are reached when tested: HTTP for the user, a fake in tests.
     pub llm: Arc<dyn Connect>,
+    /// Where people's pictures are kept: the cache directory's `avatars`.
+    pub avatars: PathBuf,
+    /// How people's pictures off every connection's host are read (without credentials): HTTP
+    /// for the user, a fake in tests.
+    pub pictures: Arc<dyn Fetch>,
     /// How often feeds are read, at least.
     pub poll_interval: Duration,
     /// Added to the environment of every git process Gargouille runs (never a token): empty for
@@ -142,6 +147,8 @@ impl Setup {
             kinds: kinds(),
             vault: Arc::new(Keychain::new(&app)),
             llm: Arc::new(HttpConnect),
+            avatars: paths.cache().join("avatars"),
+            pictures: Arc::new(HttpFetch::default()),
             poll_interval: Duration::from_secs(60),
             git_environment: Vec::new(),
             programs: ProgramPath::from_env(),
@@ -174,6 +181,8 @@ impl Setup {
                 environment: self.git_environment.clone(),
                 ..GitOptions::new(data)
             },
+            avatars: self.avatars.clone(),
+            pictures: Arc::clone(&self.pictures),
         })?;
         Ok(Arc::new(engine))
     }

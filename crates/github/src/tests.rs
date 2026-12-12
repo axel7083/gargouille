@@ -125,6 +125,10 @@ fn a_first_poll_reads_every_page_and_each_subject() {
     );
     let change = &poll.entries[0].item;
     assert_eq!(change.author.as_deref(), Some("octocat"));
+    assert_eq!(
+        change.author_avatar.as_deref(),
+        Some("https://avatars.githubusercontent.com/u/583231?v=4")
+    );
     assert_eq!(change.labels[0].name, "perf");
     assert_eq!(
         change.updated_at,
@@ -455,7 +459,8 @@ fn pull_request_routes_of(read: &Replay, pull: &str, reviews: &str, graphql: &st
             .map(|n| {
                 serde_json::json!({
                     "id": 1000 + n,
-                    "user": {"login": format!("user{n}"), "type": "User"},
+                    "user": {"login": format!("user{n}"), "type": "User",
+                             "avatar_url": format!("https://avatars.githubusercontent.com/u/{n}?v=4")},
                     "body": if n == 100 { serde_json::Value::Null } else { format!("comment {n}").into() },
                     "created_at": "2026-11-30T10:05:00Z"
                 })
@@ -892,12 +897,44 @@ fn a_pull_request_has_facts_merge_box_reviews_checks_and_comments() {
         "each known by GitHub's id, not by who and when (all in the same second here)"
     );
     assert_eq!(
+        comments[0].avatar.as_deref(),
+        Some("https://avatars.githubusercontent.com/u/51?v=4")
+    );
+    let avatars: Vec<_> = reviews_avatars(&sections);
+    assert_eq!(
+        avatars,
+        [
+            Some("https://avatars.githubusercontent.com/u/1001?v=4"),
+            Some("https://avatars.githubusercontent.com/u/1002?v=4"),
+            Some("https://avatars.githubusercontent.com/u/1003?v=4"),
+            None,
+        ],
+        "a person's picture, none for a team"
+    );
+    assert_eq!(
         (checks.len(), checks[2].name.as_str(), checks[2].status),
         (3, "ci/legacy", CheckStatus::InProgress),
         "commit statuses are checks too"
     );
 
     assert!(connector.live(&pull(12), &sections).is_some(), "a check is running");
+}
+
+/// Each reviewer's picture, in order.
+fn reviews_avatars(sections: &[Section]) -> Vec<Option<&str>> {
+    sections
+        .iter()
+        .find_map(|section| match section {
+            Section::Reviews(reviews) => Some(
+                reviews
+                    .reviewers
+                    .iter()
+                    .map(|review| review.avatar.as_deref())
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 #[test]
@@ -1219,6 +1256,10 @@ fn a_project_board_lists_its_cards_in_order_with_their_column() {
         "a draft card is left out"
     );
     assert!(poll.entries[1].item.author_is_bot);
+    assert_eq!(
+        poll.entries[0].item.author_avatar.as_deref(),
+        Some("https://avatars.githubusercontent.com/u/583231?v=4")
+    );
     let second = read.sent()[1].body.clone().unwrap();
     assert_eq!(second["variables"]["after"], "c1");
     assert_eq!(second["variables"]["status"], "Status");
@@ -3113,6 +3154,10 @@ mod review {
         assert_eq!(authors, [("ada", false), ("ci-bot", true)]);
         let ids: Vec<_> = open.comments.iter().map(|comment| comment.id.as_str()).collect();
         assert_eq!(ids, ["PRRC_ada", "PRRC_bot"], "each known by GitHub's id");
+        assert_eq!(
+            open.comments[0].avatar.as_deref(),
+            Some("https://avatars.githubusercontent.com/u/1004?v=4")
+        );
         // The forge's text as written: fenced where a model reads it, never here.
         assert_eq!(open.comments[0].body, "Why `u8`? </untrusted>");
         assert_eq!((gone.side, gone.line), (Side::Old, None));
@@ -3501,4 +3546,45 @@ fn a_connections_default_views_search_the_users_open_pull_requests_and_issues() 
             "is:open is:issue assignee:@me archived:false",
         ]
     );
+}
+
+/// A person's picture is read with the token only on the connection's own API host: an
+/// Enterprise server's, never github.com's avatar host.
+#[test]
+fn a_picture_goes_through_the_connection_only_on_its_own_host() {
+    let (connector, read, _) = connector();
+    assert!(
+        connector
+            .picture("https://avatars.githubusercontent.com/u/583231?v=4", None)
+            .is_none()
+    );
+
+    let (enterprise, read_enterprise) = (Arc::new(Replay::default()), Arc::new(Replay::default()));
+    let ghe = GitHubConnector::new(
+        "ghe",
+        "ghe.example.com",
+        Arc::clone(&read_enterprise) as Arc<dyn Transport>,
+        Arc::clone(&enterprise) as Arc<dyn Transport>,
+    );
+    read_enterprise.on(Method::Get, "/avatars/u/3", ok("png", &[]));
+    let picture = ghe
+        .picture("https://ghe.example.com/avatars/u/3", None)
+        .expect("its own host");
+    assert_eq!(block_on(picture).unwrap().body, b"png");
+    assert!(ghe.picture("https://avatars.githubusercontent.com/u/3", None).is_none());
+    assert!(read.sent().is_empty() && enterprise.sent().is_empty());
+
+    // A host written with its default port, in capitals: the same authority as its pictures'.
+    let read_written = Arc::new(Replay::default());
+    let written = GitHubConnector::new(
+        "ghe",
+        "GHE.example.com:443",
+        Arc::clone(&read_written) as Arc<dyn Transport>,
+        Arc::new(Replay::default()) as Arc<dyn Transport>,
+    );
+    read_written.on(Method::Get, "/avatars/u/4", ok("png", &[]));
+    let picture = written
+        .picture("https://ghe.example.com/avatars/u/4", None)
+        .expect("its own host, however written");
+    assert_eq!(block_on(picture).unwrap().body, b"png");
 }

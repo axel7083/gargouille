@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::future::BoxFuture;
 use gargouille_model::{Action, Care, CheckStatus, Item, ItemKey, ItemRef, ItemState, ItemType, Reason, Section};
-use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
+use gargouille_source::http::{Authorization, Http, Method, Request, Response, Transport};
 use gargouille_source::{
     Account, Auth, CHECKS_EVERY, ChangeRequest, ConnectionConfig, Connector, DefaultView, Error, FeedConfig, FeedKind,
     FeedState, Fetched, GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Scopes, Secrets,
@@ -300,6 +300,10 @@ impl GitLabConnector {
 }
 
 impl Connector for GitLabConnector {
+    fn picture<'a>(&'a self, url: &'a str, etag: Option<&'a str>) -> Option<BoxFuture<'a, Result<Response>>> {
+        gargouille_source::http::picture(self.read.as_ref(), &self.host, url, etag)
+    }
+
     fn account(&self) -> BoxFuture<'_, Result<Account>> {
         Box::pin(async move {
             if !self.signed_in {

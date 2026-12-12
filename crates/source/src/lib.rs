@@ -12,7 +12,7 @@ mod config;
 mod error;
 pub mod http;
 mod references;
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub mod replay;
 
 use std::collections::HashMap;
@@ -165,6 +165,14 @@ pub trait Connector: Send + Sync {
         _cached: Option<&'a Validator>,
     ) -> BoxFuture<'a, Result<Fetched<Vec<Section>>>> {
         unsupported()
+    }
+
+    /// Reads the picture at `url` this connection's source named (a person's avatar),
+    /// conditionally on `etag`, with the connection's credentials: only when `url` is on the
+    /// connection's own host ([`http::picture`]; a self-hosted instance's pictures may need
+    /// them). `None` otherwise: the caller reads it without any credentials.
+    fn picture<'a>(&'a self, _url: &'a str, _etag: Option<&'a str>) -> Option<BoxFuture<'a, Result<http::Response>>> {
+        None
     }
 
     /// What to keep re-reading while a panel shows the item (running CI jobs), and how often.

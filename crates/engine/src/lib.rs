@@ -36,6 +36,7 @@
 
 mod agents;
 mod attention;
+mod avatars;
 mod briefs;
 mod config;
 mod details;
@@ -88,6 +89,7 @@ pub use gargouille_llm::{
 };
 pub use gargouille_model::agent::AgentFailure;
 /// Finding the items a text names.
+pub use gargouille_source::http::{Fetch, HttpFetch};
 pub use gargouille_source::{Container, Found, ReferenceContext, SourceHost};
 pub use gargouille_store::{
     Change, CommentFold, Commit, Entity as Changed, LlmCallRow, NewPrice, Origin, OutcomeRow, SpendRow,
@@ -129,6 +131,11 @@ pub struct EngineOptions {
     pub poll_interval: Duration,
     /// How Gargouille runs git, and where its clones and sessions' worktrees go.
     pub git: GitOptions,
+    /// Where people's pictures are kept (a directory of the cache directory).
+    pub avatars: PathBuf,
+    /// How a person's picture off every connection's host (the source's avatar host, a CDN) is
+    /// reached: without credentials ([`HttpFetch`]; recorded answers in tests).
+    pub pictures: Arc<dyn Fetch>,
 }
 
 impl std::fmt::Debug for EngineOptions {
@@ -141,6 +148,7 @@ impl std::fmt::Debug for EngineOptions {
             .field("kinds", &self.kinds.iter().map(|kind| kind.id()).collect::<Vec<_>>())
             .field("poll_interval", &self.poll_interval)
             .field("git", &self.git)
+            .field("avatars", &self.avatars)
             .finish_non_exhaustive()
     }
 }
@@ -397,6 +405,8 @@ pub(crate) struct Shared {
     background: std::sync::atomic::AtomicBool,
     /// The background reads of details: what was read when.
     details: details::Schedule,
+    /// People's pictures, kept on disk.
+    avatars: avatars::Avatars,
     /// The items shown, whose running checks are read again.
     live: Arc<live::Watches>,
     /// Who each connection's read token belongs to, once asked (the user's own items, for the
@@ -593,6 +603,7 @@ impl Engine {
             poll_interval: options.poll_interval,
             background: std::sync::atomic::AtomicBool::new(false),
             details: details::Schedule::default(),
+            avatars: avatars::Avatars::new(options.avatars, options.pictures),
             details_wake: tokio::sync::Notify::new(),
             briefs_round: tokio::sync::Mutex::new(()),
             briefs_wake: tokio::sync::Notify::new(),
@@ -752,7 +763,11 @@ impl Engine {
     pub fn refresh_details(&self, key: ItemKey) -> Handle<()> {
         self.spawn(move |shared| {
             Box::pin(async move {
-                refresh_details(&shared, key.clone()).await?;
+                let refreshed = refresh_details(&shared, key.clone()).await;
+                // Its people's pictures, in the background, as stored (the details just read, or
+                // the ones kept when they could not be): the change says when they are there.
+                tokio::spawn(avatars::opened(Arc::clone(&shared), key.clone()));
+                refreshed?;
                 // What the details say may change its brief: briefed next, from them, in the
                 // background (by the round running, when one runs).
                 briefs::opened(&shared, key);
@@ -946,6 +961,14 @@ impl Engine {
     /// connection that read it, for its review: never stored, read again each time.
     pub fn review_changes(&self, key: ItemKey, range: ChangeRange) -> Handle<Changes> {
         self.spawn(move |shared| Box::pin(async move { review::changes(&shared, key, range).await }))
+    }
+
+    /// The local files of the pictures of `urls` kept on disk, by URL; those not kept (yet) are
+    /// left out, their people's initials shown. An item's people's are in its
+    /// [`ItemView::avatars`]; those of a review's threads are read with its changes
+    /// ([`review_changes`](Self::review_changes)), [`Changed::Avatars`] for the item saying when.
+    pub fn avatars(&self, urls: Vec<String>) -> Handle<HashMap<String, PathBuf>> {
+        self.spawn(move |shared| Box::pin(async move { Ok(shared.avatars.cached(&urls).await) }))
     }
 
     /// Submits the review of `key` at its source: `verdict`, `body` (the summary), and the drafts

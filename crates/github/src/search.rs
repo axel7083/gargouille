@@ -240,6 +240,7 @@ fn item(connector: &GitHubConnector, path: &str, hit: Hit) -> Item {
         url: hit.html_url,
         author: hit.user.as_ref().map(|user| user.login.clone()),
         author_is_bot: hit.user.as_ref().is_some_and(api::User::is_bot),
+        author_avatar: hit.user.as_ref().and_then(|user| user.avatar_url.clone()),
         created_at: hit.created_at.as_deref().and_then(Timestamp::parse),
         updated_at: Timestamp::parse(&hit.updated_at).unwrap_or(Timestamp(0)),
         labels: hit

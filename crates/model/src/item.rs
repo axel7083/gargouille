@@ -24,6 +24,9 @@ pub struct Item {
     pub author: Option<String>,
     /// Whether that author is a bot.
     pub author_is_bot: bool,
+    /// That author's picture, where the source keeps it (a URL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_avatar: Option<String>,
     /// When it was created.
     pub created_at: Option<Timestamp>,
     /// When the source last changed it: briefs are redone and done items come back after it.
@@ -158,6 +161,17 @@ from_str_via_serde!(ItemType, ItemState, Care);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_item_stored_before_avatars_still_reads_without_one() {
+        let item: Item = serde_json::from_str(
+            r#"{"key":"github:github.com/a/b#1","connection":"c","item_type":"issue","title":"t","state":"open",
+                "url":"https://github.com/a/b/issues/1","author":"octocat","author_is_bot":false,
+                "created_at":null,"updated_at":1,"labels":[],"ext":null}"#,
+        )
+        .unwrap();
+        assert_eq!(item.author_avatar, None);
+    }
 
     #[test]
     fn names_match_serde_and_parse_back() {

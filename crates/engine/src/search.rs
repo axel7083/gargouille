@@ -404,6 +404,7 @@ mod tests {
                     color: None,
                 }],
                 ext: None,
+                author_avatar: None,
             },
             care: Care::NeedsMe,
             reason: Some(Reason::ReviewRequested),

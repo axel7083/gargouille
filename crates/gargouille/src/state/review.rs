@@ -3,6 +3,7 @@
 //! user's drafts and viewed files, read again when the engine says they changed.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use gargouille_engine::Engine;
@@ -95,7 +96,12 @@ pub struct ReviewModel {
     drafts: Vec<ReviewDraft>,
     /// Viewed files, by path: the version seen.
     viewed: HashMap<String, String>,
+    /// The local files of the pictures of the threads' people kept, by the URL their source
+    /// names; read again when the engine says the item's pictures changed.
+    avatars: HashMap<String, Arc<Path>>,
     reading: Option<Task<()>>,
+    /// The pictures being read.
+    reading_avatars: Option<Task<()>>,
     /// Drafts and viewed files being read; read again after when asked meanwhile.
     reading_own: Option<Task<()>>,
     again: bool,
@@ -121,7 +127,9 @@ impl ReviewModel {
             commits: Vec::new(),
             drafts: Vec::new(),
             viewed: HashMap::new(),
+            avatars: HashMap::new(),
             reading: None,
+            reading_avatars: None,
             reading_own: None,
             again: false,
         };
@@ -166,6 +174,13 @@ impl ReviewModel {
         self.viewed.get(path).is_some_and(|seen| seen == version)
     }
 
+    /// The local file of the picture at `url` (a thread comment's author's), once kept; their
+    /// initials until then.
+    #[must_use]
+    pub fn avatar(&self, url: Option<&str>) -> Option<Arc<Path>> {
+        self.avatars.get(url?).cloned()
+    }
+
     /// Covers `range` now: its changes are read.
     pub fn set_range(&mut self, range: ChangeRange, cx: &mut Context<Self>) {
         if self.range != range {
@@ -194,7 +209,52 @@ impl ReviewModel {
                 }
                 model.changes = read;
                 model.reading = None;
+                model.refresh_avatars(cx);
                 cx.notify();
+            });
+        }));
+    }
+
+    /// Reads again the local files of the threads' people's pictures (the changes were read, or
+    /// the engine said the item's pictures changed).
+    pub(super) fn refresh_avatars(&mut self, cx: &mut Context<Self>) {
+        let ChangesRead::Read(files) = &self.changes else {
+            return;
+        };
+        let mut urls: Vec<String> = Vec::new();
+        for url in files
+            .changes
+            .threads
+            .iter()
+            .flat_map(|thread| &thread.comments)
+            .filter_map(|comment| comment.avatar.as_ref())
+        {
+            if !urls.contains(url) {
+                urls.push(url.clone());
+            }
+        }
+        if urls.is_empty() {
+            return;
+        }
+        let engine = Arc::clone(&self.engine);
+        // Replaced by a later read: the earlier one is dropped with its task.
+        self.reading_avatars = Some(cx.spawn(async move |model, cx| {
+            let read = engine.avatars(urls).await;
+            let _ = model.update(cx, |model, cx| {
+                model.reading_avatars = None;
+                match read {
+                    Ok(read) => {
+                        let read: HashMap<String, Arc<Path>> = read
+                            .into_iter()
+                            .map(|(url, file)| (url, Arc::from(file.as_path())))
+                            .collect();
+                        if read != model.avatars {
+                            model.avatars = read;
+                            cx.notify();
+                        }
+                    }
+                    Err(error) => tracing::warn!("cannot read the review's pictures: {error}"),
+                }
             });
         }));
     }

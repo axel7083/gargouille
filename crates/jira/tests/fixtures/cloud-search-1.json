@@ -3,7 +3,7 @@
     { "key": "OCPBUGS-12", "fields": {
         "summary": "Console crashes on login", "status": { "name": "In Progress", "statusCategory": { "key": "indeterminate" } },
         "issuetype": { "name": "Bug" }, "assignee": { "accountId": "me-1", "displayName": "Me" },
-        "reporter": { "accountId": "r-1", "displayName": "Rae" },
+        "reporter": { "accountId": "r-1", "displayName": "Rae", "avatarUrls": { "48x48": "https://avatar-management--avatars.us-west-2.prod.public.atl-paas.net/r-1/48" } },
         "created": "2026-11-20T08:00:00.000+0000", "updated": "2026-11-30T10:00:00.000+0100", "labels": ["regression"] } }
   ],
   "nextPageToken": "page-2"

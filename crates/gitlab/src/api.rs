@@ -16,6 +16,9 @@ pub(crate) struct User {
     pub username: String,
     #[serde(default, deserialize_with = "null_as_default")]
     pub bot: bool,
+    /// Their picture: on the instance, or elsewhere (Gravatar).
+    #[serde(default)]
+    pub avatar_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

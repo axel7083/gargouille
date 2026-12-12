@@ -458,6 +458,8 @@ struct Author {
     username: String,
     #[serde(default, deserialize_with = "null_as_default")]
     bot: bool,
+    #[serde(default)]
+    avatar_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -522,6 +524,7 @@ impl Discussion {
                 .map(|note| Comment {
                     id: note.id.to_string(),
                     author_is_bot: note.author.as_ref().is_some_and(|author| author.bot),
+                    avatar: note.author.as_ref().and_then(|author| author.avatar_url.clone()),
                     author: note.author.map_or_else(String::new, |author| author.username),
                     body: note.body,
                     at: note

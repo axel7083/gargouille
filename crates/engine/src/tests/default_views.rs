@@ -75,6 +75,8 @@ fn start(dir: &TempDir, script: &Arc<Script>, sources: &str, poll_interval: Dura
         tokens: Arc::new(FakeTokens::default()),
         poll_interval,
         git: crate::GitOptions::new(dir.0.join("data")),
+        avatars: dir.0.join("avatars"),
+        pictures: Arc::new(super::Offline),
     })
     .unwrap()
 }

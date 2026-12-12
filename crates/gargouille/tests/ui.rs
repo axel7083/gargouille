@@ -10,7 +10,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use gargouille::state::{Interrupt, LiveQuery, Row, SessionModel};
 use gargouille::{CloseTab, NextTab, OpenSettings, Quit, Setup, Vault, Workspace};
-use gargouille_engine::{Connect, TokenStore};
+use gargouille_engine::{Connect, Fetch, TokenStore};
 use gargouille_model::agent::SessionKey;
 use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, ItemState, ItemType, Reason, Section, Timestamp};
 use gargouille_platform::ProgramPath;
@@ -76,6 +76,8 @@ struct Fake {
     refuse_changes: std::sync::atomic::AtomicBool,
     /// When set, the next write other than done waits for it.
     held_write: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+    /// People's pictures, by URL, as their hosts answer them; any other is not found.
+    pictures: Mutex<HashMap<String, Vec<u8>>>,
 }
 
 struct FakeKind(Arc<Fake>);
@@ -607,6 +609,48 @@ struct FakeProvider {
     held_brief: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
 }
 
+/// The hosts of people's pictures: the fake's pictures (without credentials: a [`Fetch`] has
+/// none); no network.
+struct FakePictures(Arc<Fake>);
+
+impl Fetch for FakePictures {
+    fn fetch(&self, request: Request) -> BoxFuture<'_, gargouille_source::Result<Response>> {
+        let picture = self.0.pictures.lock().unwrap().get(&request.path).cloned();
+        Box::pin(async move {
+            Ok(match picture {
+                Some(body) => Response {
+                    status: 200,
+                    headers: Vec::new(),
+                    body,
+                },
+                None => Response {
+                    status: 404,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                },
+            })
+        })
+    }
+}
+
+/// A 2×2 PNG, red: a person's picture.
+const PICTURE: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00,
+    0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x06, 0x00, 0x00, 0x00, 0x72, 0xb6, 0x0d, 0x24, 0x00, 0x00, 0x00, 0x11, 0x49,
+    0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x38, 0xa1, 0xa1, 0xf1, 0x1f, 0x84, 0x19, 0x60, 0x0c, 0x00, 0x4a, 0x04, 0x08,
+    0x5d, 0x1c, 0x87, 0x47, 0x44, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+/// Whether the avatar `id` paints initials: their tinted disc inside its circle (a picture is a
+/// sprite, not a quad).
+fn paints_initials(window: &mut Window, id: gpui_kit::ElementId) -> bool {
+    let circle = window.find(id).bounds().scale(window.scale_factor());
+    window
+        .painted_quads()
+        .iter()
+        .any(|quad| circle.contains(&quad.bounds.center()) && quad.bounds.size.width < circle.size.width)
+}
+
 impl Connect for FakeLlm {
     fn connect(
         &self,
@@ -747,6 +791,7 @@ fn entry(number: u64, reason: Reason) -> FeedEntry {
             updated_at: Timestamp(1000 + i64::try_from(number).unwrap()),
             labels: Vec::new(),
             ext: None,
+            author_avatar: None,
         },
         thread: Some(format!("thread-{number}")),
         reason: Some(reason),
@@ -812,6 +857,8 @@ fn setup_full(
         kinds: vec![Arc::new(FakeKind(Arc::clone(fake)))],
         vault: Arc::new(FakeVault::default()),
         llm: Arc::new(FakeLlm::default()),
+        avatars: dir.0.join("avatars"),
+        pictures: Arc::new(FakePictures(Arc::clone(fake))),
         poll_interval: Duration::from_secs(3600),
         git_environment,
         // Programs are looked up in the test's own `bin` (see `fake_login_cli`), never the user's.
@@ -1256,6 +1303,7 @@ fn pull_request_details() -> Vec<Section> {
                     at: None,
                     mine: false,
                     outdated: false,
+                    avatar: None,
                 },
                 Review {
                     reviewer: "alan".into(),
@@ -1264,6 +1312,7 @@ fn pull_request_details() -> Vec<Section> {
                     at: None,
                     mine: false,
                     outdated: false,
+                    avatar: None,
                 },
             ]
             .into(),
@@ -1275,6 +1324,7 @@ fn pull_request_details() -> Vec<Section> {
                 author_is_bot: false,
                 body: "Can the cache be dropped on each round?".into(),
                 at: Timestamp(1000),
+                avatar: None,
             },
             Comment {
                 id: "102".into(),
@@ -1282,6 +1332,7 @@ fn pull_request_details() -> Vec<Section> {
                 author_is_bot: true,
                 body: "Coverage: 87%".into(),
                 at: Timestamp(2000),
+                avatar: None,
             },
         ]),
         Section::Links(vec![Link {
@@ -1687,6 +1738,7 @@ fn details_with_comment(comment: &str) -> Vec<Section> {
                     author_is_bot: false,
                     body: comment.into(),
                     at: Timestamp(3000),
+                    avatar: None,
                 });
                 Section::Discussion(comments)
             }
@@ -2095,6 +2147,7 @@ fn asked_details() -> Vec<Section> {
                     at: None,
                     mine: true,
                     outdated: false,
+                    avatar: None,
                 });
                 Section::Reviews(reviews)
             }
@@ -3059,6 +3112,7 @@ fn closing_links() -> Vec<Section> {
             author_is_bot: false,
             body: "It crashes on start.\nEvery time.".into(),
             at: Timestamp(1000),
+            avatar: None,
         }]),
     ]
 }
@@ -3424,6 +3478,7 @@ fn a_description_and_its_comments_read_as_safe_markdown(cx: &mut TestAppContext)
             author_is_bot: false,
             body: "Can it be **dropped** on each round, as in https://example.com/acme/widget/pull/2?".into(),
             at: Timestamp(1000),
+            avatar: None,
         }]),
     ]);
     let window = open(cx, setup(&dir, &fake, SOURCES));
@@ -14864,6 +14919,7 @@ fn review_changes() -> gargouille_model::Changes {
                 author_is_bot: false,
                 body: "Why `u8`?".into(),
                 at: Timestamp(2_000),
+                avatar: None,
             }],
         }],
         files_left_out: Some(FilesLeftOut { total: Some(5) }),
@@ -14967,6 +15023,47 @@ fn comment_on_lines(
     })
     .unwrap();
     cx.run_until_parked();
+}
+
+/// An opened item's head shows its author's picture once it is kept, their initials until
+/// then (#521).
+#[gpui_kit::test]
+fn an_items_head_shows_its_authors_picture_once_kept(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let mut first = entry(1, Reason::ReviewRequested);
+    first.item.author_avatar = Some("https://avatars.example.com/u/1".into());
+    *fake.entries.lock().unwrap() = vec![first];
+    fake.pictures
+        .lock()
+        .unwrap()
+        .insert("https://avatars.example.com/u/1".into(), PICTURE.to_vec());
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| {
+        window.try_find(child_of("item-header", "author-avatar")).is_some()
+    });
+    wait_until(cx, window, |window, _| {
+        !paints_initials(window, child_of("item-header", "author-avatar"))
+    });
+}
+
+/// A review thread's comments show their authors' pictures once kept (#521).
+#[gpui_kit::test]
+fn a_review_threads_comments_show_their_authors_pictures_once_kept(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, _) = open_review_with(cx, &dir, &fake, |_, fake| {
+        let mut changes = review_changes();
+        changes.threads[0].comments[0].avatar = Some("https://avatars.example.com/u/2".into());
+        *fake.changes.lock().unwrap() = Some(changes);
+        fake.pictures
+            .lock()
+            .unwrap()
+            .insert("https://avatars.example.com/u/2".into(), PICTURE.to_vec());
+    });
+    let avatar = child_of("review-thread-t1-0-comment", "avatar");
+    wait_until(cx, window, |window, _| window.try_find(avatar.clone()).is_some());
+    wait_until(cx, window, |window, _| !paints_initials(window, avatar.clone()));
 }
 
 #[gpui_kit::test]
@@ -15567,6 +15664,7 @@ fn a_viewed_file_opened_from_the_tree_unfolds(cx: &mut TestAppContext) {
             author_is_bot: false,
             body: "Why?".into(),
             at: Timestamp(2_000),
+            avatar: None,
         }],
     };
     let files = vec![long_file("src/a.rs"), long_file("src/b.rs"), long_file("src/c.rs")];

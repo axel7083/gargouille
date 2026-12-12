@@ -29,6 +29,9 @@ pub struct Request {
     pub headers: Vec<(String, String)>,
     /// How long it may take, in place of the client's (60 s): a model's answer may take longer.
     pub timeout: Option<Duration>,
+    /// What its body may weigh, at most (bytes): a larger one is an error, and is not read
+    /// further than that. Unbounded when `None`.
+    pub max_body: Option<usize>,
 }
 
 /// An HTTP method.
@@ -64,6 +67,7 @@ impl Request {
             body: None,
             headers: Vec::new(),
             timeout: None,
+            max_body: None,
         }
     }
 
@@ -92,6 +96,13 @@ impl Request {
     #[must_use]
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
+        self
+    }
+
+    /// Lets its answer's body weigh `max_body` bytes at most.
+    #[must_use]
+    pub fn max_body(mut self, max_body: usize) -> Self {
+        self.max_body = Some(max_body);
         self
     }
 
@@ -180,6 +191,44 @@ impl Response {
 pub trait Transport: Send + Sync {
     /// Sends `request`; an error status becomes an [`Error`].
     fn send(&self, request: Request) -> BoxFuture<'_, Result<Response>>;
+}
+
+/// How what no connection serves is read (a person's picture on another host than the
+/// connection's: the source's avatar host, a CDN): without any credentials. [`HttpFetch`] in the
+/// app, recorded answers in tests.
+pub trait Fetch: Send + Sync {
+    /// Sends `request`, whose path is a full `https://` URL, without credentials; an error
+    /// status becomes an [`Error`].
+    fn fetch(&self, request: Request) -> BoxFuture<'_, Result<Response>>;
+}
+
+/// The app's [`Fetch`]: an [`Http`] client per origin, none with credentials; HTTPS only.
+#[derive(Debug, Default)]
+pub struct HttpFetch {
+    clients: std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<Http>>>,
+}
+
+impl HttpFetch {
+    /// The client of `url`'s origin, made on first use.
+    fn client(&self, url: &str) -> Result<std::sync::Arc<Http>> {
+        let parsed = reqwest::Url::parse(url).map_err(|error| Error::Other(format!("not a URL: {error}")))?;
+        let origin = parsed.origin().ascii_serialization();
+        let mut clients = self.clients.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(client) = clients.get(&origin) {
+            return Ok(std::sync::Arc::clone(client));
+        }
+        // HTTPS, and no user name or password: `Http::new` refuses the others.
+        let client = std::sync::Arc::new(Http::new(&origin, None)?);
+        clients.insert(origin, std::sync::Arc::clone(&client));
+        Ok(client)
+    }
+}
+
+impl Fetch for HttpFetch {
+    fn fetch(&self, request: Request) -> BoxFuture<'_, Result<Response>> {
+        let client = self.client(&request.path);
+        Box::pin(async move { client?.send_request(request).await })
+    }
 }
 
 /// How a connection authenticates its requests.
@@ -281,6 +330,46 @@ pub fn key_may_go_to(url: &str) -> bool {
         "http" => is_loopback(&url),
         _ => false,
     })
+}
+
+/// What a person's picture may weigh, at most (bytes): an avatar is a few kilobytes.
+pub const MAX_PICTURE: usize = 1024 * 1024;
+
+/// `url`'s authority: its host, in lower case, and its port when not the scheme's default
+/// (`ghe.example.com:8443`). `None` when `url` is not a URL with a host.
+#[must_use]
+pub fn authority(url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    })
+}
+
+/// Whether a connection on `host` (`gitlab.example.com`, with its port when not 443) may send
+/// its credentials to `url`: over HTTPS, on that host and port, with no user name or password of
+/// its own. A picture a source names elsewhere (Gravatar, a CDN) is read without them.
+#[must_use]
+pub fn on_host(url: &str, host: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|parsed| {
+        parsed.scheme() == "https"
+            && !has_userinfo(&parsed)
+            && authority(url).is_some_and(|found| authority(&format!("https://{host}")) == Some(found))
+    })
+}
+
+/// Reads the picture at `url` (a person's avatar a source named) through `transport`, a
+/// connection's on `host`, conditionally on `etag`; `None` when `url` is not on that host
+/// ([`on_host`]): the connection's credentials go nowhere else.
+#[must_use]
+pub fn picture<'a>(
+    transport: &'a dyn Transport,
+    host: &str,
+    url: &str,
+    etag: Option<&str>,
+) -> Option<BoxFuture<'a, Result<Response>>> {
+    on_host(url, host).then(|| transport.send(Request::get(url).etag(etag.map(str::to_owned)).max_body(MAX_PICTURE)))
 }
 
 impl Http {
@@ -458,14 +547,34 @@ impl Http {
             .iter()
             .filter_map(|(name, value)| Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned())))
             .collect();
-        let body = response
-            .bytes()
-            .await
-            .map_err(|error| Error::Unreachable(error.without_url().to_string()))?
-            .to_vec();
+        let body = read_body(response, request.max_body).await?;
         let secret = self.authorization.as_ref().map(Authorization::secret);
         check_with(Response { status, headers, body }, secret.as_slice())
     }
+}
+
+/// `response`'s body, refused when larger than `max_body`: by its `Content-Length` before any of
+/// it is read, else as soon as what was read goes past it.
+async fn read_body(mut response: reqwest::Response, max_body: Option<usize>) -> Result<Vec<u8>> {
+    let unreachable = |error: reqwest::Error| Error::Unreachable(error.without_url().to_string());
+    let Some(max_body) = max_body else {
+        return Ok(response.bytes().await.map_err(unreachable)?.to_vec());
+    };
+    let too_large = || Error::Other(format!("the answer is larger than {max_body} bytes"));
+    if response
+        .content_length()
+        .is_some_and(|length| usize::try_from(length).map_or(true, |length| length > max_body))
+    {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(unreachable)? {
+        if body.len() + chunk.len() > max_body {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 impl Transport for Http {
@@ -599,6 +708,66 @@ fn link(header: &str, rel: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_is_on_a_connections_host_only_over_https_at_that_host_and_port() {
+        assert!(on_host(
+            "https://gitlab.example.com/uploads/-/system/user/avatar/2/a.png",
+            "gitlab.example.com"
+        ));
+        assert!(
+            on_host("https://GitLab.Example.com/u.png", "gitlab.example.com"),
+            "hosts ignore case"
+        );
+        assert!(on_host("https://git.example.com:8443/u.png", "git.example.com:8443"));
+        assert!(
+            on_host("https://git.example.com:443/u.png", "git.example.com"),
+            "the default port"
+        );
+        assert!(!on_host("https://git.example.com:8443/u.png", "git.example.com"));
+        assert!(
+            on_host("https://git.example.com/u.png", "Git.example.com:443"),
+            "a host written with its default port"
+        );
+        assert!(!on_host("https://avatars.githubusercontent.com/u/1", "github.com"));
+        assert!(!on_host("https://github.com.evil.example/u.png", "github.com"));
+        assert!(
+            !on_host("http://gitlab.example.com/u.png", "gitlab.example.com"),
+            "not HTTPS"
+        );
+        assert!(
+            !on_host("https://me@gitlab.example.com/u.png", "gitlab.example.com"),
+            "user info"
+        );
+        assert!(!on_host("/uploads/u.png", "gitlab.example.com"), "not a full URL");
+    }
+
+    #[test]
+    fn a_picture_goes_through_the_connection_only_on_its_host() {
+        let replay = crate::replay::Replay::default();
+        replay.on(Method::Get, "/u/2.png", response(200, &[("etag", "\"p1\"")], "png"));
+        let on = picture(
+            &replay,
+            "gitlab.example.com",
+            "https://gitlab.example.com/u/2.png",
+            Some("\"p0\""),
+        )
+        .expect("on the connection's host");
+        let read = futures::executor::block_on(on).unwrap();
+        assert_eq!(read.etag(), Some("\"p1\""));
+        assert_eq!(replay.sent()[0].etag.as_deref(), Some("\"p0\""), "asked conditionally");
+        assert_eq!(replay.sent()[0].max_body, Some(MAX_PICTURE), "bounded");
+        assert!(
+            picture(
+                &replay,
+                "gitlab.example.com",
+                "https://secure.gravatar.com/avatar/x",
+                None
+            )
+            .is_none()
+        );
+        assert_eq!(replay.sent().len(), 1, "nothing sent for another host");
+    }
 
     fn response(status: u16, headers: &[(&str, &str)], body: &str) -> Response {
         Response {
@@ -814,6 +983,71 @@ mod tests {
                 "authorization: basic bwu6cznjcmv0",
             ),
         ]
+    }
+
+    fn send_bounded(http: &Http, max_body: usize) -> Result<Response> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(http.send(Request::get("/picture").max_body(max_body)))
+    }
+
+    #[test]
+    fn a_body_its_length_says_is_too_large_is_refused_before_it_is_read() {
+        let server = Server::start("127.0.0.1", |_| reply("200 OK", &[], &"x".repeat(100)));
+        let http = Http::build(reqwest::Url::parse(&server.origin).unwrap(), None).unwrap();
+        let answer = send_bounded(&http, 10);
+        assert!(
+            matches!(answer, Err(Error::Other(ref message)) if message.contains("larger than 10 bytes")),
+            "{:?}",
+            answer.map(|answer| answer.body.len())
+        );
+        assert_eq!(send_bounded(&http, 100).unwrap().body.len(), 100, "at the limit");
+    }
+
+    #[test]
+    fn a_body_without_a_length_is_read_only_up_to_the_limit() {
+        // No `Content-Length`: the body ends when the connection closes.
+        let server = Server::start("127.0.0.1", |_| {
+            format!("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{}", "x".repeat(4096))
+        });
+        let http = Http::build(reqwest::Url::parse(&server.origin).unwrap(), None).unwrap();
+        let answer = send_bounded(&http, 1000);
+        assert!(
+            matches!(answer, Err(Error::Other(ref message)) if message.contains("larger than 1000 bytes")),
+            "{:?}",
+            answer.map(|answer| answer.body.len())
+        );
+        assert_eq!(send_bounded(&http, 4096).unwrap().body.len(), 4096, "at the limit");
+    }
+
+    #[test]
+    fn fetching_without_credentials_takes_only_https_urls() {
+        let fetch = HttpFetch::default();
+        for url in [
+            "http://avatars.example.com/u/1",
+            "https://me@avatars.example.com/u/1",
+            "/u/1",
+            "ftp://avatars.example.com/u/1",
+        ] {
+            let answer = futures::executor::block_on(fetch.fetch(Request::get(url)));
+            assert!(matches!(answer, Err(Error::Other(_))), "{url}: {answer:?}");
+        }
+    }
+
+    #[test]
+    fn an_authority_is_a_urls_host_and_port_when_not_the_default() {
+        assert_eq!(authority("https://api.github.com").as_deref(), Some("api.github.com"));
+        assert_eq!(
+            authority("https://GHE.example.com:8443/api/v3").as_deref(),
+            Some("ghe.example.com:8443")
+        );
+        assert_eq!(
+            authority("https://ghe.example.com:443/api/v3").as_deref(),
+            Some("ghe.example.com")
+        );
+        assert_eq!(authority("not a url"), None);
     }
 
     #[test]

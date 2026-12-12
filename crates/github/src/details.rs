@@ -300,6 +300,7 @@ async fn comments(transport: &dyn Transport, base: &str, number: u64) -> Result<
                 .as_ref()
                 .map_or_else(String::new, |user| user.login.clone()),
             author_is_bot: comment.user.as_ref().is_some_and(api::User::is_bot),
+            avatar: comment.user.and_then(|user| user.avatar_url),
             body: comment.body,
             at: Timestamp::parse(&comment.created_at).unwrap_or(Timestamp(0)),
         })
@@ -632,6 +633,7 @@ fn reviews_of(pull: &api::Pull, reviews: Vec<api::Review>, me: Option<&Me>, owne
             state,
             body: review.body.filter(|body| !body.is_empty()),
             at: review.submitted_at.as_deref().and_then(Timestamp::parse),
+            avatar: user.avatar_url.clone(),
         };
         match index.get(&user.login) {
             // A comment after an approval does not withdraw it.
@@ -644,7 +646,12 @@ fn reviews_of(pull: &api::Pull, reviews: Vec<api::Review>, me: Option<&Me>, owne
         }
     }
     for user in &pull.requested_reviewers {
-        ask(&mut latest, &index, user.login.clone(), is_me(&user.login));
+        ask(
+            &mut latest,
+            &index,
+            (user.login.clone(), user.avatar_url.clone()),
+            is_me(&user.login),
+        );
     }
     // Reviewed already, on the head and standing (not asked again, dismissed or pushed past): the
     // user did their part for any team of theirs. On their own change, a team of theirs is not
@@ -655,13 +662,15 @@ fn reviews_of(pull: &api::Pull, reviews: Vec<api::Review>, me: Option<&Me>, owne
     let author = pull.user.as_ref().is_some_and(|user| is_me(&user.login));
     for team in &pull.requested_teams {
         let mine = !reviewed && !author && me.is_some_and(|me| me.may_be_in(owner, &team.slug));
-        ask(&mut latest, &index, format!("@{}", team.slug), mine);
+        ask(&mut latest, &index, (format!("@{}", team.slug), None), mine);
     }
     latest
 }
 
-/// `reviewer` is asked: the request replaces their earlier review, which it makes out of date.
-fn ask(latest: &mut Vec<Review>, index: &HashMap<String, usize>, reviewer: String, mine: bool) {
+/// `reviewer` (with their picture) is asked: the request replaces their earlier review, which it
+/// makes out of date.
+fn ask(latest: &mut Vec<Review>, index: &HashMap<String, usize>, reviewer: (String, Option<String>), mine: bool) {
+    let (reviewer, avatar) = reviewer;
     let review = Review {
         outdated: index.contains_key(&reviewer),
         reviewer,
@@ -669,6 +678,7 @@ fn ask(latest: &mut Vec<Review>, index: &HashMap<String, usize>, reviewer: Strin
         body: None,
         at: None,
         mine,
+        avatar,
     };
     match index.get(&review.reviewer) {
         Some(&at) => latest[at] = review,

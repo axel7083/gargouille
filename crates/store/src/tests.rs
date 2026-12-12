@@ -53,6 +53,7 @@ fn item(number: u64, updated_at: i64) -> Item {
             color: Some("d73a4a".into()),
         }],
         ext: Some(serde_json::json!({"draft": false})),
+        author_avatar: None,
     }
 }
 
@@ -150,6 +151,30 @@ fn polling_the_same_data_again_changes_nothing() {
         .unwrap();
     assert!(commit.changes.is_empty(), "{:?}", commit.changes);
     assert_eq!(commit.revision, Revision(1), "no change, no new revision");
+}
+
+#[test]
+fn a_new_author_avatar_is_a_change_of_the_item() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let entries = [entry(item(1, 100), Reason::Mention)];
+    store
+        .write(|w| w.put_feed("notifications", "github", &entries, true))
+        .unwrap();
+    let mut moved = item(1, 100);
+    moved.author_avatar = Some("https://avatars.example/u/1?v=2".into());
+    let ((), commit) = store
+        .write(|w| {
+            w.put_feed(
+                "notifications",
+                "github",
+                &[entry(moved.clone(), Reason::Mention)],
+                true,
+            )
+        })
+        .unwrap();
+    assert!(commit.changes.iter().any(|change| change.entity == Entity::Item));
+    assert_eq!(store.read(|r| r.item(&key(1))).unwrap(), Some(moved));
 }
 
 #[test]
@@ -615,6 +640,7 @@ fn reviews_are_read_with_the_version_they_were_read_at() {
         at: None,
         mine: true,
         outdated: false,
+        avatar: None,
     };
     let sections = vec![
         Section::Description("Why".into()),

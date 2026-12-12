@@ -1,5 +1,5 @@
 [
-  { "user": { "username": "bob" }, "state": "approved" },
+  { "user": { "username": "bob", "avatar_url": "https://gitlab.example.com/uploads/-/system/user/avatar/2/avatar.png" }, "state": "approved" },
   { "user": { "username": "me" }, "state": "unreviewed" },
-  { "user": { "username": "carol" }, "state": "requested_changes" }
+  { "user": { "username": "carol", "avatar_url": "https://secure.gravatar.com/avatar/0c0ffee?s=80&d=identicon" }, "state": "requested_changes" }
 ]

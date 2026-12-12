@@ -26,7 +26,7 @@ const THREADS: &str = "query($owner: String!, $name: String!, $number: Int!, $af
         pageInfo { hasNextPage endCursor }
         nodes {
           id isResolved isOutdated path line startLine diffSide
-          comments(first: 100) { nodes { id author { login __typename } body createdAt } }
+          comments(first: 100) { nodes { id author { login avatarUrl __typename } body createdAt } }
         }
       }
     }
@@ -337,8 +337,11 @@ struct ThreadComment {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Author {
     login: String,
+    #[serde(default)]
+    avatar_url: Option<String>,
     #[serde(rename = "__typename", default)]
     kind: String,
 }
@@ -368,7 +371,8 @@ impl Thread {
                         .author
                         .as_ref()
                         .map_or_else(|| "ghost".to_owned(), |author| author.login.clone()),
-                    author_is_bot: comment.author.is_some_and(|author| author.kind == "Bot"),
+                    author_is_bot: comment.author.as_ref().is_some_and(|author| author.kind == "Bot"),
+                    avatar: comment.author.and_then(|author| author.avatar_url),
                     body: comment.body,
                     at: Timestamp::parse(&comment.created_at).unwrap_or(Timestamp(0)),
                 })

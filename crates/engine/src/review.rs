@@ -9,7 +9,9 @@ use gargouille_store::{Origin, Writer};
 
 use crate::{Error, Result, Shared};
 
-/// `key`'s changes over `range`, through the connection that read it.
+/// `key`'s changes over `range`, through the connection that read it. The pictures of the
+/// people in its threads are read in the background ([`Changed::Avatars`](crate::Changed::Avatars)
+/// says when they are there).
 pub(crate) async fn changes(shared: &Arc<Shared>, key: ItemKey, range: ChangeRange) -> Result<Changes> {
     let lookup = key.clone();
     let item = shared
@@ -18,7 +20,13 @@ pub(crate) async fn changes(shared: &Arc<Shared>, key: ItemKey, range: ChangeRan
         .ok_or_else(|| Error::UnknownItem(key.clone()))?;
     crate::ready(shared).await?;
     let connector = shared.connector(&item.connection)?;
-    Ok(connector.changes(&key, &range).await?)
+    let changes = connector.changes(&key, &range).await?;
+    let urls = crate::avatars::of_threads(&changes.threads);
+    if !urls.is_empty() {
+        let shared = Arc::clone(shared);
+        tokio::spawn(async move { crate::avatars::read(&shared, &item.connection, &key, urls).await });
+    }
+    Ok(changes)
 }
 
 /// Submits the review of `key`: `verdict`, `body`, and its drafts as line comments, given on

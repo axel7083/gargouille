@@ -345,6 +345,7 @@ fn comments(notes: Vec<api::Note>) -> Vec<Comment> {
             id: note.id.to_string(),
             author_is_bot: note.author.bot,
             author: note.author.username,
+            avatar: note.author.avatar_url,
             body: note.body,
             at: Timestamp::parse(&note.created_at).unwrap_or(Timestamp(0)),
         })
@@ -516,6 +517,7 @@ fn review(reviewer: api::Reviewer) -> Option<Review> {
     };
     Some(Review {
         reviewer: reviewer.user.username,
+        avatar: reviewer.user.avatar_url,
         state,
         body: None,
         at: None,

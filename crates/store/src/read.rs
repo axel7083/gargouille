@@ -162,7 +162,10 @@ pub(crate) fn revision(connection: &Connection) -> Result<Revision> {
 }
 
 const ITEM_COLUMNS: &str = "items.key, items.connection, items.item_type, items.title, items.state, items.url,
-     items.author, items.author_is_bot, items.created_at, items.updated_at, items.ext";
+     items.author, items.author_is_bot, items.created_at, items.updated_at, items.ext, items.author_avatar";
+
+/// How many columns [`ITEM_COLUMNS`] holds: what a query reads after them starts there.
+const ITEM_WIDTH: usize = 12;
 
 const BOARD_COLUMNS: &str = "feed_items.position, feed_items.board_status, feed_items.board_color";
 
@@ -321,14 +324,14 @@ impl<'a> Reader<'a> {
              ORDER BY items.updated_at DESC"
         ))?;
         let rows = statement.query_map([feed], |row| {
-            let reason: Option<String> = row.get(11)?;
+            let reason: Option<String> = row.get(ITEM_WIDTH)?;
             Ok((
                 item_from(row, 0),
                 reason,
-                row.get::<_, bool>(12)?,
-                row.get::<_, Option<String>>(13)?,
-                state_from(row, 14),
-                board_from(row, 19)?,
+                row.get::<_, bool>(ITEM_WIDTH + 1)?,
+                row.get::<_, Option<String>>(ITEM_WIDTH + 2)?,
+                state_from(row, ITEM_WIDTH + 3),
+                board_from(row, ITEM_WIDTH + 8)?,
             ))
         })?;
         let mut labels = self.labels()?;
@@ -391,15 +394,15 @@ impl<'a> Reader<'a> {
              ORDER BY items.updated_at DESC"
         ))?;
         let rows = statement.query_map([], |row| {
-            let reason: Option<String> = row.get(11)?;
+            let reason: Option<String> = row.get(ITEM_WIDTH)?;
             Ok((
                 item_from(row, 0),
                 reason,
-                row.get::<_, bool>(12)?,
-                row.get::<_, Option<String>>(13)?,
-                state_from(row, 14),
-                row.get::<_, String>(19)?,
-                board_from(row, 20)?,
+                row.get::<_, bool>(ITEM_WIDTH + 1)?,
+                row.get::<_, Option<String>>(ITEM_WIDTH + 2)?,
+                state_from(row, ITEM_WIDTH + 3),
+                row.get::<_, String>(ITEM_WIDTH + 8)?,
+                board_from(row, ITEM_WIDTH + 9)?,
             ))
         })?;
         let mut labels = self.labels()?;
@@ -652,6 +655,7 @@ fn item_from(row: &Row<'_>, at: usize) -> Result<Item> {
                 column: "items.ext",
                 reason: error.to_string(),
             })?,
+        author_avatar: row.get(at + 11)?,
     })
 }
 

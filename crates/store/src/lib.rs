@@ -40,7 +40,7 @@ pub use write::{FeedCursor, Origin, StillFailing, Writer};
 
 /// The cache's schema version: bump it with any change to `sql/cache.sql`, or to what a
 /// cached value means (a source's details read differently).
-pub const CACHE_VERSION: i64 = 6;
+pub const CACHE_VERSION: i64 = 7;
 
 const CACHE: &str = include_str!("../sql/cache.sql");
 const CACHE_TABLES: &[&str] = &[
@@ -145,6 +145,10 @@ pub enum Entity {
     Models,
     /// A view the user made: added, edited or deleted (key: its id).
     View,
+    /// People's pictures an item shows were read and kept (key: its item key). Never recorded
+    /// by the store (they are files of the cache directory): published by the engine once they
+    /// are written, so that what shows the item reads its view again.
+    Avatars,
 }
 
 impl Entity {
@@ -162,6 +166,7 @@ impl Entity {
             Self::Discussion => "discussion",
             Self::Models => "models",
             Self::View => "view",
+            Self::Avatars => "avatars",
         }
     }
 
@@ -179,6 +184,7 @@ impl Entity {
             Self::Discussion,
             Self::Models,
             Self::View,
+            Self::Avatars,
         ]
         .into_iter()
         .find(|entity| entity.as_str() == text)

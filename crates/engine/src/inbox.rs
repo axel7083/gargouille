@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use gargouille_model::{Action, Care, Item, ItemKey, Reason, Reviews, Section, Timestamp};
 use gargouille_store::{BriefRow, CommentFold, EntryRow, Store};
@@ -141,6 +142,11 @@ pub struct ItemView {
     pub actions: Vec<Action>,
     /// The comments the user folded or opened, by id.
     pub folds: Vec<CommentFold>,
+    /// The pictures of its people kept on disk (local files), by the URL their source names
+    /// ([`Item::author_avatar`], [`Review::avatar`](gargouille_model::Review::avatar),
+    /// [`Comment::avatar`](gargouille_model::Comment::avatar)); read in the background once it is
+    /// opened ([`crate::Engine::refresh_details`]). A person without one shows their initials.
+    pub avatars: HashMap<String, PathBuf>,
 }
 
 pub(crate) async fn item(shared: &Shared, key: ItemKey) -> Result<Option<ItemView>> {
@@ -173,12 +179,17 @@ pub(crate) async fn item(shared: &Shared, key: ItemKey) -> Result<Option<ItemVie
         |_| Vec::new(),
         |connector| connector.actions(&row.item, sections.as_deref().unwrap_or_default()),
     );
+    let avatars = shared
+        .avatars
+        .cached(&crate::avatars::of(&row.item, sections.as_deref().unwrap_or_default()))
+        .await;
     Ok(Some(ItemView {
         row,
         sections,
         fetched_at: details.map(|details| details.fetched_at),
         actions,
         folds,
+        avatars,
     }))
 }
 
@@ -312,6 +323,7 @@ mod tests {
                     updated_at: Timestamp(100),
                     labels: Vec::new(),
                     ext: None,
+                    author_avatar: None,
                 },
                 reason: Some(reason),
                 unread: false,
@@ -333,6 +345,7 @@ mod tests {
             at: None,
             mine: true,
             outdated: false,
+            avatar: None,
         };
         let key = ItemKey::change("fake", "example.com", "acme/widget", 1);
         let known = Known {

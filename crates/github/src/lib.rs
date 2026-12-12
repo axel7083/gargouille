@@ -25,7 +25,7 @@ use futures::future::BoxFuture;
 use gargouille_model::{
     Action, Care, CheckStatus, Item, ItemKey, ItemRef, ItemState, ItemType, Label, Section, Timestamp,
 };
-use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
+use gargouille_source::http::{Authorization, Http, Method, Request, Response, Transport};
 use gargouille_source::{
     Account, Auth, CHECKS_EVERY, ChangeRequest, ConnectionConfig, Connector, DefaultView, Error, FeedConfig, FeedKind,
     FeedLimit, FeedState, Fetched, GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Scopes,
@@ -311,6 +311,12 @@ impl GitHubConnector {
 }
 
 impl Connector for GitHubConnector {
+    fn picture<'a>(&'a self, url: &'a str, etag: Option<&'a str>) -> Option<BoxFuture<'a, Result<Response>>> {
+        // Its API's host: github.com's is `api.github.com`, an Enterprise server's its own.
+        let host = gargouille_source::http::authority(&api_base(&self.host))?;
+        gargouille_source::http::picture(self.read.as_ref(), &host, url, etag)
+    }
+
     fn account(&self) -> BoxFuture<'_, Result<Account>> {
         Box::pin(async move {
             if !self.signed_in {
@@ -559,6 +565,7 @@ impl GitHubConnector {
             url: pull.html_url,
             author: pull.user.as_ref().map(|user| user.login.clone()),
             author_is_bot: pull.user.as_ref().is_some_and(api::User::is_bot),
+            author_avatar: pull.user.as_ref().and_then(|user| user.avatar_url.clone()),
             created_at: pull.created_at.as_deref().and_then(Timestamp::parse),
             updated_at: Timestamp::parse(&pull.updated_at).unwrap_or(Timestamp(0)),
             labels: pull

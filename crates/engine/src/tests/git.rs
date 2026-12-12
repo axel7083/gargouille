@@ -109,6 +109,7 @@ fn item(number: u64) -> Item {
         updated_at: Timestamp(1),
         labels: Vec::new(),
         ext: None,
+        author_avatar: None,
     }
 }
 
@@ -269,6 +270,8 @@ impl Setup {
                 program,
                 environment: self.scratch.environment(),
             },
+            avatars: self.dir.0.join("avatars"),
+            pictures: Arc::new(super::Offline),
         })
         .unwrap();
         block_on(engine.ready()).unwrap();

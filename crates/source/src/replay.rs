@@ -78,10 +78,17 @@ impl Transport for Replay {
             .get_mut(&(request.method, path.clone()))
             .and_then(VecDeque::pop_front)
             .unwrap_or_else(|| panic!("no recorded response for {:?} {path}", request.method));
+        let max_body = request.max_body;
         self.sent.lock().unwrap().push(request);
         Box::pin(async move {
             match response {
-                Ok(response) => check(response),
+                // As over HTTP ([`crate::http::Http`]): a body larger than the request allows.
+                Ok(response) => match max_body {
+                    Some(max_body) if response.body.len() > max_body => Err(crate::Error::Other(format!(
+                        "the answer is larger than {max_body} bytes"
+                    ))),
+                    _ => check(response),
+                },
                 Err(reason) => Err(crate::Error::Unreachable(reason)),
             }
         })
@@ -127,5 +134,25 @@ impl crate::PollReport for Recorded {
 
     fn progress(&self, done: u32, total: u32) {
         self.progress.lock().unwrap().push((done, total));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recorded_body_larger_than_the_request_allows_is_refused_as_over_http() {
+        let replay = Replay::default();
+        replay
+            .on(Method::Get, "/big", ok(&"x".repeat(100), &[]))
+            .on(Method::Get, "/big", ok(&"x".repeat(100), &[]));
+        let answer = futures::executor::block_on(replay.send(Request::get("/big").max_body(10)));
+        assert!(
+            matches!(answer, Err(crate::Error::Other(_))),
+            "{:?}",
+            answer.map(|answer| answer.body.len())
+        );
+        assert!(futures::executor::block_on(replay.send(Request::get("/big").max_body(100))).is_ok());
     }
 }

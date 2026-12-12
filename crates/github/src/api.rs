@@ -16,6 +16,9 @@ pub(crate) struct User {
     pub login: String,
     #[serde(default, rename = "type")]
     pub kind: String,
+    /// Their picture.
+    #[serde(default)]
+    pub avatar_url: Option<String>,
 }
 
 impl User {

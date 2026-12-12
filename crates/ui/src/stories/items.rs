@@ -184,6 +184,12 @@ fn agent_stories() -> Vec<Story> {
             render: messages,
         },
         Story {
+            component: "AttachmentChip",
+            name: "attachment-chips",
+            size: size(rems(48.), rems(9.)),
+            render: attachment_chips,
+        },
+        Story {
             component: "ContextChip",
             name: "context-chips",
             size: size(rems(30.), rems(2.5)),
@@ -1208,6 +1214,39 @@ fn composer_states(window: &mut Window, cx: &mut App) -> AnyElement {
                     ),
                 },
             ),
+        )
+        .into_any_element()
+}
+
+/// What can be attached to a message: an image, a file, a long name cut short, and an image the
+/// agent doesn't take, its reason wrapped rather than cut.
+fn attachment_chips(_: &mut Window, _: &mut App) -> AnyElement {
+    let screenshot = || {
+        gpui_kit::ImageSource::Image(std::sync::Arc::new(gpui_kit::Image::from_bytes(
+            gpui_kit::ImageFormat::Png,
+            include_bytes!("../../assets/samples/screenshot.png").to_vec(),
+        )))
+    };
+    div()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap(Space::Xs)
+        .child(
+            AttachmentChip::image("chip-shot", "screenshot.png", screenshot())
+                .detail("PNG · 240 KB")
+                .on_remove("Remove screenshot.png", |_, _, _| {}),
+        )
+        .child(AttachmentChip::file("chip-file", "release.yaml").detail("YAML · 2 KB"))
+        .child(
+            AttachmentChip::file("chip-long", "notifications-reader-cache-benchmark-results.csv")
+                .detail("CSV · 1.2 MB")
+                .on_remove("Remove notifications-reader-cache-benchmark-results.csv", |_, _, _| {}),
+        )
+        .child(
+            AttachmentChip::file("chip-large", "trace.json")
+                .problem("Too large to send: 25 MB, this agent takes up to 5 MB")
+                .on_remove("Remove trace.json", |_, _, _| {}),
         )
         .into_any_element()
 }

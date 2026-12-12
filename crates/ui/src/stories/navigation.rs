@@ -80,8 +80,14 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             component: "DocumentHead",
             name: "document-head",
-            size: size(rems(52.), rems(6.)),
+            size: size(rems(52.), rems(7.)),
             render: document_head,
+        },
+        Story {
+            component: "DocumentHead",
+            name: "document-head-heights",
+            size: size(rems(90.), rems(7.)),
+            render: document_head_heights,
         },
         Story {
             component: "DocumentHead",
@@ -376,8 +382,6 @@ fn tabs_menu(window: &mut Window, cx: &mut App) -> AnyElement {
             .item(crate::MenuItem::new("Close"))
             .item(crate::MenuItem::new("Close other tabs"))
             .item(crate::MenuItem::new("Close tabs to the right"))
-            .separator()
-            .item(crate::MenuItem::new("Hide the margin"))
     };
     let tab = |reference: &'static str, kind: ItemType| {
         Tab::new(reference)
@@ -720,11 +724,6 @@ fn document(_: &mut Window, _: &mut App) -> AnyElement {
             DocumentHead::new("doc-head", tabs)
                 .part(gpui_kit::component::Icon::new(IconName::FolderGit2), "acme/infra"),
         )
-        .margin_toggle(
-            Button::icon("doc-margin", IconName::PanelRight, "Hide the margin")
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm),
-        )
         .margin(
             "Linked to acme/infra!88",
             div().px(Space::Xs).child(linked),
@@ -775,13 +774,48 @@ fn document_head(_: &mut Window, _: &mut App) -> AnyElement {
                 .part(
                     gpui_kit::component::Icon::new(IconName::GitBranch),
                     "update-1.3.x-files → 1.3.x",
-                )
-                .trailing(
-                    Button::icon("head-details", IconName::PanelRight, "Show the details")
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Sm),
                 ),
         )
+        .into_any_element()
+}
+
+/// Two heads side by side, the same height: one says only where its tab lives; the other, once
+/// a session started, has the agent's state and the session's actions too.
+fn document_head_heights(_: &mut Window, _: &mut App) -> AnyElement {
+    let tabs = |id: &'static str| {
+        TabBar::new(id, "Open items").selected(0).tab(
+            Tab::new("acme/widget#42")
+                .icon(IconName::GitPullRequest)
+                .on_close("Close acme/widget#42", |_, _, _| {}),
+        )
+    };
+    let action = |id: &'static str, icon, label: &'static str| {
+        Button::icon(id, icon, label)
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+    };
+    let island = |id: &'static str, head: DocumentHead| Island::new(id, "Open").flex_1().h_full().child(head);
+    div()
+        .size_full()
+        .flex()
+        .gap(Space::Md)
+        .child(island(
+            "heights-text",
+            DocumentHead::new("heights-text-head", tabs("heights-text-tabs"))
+                .part(gpui_kit::component::Icon::new(IconName::FolderGit2), "acme/widget"),
+        ))
+        .child(island(
+            "heights-actions",
+            DocumentHead::new("heights-actions-head", tabs("heights-actions-tabs"))
+                .part(gpui_kit::component::Icon::new(IconName::FolderGit2), "acme/widget")
+                .status(crate::AgentStatus::new(
+                    "heights-state",
+                    crate::AgentState::Working,
+                    "Working",
+                ))
+                .trailing(action("heights-done", IconName::Check, "Mark as done"))
+                .trailing(action("heights-close", IconName::Close, "Close the session")),
+        ))
         .into_any_element()
 }
 

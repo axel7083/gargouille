@@ -66,11 +66,7 @@ pub(super) fn frame(
 ) -> AnyElement {
     // The margin, beside the reading column: what the open tab links, the chosen one's facts.
     let center = match margin {
-        Some((linked, item)) => center.margin("Linked", linked, item).margin_toggle(tool(
-            "hide-margin",
-            IconName::PanelRight,
-            "Hide the margin",
-        )),
+        Some((linked, item)) => center.margin("Linked", linked, item),
         None => center,
     };
     let frame = AppFrame::new("window")
@@ -165,18 +161,10 @@ pub(super) fn rail(place: &'static str) -> Rail {
         .bottom(item("settings", IconName::Settings, "Settings"))
 }
 
-/// Where the open thing lives, its agent's state, and what follows them.
+/// Where the open thing lives, and its agent's state.
 pub(super) struct Context {
     parts: Vec<(AnyElement, &'static str)>,
     state: Option<(AgentState, &'static str)>,
-    trailing: Vec<AnyElement>,
-}
-
-impl Context {
-    fn child(mut self, element: impl IntoElement) -> Self {
-        self.trailing.push(element.into_any_element());
-        self
-    }
 }
 
 /// The head of the centre: the open tabs, then where the open thing lives, then a rule.
@@ -187,20 +175,15 @@ pub(super) fn chat_head(tabs: TabBar, context: Context, _cx: &App) -> DocumentHe
         .fold(DocumentHead::new("head", tabs), |head, (mark, text)| {
             head.part(mark, text)
         });
-    let head = match context.state {
+    match context.state {
         Some((state, label)) => head.status(AgentStatus::new("context-agent", state, label)),
         None => head,
-    };
-    context.trailing.into_iter().fold(head, DocumentHead::trailing)
+    }
 }
 
 /// Where an item lives, as an editor shows a file's project and branch.
 pub(super) fn context(parts: Vec<(AnyElement, &'static str)>, state: Option<(AgentState, &'static str)>) -> Context {
-    Context {
-        parts,
-        state,
-        trailing: Vec::new(),
-    }
+    Context { parts, state }
 }
 
 pub(super) fn item_context() -> Context {
@@ -965,10 +948,10 @@ fn views_frame(_: &mut Window, cx: &mut App) -> AnyElement {
     frame("views", Some(list.into_any_element()), board, Some(ticket_details(cx)))
 }
 
-/// The side panel collapsed, the margin hidden: the chat takes the window. The rail brings the
-/// list back; the button at the end of the context brings the margin back.
+/// The side panel collapsed, nothing in the margin: the chat takes the window. The rail brings
+/// the list back.
 fn collapsed_frame(window: &mut Window, cx: &mut App) -> AnyElement {
-    let context = item_context().child(tool("show-details", IconName::PanelRight, "Show the details"));
+    let context = item_context();
     let chat = center("chat", "Conversation")
         .head(chat_head(open_tabs(0), context, cx))
         .child(fake::conversation(window, cx));

@@ -6084,8 +6084,11 @@ fn an_item_opens_in_one_tab_and_its_tab_closes(cx: &mut TestAppContext) {
     );
     cx.update_window(window, |_, window, _| {
         assert_eq!(window.find("tabs-close-0").label(), Some("Close acme/widget#1"));
-        let linked = window.find(child("linked", "header"));
-        assert_eq!(linked.expanded(), Some(true), "the margin starts with the linked items");
+        assert_eq!(window.find(margin()).label(), Some("Linked to acme/widget#1"));
+        assert!(
+            window.try_find("linked").is_none(),
+            "it links nothing: the margin starts with the item"
+        );
     })
     .unwrap();
 
@@ -13172,11 +13175,11 @@ fn a_linked_rows_hover_action_opens_its_item_in_the_browser(cx: &mut TestAppCont
     .unwrap();
 }
 
-/// An item linking nothing keeps its own row on top (the margin can't leave its top out yet,
-/// [#576](https://github.com/axel7083/gargouille/issues/576)): the row opens it in the browser,
-/// and so does its head's menu.
+/// An item linking nothing: its margin has no top part, neither a list repeating the item nor
+/// the rule under it; the item starts at the margin's top, and its head's menu opens it in the
+/// browser (#441).
 #[gpui_kit::test]
-fn an_item_linking_nothing_opens_in_the_browser_from_its_row_or_its_menu(cx: &mut TestAppContext) {
+fn an_item_linking_nothing_has_no_list_on_top_and_opens_in_the_browser_from_its_menu(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
     *fake.details.lock().unwrap() = Some(vec![Section::Description("Alone.".into())]);
@@ -13189,13 +13192,31 @@ fn an_item_linking_nothing_opens_in_the_browser_from_its_row_or_its_menu(cx: &mu
             .iter()
             .any(|text| text.text() == "Alone.")
     });
-    cx.update_window(window, |_, window, _| {
-        assert!(window.try_find(link_of(1)).is_some(), "its own row, as before");
-        assert_eq!(
-            window.find(child_of(&link_row(1), "browse")).label(),
-            Some("Open acme/widget#1 in the browser")
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("linked").is_none(), "no list of linked items");
+        assert!(window.try_find(link_of(1)).is_none(), "the item isn't repeated on top");
+        let margin = window.find(margin());
+        assert_eq!(margin.role(), Some(Role::Complementary), "still a landmark");
+        assert_eq!(margin.label(), Some("Linked to acme/widget#1"));
+        let header = window.find("item-header").bounds();
+        let path = margin.path().to_vec();
+        let above: Vec<String> = window
+            .elements()
+            .iter()
+            .filter(|element| element.path().starts_with(&path) && element.path().len() > path.len())
+            .filter(|element| element.bounds().bottom() <= header.top())
+            .map(|element| format!("{:?}", element.path().last()))
+            .collect();
+        assert_eq!(above, Vec::<String>::new(), "nothing in the margin above the item");
+        let padding = gargouille_ui::tokens::Space::Md.rems().to_pixels(window.rem_size());
+        let gap = header.top() - margin.bounds().top();
+        // Only the margin's own padding above the item, to the pixel's rounding.
+        assert!(
+            (f32::from(gap) - f32::from(padding)).abs() < 1.,
+            "the item from the margin's top: {gap:?} for {padding:?}"
         );
-        assert!(window.try_find("item-open").is_none(), "not in the head: on its row");
+        assert!(window.try_find("item-open").is_none(), "no open icon in the head");
     })
     .unwrap();
     let items = menu_items(cx, window, "item-more");

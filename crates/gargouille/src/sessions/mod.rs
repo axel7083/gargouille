@@ -38,7 +38,7 @@ use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, SharedString, Su
 pub use self::background::SessionBackground;
 pub use self::changes::SessionChanges;
 pub use self::details::SessionDetails;
-pub use self::links::{Listed, Margin, OpenHandler};
+pub use self::links::{Linked, Listed, Margin, OpenHandler};
 pub use self::panel::{SessionPanel, SessionView};
 pub(crate) use self::start::{Reads, conversation_start};
 use crate::state::{Bridge, SessionList, SessionRow};

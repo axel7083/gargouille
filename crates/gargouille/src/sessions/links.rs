@@ -32,6 +32,26 @@ pub struct Listed {
     pub relation: Option<SharedString>,
 }
 
+/// The margin's lists: what a session's turns offered, the items listed.
+pub struct Linked {
+    /// The items a session's turns offered, each linked or dismissed by the user; none when
+    /// there are none.
+    pub offered: Option<LinkedItems>,
+    /// The list of the items listed.
+    pub linked: LinkedItems,
+    /// The items listed, in their order.
+    pub listed: Vec<ItemKey>,
+}
+
+impl std::fmt::Debug for Linked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Linked")
+            .field("offered", &self.offered.is_some())
+            .field("listed", &self.listed)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What the rows of the margin's list need: how items are named and marked, which one is
 /// shown, and what choosing or opening one does.
 pub struct Margin<'a> {
@@ -140,12 +160,7 @@ impl Margin<'_> {
     /// over folded under them; the items `session`'s turns offered, in a section of their own
     /// above it (each with Link and Dismiss: not links themselves, their buttons are what a
     /// click or a key does).
-    pub fn linked_items(
-        &self,
-        first: &[Listed],
-        session: Option<&Entity<SessionModel>>,
-        cx: &App,
-    ) -> (Option<LinkedItems>, LinkedItems) {
+    pub fn linked_items(&self, first: &[Listed], session: Option<&Entity<SessionModel>>, cx: &App) -> Linked {
         let mut listed: Vec<&ItemKey> = Vec::new();
         let (mut going, mut done): (Vec<LinkedItem>, Vec<LinkedItem>) = (Vec::new(), Vec::new());
         for item in first {
@@ -194,7 +209,11 @@ impl Margin<'_> {
         } else {
             linked.done(text("details.linked.done"), done)
         };
-        (any_offered.then_some(offered), linked)
+        Linked {
+            offered: any_offered.then_some(offered),
+            listed: listed.into_iter().cloned().collect(),
+            linked,
+        }
     }
 
     /// An item `session`'s turns offered: Link and Dismiss.

@@ -2225,7 +2225,7 @@ impl Shell {
     }
 
     /// `document` with its margin, always shown: the linked items on top, the chosen one under
-    /// them, a session's details after it.
+    /// them, a session's details after it; the item alone when the list would only repeat it.
     fn with_margin(&self, document: Document, shown: &Shown<'_>, cx: &mut Context<Self>) -> Document {
         let (choose, open): (OpenHandler, OpenHandler) = {
             let (choosing, opening) = (cx.entity().downgrade(), cx.entity().downgrade());
@@ -2250,7 +2250,7 @@ impl Shell {
             choose: &choose,
             open: &open,
         };
-        let (offered, linked) = margin.linked_items(
+        let linked = margin.linked_items(
             &shown.first,
             shown.conversation.map(|conversation| &conversation.model),
             cx,
@@ -2258,14 +2258,20 @@ impl Shell {
         let also_in = shown
             .own
             .and_then(|(key, _)| self.also_in(key, shown.conversation.map(|conversation| conversation.key), cx));
-        let top = div()
-            .px(Space::Xs)
-            .flex()
-            .flex_col()
-            .gap(Space::Md)
-            .children(offered)
-            .child(linked)
-            .children(also_in);
+        // A list holding only the item shown under it would repeat it: no top part then.
+        let repeats_only_its_item = shown.own.is_some_and(|(own, _)| {
+            linked.offered.is_none() && also_in.is_none() && linked.listed.iter().all(|listed| listed == own)
+        });
+        let top = (!repeats_only_its_item).then(|| {
+            div()
+                .px(Space::Xs)
+                .flex()
+                .flex_col()
+                .gap(Space::Md)
+                .children(linked.offered)
+                .child(linked.linked)
+                .children(also_in)
+        });
         let panel = chosen
             .map(|chosen| &chosen.panel)
             .or(shown.own.map(|(_, panel)| panel))
@@ -2276,7 +2282,11 @@ impl Shell {
             .gap(Space::Lg)
             .children(panel)
             .children(shown.conversation.map(|conversation| conversation.details.clone()));
-        document.margin(rust_i18n::t!("margin.label", item = shown.name).into_owned(), top, item)
+        let label = rust_i18n::t!("margin.label", item = shown.name).into_owned();
+        match top {
+            Some(top) => document.margin(label, top, item),
+            None => document.margin_item(label, item),
+        }
     }
 }
 

@@ -136,6 +136,14 @@ pub(super) fn stories() -> Vec<Story> {
             24.,
             review_diff_highlighted_by_name,
         ),
+        story(
+            "ReviewDiff",
+            "review-diff-c-cpp-builds",
+            60.,
+            36.,
+            review_diff_c_cpp_builds,
+        ),
+        story("ReviewDiff", "review-diff-html-css", 60., 20., review_diff_html_css),
         story("ReviewDiff", "review-diff-not-shown", 60., 18., review_diff_not_shown),
         story("ReviewThread", "review-thread", 44., 44., review_threads),
         story(
@@ -388,6 +396,109 @@ fn review_diff_highlighted_by_name(window: &mut Window, cx: &mut App) -> AnyElem
         .size_full()
         .child(ReviewDiff::new("rd-by-name", &state, review_diff_labels()))
         .into_any_element()
+}
+
+/// A diff of `files` (path, patch), every file modified, keyed `id`.
+fn modified_files(
+    id: &'static str,
+    files: &[(&'static str, &'static str)],
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let files = files.to_vec();
+    let state = window.use_keyed_state(id, cx, move |_, cx| {
+        ReviewDiffState::new(
+            files
+                .iter()
+                .map(|(path, patch)| ReviewFile::new(*path, FileStatus::Modified, *patch)),
+            cx,
+        )
+    });
+    div()
+        .size_full()
+        .child(ReviewDiff::new(id, &state, review_diff_labels()))
+        .into_any_element()
+}
+
+/// C, C++, `CMake` and Make, each highlighted (#638): `.hh` and `.mk` by the kit's guess.
+fn review_diff_c_cpp_builds(window: &mut Window, cx: &mut App) -> AnyElement {
+    modified_files(
+        "rd-c-cpp",
+        &[
+            (
+                "src/ring.c",
+                concat!(
+                    "@@ -10,3 +10,3 @@\n",
+                    " size_t ring_free(const struct ring *r) {\n",
+                    "-    return r->cap - r->len;\n",
+                    "+    return r->len > r->cap ? 0 : r->cap - r->len;\n",
+                    " }\n",
+                ),
+            ),
+            (
+                "include/ring.hh",
+                concat!(
+                    "@@ -4,3 +4,3 @@\n",
+                    " template <typename T>\n",
+                    "-class Ring {\n",
+                    "+class Ring final {\n",
+                    "   std::vector<T> items_;\n",
+                ),
+            ),
+            (
+                "CMakeLists.txt",
+                concat!(
+                    "@@ -1,3 +1,3 @@\n",
+                    "-cmake_minimum_required(VERSION 3.16)\n",
+                    "+cmake_minimum_required(VERSION 3.20)\n",
+                    " project(ring LANGUAGES C CXX)\n",
+                    " add_library(ring src/ring.c)\n",
+                ),
+            ),
+            (
+                "build/flags.mk",
+                concat!(
+                    "@@ -1,2 +1,3 @@\n",
+                    " CFLAGS += -Wall -Wextra\n",
+                    "+CFLAGS += -fsanitize=address\n",
+                    " LDFLAGS += -lm\n",
+                ),
+            ),
+        ],
+        window,
+        cx,
+    )
+}
+
+/// HTML and CSS, each highlighted (#638).
+fn review_diff_html_css(window: &mut Window, cx: &mut App) -> AnyElement {
+    modified_files(
+        "rd-html-css",
+        &[
+            (
+                "web/index.html",
+                concat!(
+                    "@@ -3,3 +3,4 @@\n",
+                    "   <meta charset=\"utf-8\">\n",
+                    "+  <meta name=\"viewport\" content=\"width=device-width\">\n",
+                    "   <link rel=\"stylesheet\" href=\"site.css\">\n",
+                    " </head>\n",
+                ),
+            ),
+            (
+                "web/site.css",
+                concat!(
+                    "@@ -1,3 +1,3 @@\n",
+                    " body {\n",
+                    "-  font-family: sans-serif;\n",
+                    "+  font-family: system-ui, sans-serif;\n",
+                    " }\n",
+                ),
+            ),
+        ],
+        window,
+        cx,
+    )
 }
 
 /// tokio-rs/tokio#8755's thread on the whole of `time_alt.rs`.

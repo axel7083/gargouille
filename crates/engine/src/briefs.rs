@@ -10,7 +10,7 @@
 //! asked from the same still holds for the
 //! item's newer versions. A round reads the inbox once and queues what is due (the newest first),
 //! writing the rules' brief of each at once (the model's replaces it: an item opened while it waits
-//! is not empty),
+//! is not empty; one the model already wrote a brief of keeps it until the next replaces it, #581),
 //! then asks the model about [`CONCURRENT_CALLS`] items at a time until the queue is empty or
 //! [`MAX_CALLS_PER_DAY`] calls were sent in the last day; those left then keep the rules' brief and
 //! wait. Each item is read again just before its call, so what changed since the round began is in
@@ -365,7 +365,9 @@ async fn put(shared: &Shared, brief: NewBrief) -> Result<()> {
 /// those in `known` (queued, written or being written). The rules' brief of each is written at
 /// once, in one transaction: as the brief when no model is asked; else as waiting for its call
 /// (`budget`), which the model's replaces, so that an item opened while it waits is not empty. One
-/// asked from the same already shows (a call that failed, asked again) and is left as it is.
+/// asked from the same already shows (a call that failed, asked again) and is left as it is; so is
+/// a brief the model wrote while a call is left to replace it: the brief shown stays until the
+/// next one is written, never the rules' in between (#581).
 async fn scan(
     shared: &Shared,
     asking: &Asking<'_>,
@@ -380,11 +382,13 @@ async fn scan(
             continue;
         };
         if asking.choice.is_some() {
-            let shown = latest.is_some_and(|latest| latest.fingerprint == brief.fingerprint);
+            let kept = latest.is_some_and(|latest| {
+                latest.fingerprint == brief.fingerprint || (can_call && latest.written.is_some())
+            });
             if can_call {
                 due.push(row);
             }
-            if shown {
+            if kept {
                 continue;
             }
             brief.failure = Some("budget".to_owned());

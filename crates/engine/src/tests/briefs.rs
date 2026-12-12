@@ -371,6 +371,42 @@ fn an_item_queued_shows_the_rules_brief_before_its_call() {
 }
 
 #[test]
+fn a_model_brief_stays_until_the_next_one_replaces_it() {
+    let (_dir, provider, permits, engine, script) = held_round(&[1], 0);
+    provider.anthropic.on(
+        Method::Post,
+        "/v1/messages",
+        answer(&written("Rebase first", "needs_you", &json!([]))),
+    );
+    briefs_when(&engine, |status| status.writing == [key(1)]);
+    permits.add_permits(1);
+    super::eventually(|| row(&engine, 1).brief.is_some_and(|brief| brief.written.is_some()));
+    let first = row(&engine, 1).brief.expect("the model's brief");
+
+    // Opened: its details changed, its brief is written again (#581).
+    let mut fresh = failed();
+    fresh.push(Section::Description("A fresh comment asks for a rebase.".into()));
+    *script.details_always.lock().unwrap() = Some(fresh);
+    block_on(engine.refresh_details(key(1))).unwrap();
+    let syncing = Arc::clone(&engine);
+    std::thread::spawn(move || sync(&syncing));
+    briefs_when(&engine, |status| status.writing == [key(1)]);
+    assert_eq!(
+        row(&engine, 1).brief,
+        Some(first.clone()),
+        "the model's brief stays while the next is written, not the rules' in its place"
+    );
+
+    permits.add_permits(1);
+    briefs_when(&engine, |status| *status == BriefsStatus::default());
+    let next = row(&engine, 1).brief.expect("the next brief");
+    assert!(
+        next.id > first.id && next.written.is_some(),
+        "then replaced by the next one"
+    );
+}
+
+#[test]
 fn the_total_is_what_the_days_calls_allow_and_the_rest_wait() {
     let numbers: Vec<u64> = (1..=6).collect();
     let left = 3;

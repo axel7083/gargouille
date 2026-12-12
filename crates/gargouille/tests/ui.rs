@@ -2313,6 +2313,78 @@ fn a_briefs_rating_is_recorded(cx: &mut TestAppContext) {
     assert_eq!(performed(&fake), [], "a rating writes nothing at the source");
 }
 
+/// Opening an item briefed before its details were read (an issue, never read in the background)
+/// writes its brief again from them (#581): the card shown stays until the model's next brief
+/// replaces it, never gone in between.
+#[gpui_kit::test]
+fn an_items_brief_stays_shown_while_its_next_one_is_written(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(asked_details());
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+    let held_brief = Arc::new(Mutex::new(None));
+    setup.llm = Arc::new(FakeLlm {
+        held_brief: Arc::clone(&held_brief),
+        ..FakeLlm::default()
+    });
+    let (window, workspace) = open_workspace(cx, Arc::new(setup));
+    // Briefed from its row alone: its details are not read in the background.
+    wait_until(cx, window, |window, _| {
+        written_by(window, (row_id(1), "brief")).as_deref() == Some("· Checks failed on a renamed task")
+    });
+    let engine = cx.update(|cx| Arc::clone(workspace.read(cx).engine().expect("the engine started")));
+    let brief_id = || {
+        futures::executor::block_on(engine.item(key(1)))
+            .unwrap()
+            .and_then(|view| view.row.brief)
+            .map(|brief| brief.id)
+    };
+    let first = brief_id().expect("item 1 has a brief");
+    let bridge = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).bridge().clone());
+
+    // The next answer waits; opened, its details are read and its brief is written again.
+    let (release, held) = futures::channel::oneshot::channel();
+    *held_brief.lock().unwrap() = Some(held);
+    click(cx, window, row_id(1));
+    let mut release = Some(release);
+    let mut settling: Option<futures::channel::oneshot::Receiver<()>> = None;
+    let mut shown = false;
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        let (card, writing) = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                let writing = window
+                    .try_find("status-briefs")
+                    .and_then(|line| line.value().map(str::to_owned))
+                    .is_some_and(|line| line.starts_with("Writing briefs"));
+                (window.try_find("brief").is_some(), writing)
+            })
+            .unwrap();
+        assert!(
+            card || !shown,
+            "the brief card went away before its next brief replaced it"
+        );
+        shown |= card;
+        if release.is_none() {
+            if card && brief_id().is_some_and(|id| id > first) && !writing {
+                return;
+            }
+        } else if let Some(settled) = settling.as_mut() {
+            // What the round wrote before its call is drawn: the model answers.
+            if shown && settled.try_recv().is_ok_and(|done| done.is_some()) {
+                release.take().unwrap().send(()).unwrap();
+            }
+        } else if writing {
+            settling = Some(cx.update(|cx| bridge.update(cx, |bridge, _| bridge.settled())));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the next brief never landed");
+}
+
 #[gpui_kit::test]
 fn without_a_model_an_item_has_no_brief_card(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));

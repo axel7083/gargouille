@@ -1483,8 +1483,9 @@ impl ItemPanel {
         )
     }
 
-    /// The header's More menu: `actions`, then opening the item in the browser and copying its
-    /// link.
+    /// The header's More menu: opening the item in the browser and copying its link first (what
+    /// only reads it, and the only way to its page when the margin lists nothing), then
+    /// `actions`.
     fn more_menu(&self, url: Option<SharedString>, actions: Vec<ActionShown>, cx: &mut Context<Self>) -> DropdownMenu {
         let panel = cx.entity().downgrade();
         let writing = self.writing.is_some();
@@ -1493,7 +1494,25 @@ impl ItemPanel {
                 .variant(ButtonVariant::Ghost)
                 .size(ControlSize::Sm),
             move |_, _| {
-                let menu = actions.iter().fold(Menu::new(), |menu, action| {
+                let menu = match url.clone() {
+                    Some(url) => {
+                        let browsed = url.clone();
+                        let menu = Menu::new()
+                            .item(
+                                MenuItem::new(text("item.open"))
+                                    .icon(IconName::ExternalLink)
+                                    .on_click(move |_, _, cx| cx.open_url(&browsed)),
+                            )
+                            .item(MenuItem::new(text("item.copy_link")).icon(IconName::Copy).on_click(
+                                move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
+                                },
+                            ));
+                        if actions.is_empty() { menu } else { menu.separator() }
+                    }
+                    None => Menu::new(),
+                };
+                actions.iter().fold(menu, |menu, action| {
                     let (panel, clicked) = (panel.clone(), action.clone());
                     let item = MenuItem::new(action.label.clone())
                         .disabled(writing || action.disabled)
@@ -1505,25 +1524,7 @@ impl ItemPanel {
                     } else {
                         item
                     })
-                });
-                match url.clone() {
-                    Some(url) => {
-                        let browsed = url.clone();
-                        menu.item(
-                            MenuItem::new(text("item.open"))
-                                .icon(IconName::ExternalLink)
-                                .on_click(move |_, _, cx| cx.open_url(&browsed)),
-                        )
-                        .item(
-                            MenuItem::new(text("item.copy_link"))
-                                .icon(IconName::Copy)
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
-                                }),
-                        )
-                    }
-                    None => menu,
-                }
+                })
             },
         )
     }
@@ -1584,7 +1585,7 @@ impl ItemPanel {
             header = header.on_reference(move |_, window, cx| handler(&key, window, cx));
         }
         // Only a page on the web opens: never what another scheme would start. In the margin,
-        // its linked row and its More menu open it; a preview has no menu.
+        // its More menu opens it (and its linked row, when listed); a preview has no menu.
         if preview && let Some(url) = shown.url.clone() {
             header = header.tool(
                 Button::icon("item-open", IconName::ExternalLink, text("item.open"))

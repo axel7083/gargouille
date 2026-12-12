@@ -43,6 +43,16 @@ pub struct Linked {
     pub listed: Vec<ItemKey>,
 }
 
+impl Linked {
+    /// Whether the list would hold only `own`, the item shown under it: nothing offered, nothing
+    /// else listed. Also when nothing is listed at all (`own` of no configured source has no
+    /// row), as the list would then show only its "none" line above the item.
+    #[must_use]
+    pub fn lists_only(&self, own: &ItemKey) -> bool {
+        self.offered.is_none() && self.listed.iter().all(|listed| listed == own)
+    }
+}
+
 impl std::fmt::Debug for Linked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Linked")

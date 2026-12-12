@@ -2258,9 +2258,10 @@ impl Shell {
         let also_in = shown
             .own
             .and_then(|(key, _)| self.also_in(key, shown.conversation.map(|conversation| conversation.key), cx));
-        // A list holding only the item shown under it would repeat it: no top part then.
+        // A list holding only the item shown under it would repeat it: no top part then. Not
+        // while another item is shown (chosen, then no longer linked): its list is the way back.
         let repeats_only_its_item = shown.own.is_some_and(|(own, _)| {
-            linked.offered.is_none() && also_in.is_none() && linked.listed.iter().all(|listed| listed == own)
+            linked.lists_only(own) && also_in.is_none() && chosen.is_none_or(|chosen| &chosen.key == own)
         });
         let top = (!repeats_only_its_item).then(|| {
             div()

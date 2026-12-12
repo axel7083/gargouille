@@ -11,6 +11,9 @@ use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, Typograp
 
 /// A label of an item, as its forge colours it: a dot of its colour and its name, quiet enough
 /// to sit on every row.
+///
+/// It is never wider than its line: a longer name is cut with an ellipsis, and said whole as its
+/// accessible name and in a tooltip.
 #[derive(Debug, IntoElement)]
 pub struct LabelTag {
     style: StyleRefinement,
@@ -37,12 +40,17 @@ impl RenderOnce for LabelTag {
 
         let theme = cx.theme();
         let (border, fg) = (theme.border, theme.muted_foreground);
+        let full = self.name.clone();
+        // Never shrunk by its neighbours, never wider than its line: a name longer than the line
+        // is cut with an ellipsis, its dot whole, and said whole in a tooltip.
         (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Label)
             .aria_label(self.name.clone())
             .flex_shrink_0()
+            .max_w_full()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(Space::Xs)
@@ -50,12 +58,15 @@ impl RenderOnce for LabelTag {
             .rounded(Radius::Full.get(cx))
             .border_1()
             .border_color(border)
-            .child(div().size(Space::Sm).rounded_full().bg(self.color))
+            .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+            .child(div().flex_shrink_0().size(Space::Sm).rounded_full().bg(self.color))
             .child(
                 Label::new(self.name)
                     .id((self.id, "name"))
                     .typography(Typography::Xs)
-                    .text_color(fg),
+                    .text_color(fg)
+                    .min_w_0()
+                    .truncate(),
             ))
         .refine_style(&style)
     }

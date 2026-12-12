@@ -4,7 +4,7 @@ use gargouille_ui::{Icon, IconName, IconTone};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{Context, Role, TestAppContext, Window, div};
+use gpui_kit::{Context, Role, TestAppContext, TestSupportExt as _, Window, div};
 
 struct Icons;
 
@@ -1807,5 +1807,66 @@ fn a_diff_of_a_lock_file_is_highlighted_as_toml(cx: &mut TestAppContext) {
             .map(|file| file.language().to_string())
             .collect();
         assert_eq!(languages, ["toml"]);
+    });
+}
+
+/// A label longer than its line, and a short one, wrapping in a column the side panel's
+/// narrowest wide.
+struct NarrowLabels;
+
+const LONG_LABEL: &str = "kind/a-very-long-label-name-without-any-space-in-it-at-all";
+
+impl Render for NarrowLabels {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("labels")
+            .test_support()
+            .w(gargouille_ui::tokens::Width::Sidebar)
+            .flex()
+            .flex_wrap()
+            .child(gargouille_ui::LabelTag::new(
+                "long",
+                LONG_LABEL,
+                gpui_kit::Hsla::default(),
+            ))
+            .child(gargouille_ui::LabelTag::new(
+                "bug",
+                "kind/bug",
+                gpui_kit::Hsla::default(),
+            ))
+    }
+}
+
+#[gpui_kit::test]
+fn a_label_longer_than_its_line_is_cut_inside_it(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| NarrowLabels);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let line = window.find("labels").bounds();
+        let (chip, name) = (
+            window.find("long").bounds(),
+            window.find((gpui_kit::ElementId::from("long"), "name")).bounds(),
+        );
+        assert!(
+            chip.right() <= line.right(),
+            "the chip {chip:?} runs past its line {line:?}"
+        );
+        assert!(
+            name.right() <= chip.right(),
+            "the name {name:?} runs past its chip {chip:?}"
+        );
+        // Said whole, though cut.
+        assert_eq!(window.find("long").label(), Some(LONG_LABEL));
+        // A short one keeps its whole name.
+        let bug = window.find("bug").bounds();
+        let bug_name = window.find((gpui_kit::ElementId::from("bug"), "name")).bounds();
+        assert!(
+            bug_name.right() <= bug.right() && bug.right() <= line.right(),
+            "{bug:?}"
+        );
     });
 }

@@ -68,6 +68,13 @@ fn item_stories() -> Vec<Story> {
             size: size(rems(30.), rems(2.5)),
             render: label_tags,
         },
+        // A label longer than its line, in a narrow column: cut inside it.
+        Story {
+            component: "LabelTag",
+            name: "label-tags-narrow",
+            size: size(rems(20.), rems(6.)),
+            render: label_tags_narrow,
+        },
         Story {
             component: "RelativeTime",
             name: "relative-time",
@@ -307,6 +314,24 @@ fn label_tags(_: &mut Window, _: &mut App) -> AnyElement {
         .child(LabelTag::new("bug", "bug", forge_color(0.0)))
         .child(LabelTag::new("enhancement", "enhancement", forge_color(0.55)))
         .child(LabelTag::new("docs", "documentation", forge_color(0.33)))
+        .into_any_element()
+}
+
+/// Labels in a column the side panel's narrowest wide, wrapping as an item's labels do: a label
+/// longer than the line is cut with an ellipsis inside it, its dot whole; the others stay whole.
+fn label_tags_narrow(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .w(Width::Sidebar)
+        .flex()
+        .flex_wrap()
+        .gap(Space::Xs)
+        .child(LabelTag::new(
+            "long",
+            "kind/a-very-long-label-name-without-any-space-in-it-at-all",
+            forge_color(0.08),
+        ))
+        .child(LabelTag::new("bug", "kind/bug", forge_color(0.0)))
+        .child(LabelTag::new("first", "good first issue", forge_color(0.55)))
         .into_any_element()
 }
 

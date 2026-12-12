@@ -1,7 +1,11 @@
-//! Briefs and their outcomes (migration 10, `sql/user/0010.sql`; failed calls in a row, 13). A new brief of an item is added
-//! when what it is asked from changes; the latest is the item's brief. A brief replaced with no
-//! outcome is recorded as ignored. [`Writer::prune_briefs`] removes the earlier ones the eval sets
-//! will not need.
+//! Briefs and their outcomes (migration 10, `sql/user/0010.sql`; failed calls in a row, 13). A new row of an item is added
+//! when what its brief is asked from changes: a brief (the model's, or the rules' alone when no
+//! model is asked), or an attempt that wrote none (`failure`: waiting for a call, a call that gave
+//! no answer, an answer refused). The latest row is where the next call stands
+//! ([`Reader::brief`]); the item's brief, the one shown, is its latest brief, never an attempt
+//! after it ([`Reader::shown_brief`], #581): an attempt is shown only while the item has no
+//! brief. A brief replaced by a newer one with no outcome is recorded as ignored.
+//! [`Writer::prune_briefs`] removes the earlier ones the eval sets will not need.
 
 use std::collections::HashMap;
 
@@ -29,7 +33,8 @@ pub struct NewBrief {
     pub written: Option<WrittenRow>,
     /// The call it cost (`llm_calls.call`).
     pub call: Option<i64>,
-    /// Why the model's text is not here: `guard`, `call`, `budget`.
+    /// Why the model's text is not here: `guard`, `call`, `budget`. Set, it is an attempt that
+    /// wrote no brief: it does not replace the item's brief.
     pub failure: Option<String>,
     /// What the guard or the call said.
     pub rejected: Option<String>,
@@ -102,6 +107,11 @@ pub struct OutcomeRow {
     pub at: Timestamp,
 }
 
+/// The id of each item's brief shown, grouped by item: its latest brief (no `failure`), else its
+/// latest attempt.
+const SHOWN_IDS: &str =
+    "SELECT COALESCE(MAX(CASE WHEN failure IS NULL THEN id END), MAX(id)) FROM briefs GROUP BY item";
+
 const COLUMNS: &str = "id, item, version, fingerprint, rule, grp, actions, title, body, why, prompt_version, provider,
   model, call, failure, rejected, at, call_failures";
 
@@ -140,23 +150,28 @@ fn brief_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BriefRow> {
 }
 
 impl Writer<'_> {
-    /// Adds `brief` as its item's latest; the brief it replaces, when the model wrote it and the
-    /// user did nothing with it, is recorded as ignored. The item is touched
-    /// ([`Entity::ItemState`]: what the user is told of it changed).
+    /// Adds `brief` as its item's latest. A brief (no `failure`) replaces the one shown: that one,
+    /// when the model wrote it and the user did nothing with it, is recorded as ignored; an
+    /// attempt replaces nothing. The item is touched ([`Entity::ItemState`]: what the user is told
+    /// of it may have changed).
     ///
     /// # Errors
     ///
     /// When a statement fails.
     pub fn put_brief(&mut self, brief: &NewBrief) -> Result<i64> {
         let item = brief.item.to_string();
-        let replaced: Option<(i64, bool)> = self
-            .transaction
-            .query_row(
-                "SELECT id, title IS NOT NULL FROM briefs WHERE item = ?1 ORDER BY id DESC LIMIT 1",
-                [&item],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
+        let replaced: Option<(i64, bool)> = if brief.failure.is_none() {
+            self.transaction
+                .query_row(
+                    "SELECT id, title IS NOT NULL FROM briefs WHERE item = ?1 AND failure IS NULL
+                     ORDER BY id DESC LIMIT 1",
+                    [&item],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?
+        } else {
+            None
+        };
         if let Some((replaced, true)) = replaced {
             self.transaction.execute(
                 "INSERT INTO outcomes (brief, kind, at)
@@ -217,20 +232,23 @@ impl Writer<'_> {
 
     /// Removes the briefs the improvement loop's eval sets will not need, with their outcomes:
     /// a brief is kept when the user did something with it (any outcome but `ignored`: accepted,
-    /// edited, corrected, rated) or when it is one of its item's `keep` latest (the latest is the
-    /// item's brief; those before it, what the user let be most recently). Returns how many
-    /// went. Nothing the user is told changes: no item is touched.
+    /// edited, corrected, rated), when it is its item's brief shown, or when it is one of its
+    /// item's `keep` latest (those before the latest, what the user let be most recently). Returns
+    /// how many went. Nothing the user is told changes: no item is touched.
     ///
     /// # Errors
     ///
     /// When a statement fails.
     pub fn prune_briefs(&mut self, keep: usize) -> Result<usize> {
         let keep = i64::try_from(keep).unwrap_or(i64::MAX);
-        let pruned = "SELECT ranked.id FROM (
+        let pruned = format!(
+            "SELECT ranked.id FROM (
                SELECT id, ROW_NUMBER() OVER (PARTITION BY item ORDER BY id DESC) AS newer FROM briefs
              ) AS ranked
              WHERE ranked.newer > ?1
-               AND NOT EXISTS (SELECT 1 FROM outcomes AS done WHERE done.brief = ranked.id AND done.kind <> 'ignored')";
+               AND ranked.id NOT IN ({SHOWN_IDS})
+               AND NOT EXISTS (SELECT 1 FROM outcomes AS done WHERE done.brief = ranked.id AND done.kind <> 'ignored')"
+        );
         // Only `ignored` outcomes go: the others keep their brief.
         self.transaction
             .execute(&format!("DELETE FROM outcomes WHERE brief IN ({pruned})"), [keep])?;
@@ -266,7 +284,7 @@ impl Writer<'_> {
 }
 
 impl Reader<'_> {
-    /// Each item's latest brief.
+    /// Each item's latest row: where its next call stands (a brief, or an attempt after it).
     ///
     /// # Errors
     ///
@@ -284,7 +302,7 @@ impl Reader<'_> {
         Ok(briefs)
     }
 
-    /// `key`'s latest brief.
+    /// `key`'s latest row: where its next call stands (a brief, or an attempt after it).
     ///
     /// # Errors
     ///
@@ -294,6 +312,40 @@ impl Reader<'_> {
             .connection
             .prepare_cached(&format!(
                 "SELECT {COLUMNS} FROM briefs WHERE item = ?1 ORDER BY id DESC LIMIT 1"
+            ))?
+            .query_row([key.to_string()], brief_row)
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Each item's brief shown: its latest brief, else (none written yet) its latest attempt.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails, or a stored key is not one.
+    pub fn shown_briefs(&self) -> Result<HashMap<ItemKey, BriefRow>> {
+        let mut statement = self
+            .connection
+            .prepare_cached(&format!("SELECT {COLUMNS} FROM briefs WHERE id IN ({SHOWN_IDS})"))?;
+        let rows = statement.query_map([], brief_row)?;
+        let mut briefs = HashMap::new();
+        for row in rows {
+            let row = row?;
+            briefs.insert(row.item.clone(), row);
+        }
+        Ok(briefs)
+    }
+
+    /// `key`'s brief shown: its latest brief, else (none written yet) its latest attempt.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn shown_brief(&self, key: &ItemKey) -> Result<Option<BriefRow>> {
+        let row = self
+            .connection
+            .prepare_cached(&format!(
+                "SELECT {COLUMNS} FROM briefs WHERE item = ?1 ORDER BY failure IS NULL DESC, id DESC LIMIT 1"
             ))?
             .query_row([key.to_string()], brief_row)
             .optional()?;

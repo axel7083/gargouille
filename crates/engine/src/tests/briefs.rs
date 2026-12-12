@@ -17,7 +17,7 @@ use super::providers::{KEY, Keys, Provider, Reach};
 use super::{FakeKind, SOURCES, Script, TempDir, entry, key, poll};
 use crate::{
     AgentsConfig, BriefGroup, BriefOutcome, BriefRule, BriefsStatus, Engine, EngineOptions, InboxQuery, InboxRow,
-    SourcesConfig, Suggested, TokenStore,
+    ItemBrief, SourcesConfig, Suggested, TokenStore,
 };
 
 const MODELS: &str =
@@ -368,6 +368,167 @@ fn an_item_queued_shows_the_rules_brief_before_its_call() {
     permits.add_permits(6);
     briefs_when(&engine, |status| *status == BriefsStatus::default());
     assert!(row(&engine, 1).brief.unwrap().written.is_some(), "then the model's");
+}
+
+#[test]
+fn a_model_brief_stays_until_the_next_one_replaces_it() {
+    let (_dir, provider, permits, engine, script) = held_round(&[1], 0);
+    provider.anthropic.on(
+        Method::Post,
+        "/v1/messages",
+        answer(&written("Rebase first", "needs_you", &json!([]))),
+    );
+    briefs_when(&engine, |status| status.writing == [key(1)]);
+    permits.add_permits(1);
+    super::eventually(|| row(&engine, 1).brief.is_some_and(|brief| brief.written.is_some()));
+    let first = row(&engine, 1).brief.expect("the model's brief");
+
+    // Opened: its details changed, its brief is written again (#581).
+    let mut fresh = failed();
+    fresh.push(Section::Description("A fresh comment asks for a rebase.".into()));
+    *script.details_always.lock().unwrap() = Some(fresh);
+    block_on(engine.refresh_details(key(1))).unwrap();
+    let syncing = Arc::clone(&engine);
+    std::thread::spawn(move || sync(&syncing));
+    briefs_when(&engine, |status| status.writing == [key(1)]);
+    assert_eq!(
+        row(&engine, 1).brief,
+        Some(first.clone()),
+        "the model's brief stays while the next is written, not the rules' in its place"
+    );
+
+    permits.add_permits(1);
+    briefs_when(&engine, |status| *status == BriefsStatus::default());
+    let next = row(&engine, 1).brief.expect("the next brief");
+    assert!(
+        next.id > first.id && next.written.is_some(),
+        "then replaced by the next one"
+    );
+}
+
+/// Item 1 briefed by the model, then (once `meanwhile` ran) its details changed and read again:
+/// its brief is due again.
+fn briefed_then_changed(provider: &Arc<Provider>, meanwhile: impl FnOnce(&Engine)) -> (TempDir, Engine, ItemBrief) {
+    let dir = TempDir::new();
+    providers(&dir, MODELS);
+    provider.anthropic.on(
+        Method::Post,
+        "/v1/messages",
+        answer(&written("Checks failed", "needs_you", &json!([]))),
+    );
+    let script = script(&[1], failed());
+    let engine = start(&dir, &script, provider);
+    sync(&engine);
+    let first = row(&engine, 1).brief.expect("the model's brief");
+    assert!(first.written.is_some());
+    meanwhile(&engine);
+    let mut fresh = failed();
+    fresh.push(Section::Description("A fresh comment asks for a rebase.".into()));
+    *script.details_always.lock().unwrap() = Some(fresh);
+    block_on(engine.refresh_details(key(1))).unwrap();
+    (dir, engine, first)
+}
+
+#[test]
+fn a_brief_written_again_that_fails_leaves_the_earlier_one_shown() {
+    let provider = Arc::new(Provider::default());
+    let (_dir, engine, first) = briefed_then_changed(&provider, |_| {
+        let refused = answer(&written("  \n ", "handled", &json!([])));
+        provider.anthropic.on(Method::Post, "/v1/messages", refused);
+    });
+    sync(&engine);
+
+    let stored = engine.shared.store.read(|r| r.brief(&key(1))).unwrap().unwrap();
+    assert_eq!(stored.failure.as_deref(), Some("guard"), "the attempt is stored");
+    assert_eq!(engine.status().borrow().briefs.failed, [key(1)], "and told as failed");
+    assert_eq!(
+        row(&engine, 1).brief,
+        Some(first.clone()),
+        "the model's earlier brief stays shown, not the rules' (#581)"
+    );
+    assert!(
+        block_on(engine.outcomes(first.id)).unwrap().is_empty(),
+        "not ignored: nothing replaced it"
+    );
+}
+
+#[test]
+fn a_brief_due_when_the_days_calls_are_spent_leaves_the_earlier_one_shown() {
+    let provider = Arc::new(Provider::default());
+    let (_dir, engine, first) = briefed_then_changed(&provider, spend_the_days_calls);
+    sync(&engine);
+
+    let stored = engine.shared.store.read(|r| r.brief(&key(1))).unwrap().unwrap();
+    assert_eq!(stored.failure.as_deref(), Some("budget"), "waiting for a call");
+    assert!(engine.status().borrow().briefs.budget_spent);
+    assert_eq!(
+        row(&engine, 1).brief,
+        Some(first),
+        "the model's earlier brief stays shown"
+    );
+}
+
+/// Records the day's brief calls as sent.
+fn spend_the_days_calls(engine: &Engine) {
+    let calls: Vec<gargouille_store::NewLlmCall> = (0..crate::briefs::MAX_CALLS_PER_DAY)
+        .map(|_| gargouille_store::NewLlmCall {
+            at: Timestamp::now(),
+            role: "brief".into(),
+            provider: "company".into(),
+            form: "anthropic".into(),
+            model: "claude-haiku-5-5".into(),
+            mode: "schema".into(),
+            input_tokens: None,
+            output_tokens: None,
+            duration_ms: 1,
+            outcome: "ok".into(),
+            error: None,
+        })
+        .collect();
+    for call in calls {
+        engine.shared.store.write(|w| w.record_llm_call(&[call])).unwrap();
+    }
+}
+
+#[test]
+fn an_item_updated_keeps_its_brief_shown_until_the_next_one_is_written() {
+    let (_dir, provider, permits, engine, script) = held_round(&[1], 0);
+    provider.anthropic.on(
+        Method::Post,
+        "/v1/messages",
+        answer(&written("Rebase first", "needs_you", &json!([]))),
+    );
+    briefs_when(&engine, |status| status.writing == [key(1)]);
+    permits.add_permits(1);
+    super::eventually(|| row(&engine, 1).brief.is_some_and(|brief| brief.written.is_some()));
+    let first = row(&engine, 1).brief.expect("the model's brief");
+
+    // A comment: the feed lists it updated, its details changed.
+    let mut fresh = failed();
+    fresh.push(Section::Description("A fresh comment asks for a rebase.".into()));
+    *script.details_always.lock().unwrap() = Some(fresh);
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(500))], "e2")));
+    let syncing = Arc::clone(&engine);
+    std::thread::spawn(move || {
+        sync(&syncing);
+        block_on(syncing.refresh_details(key(1))).unwrap();
+    });
+    briefs_when(&engine, |status| status.writing == [key(1)]);
+    assert_eq!(row(&engine, 1).item.updated_at, Timestamp(500));
+    assert_eq!(
+        row(&engine, 1).brief,
+        Some(first.clone()),
+        "written for the item as it was, it stays until the next replaces it"
+    );
+
+    permits.add_permits(1);
+    briefs_when(&engine, |status| *status == BriefsStatus::default());
+    let next = row(&engine, 1).brief.expect("the next brief");
+    assert!(next.id > first.id && next.written.is_some());
 }
 
 #[test]
@@ -826,14 +987,15 @@ fn a_brief_the_item_changed_since_is_not_corrected() {
     sync(&engine);
     let brief = row(&engine, 1).brief.unwrap();
 
-    // The source changed the item: its brief no longer holds (none is written yet).
+    // The source changed the item: its brief, written for it as it was, still shows until the
+    // next one is written (#581), but is not of the item as it is.
     script
         .polls
         .lock()
         .unwrap()
         .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(500))], "e2")));
     super::read_feed(&engine, "inbox");
-    assert_eq!(row(&engine, 1).brief, None);
+    assert_eq!(row(&engine, 1).brief, Some(brief.clone()));
     block_on(engine.move_to(key(1), crate::Care::Later)).unwrap();
     assert_eq!(engine.shared.store.read(|r| r.outcomes(brief.id)).unwrap(), []);
 }

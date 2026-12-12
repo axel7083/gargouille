@@ -68,8 +68,10 @@ pub(crate) struct Known {
     reviews: HashMap<ItemKey, (Timestamp, Reviews)>,
     /// Who the user is, by connection.
     logins: HashMap<String, String>,
-    /// Each item's latest brief.
+    /// Each item's latest brief or attempt: where its next call stands.
     pub(crate) briefs: HashMap<ItemKey, BriefRow>,
+    /// Each item's brief shown ([`gargouille_store::Reader::shown_briefs`]).
+    shown: HashMap<ItemKey, BriefRow>,
 }
 
 impl Known {
@@ -86,6 +88,7 @@ impl Known {
                     reviews: r.reviews()?,
                     logins,
                     briefs: r.latest_briefs()?,
+                    shown: r.shown_briefs()?,
                 },
             ))
         })
@@ -262,11 +265,7 @@ pub(crate) fn merge(entries: Vec<EntryRow>, known: &Known) -> Vec<InboxRow> {
             let rank = (attention::rank(attention.care), attention.why.is_some());
             if rank > (attention::rank(merged.care), merged.why.is_some()) {
                 if attention.care == Care::NeedsMe && merged.brief.is_none() {
-                    merged.brief = known
-                        .briefs
-                        .get(&merged.item.key)
-                        .filter(|brief| brief.version >= merged.item.updated_at)
-                        .and_then(ItemBrief::of);
+                    merged.brief = known.shown.get(&merged.item.key).and_then(ItemBrief::of);
                 }
                 merged.care = attention.care;
                 merged.reason = row.reason;
@@ -275,12 +274,12 @@ pub(crate) fn merge(entries: Vec<EntryRow>, known: &Known) -> Vec<InboxRow> {
             continue;
         }
         index.insert(row.item.key.clone(), rows.len());
-        // A brief is written of what needs the user, and holds for the item as it was then (or
-        // since confirmed).
+        // A brief is written of what needs the user; written for the item as it was, it stays
+        // until the next one replaces it (#581).
         let brief = known
-            .briefs
+            .shown
             .get(&row.item.key)
-            .filter(|brief| brief.version >= row.item.updated_at && attention.care == Care::NeedsMe)
+            .filter(|_| attention.care == Care::NeedsMe)
             .and_then(ItemBrief::of);
         rows.push(InboxRow {
             by_me,
@@ -352,6 +351,7 @@ mod tests {
             reviews: HashMap::from([(key, (Timestamp(100), vec![given].into()))]),
             logins: HashMap::new(),
             briefs: HashMap::new(),
+            shown: HashMap::new(),
         };
         // Both Later: a feed watching it, and the review request I answered.
         let rows = merge(

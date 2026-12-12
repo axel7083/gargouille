@@ -14,7 +14,7 @@ pub enum Section {
     /// Reviews, latest per reviewer, and the approval rules to meet.
     Reviews(Reviews),
     /// The conversation.
-    Discussion(Vec<Comment>),
+    Discussion(Discussion),
     /// Related items.
     Links(Vec<Link>),
     /// Short facts: branches, priority, fix version…
@@ -374,6 +374,16 @@ pub enum ReviewState {
     Dismissed,
 }
 
+/// An item's conversation: its latest comments, and how many there are in all.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Discussion {
+    /// The latest comments, oldest first: [`LATEST_COMMENTS`] at most.
+    pub comments: Vec<Comment>,
+    /// How many comments it has in all, as its source counts them; `None` when the source did not
+    /// say.
+    pub total: Option<u32>,
+}
+
 /// One comment of the conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comment {
@@ -480,8 +490,8 @@ impl Check {
     }
 }
 
-/// How many comments a source's details keep at most: the latest. A discussion this long may have
-/// more.
+/// How many comments a source's details keep at most: the latest. A [`Discussion`]'s total says
+/// how many it has.
 pub const LATEST_COMMENTS: usize = 50;
 
 /// How a change's checks stand, counted: what a list's row says of them.
@@ -527,7 +537,7 @@ impl ChecksSummary {
 pub struct DetailCounts {
     /// Its checks, when it has some.
     pub checks: Option<ChecksSummary>,
-    /// How many comments, when its discussion was read whole (shorter than [`LATEST_COMMENTS`]).
+    /// How many comments it has, when its source said ([`Discussion::total`]).
     pub comments: Option<u32>,
 }
 
@@ -539,21 +549,11 @@ impl DetailCounts {
         for section in sections {
             match section {
                 Section::Checks(checks) => counts.checks = ChecksSummary::of(checks),
-                Section::Discussion(comments) => counts.comments = Self::comments(comments.len()),
+                Section::Discussion(discussion) => counts.comments = discussion.total,
                 _ => {}
             }
         }
         counts
-    }
-
-    /// How many comments a discussion of `kept` comments says there are: none known once the
-    /// source kept only the latest.
-    #[must_use]
-    pub fn comments(kept: usize) -> Option<u32> {
-        if kept >= LATEST_COMMENTS {
-            return None;
-        }
-        u32::try_from(kept).ok()
     }
 }
 
@@ -650,7 +650,7 @@ mod tests {
     }
 
     #[test]
-    fn checks_are_counted_failed_running_and_passed_and_comments_up_to_the_latest_kept() {
+    fn checks_are_counted_failed_running_and_passed_and_comments_as_the_source_counts_them() {
         let check = |status, conclusion| Check {
             name: "c".into(),
             status,
@@ -687,19 +687,41 @@ mod tests {
             author_is_bot: false,
             body: String::new(),
             at: crate::Timestamp(0),
+            avatar: None,
         };
+        // The source's total, not the latest comments it kept.
         let counts = DetailCounts::of(&[
             Section::Checks(checks.to_vec()),
-            Section::Discussion(vec![comment.clone(); 3]),
+            Section::Discussion(Discussion {
+                comments: vec![comment.clone(); 3],
+                total: Some(160),
+            }),
         ]);
         assert_eq!(counts.checks.map(|checks| checks.failed), Some(2));
-        assert_eq!(counts.comments, Some(3));
-        let busy = DetailCounts::of(&[Section::Discussion(vec![comment; LATEST_COMMENTS])]);
+        assert_eq!(counts.comments, Some(160));
+        let unsaid = DetailCounts::of(&[Section::Discussion(Discussion {
+            comments: vec![comment; 3],
+            total: None,
+        })]);
         assert_eq!(
-            (busy.checks, busy.comments),
+            (unsaid.checks, unsaid.comments),
             (None, None),
-            "only the latest comments are kept: how many there are is not known"
+            "a source that does not count them: not known"
         );
+    }
+
+    #[test]
+    fn a_discussion_serializes_its_latest_comments_and_its_total() {
+        let section = Section::Discussion(Discussion {
+            comments: Vec::new(),
+            total: Some(7),
+        });
+        let json = serde_json::to_value(&section).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"section": "discussion", "data": {"comments": [], "total": 7}})
+        );
+        assert_eq!(serde_json::from_value::<Section>(json).unwrap(), section);
     }
 
     #[test]

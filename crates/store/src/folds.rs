@@ -47,7 +47,7 @@ impl Writer<'_> {
         let kept: HashSet<&str> = sections
             .iter()
             .filter_map(|section| match section {
-                Section::Discussion(comments) => Some(comments),
+                Section::Discussion(discussion) => Some(&discussion.comments),
                 _ => None,
             })
             .flatten()

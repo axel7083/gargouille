@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use gargouille_model::{
-    Action, ApprovalRule, ApprovalRuleKind, Care, CheckStatus, ItemKey, ItemState, ItemType, LineComment, Link,
-    MergeMethod, MergeStatus, Reason, Relation, ReviewState, Section, Side, Verdict,
+    Action, ApprovalRule, ApprovalRuleKind, Care, CheckStatus, Discussion, ItemKey, ItemState, ItemType, LineComment,
+    Link, MergeMethod, MergeStatus, Reason, Relation, ReviewState, Section, Side, Verdict,
 };
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
@@ -402,11 +402,17 @@ fn a_merge_request_has_its_merge_box_reviewers_pipeline_and_comments() {
         Section::Merge(merge),
         Section::Reviews(reviews),
         Section::Checks(checks),
-        Section::Discussion(comments),
+        Section::Discussion(discussion),
     ] = sections.as_slice()
     else {
         panic!("unexpected sections: {sections:#?}");
     };
+    assert_eq!(
+        discussion.total,
+        Some(64),
+        "as GitLab counts them, past the page of notes read"
+    );
+    let comments = &discussion.comments;
     assert_eq!(description, "Retries twice.");
     assert_eq!(facts[0].value, "main");
     assert_eq!(
@@ -1650,7 +1656,7 @@ fn an_issue_has_its_description_the_merge_requests_closing_it_and_its_comments()
         base,
         ok(
             r#"{"iid": 4, "title": "Crash", "state": "opened", "web_url": "https://gitlab.example.com/acme/tools/cli/-/issues/4",
-              "updated_at": "2026-11-02T08:00:00Z", "description": "It crashes."}"#,
+              "updated_at": "2026-11-02T08:00:00Z", "description": "It crashes.", "user_notes_count": 3}"#,
             &[],
         ),
     )
@@ -1681,7 +1687,10 @@ fn an_issue_has_its_description_the_merge_requests_closing_it_and_its_comments()
                     key: ItemKey::change("gitlab", "gitlab.example.com", "acme/docs", 3),
                 },
             ]),
-            Section::Discussion(Vec::new()),
+            Section::Discussion(Discussion {
+                comments: Vec::new(),
+                total: Some(3),
+            }),
         ]
     );
 }
@@ -2512,7 +2521,7 @@ fn an_issue_whose_closing_merge_requests_cannot_be_read_still_has_its_details() 
         base,
         ok(
             r#"{"iid": 4, "title": "Crash", "state": "opened", "web_url": "https://gitlab.example.com/acme/tools/cli/-/issues/4",
-              "updated_at": "2026-11-02T08:00:00Z", "description": "It crashes."}"#,
+              "updated_at": "2026-11-02T08:00:00Z", "description": "It crashes.", "user_notes_count": 3}"#,
             &[],
         ),
     )
@@ -2526,7 +2535,10 @@ fn an_issue_whose_closing_merge_requests_cannot_be_read_still_has_its_details() 
         sections,
         [
             Section::Description("It crashes.".into()),
-            Section::Discussion(Vec::new()),
+            Section::Discussion(Discussion {
+                comments: Vec::new(),
+                total: Some(3),
+            }),
         ]
     );
 }

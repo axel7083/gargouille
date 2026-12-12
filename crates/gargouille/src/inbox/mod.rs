@@ -532,12 +532,13 @@ impl InboxView {
     }
 }
 
-/// `item`, the row `id` of `row`, told what is known of it: where it is, who wrote it, why it is
-/// here and what the model made of it, its checks and comments, when it changed. The inbox's rows
-/// and a view's say the same.
+/// `item`, the row `id` of `row`, told what is known of it: its state in words, where it is, who
+/// wrote it, why it is here and what the model made of it, its checks and comments, when it
+/// changed. The inbox's rows and a view's say the same.
 pub(crate) fn with_facts(item: ItemRow, row: &Row, id: &str) -> ItemRow {
     let (short, full) = row.time.clone();
-    item.reference(row.reference.clone())
+    item.state_label(text(&format!("state.{}", row.state.as_str())))
+        .reference(row.reference.clone())
         .when_some(row.author.clone(), |item, author| item.author(author, None))
         .when_some(row.reason.clone(), |item, (reason, tone)| item.reason(reason, tone))
         .when_some(row.brief.clone(), ItemRow::brief)

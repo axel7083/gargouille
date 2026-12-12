@@ -1728,7 +1728,7 @@ mod tests {
             let key = format!("reason.rule.{}", rule.as_str());
             assert_ne!(crate::text(&key).as_ref(), key, "no text for {key}");
         }
-        for reason in facts::REASONS {
+        for reason in gargouille_model::Reason::ALL {
             let key = format!("reason.{}", reason.as_str());
             assert_ne!(crate::text(&key).as_ref(), key, "no text for {key}");
         }

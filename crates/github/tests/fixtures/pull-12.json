@@ -19,6 +19,8 @@
   "additions": 120,
   "deletions": 4,
   "changed_files": 3,
+  "comments": 101,
+  "review_comments": 7,
   "requested_reviewers": [ { "login": "me", "type": "User", "avatar_url": "https://avatars.githubusercontent.com/u/1003?v=4" } ],
   "requested_teams": [ { "slug": "core" } ]
 }

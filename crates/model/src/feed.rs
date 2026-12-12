@@ -60,6 +60,24 @@ pub enum Reason {
 }
 
 impl Reason {
+    /// Every reason, in the order they are declared.
+    pub const ALL: [Self; 14] = [
+        Self::ReviewRequested,
+        Self::Mention,
+        Self::TeamMention,
+        Self::Assigned,
+        Self::Author,
+        Self::Comment,
+        Self::StateChange,
+        Self::CiFailed,
+        Self::SecurityAlert,
+        Self::ApprovalRequired,
+        Self::Unmergeable,
+        Self::Subscribed,
+        Self::Watching,
+        Self::Other,
+    ];
+
     /// The name the store and the CLI use.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -96,14 +114,11 @@ mod tests {
 
     #[test]
     fn reason_names_parse_back() {
-        for reason in [
-            Reason::ReviewRequested,
-            Reason::CiFailed,
-            Reason::Watching,
-            Reason::Other,
-        ] {
+        for reason in Reason::ALL {
             assert_eq!(serde_json::to_value(reason).unwrap(), reason.as_str());
             assert_eq!(reason.as_str().parse::<Reason>().unwrap(), reason);
         }
+        let names: std::collections::HashSet<_> = Reason::ALL.into_iter().map(Reason::as_str).collect();
+        assert_eq!(names.len(), Reason::ALL.len(), "each reason once");
     }
 }

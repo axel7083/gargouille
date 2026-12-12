@@ -8,5 +8,6 @@
   "updated_at": "2026-11-30T11:00:00Z",
   "labels": [ { "name": "perf", "color": "0e8a16" } ],
   "draft": false,
+  "comments": 4,
   "pull_request": { "url": "https://api.github.com/repos/acme/widget/pulls/12", "merged_at": null }
 }

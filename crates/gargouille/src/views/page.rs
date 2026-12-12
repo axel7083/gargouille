@@ -234,7 +234,7 @@ impl ViewPage {
     /// Whether `item` shows through the filter: it matches the search typed (free text in its
     /// title, reference or labels; qualifiers such as `author:` or `is:draft`).
     fn passes(&self, item: &ViewItem) -> bool {
-        self.search.is_empty() || self.search.matches(&item.facts, &item.reference)
+        self.search.is_empty() || self.search.matches(&item.facts, &item.row.reference)
     }
 
     /// Puts the items that show through the filter in their groups, or their columns.
@@ -556,21 +556,19 @@ impl ViewPage {
             .max_w_full()
             .overflow_hidden()
         });
-        let card = Card::new(ElementId::Name(format!("{id}-card").into()))
-            .label(item.row.title.clone())
-            .p(Space::Md)
-            .gap(Space::Xs)
-            .when(selected, |card| card.border_color(primary))
-            .child(
-                row()
-                    .gap(Space::Xs)
-                    .child(self.mark(item))
-                    .child(Label::secondary(item.reference.clone()).id(ElementId::Name(format!("{id}-ref").into()))),
-            )
-            .child(Label::new(item.row.title.clone()).id(ElementId::Name(format!("{id}-title").into())))
-            .when(!item.labels.is_empty(), |card| {
-                card.child(row().flex_wrap().gap(Space::Xs).children(labels))
-            });
+        let card =
+            Card::new(ElementId::Name(format!("{id}-card").into()))
+                .label(item.row.title.clone())
+                .p(Space::Md)
+                .gap(Space::Xs)
+                .when(selected, |card| card.border_color(primary))
+                .child(row().gap(Space::Xs).child(self.mark(item)).child(
+                    Label::secondary(item.row.reference.clone()).id(ElementId::Name(format!("{id}-ref").into())),
+                ))
+                .child(Label::new(item.row.title.clone()).id(ElementId::Name(format!("{id}-title").into())))
+                .when(!item.labels.is_empty(), |card| {
+                    card.child(row().flex_wrap().gap(Space::Xs).children(labels))
+                });
         div()
             .id(ElementId::Name(id.into()))
             .test_support()

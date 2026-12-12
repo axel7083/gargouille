@@ -67,6 +67,8 @@ pub(crate) struct Issue {
     pub merged_at: Option<String>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub body: String,
+    /// How many comments it has.
+    pub comments: u32,
     /// Set when an issue's endpoint answers with a pull request: GitHub numbers both alike.
     #[serde(default)]
     pub pull_request: Option<serde::de::IgnoredAny>,
@@ -113,6 +115,10 @@ pub(crate) struct Pull {
     pub deletions: u64,
     #[serde(default)]
     pub changed_files: u64,
+    /// How many comments its conversation has.
+    pub comments: u32,
+    /// How many comments its code has.
+    pub review_comments: u32,
     #[serde(default, deserialize_with = "null_as_default")]
     pub requested_reviewers: Vec<User>,
     #[serde(default, deserialize_with = "null_as_default")]

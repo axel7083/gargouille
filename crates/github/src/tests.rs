@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use gargouille_model::{
-    Action, Care, CheckStatus, ItemKey, ItemState, LineComment, Link, MergeMethod, MergeStatus, Reason, Relation,
-    ReviewState, Section, Side, Verdict,
+    Action, Care, CheckStatus, Discussion, ItemKey, ItemState, LineComment, Link, MergeMethod, MergeStatus, Reason,
+    Relation, ReviewState, Section, Side, Verdict,
 };
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
@@ -310,7 +310,8 @@ fn issue_body(number: u64) -> String {
         "html_url": format!("https://github.com/acme/widget/issues/{number}"),
         "user": { "login": "octocat", "type": "User" },
         "updated_at": "2026-11-30T09:00:00Z",
-        "labels": []
+        "labels": [],
+        "comments": 0
     })
     .to_string()
 }
@@ -853,11 +854,17 @@ fn a_pull_request_has_facts_merge_box_reviews_checks_and_comments() {
         Section::Merge(merge),
         Section::Reviews(reviews),
         Section::Checks(checks),
-        Section::Discussion(comments),
+        Section::Discussion(discussion),
     ] = sections.as_slice()
     else {
         panic!("unexpected sections: {sections:#?}");
     };
+    let comments = &discussion.comments;
+    assert_eq!(
+        discussion.total,
+        Some(108),
+        "all of them as GitHub counts them: 101 comments and 7 on the code"
+    );
     assert_eq!(description, "", "a null body is an empty description");
     let facts: Vec<_> = facts.iter().map(|fact| fact.label.as_str()).collect();
     assert_eq!(facts, ["base", "head"], "the changes are counted, not written");
@@ -1127,7 +1134,8 @@ fn an_issue_has_its_description_and_comments() {
         "/repos/acme/widget/issues/7",
         ok(
             r#"{"title": "Crash", "state": "open", "html_url": "https://github.com/acme/widget/issues/7",
-              "user": null, "updated_at": "2026-11-02T08:00:00Z", "labels": null, "body": "It crashes."}"#,
+              "user": null, "updated_at": "2026-11-02T08:00:00Z", "labels": null, "body": "It crashes.",
+              "comments": 2}"#,
             &[],
         ),
     )
@@ -1162,7 +1170,10 @@ fn an_issue_has_its_description_and_comments() {
                     key: ItemKey::change("github", "github.com", "acme/docs", 3),
                 },
             ]),
-            Section::Discussion(Vec::new())
+            Section::Discussion(Discussion {
+                comments: Vec::new(),
+                total: Some(2),
+            })
         ]
     );
     let query = &read.sent()[2];
@@ -1180,7 +1191,7 @@ fn an_issue_whose_closing_changes_cannot_be_read_still_has_its_details() {
         "/repos/acme/widget/issues/7",
         ok(
             r#"{"title": "Crash", "state": "open", "html_url": "https://github.com/acme/widget/issues/7",
-              "user": null, "updated_at": "2026-11-02T08:00:00Z", "labels": null, "body": "It crashes."}"#,
+              "user": null, "updated_at": "2026-11-02T08:00:00Z", "labels": null, "body": "It crashes.", "comments": 0}"#,
             &[],
         ),
     )

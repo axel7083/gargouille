@@ -1,8 +1,8 @@
 //! A merge request's or an issue's details, as sections.
 
 use gargouille_model::{
-    ApprovalRule, ApprovalRuleKind, Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, ItemKey, Link,
-    MergeMethod, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, ReviewState, Reviews,
+    ApprovalRule, ApprovalRuleKind, Check, CheckConclusion, CheckStatus, CheckStep, Comment, Discussion, Fact, ItemKey,
+    Link, MergeMethod, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, ReviewState, Reviews,
     RuleState, Section, Timestamp,
 };
 use gargouille_source::http::{Request, Transport};
@@ -10,7 +10,7 @@ use gargouille_source::{Error, Fetched, Result};
 
 use crate::{KIND, api, project_id};
 
-/// The latest comments shown: what the rows count.
+/// The latest comments kept: the rows count them from the source's total.
 const COMMENTS: usize = gargouille_model::LATEST_COMMENTS;
 
 /// Description, facts, merge box (while open), reviewers and the approval rules needing approvals,
@@ -69,7 +69,10 @@ pub(crate) async fn merge_request(
     sections.push(Section::Checks(
         request.head_pipeline.into_iter().map(pipeline).collect(),
     ));
-    sections.push(Section::Discussion(comments(notes)));
+    sections.push(Section::Discussion(Discussion {
+        comments: comments(notes),
+        total: Some(request.user_notes_count),
+    }));
     Ok(sections)
 }
 
@@ -242,7 +245,7 @@ fn pushed_since_changes(notes: &[api::Note], reviewer: &str) -> bool {
 pub(crate) async fn issue(transport: &dyn Transport, host: &str, project: &str, iid: u64) -> Result<Vec<Section>> {
     let base = format!("/projects/{}/issues/{iid}", project_id(project));
     let (issue, notes, closing) = futures::try_join!(
-        get::<api::Target>(transport, Request::get(base.clone())),
+        get::<api::Issue>(transport, Request::get(base.clone())),
         notes(transport, &base),
         async {
             // The issue reads without them (merge requests turned off, a Guest): they only add a
@@ -269,7 +272,10 @@ pub(crate) async fn issue(transport: &dyn Transport, host: &str, project: &str, 
     if !closing.is_empty() {
         sections.push(Section::Links(closing));
     }
-    sections.push(Section::Discussion(comments(notes)));
+    sections.push(Section::Discussion(Discussion {
+        comments: comments(notes),
+        total: Some(issue.user_notes_count),
+    }));
     Ok(sections)
 }
 

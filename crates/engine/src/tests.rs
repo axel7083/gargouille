@@ -1661,14 +1661,17 @@ fn an_opened_items_people_pictures_are_kept_and_given_to_its_view() {
             }],
             rules: Vec::new(),
         }),
-        Section::Discussion(vec![Comment {
-            id: "1".into(),
-            author: "grace".into(),
-            author_is_bot: false,
-            body: "Looks good.".into(),
-            at: Timestamp(100),
-            avatar: Some("https://avatars.example.com/u/1".into()),
-        }]),
+        Section::Discussion(gargouille_model::Discussion {
+            comments: vec![Comment {
+                id: "1".into(),
+                author: "grace".into(),
+                author_is_bot: false,
+                body: "Looks good.".into(),
+                at: Timestamp(100),
+                avatar: Some("https://avatars.example.com/u/1".into()),
+            }],
+            total: Some(1),
+        }),
     ]);
     let png = |tag: &str| gargouille_source::http::Response {
         status: 200,

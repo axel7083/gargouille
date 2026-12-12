@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use gargouille_model::agent::ConfigValue;
 use gargouille_model::{
-    Care, Check, ChecksSummary, DetailCounts, Item, ItemKey, ItemState, ItemType, Label, Quota, Reason, Reviews,
-    Revision, Section, Timestamp,
+    Care, ChecksSummary, DetailCounts, Item, ItemKey, ItemState, ItemType, Label, Quota, Reason, Reviews, Revision,
+    Section, Timestamp,
 };
 use rusqlite::{Connection, OptionalExtension as _, Row};
 
@@ -274,58 +274,46 @@ impl<'a> Reader<'a> {
         Ok(reviews)
     }
 
-    /// What the details of every item with checks or a discussion say of them, at a glance, with
-    /// the item's update time they were read at (details read before that was stored are left
-    /// out). A discussion is counted, not read.
+    /// What the details of every item with checks or a comment count say of them, at a glance
+    /// (counted when they were written), with the item's update time they were read at (details
+    /// read before that was stored are left out).
     ///
     /// # Errors
     ///
-    /// When the query fails or the stored checks are corrupt.
+    /// When the query fails or a stored key is corrupt.
     pub fn detail_counts(&self) -> Result<HashMap<ItemKey, (Timestamp, DetailCounts)>> {
         let mut statement = self.connection.prepare(
-            "SELECT details.key, details.version, json_extract(part.value, '$.section'),
-                    CASE json_extract(part.value, '$.section')
-                        WHEN 'checks' THEN json_extract(part.value, '$.data')
-                    END,
-                    json_array_length(part.value, '$.data')
-             FROM details, json_each(details.sections) AS part
-             WHERE details.version IS NOT NULL
-               AND json_extract(part.value, '$.section') IN ('checks', 'discussion')",
+            "SELECT key, version, checks_failed, checks_running, checks_passed, comments FROM details
+             WHERE version IS NOT NULL AND (checks_failed IS NOT NULL OR comments IS NOT NULL)",
         )?;
         let rows = statement.query_map([], |row| {
+            let checks = match (row.get(2)?, row.get(3)?, row.get(4)?) {
+                (Some(failed), Some(running), Some(passed)) => Some(ChecksSummary {
+                    failed,
+                    running,
+                    passed,
+                }),
+                _ => None,
+            };
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, Option<i64>>(4)?,
+                DetailCounts {
+                    checks,
+                    comments: row.get(5)?,
+                },
             ))
         })?;
-        let mut counts: HashMap<ItemKey, (Timestamp, DetailCounts)> = HashMap::new();
+        let mut counts = HashMap::new();
         for row in rows {
-            let (key, version, section, checks, length) = row?;
-            let corrupt = |reason: String| Error::Corrupt {
-                column: "details.sections",
-                reason,
-            };
+            let (key, version, said) = row?;
             let key: ItemKey = key
                 .parse()
-                .map_err(|error: gargouille_model::KeyError| corrupt(error.to_string()))?;
-            let (_, said) = counts
-                .entry(key)
-                .or_insert((Timestamp(version), DetailCounts::default()));
-            match (section.as_str(), checks) {
-                ("checks", Some(checks)) => {
-                    let checks: Vec<Check> =
-                        serde_json::from_str(&checks).map_err(|error| corrupt(error.to_string()))?;
-                    said.checks = ChecksSummary::of(&checks);
-                }
-                _ => {
-                    said.comments = length
-                        .and_then(|length| usize::try_from(length).ok())
-                        .and_then(DetailCounts::comments);
-                }
-            }
+                .map_err(|error: gargouille_model::KeyError| Error::Corrupt {
+                    column: "details.key",
+                    reason: error.to_string(),
+                })?;
+            counts.insert(key, (Timestamp(version), said));
         }
         Ok(counts)
     }

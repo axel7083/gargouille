@@ -12,7 +12,9 @@ use gargouille::state::{Interrupt, LiveQuery, Row, SessionModel};
 use gargouille::{CloseTab, NextTab, OpenSettings, Quit, Setup, Vault, Workspace};
 use gargouille_engine::{Connect, Fetch, TokenStore};
 use gargouille_model::agent::SessionKey;
-use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, ItemState, ItemType, Reason, Section, Timestamp};
+use gargouille_model::{
+    Action, Care, Discussion, FeedEntry, Item, ItemKey, ItemState, ItemType, Reason, Section, Timestamp,
+};
 use gargouille_platform::ProgramPath;
 use gargouille_platform::desktop::Desktop;
 use gargouille_platform::tray::{Tray, TrayEntry, TrayMenu};
@@ -1022,8 +1024,8 @@ fn the_inbox_groups_items_by_care_with_their_counts(cx: &mut TestAppContext) {
         assert_eq!(list.label(), Some("Items"));
         assert_eq!(
             window.find(row_id(3)).label(),
-            Some("Change 3, mentioned, someone, acme/widget#3, 1970-01-01 00:00 UTC"),
-            "why it is here, who wrote it, where it is and when it changed"
+            Some("Change 3, Open, mentioned, someone, acme/widget#3, 1970-01-01 00:00 UTC"),
+            "its state, why it is here, who wrote it, where it is and when it changed"
         );
         assert_eq!(
             gpui_kit::base::test_support::texts(window)
@@ -1321,24 +1323,28 @@ fn pull_request_details() -> Vec<Section> {
             ]
             .into(),
         ),
-        Section::Discussion(vec![
-            Comment {
-                id: "101".into(),
-                author: "grace".into(),
-                author_is_bot: false,
-                body: "Can the cache be dropped on each round?".into(),
-                at: Timestamp(1000),
-                avatar: None,
-            },
-            Comment {
-                id: "102".into(),
-                author: "ci-bot".into(),
-                author_is_bot: true,
-                body: "Coverage: 87%".into(),
-                at: Timestamp(2000),
-                avatar: None,
-            },
-        ]),
+        Section::Discussion(Discussion {
+            comments: vec![
+                Comment {
+                    id: "101".into(),
+                    author: "grace".into(),
+                    author_is_bot: false,
+                    body: "Can the cache be dropped on each round?".into(),
+                    at: Timestamp(1000),
+                    avatar: None,
+                },
+                Comment {
+                    id: "102".into(),
+                    author: "ci-bot".into(),
+                    author_is_bot: true,
+                    body: "Coverage: 87%".into(),
+                    at: Timestamp(2000),
+                    avatar: None,
+                },
+            ],
+            // Only the latest are kept: how many in all is the source's count.
+            total: Some(64),
+        }),
         Section::Links(vec![Link {
             relation: Relation::Fixes,
             key: ItemKey::issue("fake", "example.com", "acme/widget", 7),
@@ -1735,8 +1741,8 @@ fn details_with_comment(comment: &str) -> Vec<Section> {
     actionable_details()
         .into_iter()
         .map(|section| match section {
-            Section::Discussion(mut comments) => {
-                comments.push(gargouille_model::Comment {
+            Section::Discussion(mut discussion) => {
+                discussion.comments.push(gargouille_model::Comment {
                     id: "103".into(),
                     author: "alan".into(),
                     author_is_bot: false,
@@ -1744,7 +1750,8 @@ fn details_with_comment(comment: &str) -> Vec<Section> {
                     at: Timestamp(3000),
                     avatar: None,
                 });
-                Section::Discussion(comments)
+                discussion.total = discussion.total.map(|total| total + 1);
+                Section::Discussion(discussion)
             }
             other => other,
         })
@@ -1922,7 +1929,11 @@ fn a_comment_coming_as_another_goes_still_waits(cx: &mut TestAppContext) {
     let details = details_with_comment("Merged it locally, works.")
         .into_iter()
         .map(|section| match section {
-            Section::Discussion(comments) => Section::Discussion(comments.into_iter().skip(1).collect()),
+            Section::Discussion(mut discussion) => {
+                discussion.comments.remove(0);
+                discussion.total = discussion.total.map(|total| total - 1);
+                Section::Discussion(discussion)
+            }
             other => other,
         })
         .collect();
@@ -3194,14 +3205,17 @@ fn closing_links() -> Vec<Section> {
             relation: gargouille_model::Relation::ClosedBy,
             key: key(2),
         }]),
-        Section::Discussion(vec![gargouille_model::Comment {
-            id: "201".into(),
-            author: "grace".into(),
-            author_is_bot: false,
-            body: "It crashes on start.\nEvery time.".into(),
-            at: Timestamp(1000),
-            avatar: None,
-        }]),
+        Section::Discussion(Discussion {
+            comments: vec![gargouille_model::Comment {
+                id: "201".into(),
+                author: "grace".into(),
+                author_is_bot: false,
+                body: "It crashes on start.\nEvery time.".into(),
+                at: Timestamp(1000),
+                avatar: None,
+            }],
+            total: Some(1),
+        }),
     ]
 }
 
@@ -3516,7 +3530,7 @@ fn an_items_empty_sections_are_left_out(cx: &mut TestAppContext) {
         Section::Description(" \n\n".into()),
         Section::Checks(Vec::new()),
         Section::Reviews(gargouille_model::Reviews::default()),
-        Section::Discussion(Vec::new()),
+        Section::Discussion(Discussion::default()),
         Section::Links(Vec::new()),
     ]);
     let window = open(cx, setup(&dir, &fake, SOURCES));
@@ -3560,14 +3574,17 @@ fn a_description_and_its_comments_read_as_safe_markdown(cx: &mut TestAppContext)
              <img src=x onerror=alert(1)>"
                 .into(),
         ),
-        Section::Discussion(vec![gargouille_model::Comment {
-            id: "301".into(),
-            author: "grace".into(),
-            author_is_bot: false,
-            body: "Can it be **dropped** on each round, as in https://example.com/acme/widget/pull/2?".into(),
-            at: Timestamp(1000),
-            avatar: None,
-        }]),
+        Section::Discussion(Discussion {
+            comments: vec![gargouille_model::Comment {
+                id: "301".into(),
+                author: "grace".into(),
+                author_is_bot: false,
+                body: "Can it be **dropped** on each round, as in https://example.com/acme/widget/pull/2?".into(),
+                at: Timestamp(1000),
+                avatar: None,
+            }],
+            total: Some(1),
+        }),
     ]);
     let window = open(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
@@ -14135,16 +14152,16 @@ fn inbox_and_view_rows_say_who_wrote_it_why_it_is_here_its_checks_comments_and_w
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
     // What its details say, once read (the item opened once): no row reads them.
     futures::executor::block_on(engine(cx, &workspace).refresh_details(key(1))).unwrap();
-    // Why it is here, now its reviews say the review asked was given; its author; one check
-    // failed (another runs), two comments; when it changed.
-    let said = "Change 1, reviewed, someone, acme/widget#1, 1 check failing, 2 comments, 1970-01-01 00:00 UTC";
+    // Its state; why it is here, now its reviews say the review asked was given; its author; one
+    // check failed (another runs), its comments as its source counts them; when it changed.
+    let said = "Change 1, Open, reviewed, someone, acme/widget#1, 1 check failing, 64 comments, 1970-01-01 00:00 UTC";
     wait_until(cx, window, |window, _| window.find(row_id(1)).label() == Some(said));
     cx.update_window(window, |_, window, _| {
         assert_eq!(said_label(window, (row_id(1), "reason")).as_deref(), Some("reviewed"));
         // Details never read: who and why, no checks nor comments.
         assert_eq!(
             window.find(row_id(4)).label(),
-            Some("Change 4, mentioned, someone, acme/widget#4, 1970-01-01 00:00 UTC")
+            Some("Change 4, Open, mentioned, someone, acme/widget#4, 1970-01-01 00:00 UTC")
         );
     })
     .unwrap();
@@ -14154,6 +14171,13 @@ fn inbox_and_view_rows_say_who_wrote_it_why_it_is_here_its_checks_comments_and_w
     wait_until(cx, window, |window, _| window.try_find(view_row(1)).is_some());
     cx.update_window(window, |_, window, _| {
         assert_eq!(window.find(view_row(1)).label(), Some(said), "as in the inbox");
+        assert!(
+            window
+                .find(view_row(3))
+                .label()
+                .is_some_and(|label| label.starts_with("Change 3, Draft, ")),
+            "a draft says so"
+        );
     })
     .unwrap();
 }

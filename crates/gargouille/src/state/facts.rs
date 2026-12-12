@@ -8,25 +8,6 @@ use gpui_kit::SharedString;
 
 use crate::text;
 
-/// Every reason a feed gives, each with its word (`reason.<name>`).
-#[cfg(test)]
-pub(super) const REASONS: [Reason; 14] = [
-    Reason::ReviewRequested,
-    Reason::Mention,
-    Reason::TeamMention,
-    Reason::Assigned,
-    Reason::Author,
-    Reason::Comment,
-    Reason::StateChange,
-    Reason::CiFailed,
-    Reason::SecurityAlert,
-    Reason::ApprovalRequired,
-    Reason::Unmergeable,
-    Reason::Subscribed,
-    Reason::Watching,
-    Reason::Other,
-];
-
 /// Why `row` is here, in a word and its tone: what its brief's rules found, else what its reviews
 /// say, else its feeds' strongest reason.
 pub(super) fn reason(row: &InboxRow) -> Option<(SharedString, Tone)> {

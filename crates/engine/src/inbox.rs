@@ -52,7 +52,8 @@ pub struct InboxRow {
     pub brief: Option<ItemBrief>,
     /// How its checks stand, when its details were read as it is now.
     pub checks: Option<ChecksSummary>,
-    /// How many comments it has, when its details were read as it is now, whole.
+    /// How many comments it has, as its source counts them, when its details were read as it is
+    /// now.
     pub comments: Option<u32>,
 }
 

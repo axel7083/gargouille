@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use gargouille_model::agent::ConfigValue;
-use gargouille_model::{Care, FeedEntry, Item, ItemKey, Quota, Revision, Section, Timestamp};
+use gargouille_model::{Care, DetailCounts, FeedEntry, Item, ItemKey, Quota, Revision, Section, Timestamp};
 
 use crate::read::Tier;
 use rusqlite::{OptionalExtension as _, Transaction, params};
@@ -248,15 +248,31 @@ impl<'a> Writer<'a> {
         now: Timestamp,
     ) -> Result<()> {
         let key = key.to_string();
+        let counts = DetailCounts::of(sections);
         let json = serde_json::to_string(sections).map_err(|error| crate::Error::Corrupt {
             column: "details.sections",
             reason: error.to_string(),
         })?;
+        let checks = counts.checks;
         let changed = self.transaction.execute(
-            "INSERT INTO details (key, sections, validator, version, fetched_at, rev) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (key) DO UPDATE SET sections = ?2, validator = ?3, version = ?4, fetched_at = ?5, rev = ?6
+            "INSERT INTO details (key, sections, validator, version, fetched_at, rev,
+                                  checks_failed, checks_running, checks_passed, comments)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT (key) DO UPDATE SET sections = ?2, validator = ?3, version = ?4, fetched_at = ?5, rev = ?6,
+                 checks_failed = ?7, checks_running = ?8, checks_passed = ?9, comments = ?10
              WHERE details.sections IS NOT ?2 OR details.version IS NOT ?4",
-            params![key, json, validator, version.0, now.0, self.revision.0],
+            params![
+                key,
+                json,
+                validator,
+                version.0,
+                now.0,
+                self.revision.0,
+                checks.map(|checks| checks.failed),
+                checks.map(|checks| checks.running),
+                checks.map(|checks| checks.passed),
+                counts.comments,
+            ],
         )?;
         if changed > 0 {
             self.prune_comment_folds(&key, sections)?;

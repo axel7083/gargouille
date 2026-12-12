@@ -48,8 +48,6 @@ impl ViewList {
 pub struct ViewItem {
     /// The item as a list row shows it.
     pub row: Row,
-    /// How its source writes it (`acme/widget#12`).
-    pub reference: SharedString,
     /// Why it is here, as the texts name it: what its reviews say, or why its feeds brought it
     /// (the strongest reason).
     pub why: Option<&'static str>,
@@ -66,7 +64,6 @@ impl ViewItem {
         let item = &row.row.item;
         let shown = Row::from_inbox(engine, &row.row, now);
         Self {
-            reference: shown.reference.clone(),
             row: shown,
             why: row.row.why_name(),
             labels: item

@@ -678,8 +678,10 @@ fn reviews_are_read_with_the_version_they_were_read_at() {
 }
 
 #[test]
-fn checks_and_comments_are_counted_with_the_version_they_were_read_at() {
-    use gargouille_model::{Check, CheckConclusion, CheckStatus, ChecksSummary, Comment, DetailCounts, Section};
+fn checks_and_comments_are_counted_when_written_with_the_version_they_were_read_at() {
+    use gargouille_model::{
+        Check, CheckConclusion, CheckStatus, ChecksSummary, Comment, DetailCounts, Discussion, Section,
+    };
 
     let dir = TempDir::new();
     let store = open(&dir.db());
@@ -713,11 +715,16 @@ fn checks_and_comments_are_counted_with_the_version_they_were_read_at() {
         author_is_bot: false,
         body: "Looks good".into(),
         at: Timestamp(1),
+        avatar: None,
     };
     let sections = vec![
         Section::Description("Why".into()),
         Section::Checks(vec![failed]),
-        Section::Discussion(vec![comment.clone(), comment]),
+        // The source's total, not the latest comments it kept.
+        Section::Discussion(Discussion {
+            comments: vec![comment.clone(), comment],
+            total: Some(160),
+        }),
     ];
     store
         .write(|w| w.put_details(&key(1), &sections, None, Timestamp(100), Timestamp(5)))
@@ -746,10 +753,25 @@ fn checks_and_comments_are_counted_with_the_version_they_were_read_at() {
                     running: 0,
                     passed: 0
                 }),
-                comments: Some(2),
+                comments: Some(160),
             }
         )
     );
+
+    // Read again: the counts are those of what is stored now.
+    store
+        .write(|w| {
+            w.put_details(
+                &key(1),
+                &[Section::Checks(Vec::new())],
+                None,
+                Timestamp(120),
+                Timestamp(6),
+            )
+        })
+        .unwrap();
+    let counts = store.read(|r| r.detail_counts()).unwrap();
+    assert_eq!(counts.get(&key(1)), None, "no checks, no discussion: nothing to count");
 }
 
 #[test]

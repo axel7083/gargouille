@@ -120,6 +120,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: panel_headers,
         },
         Story {
+            component: "PanelHeader",
+            name: "panel-header-status",
+            size: size(rems(30.), rems(7.)),
+            render: panel_header_status,
+        },
+        Story {
             component: "Rail",
             name: "rail",
             size: size(rems(6.), rems(26.)),
@@ -643,6 +649,32 @@ fn panel_headers(_: &mut Window, _: &mut App) -> AnyElement {
         // At rest, then as the pointer over the panel shows it.
         .child(Island::new("at-rest", "At rest").child(header("rest", false)))
         .child(Island::new("hovered", "Hovered").child(header("hover", true)))
+        .into_any_element()
+}
+
+/// Briefs being written: the spinner after the count shows at rest, when the actions do not.
+fn panel_header_status(_: &mut Window, _: &mut App) -> AnyElement {
+    let header = |id: &'static str, show: bool| {
+        PanelHeader::new(id, "Inbox")
+            .count(34)
+            .status(
+                crate::Spinner::new((gpui_kit::ElementId::from(id), "writing"), "Writing briefs · 12 of 34")
+                    .size(ControlSize::Sm),
+            )
+            .action(
+                Button::icon((id, 1usize), IconName::Search, "Search")
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm),
+            )
+            .on_collapse("Hide the inbox", |_, _, _| {})
+            .show_actions(show)
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::Sm)
+        .child(Island::new("status-at-rest", "At rest").child(header("status-rest", false)))
+        .child(Island::new("status-hovered", "Hovered").child(header("status-hover", true)))
         .into_any_element()
 }
 

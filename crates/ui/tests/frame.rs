@@ -60,3 +60,41 @@ fn a_panels_hidden_actions_are_reached_by_tab_and_act_on_enter(cx: &mut TestAppC
     cx.simulate_event(gpui_kit::KeyUpEvent { keystroke: enter });
     assert_eq!(cx.read_entity(&sessions, |sessions, _| sessions.added), 1);
 }
+
+struct Writing;
+
+impl Render for Writing {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // Away from the window's corner, where the pointer rests: not hovered.
+        div().size_full().pt(gargouille_ui::tokens::Space::Xxl).child(
+            PanelHeader::new("inbox-header", "Inbox")
+                .count(34)
+                .status(gargouille_ui::Spinner::new("writing", "Writing briefs · 12 of 34"))
+                .action(Button::icon("search", IconName::Search, "Search").variant(ButtonVariant::Ghost)),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_panels_status_shows_at_rest_when_its_actions_do_not(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Writing);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            !window
+                .find((gpui_kit::ElementId::from("inbox-header"), "actions"))
+                .visible(),
+            "the actions are quiet at rest"
+        );
+        let status = window.find((gpui_kit::ElementId::from("inbox-header"), "status"));
+        assert!(status.visible(), "the status shows at rest");
+        let count = window.find((gpui_kit::ElementId::from("inbox-header"), "count"));
+        assert!(
+            status.bounds().left() >= count.bounds().right(),
+            "the status comes after the count"
+        );
+        assert!(window.try_find("writing").is_some(), "the spinner is drawn in it");
+    });
+}

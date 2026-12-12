@@ -539,7 +539,7 @@ fn an_item_is_notified_once_its_brief_places_it_in_needs_you() {
         "e1",
     )));
     // Change 2 is handled; change 1 needs the user. Both are asked at once, in either order.
-    let (_dir, _provider, permits, engine, script) = held_round_of(script, &[(1, "needs_you"), (2, "handled")], 0);
+    let (_dir, provider, permits, engine, script) = held_round_of(script, &[(1, "needs_you"), (2, "handled")], 0);
     let mut notifications = engine.notifications();
     briefs_when(&engine, |status| status.writing.len() == 2);
     // The feed read told what it could before we listened: read what was recorded.
@@ -555,6 +555,10 @@ fn an_item_is_notified_once_its_brief_places_it_in_needs_you() {
 
     permits.add_permits(2);
     briefs_when(&engine, |status| *status == BriefsStatus::default());
+    assert!(
+        provider.anthropic.unused_on_body().is_empty(),
+        "each item got its own answer"
+    );
     super::eventually(|| told(1));
     let notification = notifications.try_recv().expect("told once placed");
     assert_eq!(notification.key, key(1));

@@ -8,7 +8,8 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::{ActiveTheme as _, Icon, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
+    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, Hsla, Role, SharedString, TestSupportExt as _, Window,
+    div,
 };
 
 use crate::Label;
@@ -18,6 +19,8 @@ use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typogra
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type ToggleHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+/// What opening or closing a [`Collapsible`] does, whoever keeps its state.
+type Flip = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Where the user is, as a path of places, each clickable but the last.
 ///
@@ -200,59 +203,8 @@ impl RenderOnce for Collapsible {
         });
         let open = own.as_ref().map_or(self.open, |own| *own.read(cx));
         let header_id = ElementId::from((self.id.clone(), "header"));
-        // The chevron, the title and the count: the disclosure, one tab stop.
-        let toggle = div()
-            .id(header_id.clone())
-            .test_support()
-            .role(Role::Button)
-            .aria_label(self.title.clone())
-            .aria_expanded(open)
-            .h_full()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap(Space::Xs)
-            .pl(Space::Xs)
-            .rounded(Radius::Md.get(cx))
-            .child(
-                Icon::new(if open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .text_color(muted),
-            )
-            .child(
-                Label::new(self.title)
-                    .id((self.id.clone(), "title"))
-                    .flex_shrink_0()
-                    .typography(Typography::Sm)
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .children(self.count.map(|count| {
-                Label::new(count.to_string())
-                    .id((self.id.clone(), "count"))
-                    .flex_shrink_0()
-                    .typography(Typography::Sm)
-                    .muted(true)
-            }));
-        // What opening or closing does: its owner's handler, else its own state.
-        let flip: Option<Rc<dyn Fn(&mut Window, &mut App)>> = match (&own, &on_toggle) {
-            (Some(own), _) => {
-                let own = own.clone();
-                Some(Rc::new(move |_, cx| {
-                    own.update(cx, |open, cx| {
-                        *open = !*open;
-                        cx.notify();
-                    });
-                }))
-            }
-            (None, Some(handler)) => {
-                let handler = handler.clone();
-                Some(Rc::new(move |window, cx| handler(&!open, window, cx)))
-            }
-            (None, None) => None,
-        };
+        let toggle = head(&self.id, &header_id, self.title, self.count, open, muted, cx);
+        let flip = flip(own.as_ref(), on_toggle, open);
         // A disclosure: a click, a tab stop, Enter or Space opens or closes it.
         let toggle = match &flip {
             Some(flip) => {
@@ -317,6 +269,70 @@ impl RenderOnce for Collapsible {
             .child(header)
             .when(open, |part| part.children(self.content)))
         .refine_style(&style)
+    }
+}
+
+/// The head of the part `id`: its chevron, its title and its count, the disclosure `header_id`.
+fn head(
+    id: &ElementId,
+    header_id: &ElementId,
+    title: SharedString,
+    count: Option<usize>,
+    open: bool,
+    muted: Hsla,
+    cx: &App,
+) -> impl StatefulInteractiveElement + ParentElement + IntoElement + Styled + FluentBuilder + use<> {
+    div()
+        .id(header_id.clone())
+        .test_support()
+        .role(Role::Button)
+        .aria_label(title.clone())
+        .aria_expanded(open)
+        .h_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(Space::Xs)
+        .pl(Space::Xs)
+        .rounded(Radius::Md.get(cx))
+        .child(
+            Icon::new(if open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .text_color(muted),
+        )
+        .child(
+            Label::new(title)
+                .id((id.clone(), "title"))
+                .flex_shrink_0()
+                .typography(Typography::Sm)
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .children(count.map(|count| {
+            Label::new(count.to_string())
+                .id((id.clone(), "count"))
+                .flex_shrink_0()
+                .typography(Typography::Sm)
+                .muted(true)
+        }))
+}
+
+/// What opening or closing does: its owner's `handler`, else its `own` state.
+fn flip(own: Option<&Entity<bool>>, handler: Option<ToggleHandler>, open: bool) -> Option<Flip> {
+    match (own, handler) {
+        (Some(own), _) => {
+            let own = own.clone();
+            Some(Rc::new(move |_, cx| {
+                own.update(cx, |open, cx| {
+                    *open = !*open;
+                    cx.notify();
+                });
+            }))
+        }
+        (None, Some(handler)) => Some(Rc::new(move |window, cx| handler(&!open, window, cx))),
+        (None, None) => None,
     }
 }
 

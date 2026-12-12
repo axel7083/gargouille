@@ -1755,3 +1755,52 @@ fn a_thread_and_the_change_speak_their_owners_language(cx: &mut TestAppContext) 
         .collect();
     assert!(english.is_empty(), "no English: {english:?}");
 }
+
+/// A Rust file with a removed and an added line, and a file without a grammar.
+fn highlighted_review(cx: &mut gpui_kit::App) -> gpui_kit::Entity<ReviewDiffState> {
+    cx.new(|cx| {
+        ReviewDiffState::new(
+            [
+                ReviewFile::new(
+                    "src/cache.rs",
+                    FileStatus::Modified,
+                    "@@ -1 +1 @@\n-struct Old;\n+pub fn new() {}\n",
+                ),
+                ReviewFile::new("notes.unknown", FileStatus::Added, "@@ -0,0 +1 @@\n+pub fn new() {}\n"),
+            ],
+            cx,
+        )
+    })
+}
+
+#[gpui_kit::test]
+fn a_line_says_which_of_its_words_are_highlighted(cx: &mut TestAppContext) {
+    init(cx);
+    let state = cx.update(highlighted_review);
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let state = state.read(cx);
+        let words = state.highlighted_words("src/cache.rs", Side::New, 1, cx);
+        assert!(
+            words.iter().any(|word| word == "pub") && words.iter().any(|word| word == "fn"),
+            "a .rs line has its keywords highlighted: {words:?}"
+        );
+        assert_eq!(
+            state.highlighted_words("notes.unknown", Side::New, 1, cx),
+            Vec::<String>::new(),
+            "a file without a grammar is plain"
+        );
+        // A removed line, on the old side.
+        let old = state.highlighted_words("src/cache.rs", Side::Old, 1, cx);
+        assert!(old.iter().any(|word| word == "struct"), "the removed line: {old:?}");
+        // A line or a file the change does not show has none.
+        assert_eq!(
+            state.highlighted_words("src/cache.rs", Side::New, 9, cx),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            state.highlighted_words("src/missing.rs", Side::New, 1, cx),
+            Vec::<String>::new()
+        );
+    });
+}

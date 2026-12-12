@@ -423,6 +423,43 @@ impl ReviewDiffState {
         let range = lines.map(|lines| lines.kit());
         self.diff.update(cx, |diff, cx| diff.set_selected_lines(range, cx));
     }
+
+    /// The runs of text of the line `line` (1-based, as the patch numbers that side) of the file
+    /// at `path`, on `side`, that gpui-kit's highlighter gives a style of their own, each trimmed,
+    /// in the language the file is highlighted as (its own or the one its path says): `pub`, `fn`
+    /// and the rest for `pub fn new() {}` in a `.rs` file; a string or a comment comes whole;
+    /// nothing for a file without a grammar. Only a line the change lists has runs: on the new
+    /// side an added or unchanged line, on the old side a removed one. An unchanged line asked
+    /// on the old side, or a line or file not in the change, has none, which is not "plain".
+    ///
+    /// The line is highlighted on its own, unlike the diff, which highlights a hunk side at once
+    /// in the background and keeps what it paints inside gpui-kit: this shows the language,
+    /// grammar and theme a line gets, not the painted result (#662).
+    #[cfg(feature = "test-support")]
+    pub fn highlighted_words(&self, path: &str, side: Side, line: u32, cx: &App) -> Vec<String> {
+        let diff = self.diff.read(cx);
+        let Some(file) = diff.files().iter().find(|file| file.path() == path) else {
+            return Vec::new();
+        };
+        let Some(text) = file
+            .source_lines()
+            .find(|(at, _)| at.side() == kit_side(side) && at.line() == line as usize)
+            .map(|(_, text)| text.to_string())
+        else {
+            return Vec::new();
+        };
+        let rope = gpui_kit::component::Rope::from(text.as_str());
+        let mut highlighter = gpui_kit::component::highlighter::SyntaxHighlighter::new(&file.language());
+        highlighter.update(None, &rope, None);
+        let theme = gpui_kit::component::ActiveTheme::theme(cx).highlight_theme.clone();
+        highlighter
+            .styles(&(0..text.len()), &*theme)
+            .into_iter()
+            .filter(|(_, style)| *style != gpui_kit::HighlightStyle::default())
+            .map(|(range, _)| text[range].trim().to_owned())
+            .filter(|word| !word.is_empty())
+            .collect()
+    }
 }
 
 impl Focusable for ReviewDiffState {

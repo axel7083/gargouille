@@ -1779,11 +1779,17 @@ fn a_rows_author_picture_is_read_without_opening_its_item() {
         .on(gargouille_source::http::Method::Get, "/u/2", png("2"));
     let engine = start_idle(&dir, &script);
     futures::executor::block_on(engine.sync_once()).unwrap();
-    assert!(script.pictures.sent().is_empty(), "a sync alone reads no picture: a list does");
+    assert!(
+        script.pictures.sent().is_empty(),
+        "a sync alone reads no picture: a list does"
+    );
     let mut changes = engine.changes();
 
     let rows = inbox(&engine, InboxQuery::default());
-    assert!(rows.iter().all(|row| row.author_picture.is_none()), "initials until kept");
+    assert!(
+        rows.iter().all(|row| row.author_picture.is_none()),
+        "initials until kept"
+    );
 
     let mut told = std::collections::HashSet::new();
     eventually(|| {
@@ -1801,11 +1807,17 @@ fn a_rows_author_picture_is_read_without_opening_its_item() {
     assert_eq!(script.pictures.sent().len(), 2, "each author's picture read once");
     let rows = inbox(&engine, InboxQuery::default());
     for row in &rows {
-        let picture = row.author_picture.as_ref().expect("the inbox's row draws its author's picture");
+        let picture = row
+            .author_picture
+            .as_ref()
+            .expect("the inbox's row draws its author's picture");
         assert!(picture.starts_with(dir.0.join("avatars")));
     }
     let view = futures::executor::block_on(engine.view(crate::ViewId::ReviewRequests)).unwrap();
-    assert!(view.iter().all(|row| row.row.author_picture.is_some()), "a view's rows too");
+    assert!(
+        view.iter().all(|row| row.row.author_picture.is_some()),
+        "a view's rows too"
+    );
     assert!(script.details_read.lock().unwrap().is_empty(), "no item opened");
     assert_eq!(script.pictures.sent().len(), 2, "a kept picture is not read twice");
 }
@@ -1828,10 +1840,11 @@ fn a_lists_pictures_take_the_token_only_to_the_connections_own_host() {
         headers: Vec::new(),
         body: b"\x89PNG\r\n\x1a\n1".to_vec(),
     };
-    script
-        .own_pictures
-        .0
-        .on(gargouille_source::http::Method::Get, "/uploads/avatar/1.png", png.clone());
+    script.own_pictures.0.on(
+        gargouille_source::http::Method::Get,
+        "/uploads/avatar/1.png",
+        png.clone(),
+    );
     script.pictures.on(gargouille_source::http::Method::Get, "/u/2", png);
     let engine = start_idle(&dir, &script);
     futures::executor::block_on(engine.sync_once()).unwrap();
@@ -1845,9 +1858,15 @@ fn a_lists_pictures_take_the_token_only_to_the_connections_own_host() {
 
     let own = script.own_pictures.0.sent();
     assert_eq!(own.len(), 1);
-    assert_eq!(own[0].path, "https://example.com/uploads/avatar/1.png", "its own host's");
+    assert_eq!(
+        own[0].path, "https://example.com/uploads/avatar/1.png",
+        "its own host's"
+    );
     assert!(
-        own[0].headers.iter().any(|(name, value)| name == "authorization" && value == TOKEN_MARKER),
+        own[0]
+            .headers
+            .iter()
+            .any(|(name, value)| name == "authorization" && value == TOKEN_MARKER),
         "with the connection's token"
     );
     let elsewhere = script.pictures.sent();

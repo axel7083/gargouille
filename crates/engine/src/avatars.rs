@@ -22,8 +22,8 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _};
 use gargouille_model::{Item, ItemKey, ReviewThread, Section, Timestamp};
-use gargouille_source::http::{Fetch, MAX_PICTURE, Request, Response};
 use gargouille_source::Connector;
+use gargouille_source::http::{Fetch, MAX_PICTURE, Request, Response};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -75,6 +75,9 @@ pub(crate) struct Avatars {
     /// Wakes [`run_lists`] when the lists ask for a picture.
     lists_wake: tokio::sync::Notify,
 }
+
+/// What a picture read leaves: the items to tell, and the file it replaced, when another.
+type Settled = (Vec<ItemKey>, Option<String>);
 
 /// The pictures the lists' rows asked for, each once, in the order they asked.
 #[derive(Debug, Default)]
@@ -281,7 +284,7 @@ impl Avatars {
         // for) its own pictures without waiting for the ones queued before them here. Everything
         // that takes the index happens in these futures, all polled together: none waits for
         // one that is not polled.
-        let reads: Vec<BoxFuture<'_, Option<(Vec<ItemKey>, Option<String>)>>> = wanted
+        let reads: Vec<BoxFuture<'_, Option<Settled>>> = wanted
             .into_iter()
             .map(|(url, keys)| {
                 async move {
@@ -368,7 +371,7 @@ impl Avatars {
         read: gargouille_source::Result<Response>,
         now: Timestamp,
         shown_since: Timestamp,
-    ) -> (Vec<ItemKey>, Option<String>) {
+    ) -> Settled {
         let mut index = self.index.lock().await;
         let index = self.loaded(&mut index).await;
         let waiting = self
@@ -706,16 +709,13 @@ fn by_url(wanted: Vec<(ItemKey, String)>) -> Vec<(String, Vec<ItemKey>)> {
     let mut urls: Vec<(String, Vec<ItemKey>)> = Vec::new();
     let mut at: HashMap<String, usize> = HashMap::new();
     for (key, url) in wanted {
-        match at.get(&url) {
-            Some(&index) => {
-                if !urls[index].1.contains(&key) {
-                    urls[index].1.push(key);
-                }
+        if let Some(&index) = at.get(&url) {
+            if !urls[index].1.contains(&key) {
+                urls[index].1.push(key);
             }
-            None => {
-                at.insert(url.clone(), urls.len());
-                urls.push((url, vec![key]));
-            }
+        } else {
+            at.insert(url.clone(), urls.len());
+            urls.push((url, vec![key]));
         }
     }
     urls

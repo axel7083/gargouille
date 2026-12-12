@@ -534,7 +534,11 @@ async fn a_lists_authors_pictures_are_read_once_each_a_few_at_once() {
 
     assert_eq!(counting.sent.lock().unwrap().len(), 20, "each person's once");
     let most = counting.most.load(std::sync::atomic::Ordering::SeqCst);
-    assert!(most <= super::AT_ONCE, "at most {} at once in all, not {most}", super::AT_ONCE);
+    assert!(
+        most <= super::AT_ONCE,
+        "at most {} at once in all, not {most}",
+        super::AT_ONCE
+    );
     let mut every: Vec<ItemKey> = (1..=20).map(key).collect();
     every.sort_by_key(ToString::to_string);
     assert_eq!(told, every, "every item told");
@@ -568,7 +572,11 @@ async fn each_picture_is_told_once_kept_not_after_the_whole_read() {
                 .await;
         },
         async {
-            assert_eq!(receiver.recv().await.unwrap(), [key(2)], "the quick one, while the slow one is read");
+            assert_eq!(
+                receiver.recv().await.unwrap(),
+                [key(2)],
+                "the quick one, while the slow one is read"
+            );
             // An item opened meanwhile: its picture read and told while the slow one still is.
             assert_eq!(
                 fetch_all(&avatars, &alone.forge, vec![(key(3), person(3))], at(0)).await,
@@ -601,7 +609,11 @@ async fn a_list_larger_than_the_cache_does_not_read_it_over_and_over() {
 
     // The list read again, its pictures shown: nothing read, nothing told, nothing evicted.
     let shown = avatars.cached_at(&urls, at(1)).await;
-    assert!(fetch_all(&avatars, &alone.forge, wanted, at(1)).await.is_empty());
+    assert_eq!(
+        fetch_all(&avatars, &alone.forge, wanted, at(1)).await,
+        Vec::<ItemKey>::new(),
+        "nothing told"
+    );
     assert_eq!(counting.sent.lock().unwrap().len(), read, "not read again");
     assert_eq!(avatars.cached_at(&urls, at(1)).await, shown, "what was shown stays");
 }

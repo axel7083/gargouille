@@ -130,7 +130,7 @@ fn a_new_connection_yields_its_kinds_default_views_read_as_lists() {
         [key(1)]
     );
     assert!(
-        block_on(engine.inbox(InboxQuery::default())).unwrap().is_empty(),
+        block_on(engine.inbox(InboxQuery::default())).unwrap().rows.is_empty(),
         "a list: never the inbox"
     );
     assert!(notifications.try_recv().is_err(), "nor notified");

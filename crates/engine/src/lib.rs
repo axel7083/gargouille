@@ -96,7 +96,7 @@ pub use gargouille_store::{
 };
 pub use git::{GitOptions, REPOSITORIES_FRESH};
 pub use handle::Handle;
-pub use inbox::{InboxQuery, InboxRow, ItemView};
+pub use inbox::{InboxList, InboxQuery, InboxRow, ItemView};
 pub use live::DetailsWatch;
 pub use login_cli::{FoundLoginCli, LoginCliError, LoginClis};
 pub use providers::{ConfiguredProvider, KeyChange};
@@ -687,7 +687,9 @@ impl Engine {
 
     /// The inbox: the event feeds' entries merged per item, with the care the rules give them. A
     /// list feed's items are in views only ([`FeedKind::event`](gargouille_source::FeedKind::event)).
-    pub fn inbox(&self, query: InboxQuery) -> Handle<Vec<InboxRow>> {
+    /// With briefs on, an item the rules say needs the user is listed once its brief placed it
+    /// (#583): until then it is only counted ([`InboxList::sorting`]).
+    pub fn inbox(&self, query: InboxQuery) -> Handle<InboxList> {
         self.spawn(move |shared| Box::pin(async move { inbox::query(&shared, query).await }))
     }
 

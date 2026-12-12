@@ -1589,6 +1589,8 @@ impl Shell {
                 // Without a connection, the inbox's empty state asks for one: no hint above it.
                 let rules_only = !self.inbox.read(cx).no_connections()
                     && briefs_off_shown(self.bridge.read(cx).inbox().read(cx), cx);
+                // Items the agent is still sorting are not listed: a line says how many (#583).
+                let sorting = self.bridge.read(cx).inbox().read(cx).sorting();
                 panel
                     .header(
                         header
@@ -1617,6 +1619,15 @@ impl Shell {
                                     }),
                                 )
                                 .on_close(text("brief.off.dismiss"), |_, _, cx| BriefsOffDismissed::set(true, cx)),
+                        )
+                    })
+                    .when(sorting > 0, |panel| {
+                        panel.notice(
+                            Hint::new(
+                                "inbox-sorting",
+                                rust_i18n::t!("brief.sorting.inbox", count = sorting).into_owned(),
+                            )
+                            .icon(IconName::Sparkles),
                         )
                     })
                     .child(self.inbox.clone())

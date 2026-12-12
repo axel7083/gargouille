@@ -1994,6 +1994,8 @@ brief.off.settings:
   en: Open settings
 brief.off.dismiss:
   en: Dismiss
+brief.sorting.inbox:
+  en: "Being sorted by the agent: %{count}"
 inbox.group.needs-you:
   en: Needs you
 inbox.group.dismissed:

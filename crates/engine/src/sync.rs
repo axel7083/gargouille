@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
-use gargouille_model::{Care, FeedEntry, Timestamp};
+use gargouille_model::{FeedEntry, Timestamp};
 use gargouille_source::{Auth, Error as SourceError, FeedConfig, FeedState, Poll, PollReport, Quota, SourceKind};
 use gargouille_store::{FeedCursor, StillFailing, Tier};
 
@@ -448,12 +448,14 @@ async fn record_failure(
 /// slowly, and nobody asked for it.
 pub(crate) const DEFAULT_VIEWS_EVERY: Duration = Duration::from_mins(10);
 
-/// Tells the user once about each new "needs me" item of the inbox (an event feed's, updated
-/// after the engine started).
-async fn notify_new(shared: &Shared) {
+/// Tells the user once about each new item of the inbox's Needs you (an event feed's, updated
+/// after the engine started), once it is placed there as it is now: by its brief when briefs are
+/// on (#583), by the rules otherwise.
+pub(crate) async fn notify_new(shared: &Shared) {
     let started_at = shared.started_at;
     let logins = shared.logins.all();
     let events = shared.event_feeds();
+    let sorting = briefs::Sorting::read(shared).await;
     let fresh = shared
         .store(move |store| {
             let (entries, known) = inbox::Known::read(store, logins)?;
@@ -461,7 +463,7 @@ async fn notify_new(shared: &Shared) {
             let mut fresh = Vec::new();
             for row in rows {
                 let version = row.item.updated_at;
-                if row.care != Care::NeedsMe || row.done || version < started_at {
+                if version < started_at || !sorting.needs_you(&row) || !sorting.placed(&row, &known) {
                     continue;
                 }
                 // Checked and recorded in one transaction: two feeds finishing together tell once.

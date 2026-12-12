@@ -418,6 +418,7 @@ mod tests {
             brief: None,
             checks: None,
             comments: None,
+            author_picture: None,
         }
     }
 

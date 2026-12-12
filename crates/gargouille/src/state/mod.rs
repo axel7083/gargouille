@@ -24,6 +24,7 @@ mod sessions;
 mod views;
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -91,6 +92,8 @@ pub struct Row {
     pub reason: Option<(SharedString, Tone)>,
     /// Who wrote it.
     pub author: Option<SharedString>,
+    /// The local file of their picture, once kept: their initials until then.
+    pub author_picture: Option<Arc<Path>>,
     /// What the model wrote of it, in a line.
     pub brief: Option<SharedString>,
     /// How its checks stand, when known: their state, how many failed, in words.
@@ -121,6 +124,7 @@ impl Row {
                 .map(|written| SharedString::from(written.title.clone())),
             reason: facts::reason(row),
             author: item.author.clone().map(SharedString::from),
+            author_picture: row.author_picture.as_deref().map(Arc::from),
             checks: row.checks.map(facts::checks),
             comments: row.comments.map(|count| (count, facts::comments(count))),
             time: (
@@ -663,7 +667,8 @@ fn touches_views_any(touched: &[Change]) -> bool {
 
 /// The entities a change of `entity` touches in the inbox's list.
 fn touches_inbox(entity: Changed) -> bool {
-    // Details touch it too: the rules read an item's reviews. Sessions have their own list; how
+    // Details touch it too: the rules read an item's reviews; pictures, as its rows show their
+    // authors'. Sessions have their own list; how
     // the user left an item's comments bears on no list.
     !matches!(
         entity,
@@ -673,7 +678,6 @@ fn touches_inbox(entity: Changed) -> bool {
             | Changed::Review
             | Changed::Discussion
             | Changed::View
-            | Changed::Avatars
     )
 }
 
@@ -1679,6 +1683,7 @@ mod tests {
             brief,
             checks: None,
             comments: None,
+            author_picture: None,
         }
     }
 
@@ -1779,7 +1784,7 @@ mod tests {
     #[test]
     fn a_view_made_or_edited_reads_the_views_again_not_the_inbox() {
         assert!(!touches_inbox(Changed::View), "the inbox does not change with a view");
-        assert!(!touches_inbox(Changed::Avatars), "the inbox shows no picture");
+        assert!(touches_inbox(Changed::Avatars), "its rows show their authors' pictures");
         assert!(touches_views(Changed::View));
         assert!(touches_views(Changed::Feed), "the views read what the inbox does");
         assert!(!touches_views(Changed::Session));

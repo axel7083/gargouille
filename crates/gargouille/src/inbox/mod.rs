@@ -539,7 +539,9 @@ pub(crate) fn with_facts(item: ItemRow, row: &Row, id: &str) -> ItemRow {
     let (short, full) = row.time.clone();
     item.state_label(text(&format!("state.{}", row.state.as_str())))
         .reference(row.reference.clone())
-        .when_some(row.author.clone(), |item, author| item.author(author, None))
+        .when_some(row.author.clone(), |item, author| {
+            item.author(author, row.author_picture.clone())
+        })
         .when_some(row.reason.clone(), |item, (reason, tone)| item.reason(reason, tone))
         .when_some(row.brief.clone(), ItemRow::brief)
         .when_some(row.checks.clone(), |item, (state, count, label)| {
@@ -859,6 +861,7 @@ mod tests {
             reference: SharedString::default(),
             reason: None,
             author: None,
+            author_picture: None,
             brief: None,
             checks: None,
             comments: None,

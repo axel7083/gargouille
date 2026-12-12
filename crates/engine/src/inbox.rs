@@ -55,6 +55,9 @@ pub struct InboxRow {
     /// How many comments it has, as its source counts them, when its details were read as it is
     /// now.
     pub comments: Option<u32>,
+    /// The local file of its author's picture, once kept ([`Item::author_avatar`]); their
+    /// initials until then. Only the lists' reads give it (the inbox's and a view's).
+    pub author_picture: Option<std::path::PathBuf>,
 }
 
 impl InboxRow {
@@ -127,7 +130,7 @@ pub(crate) fn events_only(entries: Vec<EntryRow>, events: &HashSet<String>) -> V
 
 pub(crate) async fn query(shared: &Shared, query: InboxQuery) -> Result<Vec<InboxRow>> {
     let (entries, known) = event_entries(shared).await?;
-    Ok(merge(entries, &known)
+    let mut rows: Vec<InboxRow> = merge(entries, &known)
         .into_iter()
         .filter(|row| query.include_done || !row.done)
         .filter(|row| query.care.is_none_or(|care| care == row.care))
@@ -137,7 +140,28 @@ pub(crate) async fn query(shared: &Shared, query: InboxQuery) -> Result<Vec<Inbo
                     .search
                     .matches(row, &gargouille_source::reference(&shared.kinds, &row.item.key))
         })
-        .collect())
+        .collect();
+    with_pictures(shared, rows.iter_mut()).await;
+    Ok(rows)
+}
+
+/// `rows` given the local files of their authors' pictures kept (none read here: an item's are
+/// read once it is opened).
+pub(crate) async fn with_pictures<'a>(shared: &Shared, rows: impl Iterator<Item = &'a mut InboxRow>) {
+    let mut rows: Vec<&mut InboxRow> = rows.filter(|row| row.item.author_avatar.is_some()).collect();
+    let urls: Vec<String> = rows
+        .iter()
+        .filter_map(|row| row.item.author_avatar.clone())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    if urls.is_empty() {
+        return;
+    }
+    let kept = shared.avatars.cached(&urls).await;
+    for row in &mut rows {
+        row.author_picture = row.item.author_avatar.as_ref().and_then(|url| kept.get(url)).cloned();
+    }
 }
 
 /// One item, as the item panel shows it.
@@ -296,6 +320,7 @@ pub(crate) fn merge(entries: Vec<EntryRow>, known: &Known) -> Vec<InboxRow> {
             .filter(|(version, _)| *version >= row.item.updated_at)
             .map_or_else(DetailCounts::default, |(_, counts)| *counts);
         rows.push(InboxRow {
+            author_picture: None,
             checks: counts.checks,
             comments: counts.comments,
             by_me,

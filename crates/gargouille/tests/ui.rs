@@ -3823,6 +3823,7 @@ fn ten_thousand_rows_draw_only_those_in_view_a_page_at_a_time(cx: &mut TestAppCo
             reference: format!("acme/widget#{number}").into(),
             reason: Some(("review requested".into(), gargouille_ui::Tone::Info)),
             author: Some("someone".into()),
+            author_picture: None,
             brief: None,
             checks: None,
             comments: None,
@@ -15332,6 +15333,37 @@ fn an_items_head_shows_its_authors_picture_once_kept(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| {
         !paints_initials(window, child_of("item-header", "author-avatar"))
     });
+}
+
+/// An item's row in the inbox and in a view shows its author's picture once kept (read when the
+/// item was opened), their initials until then (#521).
+#[gpui_kit::test]
+fn an_items_rows_show_its_authors_picture_once_kept(cx: &mut TestAppContext) {
+    let fake = views_fake();
+    let mut entries = fake.entries.lock().unwrap().clone();
+    entries[0].item.author_avatar = Some("https://avatars.example.com/u/1".into());
+    *fake.entries.lock().unwrap() = entries;
+    fake.pictures
+        .lock()
+        .unwrap()
+        .insert("https://avatars.example.com/u/1".into(), PICTURE.to_vec());
+    let dir = TempDir::new();
+    let window = open(cx, setup(&dir, &fake, SOURCES_WITH_BOARD));
+    let avatar = || gpui_kit::ElementId::from((row_id(1), "author"));
+    wait_until(cx, window, |window, _| window.try_find(avatar()).is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(paints_initials(window, avatar()), "not kept yet: initials");
+    })
+    .unwrap();
+
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| !paints_initials(window, avatar()));
+
+    click(cx, window, "place-views");
+    click(cx, window, view_entry("review_requests"));
+    let in_view = || gpui_kit::ElementId::from((view_row(1), "author"));
+    wait_until(cx, window, |window, _| window.try_find(in_view()).is_some());
+    wait_until(cx, window, |window, _| !paints_initials(window, in_view()));
 }
 
 /// A review thread's comments show their authors' pictures once kept (#521).

@@ -250,6 +250,17 @@ impl Model {
         self.rebuild_selecting(selected);
     }
 
+    /// The paths of every file, in the order of the rows: folded folders included.
+    fn ordered_paths(&self) -> Vec<SharedString> {
+        self.nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::File { file, .. } => Some(self.files[*file].path.clone()),
+                Node::Folder { .. } => None,
+            })
+            .collect()
+    }
+
     /// Whether a folder shown is open: Collapse all, else Expand all.
     fn any_shown_open(&self) -> bool {
         self.visible.iter().any(|node| self.is_open(*node))
@@ -514,6 +525,18 @@ impl FileTreeState {
             .iter()
             .filter_map(|node| self.model.path_of(*node))
             .collect()
+    }
+
+    /// The paths of all the files, in the order the tree shows them in its current mode: by
+    /// path in a list; in a tree, folders before files at each level, each by name. The files
+    /// in folded folders are in it too, where they would show. For the tree's owner to show
+    /// the change ([`ReviewDiffState`](super::ReviewDiffState)) in the same order.
+    ///
+    /// The order of the files it holds: give it the change's files first
+    /// ([`set_files`](Self::set_files)), then read it.
+    #[must_use]
+    pub fn ordered_paths(&self) -> Vec<SharedString> {
+        self.model.ordered_paths()
     }
 
     /// The path of the row selected (a file's or a folder's).
@@ -1064,6 +1087,45 @@ mod tests {
         model.mode = FileTreeMode::List;
         model.rebuild();
         assert_eq!(shown(&model), ["harness.rs", "mod.rs", "local.rs", "task_local_set.rs"]);
+    }
+
+    #[test]
+    fn the_files_order_is_the_rows_order_in_both_modes_folded_folders_included() {
+        let mut model = Model::new(vec![
+            ChangedFile::new("zz.rs", 1, 0),
+            ChangedFile::new("src/a.rs", 1, 0),
+            ChangedFile::new("README.md", 1, 0),
+            ChangedFile::new("src/z/b.rs", 1, 0),
+            // A folder of one folder, joined to it: `docs/api`.
+            ChangedFile::new("docs/api/c.md", 1, 0),
+        ]);
+        model.set_all_open(false);
+        assert_eq!(
+            model.ordered_paths(),
+            ["docs/api/c.md", "src/z/b.rs", "src/a.rs", "README.md", "zz.rs"],
+            "in a tree, folders before files at each level, each by name"
+        );
+        // Everything open, it is the files' rows as shown.
+        let shown_files = |model: &Model| -> Vec<SharedString> {
+            model
+                .visible
+                .iter()
+                .filter_map(|node| match &model.nodes[*node] {
+                    Node::File { file, .. } => Some(model.files[*file].path.clone()),
+                    Node::Folder { .. } => None,
+                })
+                .collect()
+        };
+        model.set_all_open(true);
+        assert_eq!(model.ordered_paths(), shown_files(&model));
+        model.mode = FileTreeMode::List;
+        model.rebuild();
+        assert_eq!(
+            model.ordered_paths(),
+            ["README.md", "docs/api/c.md", "src/a.rs", "src/z/b.rs", "zz.rs"],
+            "in a list, by path"
+        );
+        assert_eq!(model.ordered_paths(), shown_files(&model));
     }
 
     #[test]

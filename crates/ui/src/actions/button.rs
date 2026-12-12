@@ -11,6 +11,7 @@ use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
 pub(crate) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// Where a button or toggle shows an icon.
+#[derive(Clone, Copy)]
 pub(crate) enum Icon {
     /// The label alone.
     None,
@@ -172,6 +173,30 @@ impl Button {
     pub(crate) fn tab_stop(mut self, tab_stop: bool) -> Self {
         self.tab_order = if tab_stop { TabOrder::In } else { TabOrder::Out };
         self
+    }
+
+    /// Its label: its accessible name.
+    pub(crate) fn label(&self) -> &SharedString {
+        &self.label
+    }
+
+    /// How wide it is drawn at `size` with room for all of its label: whether a narrower one
+    /// shortens it.
+    pub(crate) fn natural_width(&self, size: ControlSize, window: &mut Window, cx: &mut App) -> gpui_kit::Pixels {
+        // Its look without its handlers, measured on its own.
+        let mut twin = Self::new((self.id.clone(), "natural"), self.label.clone()).variant(self.variant);
+        twin.icon = self.icon;
+        twin.into_kit(size)
+            .into_any_element()
+            .layout_as_root(
+                gpui_kit::size(
+                    gpui_kit::AvailableSpace::MaxContent,
+                    gpui_kit::AvailableSpace::MaxContent,
+                ),
+                window,
+                cx,
+            )
+            .width
     }
 
     /// Tracks its focus with its owner's `focus` handle, so the owner can give it the focus.

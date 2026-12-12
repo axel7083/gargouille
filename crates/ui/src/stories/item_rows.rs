@@ -67,6 +67,13 @@ pub(super) fn stories() -> Vec<Story> {
             size: panel_size(320., 500.),
             render: inbox_chosen,
         },
+        // There, the primary action focused from the keyboard: its whole label in a tooltip.
+        Story {
+            component: "SelectionBar",
+            name: "inbox-multi-select-side-tip",
+            size: panel_size(320., 500.),
+            render: inbox_chosen_tip,
+        },
     ]
 }
 
@@ -310,8 +317,9 @@ fn move_menu(_: &mut Window, _: &mut App) -> Menu {
         .item(MenuItem::new("Dismissed"))
 }
 
-/// What to do with the rows chosen: how many, and the actions, the primary one last.
-fn bar() -> SelectionBar {
+/// What to do with the rows chosen: how many, and the actions, the primary one last; with
+/// `show_tip`, the primary action's tooltip drawn as the keyboard's focus shows it.
+fn bar(show_tip: bool) -> SelectionBar {
     SelectionBar::new("selection", "3 selected")
         .on_clear("Clear selection", |_, _, _| {})
         .action(DropdownMenu::new(
@@ -329,11 +337,12 @@ fn bar() -> SelectionBar {
                 .variant(ButtonVariant::Primary)
                 .size(ControlSize::Md),
         )
+        .show_tip(show_tip)
 }
 
 /// The inbox's side panel, an island on the canvas; with `chosen`, those rows chosen and the
 /// bar over the list's foot.
-fn panel(chosen: Option<(&gpui_kit::FocusHandle, &[&str])>) -> AnyElement {
+fn panel(chosen: Option<(&gpui_kit::FocusHandle, &[&str])>, show_tip: bool) -> AnyElement {
     let mut list = GroupedList::new("inbox-list", "Inbox");
     if let Some((focus, chosen)) = chosen {
         list = list
@@ -345,7 +354,7 @@ fn panel(chosen: Option<(&gpui_kit::FocusHandle, &[&str])>) -> AnyElement {
                     .collect::<Vec<_>>(),
                 |_, _, _| {},
             )
-            .selection_bar(bar());
+            .selection_bar(bar(show_tip));
     }
     div()
         .size_full()
@@ -381,12 +390,22 @@ fn inbox(_: &mut Window, cx: &mut App) -> AnyElement {
     div()
         .size_full()
         .bg(cx.surfaces().canvas)
-        .child(panel(None))
+        .child(panel(None, false))
         .into_any_element()
 }
 
 /// The inbox with three rows chosen and the bar over its foot; the third row stays open.
 fn inbox_chosen(window: &mut Window, cx: &mut App) -> AnyElement {
+    chosen_inbox(false, window, cx)
+}
+
+/// The same with the bar's primary action's tooltip shown.
+fn inbox_chosen_tip(window: &mut Window, cx: &mut App) -> AnyElement {
+    chosen_inbox(true, window, cx)
+}
+
+/// The inbox with three rows chosen, `show_tip` the primary action's tooltip.
+fn chosen_inbox(show_tip: bool, window: &mut Window, cx: &mut App) -> AnyElement {
     let focus = window
         .use_keyed_state("inbox-focus", cx, |_, cx| cx.focus_handle())
         .read(cx)
@@ -394,7 +413,7 @@ fn inbox_chosen(window: &mut Window, cx: &mut App) -> AnyElement {
     div()
         .size_full()
         .bg(cx.surfaces().canvas)
-        .child(panel(Some((&focus, &CHOSEN))))
+        .child(panel(Some((&focus, &CHOSEN)), show_tip))
         .into_any_element()
 }
 

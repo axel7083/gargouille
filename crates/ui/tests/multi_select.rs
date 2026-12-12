@@ -29,6 +29,8 @@ struct Inbox {
     chosen: Vec<SharedString>,
     /// A short list, about four rows tall: it scrolls.
     short: bool,
+    /// How wide it is: the side panel's default width unless told.
+    width: gargouille_ui::tokens::Width,
 }
 
 impl Inbox {
@@ -39,6 +41,7 @@ impl Inbox {
             open: None,
             chosen: Vec::new(),
             short: false,
+            width: gargouille_ui::tokens::Width::Side,
         }
     }
 
@@ -136,12 +139,13 @@ impl Render for Inbox {
                     .rows(self.groups[1].len(), rows(&inbox, 1)),
             );
         div()
-            .w(gargouille_ui::tokens::Width::Side)
+            .w(self.width)
             .map(|frame| {
+                // Its width kept: `size_full` would make it the window's.
                 if self.short {
                     frame.h(gargouille_ui::tokens::Width::Sidebar)
                 } else {
-                    frame.size_full()
+                    frame.h_full()
                 }
             })
             .flex()
@@ -509,6 +513,95 @@ fn the_last_row_scrolls_above_the_bar(cx: &mut TestAppContext) {
         let whole = window.find("list").bounds();
         assert!(bar.bottom() <= whole.bottom(), "the bar is over the list");
         assert!(last.bottom() <= bar.top(), "{last:?} under {bar:?}");
+    });
+}
+
+/// Three rows chosen in `inbox`, `width` wide, the bar drawn twice: it measures its primary
+/// action as it draws it.
+fn three_chosen(inbox: &Entity<Inbox>, cx: &mut VisualTestContext, width: gargouille_ui::tokens::Width) {
+    cx.update(|_, cx| inbox.update(cx, |inbox, _| inbox.width = width));
+    click(cx, "a", Modifiers::none());
+    let toggle = secondary(cx);
+    click(cx, "b", toggle);
+    click(cx, "c", toggle);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+    });
+    assert_eq!(chosen(inbox, cx), ["a", "b", "c"]);
+}
+
+/// Tab, from the keyboard, to the bar's primary action, the last of the bar.
+fn tab_to_start(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        for _ in 0..16 {
+            window.render_frame(cx);
+            if window.find("bar-start").focused() == Some(true) {
+                break;
+            }
+            window.focus_next(cx);
+        }
+    });
+    // Tab is a key down: a key with no binding makes the focus the keyboard's.
+    cx.simulate_keystrokes("shift");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("bar-start").focused(), Some(true), "Tab reaches it");
+    });
+}
+
+#[gpui_kit::test]
+fn a_shortened_primary_shows_its_whole_label_to_the_keyboard_until_escape(cx: &mut TestAppContext) {
+    let (inbox, cx) = open(cx);
+    // Narrower than its label: the tests' font is narrower than the app's.
+    three_chosen(&inbox, cx, gargouille_ui::tokens::Width::Sidebar);
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find("bar-start").label(),
+            Some("Start a session with 3 items"),
+            "named by its whole label"
+        );
+        assert!(window.try_find("bar-primary-tip").is_none(), "no tooltip at rest");
+    });
+    tab_to_start(cx);
+    cx.update(|window, _| {
+        let (tip, start) = (
+            window.find("bar-primary-tip").bounds(),
+            window.find("bar-start").bounds(),
+        );
+        // At the window's foot here: over it, not on it.
+        assert!(
+            tip.bottom() <= start.top() || tip.top() >= start.bottom(),
+            "beside it, not over its label: {tip:?} {start:?}"
+        );
+        assert!(
+            tip.size.width > start.size.width,
+            "the whole label is wider than the shortened one"
+        );
+    });
+    // Escape hides the tooltip, and only that: the rows stay chosen.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("bar-primary-tip").is_none(), "Escape hides it");
+        assert_eq!(window.find("bar-start").focused(), Some(true), "the focus stays");
+    });
+    assert_eq!(chosen(&inbox, cx), ["a", "b", "c"], "Escape went no further");
+}
+
+#[gpui_kit::test]
+fn a_whole_primary_label_has_no_tooltip(cx: &mut TestAppContext) {
+    let (inbox, cx) = open(cx);
+    three_chosen(&inbox, cx, gargouille_ui::tokens::Width::Sheet);
+    tab_to_start(cx);
+    cx.update(|window, _| {
+        assert!(
+            window.try_find("bar-primary-tip").is_none(),
+            "nothing to add to what shows"
+        );
     });
 }
 

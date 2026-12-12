@@ -1660,13 +1660,13 @@ mod sessions {
     }
 
     #[test]
-    fn a_system_prompt_is_claimed_for_the_first_prompt_once() {
+    fn a_system_prompt_is_marked_sent_with_a_prompt_once() {
         let dir = TempDir::new();
         let store = open(&dir.db());
         let session = new_session(&store, "s-1");
 
-        assert!(store.write(|w| w.claim_system_prompt(session)).unwrap().0);
-        assert!(!store.write(|w| w.claim_system_prompt(session)).unwrap().0);
+        assert!(store.write(|w| w.mark_system_prompt_sent(session)).unwrap().0);
+        assert!(!store.write(|w| w.mark_system_prompt_sent(session)).unwrap().0);
         assert_eq!(
             store.read(|r| r.session(session)).unwrap().unwrap().system_prompt_sent,
             Some(SystemPromptSent::Prompt)
@@ -1692,7 +1692,7 @@ mod sessions {
             })
             .unwrap()
             .0;
-        assert!(!store.write(|w| w.claim_system_prompt(sent)).unwrap().0);
+        assert!(!store.write(|w| w.mark_system_prompt_sent(sent)).unwrap().0);
         let id = SessionId("s-3".into());
         let none = store
             .write(|w| {
@@ -1712,7 +1712,7 @@ mod sessions {
             })
             .unwrap()
             .0;
-        assert!(!store.write(|w| w.claim_system_prompt(none)).unwrap().0);
+        assert!(!store.write(|w| w.mark_system_prompt_sent(none)).unwrap().0);
         let summary = store.read(|r| r.session(none)).unwrap().unwrap();
         assert_eq!(summary.system_prompt_sent, None);
         assert_eq!(store.read(|r| r.system_prompt(none)).unwrap(), None);
@@ -2346,7 +2346,7 @@ mod sessions {
             store.read(|r| r.pending_system_prompt(with)).unwrap().as_deref(),
             Some("Be brief.")
         );
-        assert!(store.write(|w| w.claim_system_prompt(with)).unwrap().0);
+        assert!(store.write(|w| w.mark_system_prompt_sent(with)).unwrap().0);
         assert_eq!(store.read(|r| r.pending_system_prompt(with)).unwrap(), None);
         assert_uses(
             &dir.db(),

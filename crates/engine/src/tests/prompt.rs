@@ -1,6 +1,8 @@
 //! What goes into a prompt through the engine, against the fake agent as a process: the blocks
 //! the agent takes sent and stored (their payloads apart, read on demand), and a prompt holding
-//! what it does not take refused: nothing sent, nothing stored, no system prompt claimed.
+//! what it does not take refused: nothing sent, nothing stored, no system prompt marked sent. A
+//! session's system prompt sent before a prompt's text counts as sent once the agent took that
+//! prompt: one it failed or refused leaves it to the next, also after a restart.
 
 use futures::executor::block_on;
 use gargouille_model::agent::{
@@ -127,7 +129,7 @@ fn an_image_and_a_link_are_sent_stored_and_the_image_read_on_demand() {
 }
 
 #[test]
-fn a_prompt_the_agent_does_not_take_is_refused_unsent_unstored_and_claims_no_system_prompt() {
+fn a_prompt_the_agent_does_not_take_is_refused_unsent_unstored_and_marks_no_system_prompt_sent() {
     let dir = TempDir::new();
     let engine = start_with_fake_agent(&dir, &[]);
     // The agent takes no system prompt: it would go before the first prompt's text.
@@ -182,6 +184,70 @@ fn the_system_prompt_goes_before_a_prompt_starting_with_an_image() {
         &entries(&engine, key)[0].entry,
         Entry::Message { text, content, .. } if text == "what is it?" && content.len() == 2
     ));
+    block_on(engine.close_session(key)).unwrap();
+}
+
+/// The instructions before `words`, as sent to an agent taking no system prompt.
+fn instructed(words: &str) -> String {
+    format!("Instructions for this session:\n\nBe brief.\n\n---\n\n{words}")
+}
+
+fn system_prompt_sent(engine: &Engine, key: SessionKey) -> Option<SystemPromptSent> {
+    block_on(engine.session(key))
+        .unwrap()
+        .unwrap()
+        .summary
+        .system_prompt_sent
+}
+
+/// The agent answered the first prompt with an error, then refused the second: the session's
+/// instructions go with each until a prompt it took, then not again.
+#[test]
+fn the_system_prompt_goes_again_after_a_first_prompt_failed_or_refused() {
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &[]);
+    let key = start(&engine, &dir, Some("Be brief."));
+
+    assert!(block_on(engine.prompt_text(key, "fail".into())).is_err());
+    assert_eq!(system_prompt_sent(&engine, key), None);
+    let refused = block_on(engine.prompt_text(key, "refusal".into())).unwrap();
+    assert_eq!(refused, gargouille_model::agent::StopReason::Refusal);
+    assert_eq!(system_prompt_sent(&engine, key), None);
+    block_on(engine.prompt_text(key, "hello".into())).unwrap();
+
+    assert_eq!(system_prompt_sent(&engine, key), Some(SystemPromptSent::Prompt));
+    assert_eq!(
+        prompts(&engine, key),
+        [
+            instructed("fail"),
+            instructed("refusal"),
+            instructed("hello"),
+            "prompts".to_owned()
+        ]
+    );
+    block_on(engine.close_session(key)).unwrap();
+}
+
+/// The agent's process ended during the first prompt, then Gargouille restarted: the resumed
+/// session's next prompt carries the instructions.
+#[test]
+fn the_system_prompt_goes_again_after_a_first_prompt_lost_with_its_agent_and_a_restart() {
+    let dir = TempDir::new();
+    let state = dir.0.join("fake-state.json").display().to_string();
+    let args = ["--state", state.as_str(), "--resume"];
+    let engine = start_with_fake_agent(&dir, &args);
+    let key = start(&engine, &dir, Some("Be brief."));
+    assert!(block_on(engine.prompt_text(key, "crash".into())).is_err());
+    drop(engine);
+
+    let engine = start_with_fake_agent(&dir, &args);
+    assert_eq!(system_prompt_sent(&engine, key), None);
+    block_on(engine.resume_session(key)).unwrap();
+    block_on(engine.prompt_text(key, "hello".into())).unwrap();
+
+    let sent = prompts(&engine, key);
+    assert_eq!(sent[sent.len() - 2..], [instructed("hello"), "prompts".to_owned()]);
+    assert_eq!(system_prompt_sent(&engine, key), Some(SystemPromptSent::Prompt));
     block_on(engine.close_session(key)).unwrap();
 }
 

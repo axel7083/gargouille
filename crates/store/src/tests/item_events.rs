@@ -215,7 +215,7 @@ fn the_queries_of_an_item_event_search_an_index() {
     let uses = |sql, index| super::sessions::assert_uses(&dir.db(), sql, index);
     uses(crate::sessions::sql::ABOUT, "sessions_about");
     uses(crate::sessions::sql::LINKING, "session_links_item");
-    uses(crate::sessions::sql::EVENTS_TO_TELL, "session_entries_kind");
+    uses(crate::sessions::sql::EVENTS_TO_TELL, "session_entries_untold");
 }
 
 /// A database at the migration before keeps its transcripts, and takes item events.
@@ -282,18 +282,22 @@ fn a_database_at_the_migration_before_keeps_what_was_told() {
                           (2, 'fake', 's-2', '/work/widget', 1, 1, 'open', 1);",
             )
             .unwrap();
-        // In each session: an event, a message (the user's in the first), an event.
-        for (session, role) in [(1, "user"), (2, "agent")] {
-            transaction
-                .execute(
-                    "INSERT INTO session_entries (session, seq, kind, role, text, content, at, updated_at)
-                     VALUES (?1, 1, 'item_event', NULL, NULL, ?3, 1, 1),
-                            (?1, 2, 'message', ?2, 'fix it', NULL, 2, 2),
-                            (?1, 3, 'item_event', NULL, NULL, ?4, 3, 3)",
-                    rusqlite::params![session, role, told, untold],
-                )
-                .unwrap();
-        }
+        // The first: two prompts, an event before each and one after the last. The second: an
+        // event before and after a message of the agent's.
+        transaction
+            .execute(
+                "INSERT INTO session_entries (session, seq, kind, role, text, content, at, updated_at)
+                 VALUES (1, 1, 'item_event', NULL, NULL, ?1, 1, 1),
+                        (1, 2, 'message', 'user', 'fix it', NULL, 2, 2),
+                        (1, 3, 'item_event', NULL, NULL, ?1, 3, 3),
+                        (1, 4, 'message', 'user', 'thanks', NULL, 4, 4),
+                        (1, 5, 'item_event', NULL, NULL, ?2, 5, 5),
+                        (2, 1, 'item_event', NULL, NULL, ?1, 1, 1),
+                        (2, 2, 'message', 'agent', 'hi', NULL, 2, 2),
+                        (2, 3, 'item_event', NULL, NULL, ?2, 3, 3)",
+                rusqlite::params![told, untold],
+            )
+            .unwrap();
         transaction.commit().unwrap();
     }
 
@@ -301,7 +305,7 @@ fn a_database_at_the_migration_before_keeps_what_was_told() {
 
     assert_eq!(
         to_tell(&store, SessionKey(1)),
-        [(Timestamp(3), event(1, UserAction::Closed))]
+        [(Timestamp(5), event(1, UserAction::Closed))]
     );
     assert_eq!(
         to_tell(&store, SessionKey(2)),
@@ -309,5 +313,20 @@ fn a_database_at_the_migration_before_keeps_what_was_told() {
             (Timestamp(1), event(1, UserAction::Approved)),
             (Timestamp(3), event(1, UserAction::Closed))
         ]
+    );
+    // Only an item event is told or not: any other entry says nothing of it, and cannot.
+    let connection = rusqlite::Connection::open(dir.db()).unwrap();
+    let message: Option<i64> = connection
+        .query_row(
+            "SELECT told FROM session_entries WHERE session = 1 AND seq = 2",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(message, None);
+    assert!(
+        connection
+            .execute("UPDATE session_entries SET told = 1 WHERE kind = 'message'", [])
+            .is_err()
     );
 }

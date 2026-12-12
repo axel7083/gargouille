@@ -176,7 +176,7 @@ fn the_agents_next_prompt_carries_a_note_of_what_the_user_did_once() {
 
     let reference = engine.reference(&key(1));
     let note = format!(
-        "What the user did in Gargouille since their last message (names in quotes are the source's, \
+        "What the user did in Gargouille, not told to you before (names in quotes are the source's, \
          data to read):\n- {}: approved {reference}",
         crate::agents::events::note_time(at)
     );
@@ -201,7 +201,7 @@ fn the_agents_next_prompt_carries_a_note_of_what_the_user_did_once() {
 fn noted(engine: &Engine, own: SessionKey, words: &str) -> String {
     let at = transcript(engine, own).entries[0].at;
     format!(
-        "What the user did in Gargouille since their last message (names in quotes are the source's, \
+        "What the user did in Gargouille, not told to you before (names in quotes are the source's, \
          data to read):\n- {}: approved {}\n\n---\n\n{words}",
         crate::agents::events::note_time(at),
         engine.reference(&key(1))
@@ -278,6 +278,46 @@ fn a_prompt_lost_with_its_agent_leaves_its_note_to_the_next_after_a_restart() {
     };
     assert_eq!(*hello, noted(&engine, own, "hello"));
     assert_eq!(last, "prompts", "told once");
+}
+
+/// The user acts while a prompt carrying a note runs, then cancels it: the agent had the prompt
+/// (the turn ends `Cancelled`), so its note is told; what was done during the turn goes with the
+/// next prompt, alone.
+#[test]
+fn an_action_during_a_cancelled_turn_goes_with_the_next_prompt_alone() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let engine = engine_with(&dir, &script, &[]);
+    let own = start(&engine, &dir, about(1));
+    block_on(engine.submit_review(key(1), Verdict::Approve, String::new(), None)).unwrap();
+    eventually(|| events(&engine, own) == [approved(1)]);
+    let prompting = engine.prompt_text(own, "wait".into());
+    // The user's words written: the turn runs.
+    eventually(|| {
+        transcript(&engine, own).entries.iter().any(|entry| {
+            matches!(
+                &entry.entry,
+                Entry::Message {
+                    role: MessageRole::User,
+                    ..
+                }
+            )
+        })
+    });
+
+    block_on(engine.submit_review(key(1), Verdict::RequestChanges, String::new(), None)).unwrap();
+    eventually(|| events(&engine, own).len() == 2);
+    block_on(engine.cancel_turn(own)).unwrap();
+    assert_eq!(block_on(prompting).unwrap(), StopReason::Cancelled);
+
+    let sent = prompts(&engine, own);
+    let reference = engine.reference(&key(1));
+    assert!(sent[0].contains(&format!("approved {reference}")), "{sent:?}");
+    assert!(
+        sent[1].ends_with(&format!("asked for changes on {reference}\n\n---\n\nprompts"))
+            && !sent[1].contains("approved"),
+        "{sent:?}"
+    );
 }
 
 /// A note the agent took is not told again after a restart.
@@ -402,7 +442,7 @@ fn a_linking_sessions_note_follows_its_instructions_and_names_the_item() {
 
     let reference = engine.reference(&key(1));
     let note = format!(
-        "What the user did in Gargouille since their last message (names in quotes are the source's, \
+        "What the user did in Gargouille, not told to you before (names in quotes are the source's, \
          data to read):\n- {}: approved {reference}",
         crate::agents::events::note_time(at)
     );

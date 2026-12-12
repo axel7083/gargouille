@@ -181,8 +181,9 @@ pub(crate) mod sql {
     pub(crate) const LINKING: &str = "SELECT l.session FROM session_links l JOIN sessions s ON s.id = l.session
          WHERE l.item = ?1 AND l.state = 'linked' AND s.parent IS NULL ORDER BY l.session";
     /// What the user did on items that no prompt the agent took told yet, in a session, in order.
-    pub(crate) const EVENTS_TO_TELL: &str = "SELECT seq, at, content FROM session_entries
-         WHERE session = ?1 AND kind = 'item_event' AND told = 0 ORDER BY seq";
+    /// Only an item event has `told` (0 until told): NULL for any other entry.
+    pub(crate) const EVENTS_TO_TELL: &str =
+        "SELECT seq, at, content FROM session_entries WHERE session = ?1 AND told = 0 ORDER BY seq";
     /// Requests still waiting, in every session.
     pub(crate) const WAITING: &str = "SELECT session, seq, content FROM session_entries WHERE waiting = 1";
     /// A tool call's body.
@@ -891,23 +892,23 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// Claims the sending of session `key`'s system prompt before its first prompt's text: true
-    /// once only, when it has one that has not reached the agent yet (it is then recorded as
-    /// [`SystemPromptSent::Prompt`]).
+    /// Session `key`'s system prompt reached its agent before a prompt's text: the agent took that
+    /// prompt. True once only, when it has one that had not reached the agent yet (it is then
+    /// recorded as [`SystemPromptSent::Prompt`], and no longer pending).
     ///
     /// # Errors
     ///
     /// When a statement fails.
-    pub fn claim_system_prompt(&mut self, key: SessionKey) -> Result<bool> {
-        let claimed = self.transaction.execute(
+    pub fn mark_system_prompt_sent(&mut self, key: SessionKey) -> Result<bool> {
+        let marked = self.transaction.execute(
             "UPDATE sessions SET system_prompt_sent = 'prompt', rev = ?2
              WHERE id = ?1 AND system_prompt IS NOT NULL AND system_prompt_sent IS NULL",
             params![key.0, self.revision.0],
         )? > 0;
-        if claimed {
+        if marked {
             self.touch(Entity::Session, key.0.to_string());
         }
-        Ok(claimed)
+        Ok(marked)
     }
 
     /// Deletes session `key` and its transcript, and its sub-agents' sessions with theirs. Returns
@@ -993,10 +994,7 @@ impl Writer<'_> {
     /// When a statement fails.
     pub fn mark_item_events_told(&mut self, key: SessionKey, through: i64) -> Result<()> {
         self.transaction
-            .prepare_cached(
-                "UPDATE session_entries SET told = 1
-                 WHERE session = ?1 AND kind = 'item_event' AND told = 0 AND seq <= ?2",
-            )?
+            .prepare_cached("UPDATE session_entries SET told = 1 WHERE session = ?1 AND told = 0 AND seq <= ?2")?
             .execute(params![key.0, through])?;
         Ok(())
     }
@@ -1678,9 +1676,9 @@ impl Writer<'_> {
         let seq: i64 = self
             .transaction
             .prepare_cached(
-                "INSERT INTO session_entries (session, seq, kind, ref, content, at, updated_at, waiting)
+                "INSERT INTO session_entries (session, seq, kind, ref, content, at, updated_at, waiting, told)
                  VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM session_entries WHERE session = ?1), ?2, ?3, ?4,
-                         ?5, ?5, ?6)
+                         ?5, ?5, ?6, CASE ?2 WHEN 'item_event' THEN 0 END)
                  RETURNING seq",
             )?
             .query_row(params![key.0, kind, reference, content, now.0, waiting], |row| {
@@ -2317,8 +2315,9 @@ impl Reader<'_> {
             .flatten())
     }
 
-    /// Session `key`'s system prompt while it is still to be sent with a prompt (stored, never
-    /// sent nor claimed): one query, the engine asks before every prompt.
+    /// Session `key`'s system prompt while it is still to be sent with a prompt (stored, and not
+    /// marked sent, [`Writer::mark_system_prompt_sent`]): one query, the engine asks before every
+    /// prompt.
     ///
     /// # Errors
     ///

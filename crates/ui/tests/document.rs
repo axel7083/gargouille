@@ -2,7 +2,7 @@
 //! top, in place whatever the chosen item's length; a conversation's start, its composer in the
 //! middle, what the agent reads removable.
 
-use gargouille_ui::tokens::ControlSize;
+use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
     AgentState, AgentStatus, Button, ButtonVariant, Composer, ComposerState, ContextChip, ConversationStart, Document,
     DocumentHead, IconName, Label, Tab, TabBar,
@@ -279,5 +279,43 @@ fn a_head_keeps_one_height_with_or_without_actions(cx: &mut TestAppContext) {
         let text = window.find("text-head").bounds().size.height;
         let actions = window.find("actions-head").bounds().size.height;
         assert_eq!(text, actions, "the same height: {text:?} and {actions:?}");
+    });
+}
+
+/// A document whose margin holds only an item: it links nothing.
+struct Alone;
+
+impl Render for Alone {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            Document::new("alone", "acme/widget#42")
+                .child(Label::new("The conversation"))
+                .margin_item(
+                    "acme/widget#42",
+                    div().id("alone-item").test_support().child(Label::new("Its facts")),
+                ),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_margin_without_a_top_starts_with_its_item(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Alone);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let margin = window
+            .find_all_by_label("acme/widget#42")
+            .into_iter()
+            .find(|element| element.role() == Some(Role::Complementary))
+            .expect("the margin is still a named complementary landmark");
+        let item = window.find("alone-item").bounds();
+        let gap = item.top() - margin.bounds().top();
+        let padding = Space::Md.rems().to_pixels(window.rem_size());
+        // Only the item's own padding above it, to the pixel's rounding.
+        assert!(
+            (f32::from(gap) - f32::from(padding)).abs() < 1.,
+            "no strip nor rule above the item: {gap:?} for {padding:?}"
+        );
     });
 }

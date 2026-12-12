@@ -1804,3 +1804,38 @@ fn a_line_says_which_of_its_words_are_highlighted(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[gpui_kit::test]
+fn a_file_named_for_its_language_is_painted_in_it(cx: &mut TestAppContext) {
+    init(cx);
+    let state = cx.update(|cx| {
+        cx.new(|cx| {
+            ReviewDiffState::new(
+                [
+                    ReviewFile::new(
+                        "Cargo.lock",
+                        FileStatus::Modified,
+                        "@@ -1 +1 @@\n-version = \"2.7.4\"\n+version = \"2.7.5\"\n",
+                    ),
+                    ReviewFile::new(
+                        "home/.zshrc",
+                        FileStatus::Modified,
+                        "@@ -1 +1 @@\n-export EDITOR=vi\n+export EDITOR=nvim\n",
+                    ),
+                ],
+                cx,
+            )
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let state = state.read(cx);
+        let lock = state.highlighted_words("Cargo.lock", Side::New, 1, cx);
+        assert!(
+            lock.iter().any(|word| word.contains("2.7.5")),
+            "a TOML string: {lock:?}"
+        );
+        let zshrc = state.highlighted_words("home/.zshrc", Side::New, 1, cx);
+        assert!(zshrc.iter().any(|word| word == "export"), "a shell keyword: {zshrc:?}");
+    });
+}

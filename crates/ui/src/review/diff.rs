@@ -821,6 +821,23 @@ mod tests {
             language(ReviewFile::new("bin/release", FileStatus::Modified, "@@ -1 +1 @@\n-a\n+b\n").language("bash")),
             Some("bash".to_owned())
         );
+        // Known by name, where gpui-kit's guess misses them.
+        for (path, said) in [
+            ("Cargo.lock", "toml"),
+            ("home/.zshrc", "bash"),
+            ("notes.unknown", "text"),
+        ] {
+            assert_eq!(
+                language(ReviewFile::new(path, FileStatus::Modified, "@@ -1 +1 @@\n-a\n+b\n")),
+                Some(said.to_owned()),
+                "{path}"
+            );
+        }
+        // Given one, the file keeps it whatever its name says.
+        assert_eq!(
+            language(ReviewFile::new("Cargo.lock", FileStatus::Modified, "@@ -1 +1 @@\n-a\n+b\n").language("json")),
+            Some("json".to_owned())
+        );
     }
 
     #[test]

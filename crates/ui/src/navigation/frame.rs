@@ -212,7 +212,8 @@ impl std::fmt::Debug for AppFrame {
 /// reading column, and its margin beside it, centred together as one page. The reading column
 /// spreads to [`Width::Reading`] (a view's list or board takes the width: [`Document::wide`]);
 /// the margin is [`Width::Margin`] wide: the items it links on top, always in the same place, so
-/// that choosing one moves nothing, and the chosen one's facts under them, scrolling on their own.
+/// that choosing one moves nothing, and the chosen one's facts under them, scrolling on their own;
+/// when it links nothing, the item alone ([`Document::margin_item`]).
 ///
 /// To assistive technology the margin is a complementary landmark, named by
 /// [`Document::margin`].
@@ -224,7 +225,7 @@ pub struct Document {
     head: Option<DocumentHead>,
     wide: bool,
     children: Vec<AnyElement>,
-    margin: Option<(SharedString, AnyElement, AnyElement)>,
+    margin: Option<(SharedString, Option<AnyElement>, AnyElement)>,
 }
 
 impl Document {
@@ -261,7 +262,15 @@ impl Document {
     /// `label` names it ("Linked to acme/infra!88").
     #[must_use]
     pub fn margin(mut self, label: impl Into<SharedString>, top: impl IntoElement, item: impl IntoElement) -> Self {
-        self.margin = Some((label.into(), top.into_any_element(), item.into_any_element()));
+        self.margin = Some((label.into(), Some(top.into_any_element()), item.into_any_element()));
+        self
+    }
+
+    /// Its margin with nothing on top: only `item`, from the margin's top, without the strip of
+    /// linked items nor the rule under it (an item that links nothing); `label` names it.
+    #[must_use]
+    pub fn margin_item(mut self, label: impl Into<SharedString>, item: impl IntoElement) -> Self {
+        self.margin = Some((label.into(), None, item.into_any_element()));
         self
     }
 }
@@ -287,8 +296,11 @@ impl RenderOnce for Document {
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
-                .child(div().flex_shrink_0().pt(Space::Md).pb(Space::Sm).child(top))
-                .child(Separator::horizontal())
+                .when_some(top, |margin, top| {
+                    margin
+                        .child(div().flex_shrink_0().pt(Space::Md).pb(Space::Sm).child(top))
+                        .child(Separator::horizontal())
+                })
                 .child(
                     div()
                         .id((id.clone(), "margin-item"))

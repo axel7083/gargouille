@@ -78,6 +78,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: document,
         },
         Story {
+            component: "Document",
+            name: "document-margin-item",
+            size: size(rems(90.), rems(24.)),
+            render: document_margin_item,
+        },
+        Story {
             component: "DocumentHead",
             name: "document-head",
             size: size(rems(52.), rems(7.)),
@@ -748,6 +754,45 @@ fn document(_: &mut Window, _: &mut App) -> AnyElement {
                 ))
                 .child(Label::secondary(
                     "The margin beside it holds what the open tab links, and the chosen one.",
+                )),
+        )
+        .into_any_element()
+}
+
+/// A page whose item links nothing: its margin holds only the item, from the margin's top, with
+/// no empty strip nor rule above it.
+fn document_margin_item(_: &mut Window, _: &mut App) -> AnyElement {
+    let tabs = TabBar::new("alone-tabs", "Open items").selected(0).tab(
+        Tab::new("acme/widget#42")
+            .icon(IconName::GitPullRequest)
+            .on_close("Close acme/widget#42", |_, _, _| {}),
+    );
+    crate::Document::new("alone", "acme/widget#42")
+        .head(
+            DocumentHead::new("alone-head", tabs)
+                .part(gpui_kit::component::Icon::new(IconName::FolderGit2), "acme/widget"),
+        )
+        .margin_item(
+            "acme/widget#42",
+            div()
+                .flex()
+                .flex_col()
+                .gap(Space::Xs)
+                .child(
+                    Label::new("Add a cache in front of the notifications reader")
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD),
+                )
+                .child(Label::secondary("Ada Lovelace wants to merge 3 commits into main")),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(Space::Sm)
+                .pt(Space::Lg)
+                .child(Label::new("The reading column: the conversation."))
+                .child(Label::secondary(
+                    "The item links nothing: the margin starts with the item itself.",
                 )),
         )
         .into_any_element()

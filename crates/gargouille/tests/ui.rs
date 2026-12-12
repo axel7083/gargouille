@@ -13584,19 +13584,11 @@ fn the_first_message_starts_a_session_and_the_item_stays_in_the_margin(cx: &mut 
         );
         assert!(painted(window).contains("what does it fix?"), "the first message");
         assert!(in_margin(window, &"item-header".into()), "the item stays in the margin");
-        // Where it was, under a head that may have grown: the session's actions join it (the
-        // head keeping one height is #486's).
+        // Exactly where it was: the session's state and actions joined the head, which kept its
+        // height (#616).
         let (margin, gap) = under_head(window);
         assert_eq!(gap, margin_before.1, "right under the head, as it was");
-        assert_eq!(
-            (margin.left(), margin.size.width, margin.bottom()),
-            (
-                margin_before.0.left(),
-                margin_before.0.size.width,
-                margin_before.0.bottom()
-            ),
-            "where it was"
-        );
+        assert_eq!(margin, margin_before.0, "where it was, its top included");
     })
     .unwrap();
     // The agent read the item, not what was left out.
@@ -15816,6 +15808,23 @@ fn a_views_an_items_and_a_reviews_heads_are_the_same_height(cx: &mut TestAppCont
         let bounds = cx
             .update_window(window, |_, window, cx| {
                 window.render_frame(cx);
+                // The row under the tabs is a small control tall whatever it holds: what it
+                // holds is no taller, or it would spill over the head's rule.
+                let small = gargouille_ui::tokens::ControlSize::Sm
+                    .height()
+                    .to_pixels(window.rem_size());
+                let (head, tabs) = (gpui_kit::ElementId::from("head"), gpui_kit::ElementId::from("tabs"));
+                let tall: Vec<String> = window
+                    .elements()
+                    .iter()
+                    .filter(|element| {
+                        let path = element.path();
+                        path.contains(&head) && path.last() != Some(&head) && !path.contains(&tabs)
+                    })
+                    .filter(|element| element.bounds().size.height > small)
+                    .map(|element| format!("{:?}", element.path().last()))
+                    .collect();
+                assert_eq!(tall, Vec::<String>::new(), "the {kind}'s head: only small controls");
                 window.find("head").bounds()
             })
             .unwrap();

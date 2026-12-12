@@ -1486,6 +1486,13 @@ impl Shell {
         }
     }
 
+    /// Closes every tab, each as its close button does.
+    fn close_all(&mut self, cx: &mut Context<Self>) {
+        if self.tabs.close_all() > 0 {
+            self.follow_active(cx);
+        }
+    }
+
     /// Closes the active tab.
     pub fn close_active(&mut self, cx: &mut Context<Self>) {
         if let Some(index) = self.tabs.active_index() {
@@ -2315,9 +2322,9 @@ fn session_tab_name(engine: &gargouille_engine::Engine, model: &Entity<SessionMo
     }
 }
 
-/// The menu of the tab `id`: Close, Close other tabs, Close tabs to the right, each closing as
-/// its close button does. Built as it opens, from the tabs then; an entry with no tab to close is
-/// disabled.
+/// The menu of the tab `id`: Close, Close other tabs, Close tabs to the right, Close all tabs,
+/// each closing as its close button does. Built as it opens, from the tabs then; an entry with
+/// no tab to close is disabled.
 fn tab_menu(shell: WeakEntity<Shell>, id: TabId) -> impl Fn(&mut Window, &mut App) -> Menu {
     move |_, cx| {
         let Some((index, count)) = shell.upgrade().and_then(|shell| {
@@ -2343,6 +2350,7 @@ fn tab_menu(shell: WeakEntity<Shell>, id: TabId) -> impl Fn(&mut Window, &mut Ap
                 index + 1 < count,
                 Shell::close_to_the_right,
             ))
+            .item(entry("tabs.menu.close_all", true, |shell, _, cx| shell.close_all(cx)))
     }
 }
 

@@ -121,6 +121,13 @@ impl<T> Tabs<T> {
             .count()
     }
 
+    /// Closes every tab, each as [`close`](Self::close) does: none is active then. How many
+    /// closed.
+    pub(crate) fn close_all(&mut self) -> usize {
+        // From the end, so that the indices left to close stay where they are.
+        (0..self.open.len()).rev().filter_map(|index| self.close(index)).count()
+    }
+
     /// The tabs, in order, and where the active one is.
     pub(crate) fn into_parts(self) -> (Vec<T>, Option<usize>) {
         (self.open.into_iter().map(|(_, tab)| tab).collect(), self.active)
@@ -209,6 +216,16 @@ mod tests {
         assert_eq!(open.close_to_the_right(1), 0, "none to the right");
         assert_eq!(open.close_to_the_right(5), 0);
         assert_eq!(open.len(), 2);
+    }
+
+    #[test]
+    fn closing_all_leaves_none_active() {
+        let mut open = tabs(&["a", "b", "c"]);
+        open.activate(1);
+        assert_eq!(open.close_all(), 3);
+        assert_eq!(open.into_parts(), (vec![], None));
+        let mut none = tabs(&[]);
+        assert_eq!(none.close_all(), 0);
     }
 
     #[test]

@@ -414,6 +414,7 @@ pub struct Composer {
     usage: Option<AnyElement>,
     hint: Option<SharedString>,
     min_lines: Option<u16>,
+    unfolded: bool,
 }
 
 impl Composer {
@@ -442,7 +443,16 @@ impl Composer {
             usage: None,
             hint: None,
             min_lines: None,
+            unfolded: false,
         }
+    }
+
+    /// Shows all it has attached, as its "+N more" does: for a story.
+    #[must_use]
+    #[cfg(feature = "stories")]
+    pub(crate) fn unfolded(mut self) -> Self {
+        self.unfolded = true;
+        self
     }
 
     /// The lines its field takes at least, empty: a taller box where a conversation starts.
@@ -600,7 +610,7 @@ impl RenderOnce for Composer {
             .map(|composer| keyboard(composer, &self.state, working))
             .when(takes_drops, |composer| file_drop(composer, &self.state, cx))
             .when(!self.attachments.is_empty(), |composer| {
-                composer.child(div().flex().flex_wrap().gap(Space::Xs).children(self.attachments))
+                composer.child(attachments(&id, self.attachments, self.unfolded))
             })
             .map(|composer| match self.status {
                 ComposerStatus::Unavailable { reason, action } => {
@@ -877,4 +887,9 @@ fn suggestion_list(
             )
         }),
     }
+}
+
+/// What is attached to the composer `id`, on two lines at most, the rest behind "+N more".
+fn attachments(id: &ElementId, attachments: Vec<AnyElement>, unfolded: bool) -> impl IntoElement {
+    super::fold::ChipFold::new((id.clone(), "attachments"), attachments).unfolded(unfolded)
 }

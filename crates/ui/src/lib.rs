@@ -15,6 +15,7 @@ mod island;
 mod items;
 mod keyboard;
 pub mod live;
+mod measure;
 mod navigation;
 mod overlays;
 mod review;

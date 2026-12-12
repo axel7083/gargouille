@@ -11,7 +11,7 @@ use gargouille_ui::{Attached, AttachmentChip, Composer, ComposerEvent, ComposerS
 use gpui_kit::component::input::Paste;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     ClipboardEntry, ClipboardItem, ClipboardString, Context, ElementId, Entity, ExternalPaths, FileDropEvent, Image,
     ImageFormat, ImageSource, TestAppContext, Window, div,
@@ -85,8 +85,7 @@ fn enter_sends_and_shift_enter_starts_a_line(cx: &mut TestAppContext) {
         assert_eq!(text.as_ref(), "first line\nsecond");
     });
 
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
+    key(cx, "enter");
     cx.read(|cx| {
         let session = session.read(cx);
         assert_eq!(
@@ -422,4 +421,288 @@ fn nothing_is_dropped_on_an_unavailable_composer(cx: &mut TestAppContext) {
     cx.run_until_parked();
     drop_files(cx, &["notes.md"]);
     cx.read(|cx| assert!(owner.read(cx).attached.is_empty(), "nothing attached"));
+}
+
+/// A composer with items attached, `width` wide, at the window's foot: a × removes its item.
+struct Items {
+    composer: Entity<ComposerState>,
+    attached: Vec<usize>,
+    width: gargouille_ui::tokens::Width,
+}
+
+/// The reference of the `index`-th attached item: real and public, long ones among them.
+fn item_reference(index: usize) -> String {
+    match index % 3 {
+        0 => format!("podman-desktop/podman-desktop#{}", 20500 + index),
+        1 => format!("podman-desktop/extension-kubernetes-dashboard#{}", 1600 + index),
+        _ => format!("containers/podman#{}", 30400 + index),
+    }
+}
+
+impl Render for Items {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        let composer = self.attached.iter().copied().fold(
+            Composer::new("composer", &self.composer, "Message to Claude", "Send", "Stop"),
+            |composer, index| {
+                let reference = item_reference(index);
+                let this = this.clone();
+                composer.attachment(
+                    gargouille_ui::ContextChip::new(("item", index), reference.clone()).on_remove(
+                        format!("Leave out {reference}"),
+                        move |_, _, cx| {
+                            this.update(cx, |items, cx| {
+                                items.attached.retain(|item| *item != index);
+                                cx.notify();
+                            })
+                            .ok();
+                        },
+                    ),
+                )
+            },
+        );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .child(div().w(self.width).child(composer))
+    }
+}
+
+fn items(
+    cx: &mut TestAppContext,
+    count: usize,
+    width: gargouille_ui::tokens::Width,
+) -> (Entity<Items>, &mut gpui_kit::VisualTestContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (view, cx) = cx.add_window_view(move |window, cx| Items {
+        composer: cx.new(|cx| ComposerState::new("Ask Claude", window, cx)),
+        attached: (0..count).collect(),
+        width,
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+/// The attached items drawn, by index.
+fn drawn_items(cx: &mut gpui_kit::VisualTestContext, count: usize) -> Vec<usize> {
+    cx.update(|window, _| {
+        (0..count)
+            .filter(|&index| window.try_find(ElementId::from(("item", index))).is_some())
+            .collect()
+    })
+}
+
+/// The tops of the lines the items and the fold's button are drawn on.
+fn line_tops(cx: &mut gpui_kit::VisualTestContext, count: usize) -> Vec<gpui_kit::Pixels> {
+    cx.update(|window, _| {
+        let mut tops: Vec<_> = (0..count)
+            .filter_map(|index| window.try_find(ElementId::from(("item", index))))
+            .map(|item| item.bounds().top())
+            .chain(
+                window
+                    .try_find("composer-attachments-more")
+                    .map(|more| more.bounds().top()),
+            )
+            .collect();
+        tops.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        tops.dedup();
+        tops
+    })
+}
+
+/// The name of the fold's button, if it shows.
+fn fold_button(cx: &mut gpui_kit::VisualTestContext) -> Option<String> {
+    cx.update(|window, _| {
+        window
+            .try_find("composer-attachments-more")
+            .and_then(|button| button.label().map(str::to_owned))
+    })
+}
+
+/// Tab, as the keyboard does: the focus to the next tab stop of the frame drawn, which draws
+/// again by itself.
+fn tab(cx: &mut gpui_kit::VisualTestContext) {
+    cx.update(|window, cx| window.focus_next(cx));
+    // A key, so the keyboard is what was used last.
+    key(cx, "shift");
+}
+
+/// `name` pressed and let go, from the frame drawn.
+fn key(cx: &mut gpui_kit::VisualTestContext, name: &'static str) {
+    let keystroke = gpui_kit::Keystroke::parse(name).expect("a keystroke");
+    cx.simulate_event(gpui_kit::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui_kit::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+}
+
+/// The name of what has the focus.
+fn focused_name(cx: &mut gpui_kit::VisualTestContext) -> Option<String> {
+    cx.update(|window, _| {
+        window
+            .elements()
+            .into_iter()
+            .find(|element| element.focused() == Some(true) && element.label().is_some())
+            .and_then(|element| element.label().map(str::to_owned))
+    })
+}
+
+#[gpui_kit::test]
+fn a_few_items_all_show_without_a_fold(cx: &mut TestAppContext) {
+    let (_, cx) = items(cx, 3, gargouille_ui::tokens::Width::Reading);
+    assert_eq!(drawn_items(cx, 3), [0, 1, 2], "all three");
+    assert_eq!(fold_button(cx), None, "nothing folded");
+}
+
+#[gpui_kit::test]
+fn thirty_items_fold_past_two_lines_and_unfold(cx: &mut TestAppContext) {
+    let (_, cx) = items(cx, 30, gargouille_ui::tokens::Width::Reading);
+    let shown = drawn_items(cx, 30);
+    assert!(!shown.is_empty() && shown.len() < 30, "some fold: {shown:?}");
+    assert_eq!(shown, (0..shown.len()).collect::<Vec<_>>(), "the first ones show");
+    assert_eq!(line_tops(cx, 30).len(), 2, "two lines, the button on the second");
+    let more = format!("+{} more", 30 - shown.len());
+    assert_eq!(fold_button(cx).as_deref(), Some(more.as_str()), "the count in its name");
+    // From the field, Tab passes the × of the chips shown, then reaches the button: the folded
+    // ones are no tab stops.
+    let mut passed = Vec::new();
+    for _ in 0..40 {
+        tab(cx);
+        match focused_name(cx) {
+            Some(name) if name == more => break,
+            Some(name) => passed.push(name),
+            None => {}
+        }
+    }
+    let removes = passed.iter().filter(|name| name.starts_with("Leave out ")).count();
+    assert_eq!(removes, shown.len(), "a × for each chip shown: {passed:?}");
+    assert_eq!(focused_name(cx).as_deref(), Some(more.as_str()), "Tab reaches it");
+    key(cx, "enter");
+    assert_eq!(drawn_items(cx, 30).len(), 30, "Enter shows them all");
+    assert_eq!(fold_button(cx).as_deref(), Some("Show fewer"));
+    assert_eq!(focused_name(cx).as_deref(), Some("Show fewer"), "the focus stays on it");
+    key(cx, "space");
+    assert_eq!(drawn_items(cx, 30), shown, "Space folds them back");
+}
+
+#[gpui_kit::test]
+fn removing_an_item_while_folded_updates_the_count(cx: &mut TestAppContext) {
+    let (_, cx) = items(cx, 30, gargouille_ui::tokens::Width::Reading);
+    let shown = drawn_items(cx, 30);
+    // The × of the first chip, from the keyboard.
+    let first = format!("Leave out {}", item_reference(0));
+    for _ in 0..10 {
+        tab(cx);
+        if focused_name(cx).as_deref() == Some(first.as_str()) {
+            break;
+        }
+    }
+    key(cx, "enter");
+    let now = drawn_items(cx, 30);
+    assert!(!now.contains(&0), "removed");
+    let more = format!("+{} more", 29 - now.len());
+    assert_eq!(
+        fold_button(cx).as_deref(),
+        Some(more.as_str()),
+        "the count follows: {shown:?} then {now:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_narrower_row_folds_more(cx: &mut TestAppContext) {
+    let (view, cx) = items(cx, 30, gargouille_ui::tokens::Width::Reading);
+    let wide = drawn_items(cx, 30).len();
+    view.update(cx, |items, cx| {
+        items.width = gargouille_ui::tokens::Width::Side;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let narrow = drawn_items(cx, 30).len();
+    assert!(
+        narrow < wide,
+        "{narrow} shown at the side width, {wide} at the reading width"
+    );
+    assert_eq!(line_tops(cx, 30).len(), 2, "still two lines");
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_chip_leaves_the_focus_in_the_field(cx: &mut TestAppContext) {
+    let (view, cx) = items(cx, 3, gargouille_ui::tokens::Width::Reading);
+    cx.update(|window, cx| {
+        let input = view.read(cx).composer.read(cx).input().clone();
+        input.update(cx, |input, cx| input.focus(window, cx));
+    });
+    cx.run_until_parked();
+    let label = cx.update(|window, _| {
+        window
+            .find((ElementId::from(("item", 1usize)), "label"))
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(label, gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let input = view.read(cx).composer.read(cx).input().clone();
+        assert!(
+            gpui_kit::Focusable::focus_handle(input.read(cx), cx).is_focused(window),
+            "the field keeps the focus"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn a_long_reference_is_cut_to_the_row_and_named_whole(cx: &mut TestAppContext) {
+    // Narrower than the long reference: its chip takes the row, its label what is left.
+    let (_, cx) = items(cx, 2, gargouille_ui::tokens::Width::RowSummary);
+    let long = item_reference(1);
+    cx.update(|window, _| {
+        let chip = window.find(ElementId::from(("item", 1usize)));
+        assert_eq!(chip.label(), Some(long.as_str()), "named whole");
+        // Cut (in its middle: the goldens show it), its × whole inside the row.
+        let row = window.find("composer").bounds();
+        let remove = window.find((ElementId::from(("item", 1usize)), "remove")).bounds();
+        assert!(
+            chip.bounds().right() <= row.right(),
+            "inside the row: {:?} in {row:?}",
+            chip.bounds()
+        );
+        assert!(
+            remove.left() >= chip.bounds().left() && remove.right() <= chip.bounds().right(),
+            "its × shows: {remove:?} in {:?}",
+            chip.bounds()
+        );
+        assert!(window.try_find("item-1-label-tip").is_none(), "no tooltip at rest");
+    });
+    // The keyboard on its ×: the whole reference in its tooltip, Escape hides it.
+    let remove = format!("Leave out {long}");
+    for _ in 0..10 {
+        tab(cx);
+        if focused_name(cx).as_deref() == Some(remove.as_str()) {
+            break;
+        }
+    }
+    assert_eq!(focused_name(cx).as_deref(), Some(remove.as_str()), "Tab reaches its ×");
+    cx.update(|window, _| {
+        let tip = window.find("item-1-label-tip");
+        let painted: Vec<String> = gpui_kit::base::test_support::texts(window)
+            .into_iter()
+            .filter(|text| text.path().contains(&ElementId::from("item-1-label-tip")))
+            .map(|text| text.text().to_owned())
+            .collect();
+        assert!(tip.visible(), "its tooltip shows");
+        assert!(
+            !painted.is_empty() && painted.iter().all(|text| *text == long),
+            "its whole reference painted in it: {painted:?}"
+        );
+    });
+    key(cx, "escape");
+    cx.update(|window, _| assert!(window.try_find("item-1-label-tip").is_none(), "Escape hides it"));
 }

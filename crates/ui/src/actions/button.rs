@@ -65,6 +65,7 @@ pub struct Button {
     on_click: Option<ClickHandler>,
     tab_order: TabOrder,
     focus: Option<FocusHandle>,
+    expanded: Option<bool>,
     style: StyleRefinement,
 }
 
@@ -109,6 +110,7 @@ impl Button {
             shortcut: None,
             on_click: None,
             tab_order: TabOrder::In,
+            expanded: None,
             focus: None,
             style: StyleRefinement::default(),
         }
@@ -238,6 +240,12 @@ impl Button {
             .width
     }
 
+    /// Whether what it shows or hides is shown: a disclosure says so to assistive technologies.
+    pub(crate) fn aria_expanded(mut self, expanded: bool) -> Self {
+        self.expanded = Some(expanded);
+        self
+    }
+
     /// Tracks its focus with its owner's `focus` handle, so the owner can give it the focus.
     pub(crate) fn track_focus(mut self, focus: &FocusHandle) -> Self {
         self.focus = Some(focus.clone());
@@ -267,6 +275,9 @@ impl Button {
             .tab_stop(self.tab_order == TabOrder::In);
         if let Some(focus) = &self.focus {
             button = button.track_focus(focus);
+        }
+        if let Some(expanded) = self.expanded {
+            button = button.aria_expanded(expanded);
         }
         if self.variant == ButtonVariant::Outline {
             button = button.outline();

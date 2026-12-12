@@ -6,7 +6,7 @@ use gpui_kit::prelude::*;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::{App, ClickEvent, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
+use gpui_kit::{App, ClickEvent, ElementId, FocusHandle, Role, SharedString, TestSupportExt as _, Window, div};
 
 use crate::tokens::{ActiveDensity as _, ControlSize, Space};
 use crate::{Button, ButtonVariant, keyboard};
@@ -146,6 +146,7 @@ pub(crate) struct ChipRemove {
     id: ElementId,
     label: SharedString,
     handler: ClickHandler,
+    focus: Option<FocusHandle>,
 }
 
 impl ChipRemove {
@@ -155,7 +156,15 @@ impl ChipRemove {
             id: id.into(),
             label,
             handler,
+            focus: None,
         }
+    }
+
+    /// Tracks its focus with its chip's `focus` handle, so the chip knows when the keyboard is on
+    /// it.
+    pub(crate) fn track_focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
     }
 }
 
@@ -166,6 +175,13 @@ impl RenderOnce for ChipRemove {
         let line = text.line_height.to_pixels(text.font_size, window.rem_size());
         let on_key = self.handler.clone();
         let handler = self.handler;
+        let button = Button::icon(self.id, IconName::Close, self.label)
+            .variant(ButtonVariant::Ghost)
+            .on_click(move |event, window, cx| handler(event, window, cx));
+        let button = match &self.focus {
+            Some(focus) => button.track_focus(focus),
+            None => button,
+        };
         div()
             // Backspace or Delete on the focused button removes it too, as in a field of tags.
             .on_key_down(move |event, window, cx| {
@@ -175,9 +191,7 @@ impl RenderOnce for ChipRemove {
                 }
             })
             .child(
-                Button::icon(self.id, IconName::Close, self.label)
-                    .variant(ButtonVariant::Ghost)
-                    .on_click(move |event, window, cx| handler(event, window, cx))
+                button
                     .into_kit(ControlSize::Sm)
                     // A line square; gpui-kit draws the icon of a button that size at three
                     // quarters of it, inside the line.

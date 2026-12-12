@@ -1,19 +1,25 @@
 //! A prompt's attachments as content blocks ([`send`]): each goes as the block its
 //! [`Attachment::delivery`] chooses from what the session's agent takes, a file read here, on the
-//! blocking pool, within [`MAX_ATTACHMENT_BYTES`] when it goes whole. One that cannot go, cannot
-//! be read or is too large refuses the whole prompt ([`Error::Attachment`]) before anything is
-//! sent or stored.
+//! blocking pool, within [`MAX_ATTACHMENT_BYTES`] when it goes whole, and only while the prompt so
+//! far leaves room for it ([`MAX_PROMPT_BYTES`]): its size is checked before it is read. Only a
+//! regular file is read, opened without waiting (a named pipe never blocks the send). Each block
+//! is checked as ACP requires ([`PromptContent::problem`]), as the attachment it is. One that
+//! cannot go, cannot be read, is not fit or is too large refuses the whole prompt
+//! ([`Error::Attachment`], naming its place among the attachments) before anything is sent or
+//! stored.
 
 use std::io::Read as _;
 use std::path::Path;
 use std::sync::Arc;
 
 use gargouille_model::agent::{
-    Attachment, AttachmentError, Delivery, MAX_ATTACHMENT_BYTES, PromptContent, PromptSupport, ResourceBody,
-    SessionKey, StopReason, file_mime_type, file_uri,
+    Attachment, AttachmentError, Delivery, MAX_ATTACHMENT_BYTES, MAX_PROMPT_BYTES, PromptContent, PromptProblem,
+    PromptSupport, ResourceBody, SessionKey, StopReason, file_mime_type, file_uri, image_type,
 };
 
 use crate::{Error, Result, Shared};
+
+type Refused<T> = std::result::Result<T, AttachmentError>;
 
 /// Sends `text` (left out when blank) then `attachments`, in order, to session `key`'s agent, as
 /// [`super::prompt`] does once each is a block.
@@ -24,54 +30,70 @@ pub(crate) async fn send(
     attachments: Vec<Attachment>,
 ) -> Result<StopReason> {
     let support = super::prompt_support(shared, key).await?;
-    let blocks = tokio::task::spawn_blocking(move || {
-        attachments
-            .into_iter()
-            .enumerate()
-            .map(|(index, attachment)| content(support, index, attachment))
-            .collect::<std::result::Result<Vec<_>, _>>()
-    })
-    .await
-    .map_err(|_| Error::Stopped)??;
-    let mut prompt = Vec::with_capacity(blocks.len() + 1);
-    if !text.trim().is_empty() {
-        prompt.push(PromptContent::Text(text));
-    }
-    prompt.extend(blocks);
+    let text = (!text.trim().is_empty()).then_some(text);
+    let used = text.as_ref().map_or(0, String::len);
+    let blocks = tokio::task::spawn_blocking(move || blocks(support, used, attachments))
+        .await
+        .map_err(|error| {
+            // A bug is not a shutdown: its panic goes on.
+            if error.is_panic() {
+                std::panic::resume_unwind(error.into_panic());
+            }
+            Error::Stopped
+        })??;
+    let prompt = text.map(PromptContent::Text).into_iter().chain(blocks).collect();
     super::prompt(shared, key, prompt).await
 }
 
-/// Attachment `index` as the block an agent taking `support` gets.
-fn content(
-    support: PromptSupport,
-    index: usize,
-    attachment: Attachment,
-) -> std::result::Result<PromptContent, AttachmentError> {
+/// `attachments` as blocks, the prompt's text holding `used` bytes before them.
+fn blocks(support: PromptSupport, mut used: usize, attachments: Vec<Attachment>) -> Refused<Vec<PromptContent>> {
+    let mut blocks = Vec::with_capacity(attachments.len());
+    for (index, attachment) in attachments.into_iter().enumerate() {
+        let block = content(support, index, attachment, used)?;
+        used += block.counted_bytes();
+        blocks.push(block);
+    }
+    Ok(blocks)
+}
+
+/// Attachment `index` as the block an agent taking `support` gets, after `used` bytes of prompt.
+fn content(support: PromptSupport, index: usize, attachment: Attachment, used: usize) -> Refused<PromptContent> {
     let delivery = attachment
         .delivery(support)
-        .ok_or(AttachmentError::Unsupported { index })?;
+        .map_err(|why| AttachmentError::Undeliverable { index, why })?;
     let content = match attachment {
         Attachment::Image { data, mime_type } => PromptContent::Image {
             data,
             mime_type,
             uri: None,
         },
-        Attachment::File { path } => file(index, &path, delivery)?,
+        Attachment::File { path } => file(index, &path, support, delivery, used)?,
     };
-    // A link is not read: only what goes whole counts.
-    let bytes = content.counted_bytes();
-    if delivery != Delivery::Link && bytes > MAX_ATTACHMENT_BYTES {
-        return Err(AttachmentError::TooLarge {
+    match content.problem() {
+        Some(PromptProblem::Invalid(reason)) => return Err(AttachmentError::Invalid { index, reason }),
+        Some(PromptProblem::TooLarge(bytes)) => {
+            return Err(AttachmentError::TooLarge {
+                index,
+                bytes: bytes as u64,
+                limit: MAX_ATTACHMENT_BYTES,
+            });
+        }
+        None => {}
+    }
+    let total = used + content.counted_bytes();
+    if total > MAX_PROMPT_BYTES {
+        return Err(AttachmentError::PromptTooLarge {
             index,
-            bytes: bytes as u64,
-            limit: MAX_ATTACHMENT_BYTES,
+            bytes: total as u64,
+            limit: MAX_PROMPT_BYTES,
         });
     }
     Ok(content)
 }
 
-/// The file at `path` as `delivery` says: its link, its bytes as an image, or embedded.
-fn file(index: usize, path: &Path, delivery: Delivery) -> std::result::Result<PromptContent, AttachmentError> {
+/// The file at `path` as `delivery` says: its link, its bytes as an image (as any other file when
+/// they are none of the image types models take), or embedded.
+fn file(index: usize, path: &Path, support: PromptSupport, delivery: Delivery, used: usize) -> Refused<PromptContent> {
     if !path.is_absolute() {
         return Err(AttachmentError::NotAbsolute {
             index,
@@ -89,59 +111,79 @@ fn file(index: usize, path: &Path, delivery: Delivery) -> std::result::Result<Pr
     };
     let uri = file_uri(path).ok_or_else(|| unreadable("its path is not UTF-8".into()))?;
     let mime_type = file_mime_type(path).map(str::to_owned);
-    Ok(match delivery {
-        Delivery::Link => {
-            let metadata = std::fs::metadata(path).map_err(|error| unreadable(error.to_string()))?;
-            if !metadata.is_file() {
-                return Err(unreadable("it is not a file".into()));
-            }
-            PromptContent::ResourceLink {
-                uri,
-                name,
-                mime_type,
-                title: None,
-                description: None,
-                size: Some(metadata.len()),
-            }
+    let link = |size: u64| PromptContent::ResourceLink {
+        uri: uri.clone(),
+        name: name.clone(),
+        mime_type: mime_type.clone(),
+        title: None,
+        description: None,
+        size: Some(size),
+    };
+    if delivery == Delivery::Link {
+        // Not read: its size alone.
+        return Ok(link(regular_file(path, &unreadable)?.len()));
+    }
+    let data = read(index, path, used, &unreadable)?;
+    if delivery == Delivery::Image {
+        if let Some(image) = image_type(&data) {
+            return Ok(PromptContent::Image {
+                data: data.into(),
+                mime_type: image.to_owned(),
+                uri: Some(uri),
+            });
         }
-        Delivery::Image => PromptContent::Image {
-            data: read(index, path, unreadable)?.into(),
-            // An image file has a known image type: that is why it goes as one.
-            mime_type: mime_type.ok_or_else(|| unreadable("its image type is unknown".into()))?,
-            uri: Some(uri),
-        },
-        Delivery::Embedded => PromptContent::Resource {
-            uri,
-            mime_type,
-            body: match String::from_utf8(read(index, path, unreadable)?) {
-                Ok(text) => ResourceBody::Text(text),
-                Err(binary) => ResourceBody::Blob(binary.into_bytes().into()),
-            },
+        if Delivery::file(support, false) == Delivery::Link {
+            return Ok(link(data.len() as u64));
+        }
+    }
+    Ok(PromptContent::Resource {
+        uri,
+        mime_type,
+        body: match String::from_utf8(data) {
+            Ok(text) => ResourceBody::Text(text),
+            Err(binary) => ResourceBody::Blob(binary.into_bytes().into()),
         },
     })
 }
 
-/// The bytes of the file at `path`, at most [`MAX_ATTACHMENT_BYTES`]: a larger file is refused
-/// before it is read, one growing meanwhile once the limit is passed.
-fn read(
-    index: usize,
-    path: &Path,
-    unreadable: impl Fn(String) -> AttachmentError,
-) -> std::result::Result<Vec<u8>, AttachmentError> {
+/// The metadata of `path`, a regular file (not a directory, a named pipe, a device).
+fn regular_file(path: &Path, unreadable: &impl Fn(String) -> AttachmentError) -> Refused<std::fs::Metadata> {
+    let metadata = std::fs::metadata(path).map_err(|error| unreadable(error.to_string()))?;
+    if metadata.is_file() {
+        Ok(metadata)
+    } else {
+        Err(unreadable("it is not a file".into()))
+    }
+}
+
+/// The bytes of the regular file at `path`, at most [`MAX_ATTACHMENT_BYTES`], `used` bytes of the
+/// prompt before them: refused before it is read when its size passes either limit, and once
+/// [`MAX_ATTACHMENT_BYTES`] is passed when it grows meanwhile.
+fn read(index: usize, path: &Path, used: usize, unreadable: &impl Fn(String) -> AttachmentError) -> Refused<Vec<u8>> {
     let too_large = |bytes: u64| AttachmentError::TooLarge {
         index,
         bytes,
         limit: MAX_ATTACHMENT_BYTES,
     };
-    let file = std::fs::File::open(path).map_err(|error| unreadable(error.to_string()))?;
-    let metadata = file.metadata().map_err(|error| unreadable(error.to_string()))?;
-    if !metadata.is_file() {
+    let size = regular_file(path, unreadable)?.len();
+    if size > MAX_ATTACHMENT_BYTES as u64 {
+        return Err(too_large(size));
+    }
+    let total = used as u64 + size;
+    if total > MAX_PROMPT_BYTES as u64 {
+        return Err(AttachmentError::PromptTooLarge {
+            index,
+            bytes: total,
+            limit: MAX_PROMPT_BYTES,
+        });
+    }
+    let file = open(path).map_err(|error| unreadable(error.to_string()))?;
+    // What was opened, in case the path changed since.
+    let opened = file.metadata().map_err(|error| unreadable(error.to_string()))?;
+    if !opened.is_file() {
         return Err(unreadable("it is not a file".into()));
     }
-    if metadata.len() > MAX_ATTACHMENT_BYTES as u64 {
-        return Err(too_large(metadata.len()));
-    }
-    let mut data = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or_default());
+    let mut data = Vec::with_capacity(usize::try_from(opened.len().min(size)).unwrap_or_default());
     file.take(MAX_ATTACHMENT_BYTES as u64 + 1)
         .read_to_end(&mut data)
         .map_err(|error| unreadable(error.to_string()))?;
@@ -149,4 +191,17 @@ fn read(
         return Err(too_large(data.len() as u64));
     }
     Ok(data)
+}
+
+/// `path` opened to read, never waiting: on Unix, without blocking (`O_NONBLOCK`), so that a named
+/// pipe put in a regular file's place meanwhile opens at once, to be refused.
+fn open(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed());
+    }
+    options.open(path)
 }

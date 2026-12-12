@@ -29,7 +29,9 @@ mod worktree;
 
 use std::path::PathBuf;
 
-pub use attachment::{Attachment, AttachmentError, Delivery, MAX_ATTACHMENT_BYTES, file_mime_type};
+pub use attachment::{
+    Attachment, AttachmentError, Delivery, MAX_ATTACHMENT_BYTES, Undeliverable, file_mime_type, image_type,
+};
 pub use background::{
     BackgroundWork, ExitStatus, MAX_BACKGROUND, Terminal, TerminalCapabilities, TerminalSize, TerminalUpdate,
     ToolCapabilities,
@@ -39,8 +41,8 @@ pub use config::{
 };
 pub use info::{Command, CompactionStatus, Cost, NoticeSeverity, Patch, SummaryContent};
 pub use prompt::{
-    Data, MAX_BLOCK_BYTES, MAX_PROMPT_BYTES, PromptBlock, PromptContent, PromptError, PromptKind, ResourceBody,
-    Unsupported, file_uri,
+    Data, MAX_BLOCK_BYTES, MAX_PROMPT_BYTES, PromptBlock, PromptContent, PromptError, PromptKind, PromptProblem,
+    ResourceBody, Unsupported, file_uri,
 };
 pub use provider::{
     AgentProvider, HeaderValue, ModelAccess, ProviderAccess, ProviderForm, ProviderRoute, ProviderSetting,

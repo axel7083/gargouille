@@ -1390,12 +1390,16 @@ impl Engine {
     /// Sends `text` and `attachments` to `session`, as the composer does: the text (left out when
     /// blank) then each attachment, in order, as the block the agent takes
     /// ([`Attachment::delivery`]): an image as an `image` block, a file embedded whole (a
-    /// `resource`, its text or its bytes) or as a `resource_link` to it. Files are read here,
-    /// each within [`MAX_ATTACHMENT_BYTES`] when sent whole. Then as [`Engine::prompt`]: stored
-    /// with the transcript, payloads apart ([`Engine::prompt_content`] reads them back).
+    /// `resource`, its text or its bytes) or as a `resource_link` to it. Files are read here (a
+    /// regular file only, never waiting on it), each within [`MAX_ATTACHMENT_BYTES`] when sent
+    /// whole and only while the prompt has room for it, its size checked first. Then as
+    /// [`Engine::prompt`]: stored with the transcript, payloads apart ([`Engine::prompt_content`]
+    /// reads them back).
     ///
-    /// [`Error::Attachment`] when an attachment cannot go (an image pasted to an agent not taking
-    /// images), cannot be read, or is too large: nothing is sent, nor stored.
+    /// [`Error::Attachment`], naming its place among the attachments, when one cannot go (an image
+    /// pasted to an agent not taking images, or of a type models do not take), cannot be read, is
+    /// not what ACP requires of its block, or is too large for itself or the prompt: nothing is
+    /// sent, nor stored.
     /// [`Error::NotRunning`] for a session without an agent.
     ///
     /// [`MAX_ATTACHMENT_BYTES`]: gargouille_model::agent::MAX_ATTACHMENT_BYTES

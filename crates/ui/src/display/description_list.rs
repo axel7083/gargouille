@@ -13,7 +13,8 @@ use crate::tokens::{ActiveDensity as _, ControlSize, Typography, TypographyExt a
 ///
 /// gpui-kit's description list; shadcn-svelte has none (its closest is a table of two columns).
 /// For assistive technology and tests, fact `index` is a term `{id}-name-{index}` and a
-/// definition `{id}-value-{index}`, named by its text when the value is one.
+/// definition `{id}-value-{index}`, named by its text when the value is one. A text value
+/// longer than its column wraps inside it, whole, breaking inside a word where it must.
 #[derive(IntoElement)]
 pub struct DescriptionList {
     style: StyleRefinement,
@@ -136,12 +137,23 @@ impl RenderOnce for DescriptionList {
                     .test_text(name);
                 let value_id = ElementId::Name(format!("{id}-value-{index}").into());
                 let value = match value {
+                    // As wide as its column at most: a long text wraps inside it, breaking
+                    // inside a word (a branch, an address) where it must. A text's narrowest is
+                    // otherwise its longest word, which no column could hold. Beside its name,
+                    // its first line sits where a one-line value does.
                     Value::Text(text) => div()
                         .id(value_id.clone())
                         .test_support()
                         .role(Role::Definition)
                         .aria_label(text.clone())
-                        .child(Label::new(text).id((value_id, "text")).typography(Typography::Sm)),
+                        .min_w_0()
+                        .when(!vertical, |value| value.py(ControlSize::Sm.text_inset()))
+                        .child(
+                            Label::new(text)
+                                .id((value_id, "text"))
+                                .typography(Typography::Sm)
+                                .min_w_0(),
+                        ),
                     Value::Element(element) => div()
                         .id(value_id)
                         .test_support()

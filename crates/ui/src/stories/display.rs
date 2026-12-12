@@ -180,6 +180,13 @@ pub(super) fn stories() -> Vec<Story> {
             size: size(rems(36.), rems(17.)),
             render: description_lists,
         },
+        // A column narrower than its values: a long branch and a long address wrap inside it.
+        Story {
+            component: "DescriptionList",
+            name: "description-list-narrow",
+            size: size(rems(28.), rems(14.)),
+            render: description_list_narrow,
+        },
     ]
 }
 
@@ -417,6 +424,24 @@ fn description_lists(_: &mut Window, _: &mut App) -> AnyElement {
                     .item("Sprint", "Sprint 12")
                     .item("Points", "3"),
             ),
+        )
+        .into_any_element()
+}
+
+/// Details 360 pixels wide (a hover card's width), narrower than a view's preview margin: a
+/// branch and an address longer than the value column wrap inside it, breaking inside a word
+/// where they must; a short value stays on one line.
+fn description_list_narrow(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .w(Width::HoverCard)
+        .child(
+            DescriptionList::new("narrow-facts", "Details")
+                .item(
+                    "Branch",
+                    "dependabot/npm_and_yarn/packages/renderer/containers-engine-bindings-12.3.4",
+                )
+                .item("Link", "https://github.com/podman-desktop/podman-desktop/pull/20501")
+                .item("State", "Open"),
         )
         .into_any_element()
 }

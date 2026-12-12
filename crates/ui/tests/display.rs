@@ -1565,3 +1565,66 @@ fn an_empty_places_shortcuts_are_a_list_of_named_hints_not_tab_stops(cx: &mut Te
         assert!(window.focused(cx).is_none(), "hints, not tab stops");
     });
 }
+
+/// A long branch, a long address and a short value, in a list 360 pixels wide (a hover card's
+/// width).
+struct NarrowFacts;
+
+const BRANCH: &str = "dependabot/npm_and_yarn/packages/renderer/containers-engine-bindings-12.3.4";
+const LINK: &str = "https://github.com/podman-desktop/podman-desktop/pull/20501";
+
+impl Render for NarrowFacts {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(gargouille_ui::tokens::Width::HoverCard).child(
+            gargouille_ui::DescriptionList::new("facts", "Details")
+                .item("Branch", BRANCH)
+                .item("Link", LINK)
+                .item("State", "Open"),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_long_text_value_wraps_inside_its_column(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| NarrowFacts);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let list = window.find("facts").bounds();
+        let term = window.find("facts-name-0").bounds();
+        let short = window.find("facts-value-2").bounds();
+        for (index, text) in [BRANCH, LINK, "Open"].into_iter().enumerate() {
+            let value = window.find(format!("facts-value-{index}")).bounds();
+            assert!(
+                value.left() >= list.left() && value.right() <= list.right(),
+                "{text}: {value:?} runs past the list at {list:?}"
+            );
+            // Said whole, cut nowhere: its name is the whole value.
+            assert_eq!(window.find(format!("facts-value-{index}")).label(), Some(text));
+        }
+        let branch = window.find("facts-value-0").bounds();
+        assert!(
+            branch.size.height > short.size.height * 1.5,
+            "the branch wraps onto more lines: {branch:?} vs {short:?}"
+        );
+        // The names keep their column, each beside its value's first line.
+        assert!(term.right() <= branch.left(), "{term:?} {branch:?}");
+        // The middle of the name and of the branch's first line (a line as high as a short
+        // value's text) meet.
+        let name = window.find("facts-name-0").bounds();
+        let first = window
+            .find((gpui_kit::ElementId::from("facts-value-0"), "text"))
+            .bounds();
+        let line = window
+            .find((gpui_kit::ElementId::from("facts-value-2"), "text"))
+            .bounds();
+        let (name_middle, first_middle) = (name.top() + name.size.height / 2., first.top() + line.size.height / 2.);
+        assert!(
+            f32::from(name_middle - first_middle).abs() <= 1.,
+            "{name:?} beside {first:?}"
+        );
+    });
+}

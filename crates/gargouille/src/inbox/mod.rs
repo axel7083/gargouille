@@ -14,7 +14,7 @@
 //! parses the same), free text and qualifiers such as `repo:`, `author:`, `reason:`, `is:` or
 //! `from:`; the list shows what it finds, in the same groups, kept current as the inbox is.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -51,7 +51,7 @@ use crate::text;
 mod selection;
 
 pub use selection::StartWith;
-pub(crate) use selection::{ChosenItem, Selection};
+pub(crate) use selection::{Choice, ChosenItem, Selection};
 
 /// A group of the inbox: by care, or, when a model briefs the items, as the agent sorted them
 /// ([`Group::sorted`]).
@@ -240,10 +240,11 @@ pub struct InboxView {
     /// The items are sorted by the agent: a model briefs them.
     agent: bool,
     selected: Option<ItemKey>,
-    /// The rows chosen together, by item key ([`ItemKey`]'s text), in the list's order.
-    chosen: Rc<[SharedString]>,
-    /// The items chosen that the list shows: computed when the inbox or the choice changes.
-    chosen_items: Vec<ChosenItem>,
+    /// The rows chosen together, by item key ([`ItemKey`]'s text): resolved when the inbox or
+    /// the choice changes.
+    choice: Choice,
+    /// What can be done with them, while two or more are: built with the choice.
+    selection: Option<Selection>,
     /// Each group's rows by key, in its order (all of them, drawn or not): what the choice
     /// holds; computed when the inbox changes.
     group_keys: [Rc<[SharedString]>; GROUPS],
@@ -321,8 +322,8 @@ impl InboxView {
             shown: [PAGE; GROUPS],
             agent: false,
             selected: None,
-            chosen: Rc::from([]),
-            chosen_items: Vec::new(),
+            choice: Choice::default(),
+            selection: None,
             group_keys: Default::default(),
             focus: cx.focus_handle(),
             no_connections,
@@ -484,16 +485,16 @@ impl InboxView {
         self.rechoose(cx);
     }
 
-    /// The rows chosen together, by key, in the list's order.
+    /// The items chosen together, in the list's order (those a filter hides after the others).
     #[must_use]
     pub fn chosen(&self) -> Vec<ItemKey> {
-        self.chosen_items.iter().map(|item| item.key.clone()).collect()
+        self.choice.items().iter().map(|item| item.key.clone()).collect()
     }
 
-    /// Chooses the rows `keys` ([`ItemKey`]'s text), as the list says.
+    /// Chooses the rows `keys` ([`ItemKey`]'s text) among those shown, as the list says: those a
+    /// filter hides stay chosen; none clears them all.
     pub fn set_chosen(&mut self, keys: &[SharedString], cx: &mut Context<Self>) {
-        if *self.chosen != *keys {
-            self.chosen = keys.into();
+        if self.choice.set(keys) {
             self.rechoose(cx);
             cx.notify();
         }
@@ -504,52 +505,54 @@ impl InboxView {
         self.set_chosen(&[], cx);
     }
 
-    /// What is known of the items chosen that the list shows, in the choice's order.
+    /// Resolves the choice against the whole inbox (an item gone drops out; one the search hides
+    /// stays) and builds what can be done with it.
     fn rechoose(&mut self, cx: &mut Context<Self>) {
-        if self.chosen.is_empty() {
-            self.chosen_items.clear();
-            return;
-        }
-        let wanted: HashSet<&str> = self.chosen.iter().map(SharedString::as_ref).collect();
-        let mut found: Vec<(usize, ChosenItem)> = Vec::new();
-        for row in self.live_query().read(cx).rows() {
-            let key = row.key.to_string();
-            if wanted.contains(key.as_str()) {
-                let at = self.chosen.iter().position(|chosen| chosen.as_ref() == key);
-                found.push((
-                    at.unwrap_or(usize::MAX),
-                    ChosenItem {
-                        key: row.key.clone(),
-                        group: Some(Group::sorted(row, self.agent)),
-                        done: row.done,
-                    },
-                ));
-            }
-        }
-        found.sort_by_key(|(at, _)| *at);
-        self.chosen_items = found.into_iter().map(|(_, item)| item).collect();
-    }
-
-    /// What can be done with the rows chosen, while two or more are.
-    fn selection(&self, cx: &mut Context<Self>) -> Option<Selection> {
-        if self.chosen_items.len() < 2 {
-            return None;
-        }
+        let agent = self.agent;
+        let wanted = self.choice.wanted();
+        // Each item's place in the whole inbox's list: its group's, then its own.
+        let inbox = self.inbox.read(cx).rows();
+        let known: HashMap<ItemKey, (usize, ChosenItem)> = inbox
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| wanted.contains(&row.key))
+            .map(|(at, row)| {
+                let group = Group::sorted(row, agent);
+                let rank = Group::order(agent)
+                    .iter()
+                    .position(|shown| *shown == group)
+                    .unwrap_or(GROUPS);
+                let item = ChosenItem {
+                    key: row.key.clone(),
+                    group: Some(group),
+                    done: row.done,
+                };
+                (row.key.clone(), (rank * inbox.len() + at, item))
+            })
+            .collect();
+        let shown: HashSet<SharedString> = self
+            .live_query()
+            .read(cx)
+            .rows()
+            .iter()
+            .filter(|row| wanted.contains(&row.key))
+            .map(|row| SharedString::from(row.key.to_string()))
+            .collect();
+        self.choice
+            .resolve(|_, item| known.get(item).cloned(), |key| shown.contains(key));
         let (clearing, starting) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Some(Selection::new(
-            Arc::clone(&self.engine),
-            self.chosen_items.clone(),
-            self.agent,
+        self.selection = Selection::of(
+            &self.engine,
+            &self.choice,
+            agent,
             move |_, cx| {
                 let _ = clearing.update(cx, |view, cx| view.clear_chosen(cx));
             },
-            move |_, cx| {
-                let _ = starting.update(cx, |view, cx| {
-                    let items = view.chosen();
-                    cx.emit(StartWith(items));
-                });
+            move |items, _, cx| {
+                let items = items.to_vec();
+                let _ = starting.update(cx, |_, cx| cx.emit(StartWith(items)));
             },
-        ))
+        );
     }
 
     /// How many items the list shows: every group's, folded or not.
@@ -579,7 +582,7 @@ impl InboxView {
     /// the engine; the list follows through the bridge.
     /// While two or more rows are chosen, it moves them all instead.
     fn move_selected(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(selection) = self.selection(cx) {
+        if let Some(selection) = self.selection.clone() {
             selection.apply(group, window, cx);
             return;
         }
@@ -614,11 +617,9 @@ impl InboxView {
         let menu_key = key.clone();
         // A row chosen with others: its menu acts on them all.
         let chosen = self
-            .chosen
-            .iter()
-            .any(|chosen| chosen.as_ref() == row.key.to_string())
-            .then(|| self.selection(cx))
-            .flatten();
+            .selection
+            .clone()
+            .filter(|_| self.choice.contains(id.strip_prefix("row-").unwrap_or_default()));
         with_facts(
             ItemRow::new(ElementId::Name(id.clone()), row.item_type, row.state, row.title.clone()),
             row,
@@ -927,7 +928,10 @@ impl InboxView {
             .iter()
             .filter(|&&at| inbox.rows().get(at).is_some_and(|row| row.care == Care::Dismissed))
             .count();
-        let bar = self.selection(cx).map(|selection| selection.bar("inbox-selection"));
+        let bar = self
+            .selection
+            .as_ref()
+            .map(|selection| selection.bar("inbox-selection"));
         let mut grouped = GroupedList::new("inbox-rows", text("inbox.list"));
         for (&group, rows) in order.iter().zip(drawn) {
             let trailing = (group == Group::Dismissed && by_rules > 0).then(|| by_rules_text(by_rules));
@@ -958,7 +962,7 @@ impl InboxView {
                         }),
                     )
                     .multi_select(
-                        Rc::clone(&self.chosen),
+                        self.choice.shown(),
                         cx.listener(|view, chosen: &[SharedString], _, cx| view.set_chosen(chosen, cx)),
                     )
                     .when_some(bar, |list, bar| list.selection_bar(bar)),

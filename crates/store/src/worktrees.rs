@@ -1,5 +1,6 @@
-//! Sessions working in git: the worktree each runs in, and the pull or merge requests linked to it
-//! or offered for linking (migration 7, `sql/user/0007.sql`).
+//! Sessions working in git: the worktree each runs in, and the items linked to it or offered for
+//! linking (migration 7, `sql/user/0007.sql`; their order, migration 15): the pull or merge
+//! requests its turns opened or pushed, any item the user linked, those it was started with.
 
 use std::path::{Path, PathBuf};
 
@@ -99,6 +100,26 @@ impl Writer<'_> {
     }
 }
 
+impl Writer<'_> {
+    /// Links `items` to session `key`, which was started with them (chosen together by the user),
+    /// keeping their order. False when there is no such session.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn link_from_start(&mut self, key: SessionKey, items: &[ItemKey], now: Timestamp) -> Result<bool> {
+        let mut stored = true;
+        for (position, item) in items.iter().enumerate() {
+            stored &= self.set_link(key, item, LinkState::Linked, LinkFound::User, now)?;
+            self.transaction.execute(
+                "UPDATE session_links SET position = ?3 WHERE session = ?1 AND item = ?2",
+                params![key.0, item.to_string(), i64::try_from(position).unwrap_or(i64::MAX)],
+            )?;
+        }
+        Ok(stored)
+    }
+}
+
 impl Reader<'_> {
     /// Where session `key` works in git; `None` when it does not (or is not stored).
     ///
@@ -124,15 +145,17 @@ impl Reader<'_> {
             .map_err(Error::from)
     }
 
-    /// The items linked to session `key`, or offered or dismissed, by item.
+    /// The items linked to session `key`, or offered or dismissed: those it was started with
+    /// first, in the order chosen ([`Writer::link_from_start`]), then the others by item.
     ///
     /// # Errors
     ///
     /// When a statement fails, or a stored value does not read back.
     pub fn session_links(&self, key: SessionKey) -> Result<Vec<SessionLink>> {
-        let mut statement = self
-            .connection
-            .prepare_cached("SELECT item, state, found, at FROM session_links WHERE session = ?1 ORDER BY item")?;
+        let mut statement = self.connection.prepare_cached(
+            "SELECT item, state, found, at FROM session_links WHERE session = ?1
+                 ORDER BY position IS NULL, position, item",
+        )?;
         let rows = statement.query_map([key.0], |row| {
             Ok((
                 row.get::<_, String>(0)?,

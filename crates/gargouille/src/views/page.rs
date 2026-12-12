@@ -23,7 +23,7 @@ use gpui_kit::{
     Subscription, TestSupportExt as _, Window, div,
 };
 
-use crate::inbox::{ChosenItem, Selection, StartWith, item_menu, with_facts};
+use crate::inbox::{Choice, ChosenItem, Selection, StartWith, item_menu, with_facts};
 use crate::item::ItemPanel;
 use crate::state::{Bridge, ViewItem, ViewModel};
 use crate::text;
@@ -100,11 +100,13 @@ pub struct ViewPage {
     /// several groups (by label) is selected there only.
     chosen_at: Option<(SharedString, usize)>,
     /// The list's rows chosen together, by key ([`row_key`]: an item in several groups is
-    /// chosen in one), in its order.
-    chosen: Rc<[SharedString]>,
+    /// chosen in one): resolved when the items, the filter, the inbox or the choice change.
+    choice: Choice,
+    /// What can be done with them, while two or more items are: built with the choice.
+    selection: Option<Selection>,
     on_open: ItemHandler,
     on_start: ItemHandler,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl std::fmt::Debug for ViewPage {
@@ -150,6 +152,8 @@ impl ViewPage {
                     page.follow(&info, cx);
                 }
             }),
+            // Where the inbox holds the items chosen, and whether they are done, as it says.
+            cx.observe(&bridge.read(cx).inbox().clone(), |page, _, cx| page.rechoose(cx)),
             cx.observe(&model, |page, _, cx| {
                 page.regroup(cx);
                 page.refresh_facts(cx);
@@ -183,7 +187,8 @@ impl ViewPage {
             columns: HashMap::new(),
             selected: None,
             chosen_at: None,
-            chosen: Rc::from([]),
+            choice: Choice::default(),
+            selection: None,
             on_open,
             on_start,
             _subscriptions: subscriptions,
@@ -259,13 +264,7 @@ impl ViewPage {
         let items = model.items();
         let passing: Vec<usize> = (0..items.len()).filter(|&at| self.passes(&items[at])).collect();
         self.shown = passing.len();
-        let parts = match self.group_by {
-            Some(by) if !self.board => {
-                let rows: Vec<&InboxRow> = items.iter().map(|item| &item.facts).collect();
-                grouped(by, *model.id() == ViewId::ReviewRequests, &rows, &passing)
-            }
-            _ => columns(items, &passing),
-        };
+        let parts = self.parts_of(&passing, cx);
         if self.shows_board() {
             for part in &parts {
                 if !self.columns.contains_key(&part.key) {
@@ -285,18 +284,34 @@ impl ViewPage {
                 ..part
             })
             .collect();
+        self.rechoose(cx);
     }
 
-    /// The items whose rows are chosen together, in the list's order, each once.
+    /// The groups (or columns) of the view's items at `members`, as drawn.
+    fn parts_of(&self, members: &[usize], cx: &App) -> Vec<Part> {
+        let model = self.model.read(cx);
+        let items = model.items();
+        match self.group_by {
+            Some(by) if !self.board => {
+                let rows: Vec<&InboxRow> = items.iter().map(|item| &item.facts).collect();
+                grouped(by, *model.id() == ViewId::ReviewRequests, &rows, members)
+            }
+            _ => columns(items, members),
+        }
+    }
+
+    /// The items whose rows are chosen together, in the list's order, each once (those the
+    /// filter hides after the others).
     #[must_use]
-    pub fn chosen(&self, cx: &App) -> Vec<ItemKey> {
-        self.chosen_items(cx).into_iter().map(|item| item.key).collect()
+    pub fn chosen(&self, _: &App) -> Vec<ItemKey> {
+        self.choice.items().iter().map(|item| item.key.clone()).collect()
     }
 
-    /// Chooses the rows `keys`, as the list says.
+    /// Chooses the rows `keys` among those shown, as the list says: those the filter hides stay
+    /// chosen; none clears them all.
     fn set_chosen(&mut self, keys: &[SharedString], cx: &mut Context<Self>) {
-        if *self.chosen != *keys {
-            self.chosen = keys.into();
+        if self.choice.set(keys) {
+            self.rechoose(cx);
             cx.notify();
         }
     }
@@ -306,51 +321,76 @@ impl ViewPage {
         self.set_chosen(&[], cx);
     }
 
-    /// What is known of the items chosen: where the inbox holds them, whether they are done.
-    fn chosen_items(&self, cx: &App) -> Vec<ChosenItem> {
-        if self.chosen.is_empty() {
-            return Vec::new();
-        }
-        let wanted: HashSet<&SharedString> = self.chosen.iter().collect();
+    /// Resolves the choice against the view's items (an item gone drops out; one the filter
+    /// hides stays), where the inbox holds them, and builds what can be done with it.
+    fn rechoose(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.choice.wanted();
         let (model, live) = (self.model.read(cx), self.bridge.read(cx).live());
-        let mut chosen: Vec<ChosenItem> = Vec::new();
-        for part in &self.parts {
-            for (&at, key) in part.members.iter().zip(part.row_keys.iter()) {
-                let Some(item) = model.items().get(at).filter(|_| wanted.contains(key)) else {
-                    continue;
+        // Each row's place in the list, filtered or not.
+        let all: Vec<usize> = (0..model.items().len()).collect();
+        let order: HashMap<SharedString, usize> = if self.search.is_empty() || wanted.is_empty() {
+            HashMap::new()
+        } else {
+            self.parts_of(&all, cx)
+                .iter()
+                .flat_map(|part| {
+                    part.members
+                        .iter()
+                        .filter_map(|&at| model.items().get(at))
+                        .filter(|item| wanted.contains(&item.row.key))
+                        .map(|item| row_key(&part.key, &item.row.key))
+                })
+                .enumerate()
+                .map(|(at, key)| (key, at))
+                .collect()
+        };
+        let shown_order: HashMap<&SharedString, usize> = self
+            .parts
+            .iter()
+            .flat_map(|part| part.row_keys.iter())
+            .enumerate()
+            .map(|(at, key)| (key, at))
+            .collect();
+        let known: HashMap<ItemKey, ChosenItem> = model
+            .items()
+            .iter()
+            .filter(|item| wanted.contains(&item.row.key))
+            .map(|item| {
+                let key = item.row.key.clone();
+                let chosen = ChosenItem {
+                    key: key.clone(),
+                    group: live.place(&key).map(|(group, _)| group),
+                    done: item.row.done,
                 };
-                if chosen.iter().all(|known| known.key != item.row.key) {
-                    chosen.push(ChosenItem {
-                        key: item.row.key.clone(),
-                        group: live.place(&item.row.key).map(|(group, _)| group),
-                        done: item.row.done,
-                    });
-                }
-            }
-        }
-        chosen
-    }
-
-    /// What can be done with the rows chosen, while two or more items are.
-    fn selection(&self, cx: &mut Context<Self>) -> Option<Selection> {
-        let items = self.chosen_items(cx);
-        if items.len() < 2 {
-            return None;
-        }
+                (key, chosen)
+            })
+            .collect();
+        let place = |row: &SharedString| order.get(row).or_else(|| shown_order.get(row)).copied();
+        let shown: HashSet<SharedString> = self
+            .parts
+            .iter()
+            .flat_map(|part| part.row_keys.iter())
+            .filter(|key| self.choice.contains(key))
+            .cloned()
+            .collect();
         let agent = self.bridge.read(cx).inbox().read(cx).agent_sorted();
+        self.choice.resolve(
+            |row, item| Some((place(row).unwrap_or(usize::MAX), known.get(item)?.clone())),
+            |key| shown.contains(key),
+        );
         let (clearing, starting) = (cx.entity().downgrade(), cx.entity().downgrade());
-        let keys: Vec<ItemKey> = items.iter().map(|item| item.key.clone()).collect();
-        Some(Selection::new(
-            Arc::clone(&self.engine),
-            items,
+        self.selection = Selection::of(
+            &self.engine,
+            &self.choice,
             agent,
             move |_, cx| {
                 let _ = clearing.update(cx, |page, cx| page.clear_chosen(cx));
             },
-            move |_, cx| {
-                let _ = starting.update(cx, |_, cx| cx.emit(StartWith(keys.clone())));
+            move |items, _, cx| {
+                let items = items.to_vec();
+                let _ = starting.update(cx, |_, cx| cx.emit(StartWith(items)));
             },
-        ))
+        );
     }
 
     /// Selects `key`: it is previewed in the margin.
@@ -557,8 +597,7 @@ impl ViewPage {
         // Where the selection shows: where it was chosen, else its first copy.
         let chosen = self.chosen_place(cx);
         let mut selected: Option<(usize, usize)> = None;
-        let selection = self.selection(cx);
-        let rows_chosen: Rc<HashSet<SharedString>> = Rc::new(self.chosen.iter().cloned().collect());
+        let selection = self.selection.clone();
         let mut list = GroupedList::new("view-list", text("views.list_label"));
         for (at, part) in self.parts.iter().enumerate() {
             let open = !self.folded.get(&part.key).copied().unwrap_or(false);
@@ -586,13 +625,12 @@ impl ViewPage {
             let (page, muted, part_key) = (cx.entity(), part.muted, part.key.clone());
             let shown = selected.and_then(|(group, row)| (group == at).then_some(row));
             let build_rows = rows.len();
-            let (selection, rows_chosen, row_keys) =
-                (selection.clone(), Rc::clone(&rows_chosen), Rc::clone(&part.row_keys));
+            let (selection, row_keys) = (selection.clone(), Rc::clone(&part.row_keys));
             let row = move |row: usize, _: &mut Window, cx: &mut App| {
                 let place = (part_key.clone(), row);
-                let one_of = row_keys.get(row).is_some_and(|key| rows_chosen.contains(key));
-                let selection = selection.clone().filter(|_| one_of);
                 page.update(cx, |page, cx| {
+                    let one_of = row_keys.get(row).is_some_and(|key| page.choice.contains(key));
+                    let selection = selection.clone().filter(|_| one_of);
                     page.render_row(&rows[row], (muted, keyboard, shown == Some(row)), place, selection, cx)
                 })
             };
@@ -655,7 +693,7 @@ impl ViewPage {
             }),
         )
         .multi_select(
-            Rc::clone(&self.chosen),
+            self.choice.shown(),
             cx.listener(|page, chosen: &[SharedString], _, cx| page.set_chosen(chosen, cx)),
         )
         .when_some(selection, |list, selection| {

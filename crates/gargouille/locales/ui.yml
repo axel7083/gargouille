@@ -390,6 +390,8 @@ inbox.list:
   en: Items
 selection.count:
   en: "%{count} selected"
+selection.count_hidden:
+  en: "%{count} selected · %{hidden} hidden by the filter"
 selection.clear:
   en: Clear selection
 selection.move:

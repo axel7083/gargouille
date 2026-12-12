@@ -16511,9 +16511,10 @@ fn three_items_chosen_start_one_session_linked_to_them_all_and_each_says_also_in
     let linked = links_of(cx, &workspace, session);
     assert_eq!(
         linked,
-        (1..=3)
+        [3, 2, 1]
             .map(|n| (key(n), gargouille_model::agent::LinkState::Linked))
-            .collect::<Vec<_>>()
+            .to_vec(),
+        "in the list's order"
     );
     // Its first message names them all, their pages after it.
     let model = session_model(cx, &workspace, session);
@@ -16584,4 +16585,94 @@ fn a_views_list_chooses_rows_and_starts_a_session_with_them(cx: &mut TestAppCont
     wait_until(cx, window, |window, _| {
         painted(window).contains("Work on 2 items with an agent")
     });
+}
+
+#[gpui_kit::test]
+fn rows_chosen_stay_chosen_while_a_filter_hides_them_and_the_bar_says_so(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let titled = |n: u64, title: &str| {
+        let mut entry = entry(n, Reason::ReviewRequested);
+        entry.item.title = title.to_owned();
+        entry
+    };
+    *fake.entries.lock().unwrap() = vec![
+        titled(1, "Cache the reader"),
+        titled(2, "Cache the writer"),
+        titled(3, "Unrelated fix"),
+    ];
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| {
+        (1..=3).all(|n| window.try_find(row_id(n)).is_some())
+    });
+    let toggle = secondary_key(cx);
+    click(cx, window, row_id(3));
+    click_with(cx, window, row_id(2), toggle);
+    click_with(cx, window, row_id(1), toggle);
+    assert_eq!(chosen_in_inbox(cx, &workspace), [3, 2, 1]);
+
+    // A filter hiding one of them keeps it chosen, and the bar says it is hidden.
+    let inbox = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).inbox().clone());
+    cx.update_window(window, |_, window, cx| {
+        inbox.update(cx, |inbox, cx| {
+            inbox.toggle_search(window, cx);
+            inbox.search("cache", cx);
+        });
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find(row_id(3)).is_none());
+    assert_eq!(chosen_in_inbox(cx, &workspace), [3, 2, 1], "none dropped by the filter");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let said = said_label(window, "inbox-selection").unwrap_or_default();
+        assert!(
+            said.contains("3 selected") && said.contains("1 hidden by the filter"),
+            "{said}"
+        );
+    })
+    .unwrap();
+
+    // The filter closed: all three show chosen again.
+    cx.update_window(window, |_, window, cx| {
+        inbox.update(cx, |inbox, cx| inbox.toggle_search(window, cx));
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find(row_id(3)).is_some());
+    assert_eq!(chosen_in_inbox(cx, &workspace), [3, 2, 1]);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(row_id(3)).selected(), Some(true));
+        let said = said_label(window, "inbox-selection").unwrap_or_default();
+        assert!(said.contains("3 selected") && !said.contains("hidden"), "{said}");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_views_filter_keeps_the_rows_chosen(cx: &mut TestAppContext) {
+    let (_dir, window, workspace) = open_views(cx);
+    click(cx, window, view_entry("review_requests"));
+    wait_until(cx, window, |window, _| {
+        window.try_find(view_row(1)).is_some() && window.try_find(view_row(3)).is_some()
+    });
+    click(cx, window, view_row(1));
+    let toggle = secondary_key(cx);
+    click_with(cx, window, view_row(3), toggle);
+    let chosen = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let shell = workspace.read(cx).shell().unwrap().read(cx);
+            numbers(&shell.active_view().unwrap().read(cx).chosen(cx))
+        })
+    };
+    assert_eq!(chosen(cx), [1, 3]);
+    write_in(cx, window, "view-filter-input", "is:draft");
+    wait_until(cx, window, |window, _| window.try_find(view_row(1)).is_none());
+    assert_eq!(chosen(cx), [1, 3], "hidden, still chosen");
+    cx.update_window(window, |_, window, cx| {
+        window.click("view-filter-input", cx);
+        window.press(&format!("{SECONDARY}-a"), cx);
+        window.press("backspace", cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find(view_row(1)).is_some());
+    assert_eq!(chosen(cx), [1, 3]);
 }

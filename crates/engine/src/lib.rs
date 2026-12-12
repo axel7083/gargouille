@@ -76,8 +76,8 @@ use serde_json::Value;
 use tokio::sync::{broadcast, watch};
 
 pub use agents::{
-    AGENTS_VERSION, AgentConfig, AgentsConfig, AgentsFile, DETAILS_WAIT, MAX_CONTEXT_BYTES, MAX_REVIEW_COMMENTS_BYTES,
-    NewAgent, agent_route,
+    AGENTS_VERSION, AgentConfig, AgentsConfig, AgentsFile, DETAILS_WAIT, MAX_CONTEXT_BYTES, MAX_ITEMS_EMBEDDED,
+    MAX_REVIEW_COMMENTS_BYTES, NewAgent, agent_route,
 };
 pub use attention::{Attention, Facts, ReviewFacts, Why, attention, care};
 pub use briefs::{BriefText, BriefsStatus, ItemBrief};

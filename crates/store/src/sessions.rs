@@ -95,7 +95,8 @@ macro_rules! summary_columns {
         "id, agent, agent_session, folder, additional_directories, about_kind, about, title, agent_title, created_at,
          updated_at, last_message_at, done_at, unread, system_prompt_sent, status, parent, subagent_title,
          subagent_description, subagent_cancel, subagent_state, background,
-         (SELECT group_concat(item, char(10)) FROM session_links WHERE session = sessions.id AND state = 'linked')"
+         (SELECT group_concat(ifnull(position, '') || char(9) || item, char(10)) FROM session_links
+          WHERE session = sessions.id AND state = 'linked')"
     };
 }
 
@@ -2764,13 +2765,21 @@ fn summary_from(row: &Row<'_>) -> Result<SessionSummary> {
     })
 }
 
-/// The items linked to a session, by item, from the summary's last column: their keys, one a
-/// line.
+/// The items linked to a session, from the summary's last column (a line each: its position, a
+/// tab, its key): those it was started with first, in their order, then the others by item.
 fn linked_from(listed: Option<&str>) -> Result<Vec<ItemKey>> {
-    let mut keys: Vec<&str> = listed.map_or_else(Vec::new, |listed| listed.lines().collect());
-    keys.sort_unstable();
-    keys.into_iter()
-        .map(|key| parse::<ItemKey>(key, "session_links.item"))
+    let mut linked: Vec<(Option<i64>, &str)> = listed
+        .map_or_else(Vec::new, |listed| listed.lines().collect())
+        .into_iter()
+        .map(|line| {
+            let (position, key) = line.split_once('\t').unwrap_or(("", line));
+            (position.parse().ok(), key)
+        })
+        .collect();
+    linked.sort_unstable_by_key(|&(position, key)| (position.is_none(), position, key));
+    linked
+        .into_iter()
+        .map(|(_, key)| parse::<ItemKey>(key, "session_links.item"))
         .collect()
 }
 

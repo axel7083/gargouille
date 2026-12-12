@@ -1019,3 +1019,138 @@ fn shift_f10_in_a_list_of_entries_opens_the_selected_ones_menu(cx: &mut TestAppC
         );
     });
 }
+
+/// Three closable tabs, each with a menu that closes it or the others; the chosen one follows as
+/// an app's does.
+struct Closing {
+    tabs: Vec<&'static str>,
+    chosen: usize,
+}
+
+impl Closing {
+    /// Keeps the tabs `keep` says, the chosen one at most the last.
+    fn keep(&mut self, keep: impl Fn(usize) -> bool, cx: &mut Context<Self>) {
+        let mut index = 0;
+        self.tabs.retain(|_| {
+            index += 1;
+            keep(index - 1)
+        });
+        self.chosen = self.chosen.min(self.tabs.len().saturating_sub(1));
+        cx.notify();
+    }
+}
+
+impl Render for Closing {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        let tabs = self.tabs.iter().enumerate().map(|(at, name)| {
+            let (close, menu) = (this.clone(), this.clone());
+            Tab::new(*name)
+                .on_close(format!("Close {name}"), move |_, _, cx| {
+                    close.update(cx, |tabs, cx| tabs.keep(|index| index != at, cx)).ok();
+                })
+                .context_menu(move |_, _| {
+                    let (close, others) = (menu.clone(), menu.clone());
+                    gargouille_ui::Menu::new()
+                        .item(gargouille_ui::MenuItem::new("Close").on_click(move |_, _, cx| {
+                            close.update(cx, |tabs, cx| tabs.keep(|index| index != at, cx)).ok();
+                        }))
+                        .item(
+                            gargouille_ui::MenuItem::new("Close other tabs").on_click(move |_, _, cx| {
+                                others.update(cx, |tabs, cx| tabs.keep(|index| index == at, cx)).ok();
+                            }),
+                        )
+                })
+        });
+        div().size_full().child(
+            tabs.fold(TabBar::new("closing", "Open"), TabBar::tab)
+                .selected(self.chosen)
+                .on_select(cx.listener(|tabs, index: &usize, _, cx| {
+                    tabs.chosen = *index;
+                    cx.notify();
+                })),
+        )
+    }
+}
+
+/// Chooses the menu entry `label`, as a click on it does.
+fn choose_entry(cx: &mut VisualTestContext, label: &str) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let id = gpui_kit::test::TestQueryExt::find_by_label(window, label)
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.click(id, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Whether the tab `index` of the bar `closing` has the focus, and shows it.
+fn tab_focused(cx: &mut VisualTestContext, index: usize) -> bool {
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(format!("closing-tab-{index}")).focused() == Some(true)
+    })
+}
+
+#[gpui_kit::test]
+fn a_tabs_menu_entry_closing_it_leaves_the_focus_on_a_tab_of_the_bar(cx: &mut TestAppContext) {
+    init(cx);
+    let (tabs, cx) = cx.add_window_view(|_, _| Closing {
+        tabs: vec!["Inbox", "acme/widget#42", "acme/widget#7"],
+        chosen: 1,
+    });
+    // The keyboard on the second tab, its menu opened, "Close other tabs" chosen.
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for _ in 0..4 {
+            if window.find("closing-tab-1").focused() == Some(true) {
+                break;
+            }
+            window.focus_next(cx);
+            window.render_frame(cx);
+        }
+    });
+    assert!(tab_focused(cx, 1), "the keyboard is on the second tab");
+    cx.simulate_keystrokes("shift-f10");
+    assert!(menu_shows(cx, "Close other tabs"));
+    choose_entry(cx, "Close other tabs");
+    assert_eq!(cx.read_entity(&tabs, |tabs, _| tabs.tabs.clone()), ["acme/widget#42"]);
+    assert!(tab_focused(cx, 0), "the tab kept, now the first, has the focus");
+    // The keyboard still works there: its menu opens again.
+    cx.simulate_keystrokes("shift-f10");
+    assert!(
+        menu_shows(cx, "Close other tabs"),
+        "Shift+F10 opens the kept tab's menu"
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(tab_focused(cx, 0), "Escape gives it back to the tab");
+}
+
+#[gpui_kit::test]
+fn closing_the_last_tab_from_its_menu_leaves_the_focus_on_the_one_before(cx: &mut TestAppContext) {
+    init(cx);
+    let (tabs, cx) = cx.add_window_view(|_, _| Closing {
+        tabs: vec!["Inbox", "acme/widget#42", "acme/widget#7"],
+        chosen: 2,
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for _ in 0..4 {
+            if window.find("closing-tab-2").focused() == Some(true) {
+                break;
+            }
+            window.focus_next(cx);
+            window.render_frame(cx);
+        }
+    });
+    assert!(tab_focused(cx, 2), "the keyboard is on the last tab");
+    cx.simulate_keystrokes("shift-f10");
+    assert!(menu_shows(cx, "Close"));
+    choose_entry(cx, "Close");
+    assert_eq!(cx.read_entity(&tabs, |tabs, _| tabs.tabs.len()), 2);
+    assert!(tab_focused(cx, 1), "the one before it has the focus");
+}

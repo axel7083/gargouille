@@ -236,6 +236,14 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
     let chosen = bar.selected.min(count.saturating_sub(1));
     let focused = handles.get(chosen).is_some_and(|focus| focus.is_focused(window));
     let strip_state = Strip::follow(&bar_id, chosen, focused, window, cx);
+    // A tab's focus is kept by its place: once a tab is gone (a menu entry closed it, or the
+    // tabs before it), the focus may be left on a place no longer drawn. It comes back to the
+    // chosen tab, which the keyboard then sees.
+    if Strip::lost_focus(&strip_state, &handles, window, cx)
+        && let Some(focus) = handles.get(chosen)
+    {
+        window.focus(focus, cx);
+    }
     let scroll = strip_state.read(cx).scroll.clone();
     let widest = crate::tokens::Width::Sidebar.rems().to_pixels(window.rem_size());
     let open_fill = cx.theme().list_hover;
@@ -413,6 +421,8 @@ struct Strip {
     pending: Option<usize>,
     /// Whether the strip is cut at its start and at its end, as last laid out.
     fades: (bool, bool),
+    /// The tabs' focus, as last drawn.
+    handles: Vec<FocusHandle>,
 }
 
 impl Strip {
@@ -429,6 +439,20 @@ impl Strip {
             strip.focused = focused;
         });
         state
+    }
+
+    /// Whether the focus is on a tab drawn last time and gone now (`handles`: the tabs' focus,
+    /// as drawn now). Keeps `handles` for the next time.
+    fn lost_focus(state: &Entity<Self>, handles: &[FocusHandle], window: &Window, cx: &mut App) -> bool {
+        state.update(cx, |strip, _| {
+            let lost = strip
+                .handles
+                .iter()
+                .skip(handles.len())
+                .any(|focus| focus.is_focused(window));
+            strip.handles = handles.to_vec();
+            lost
+        })
     }
 
     /// After the strip's layout: scrolls the tab asked for clear of the fades, and keeps which

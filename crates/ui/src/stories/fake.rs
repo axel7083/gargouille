@@ -11,8 +11,8 @@ use crate::tokens::Tone;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use crate::{
     AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, CheckRow, CheckState, ChecksStatus, Composer,
-    ComposerState, Conversation, DescriptionList, DropdownMenu, GroupedList, IconName, ItemHeader, ItemMark, ItemRow,
-    Label, LineStatus, ListGroup, ListOption, Markdown, Marker, Menu, MenuItem, MergeBox, Message,
+    ComposerState, Conversation, DescriptionList, DropdownMenu, GroupedList, IconName, InfoTip, ItemHeader, ItemMark,
+    ItemRow, Label, LineStatus, ListGroup, ListOption, Markdown, Marker, Menu, MenuItem, MergeBox, Message,
     MessageScrollerState, Questionnaire, RelativeTime, Segment, SourceMark, StatusBar, TextLink, Trace, TraceLine,
 };
 
@@ -21,10 +21,10 @@ use crate::{
 pub(super) enum Group {
     /// It needs the user.
     NeedsYou,
-    /// The agent handled it (dismissed by a rule, nothing left to do).
-    Handled,
     /// Worth knowing, nothing to do.
     Fyi,
+    /// Dismissed: by a rule, or nothing left to do.
+    Dismissed,
 }
 
 /// One item of the fake inbox.
@@ -129,7 +129,7 @@ const ITEMS: [Fake; 9] = [
         brief: "A dependency bump with green checks: dismissed by your rule",
         time: "3h",
         unread: false,
-        group: Group::Handled,
+        group: Group::Dismissed,
         author: "dependabot",
         reason: ("review requested", Tone::Muted),
         checks: Some((CheckState::Success, 0)),
@@ -144,7 +144,7 @@ const ITEMS: [Fake; 9] = [
         brief: "Merged by Grace; nothing left for you",
         time: "5d",
         unread: false,
-        group: Group::Handled,
+        group: Group::Dismissed,
         author: "Grace Hopper",
         reason: ("merged", Tone::Done),
         checks: Some((CheckState::Success, 0)),
@@ -244,7 +244,7 @@ fn group_rows(part: ListGroup, group: Group, select: bool) -> ListGroup {
             .time(RelativeTime::new(("row-time", index), item.time, "2 December 2026"))
             .unread(item.unread)
             .selected(select && index == 1)
-            .muted(item.group == Group::Handled)
+            .muted(item.group == Group::Dismissed)
             .context_menu(item_menu)
     })
 }
@@ -278,15 +278,15 @@ pub(super) fn triage(select: bool) -> GroupedList {
             select,
         ))
         .group(group_rows(
-            ListGroup::new("handled", "Handled by the agent")
-                .count(2)
-                .trailing(|_, _| Label::secondary("rules: 1")),
-            Group::Handled,
+            ListGroup::new("fyi", "For your information").count(2),
+            Group::Fyi,
             false,
         ))
         .group(group_rows(
-            ListGroup::new("fyi", "For your information").count(2),
-            Group::Fyi,
+            ListGroup::new("dismissed", "Dismissed")
+                .count(2)
+                .after_count(|_, _| InfoTip::new("dismissed-info", "1 of them ruled out by your rules")),
+            Group::Dismissed,
             false,
         ))
 }

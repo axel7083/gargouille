@@ -31,6 +31,8 @@ pub struct ListGroup {
     title: SharedString,
     count: Option<usize>,
     open: bool,
+    show_focus: bool,
+    after_count: Option<TrailingBuilder>,
     trailing: Option<TrailingBuilder>,
     rows: usize,
     build: Option<RowBuilder>,
@@ -46,6 +48,8 @@ impl ListGroup {
             title: title.into(),
             count: None,
             open: false,
+            show_focus: false,
+            after_count: None,
             trailing: None,
             rows: 0,
             build: None,
@@ -65,6 +69,22 @@ impl ListGroup {
     #[must_use]
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
+        self
+    }
+
+    /// Shows its title's focus ring without the focus: for a story.
+    #[must_use]
+    pub fn show_focus(mut self, show: bool) -> Self {
+        self.show_focus = show;
+        self
+    }
+
+    /// Something right after its count, built as the title shows: an [`InfoTip`](crate::InfoTip)
+    /// on what the count leaves out ("1 of them ruled out by your rules"). A click or a key on it
+    /// does not fold the group.
+    #[must_use]
+    pub fn after_count<E: IntoElement>(mut self, build: impl Fn(&mut Window, &mut App) -> E + 'static) -> Self {
+        self.after_count = Some(Rc::new(move |window, cx| build(window, cx).into_any_element()));
         self
     }
 
@@ -115,9 +135,14 @@ impl ListGroup {
 
     /// Its title, folding it: the row before its own.
     fn header(&self, window: &mut Window, cx: &mut App) -> Collapsible {
-        let mut part = Collapsible::new(self.id.clone(), self.title.clone()).open(self.open);
+        let mut part = Collapsible::new(self.id.clone(), self.title.clone())
+            .open(self.open)
+            .show_focus(self.show_focus);
         if let Some(count) = self.count {
             part = part.count(count);
+        }
+        if let Some(after) = &self.after_count {
+            part = part.after_count(after(window, cx));
         }
         if let Some(trailing) = &self.trailing {
             part = part.trailing(trailing(window, cx));
@@ -148,8 +173,8 @@ impl std::fmt::Debug for ListGroup {
     }
 }
 
-/// A list in groups that fold: the agent's (Needs you, Handled by the agent, For your
-/// information), a task's status, what a change waits on, views in Work and Personal. A
+/// A list in groups that fold: the agent's (Needs you, For your information, Dismissed,
+/// Done), a task's status, what a change waits on, views in Work and Personal. A
 /// [`ListBox`] whose options are its rows: with [`GroupedList::keys`], the keyboard moves the
 /// selection through the rows of the open groups. It fills the room it is given and draws only
 /// the rows in view, however many there are; the keys scroll the one selected into view.

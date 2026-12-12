@@ -15,9 +15,9 @@ use super::{Story, fake};
 use crate::samples;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{
-    AppFrame, Breadcrumb, Button, ButtonVariant, Collapsible, DocumentHead, GroupedList, IconName, Island, ItemRow,
-    Label, ListBox, ListGroup, PanelHeader, Rail, RailItem, Resizable, SidePanel, Sidebar, SidebarGroup, SidebarItem,
-    Spinner, StatusBar, Tab, TabBar, TabVariant, TitleBar, Toolbar, ViewSwitch, WindowControlLabels,
+    AppFrame, Breadcrumb, Button, ButtonVariant, Collapsible, DocumentHead, GroupedList, IconName, InfoTip, Island,
+    ItemRow, Label, ListBox, ListGroup, PanelHeader, Rail, RailItem, Resizable, SidePanel, Sidebar, SidebarGroup,
+    SidebarItem, Spinner, StatusBar, Tab, TabBar, TabVariant, TitleBar, Toolbar, ViewSwitch, WindowControlLabels,
 };
 
 #[expect(clippy::too_many_lines, reason = "one entry per story, read top to bottom")]
@@ -971,7 +971,7 @@ fn list_box_keyboard(_: &mut Window, _: &mut App) -> AnyElement {
                 ]
             },
         ))
-        .group(ListGroup::new("keyboard-handled", "Handled by the agent").count(2))
+        .group(ListGroup::new("keyboard-dismissed", "Dismissed").count(2))
         .into_any_element()
 }
 
@@ -998,7 +998,7 @@ fn grouped_list_large(_: &mut Window, _: &mut App) -> AnyElement {
                 .open(true)
                 .rows(ROWS, row),
         )
-        .group(ListGroup::new("large-handled", "Handled by the agent").count(2))
+        .group(ListGroup::new("large-dismissed", "Dismissed").count(2))
         .into_any_element()
 }
 
@@ -1016,11 +1016,13 @@ fn grouped_list(_: &mut Window, _: &mut App) -> AnyElement {
                 ]
             },
         ))
-        .group(
-            ListGroup::new("closed-group", "Handled by the agent")
-                .count(2)
-                .trailing(|_, _| Label::new("rules: 1").muted(true)),
-        )
         .group(ListGroup::new("empty-group", "For your information").count(0))
+        .group(
+            ListGroup::new("closed-group", "Dismissed")
+                .count(2)
+                .show_focus(true)
+                .after_count(|_, _| InfoTip::new("closed-info", "1 of them ruled out by your rules"))
+                .trailing(|_, _| Label::new("last 7 days").muted(true)),
+        )
         .into_any_element()
 }

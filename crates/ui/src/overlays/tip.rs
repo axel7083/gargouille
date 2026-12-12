@@ -11,11 +11,12 @@ use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyView, App, Bounds, Div, ElementId, Entity, KeyDownEvent, Pixels, SharedString, Stateful,
-    TestSupportExt as _, Window, anchored, canvas, deferred, div,
+    Anchor, AnyView, App, Bounds, ElementId, Entity, KeyDownEvent, Pixels, SharedString, TestSupportExt as _, Window,
+    anchored, canvas, deferred, div,
 };
 
 use crate::keyboard;
+use crate::tokens::Width;
 
 /// Where an element was drawn last frame, in the window: kept across frames by its owner.
 pub(crate) type Drawn = Rc<Cell<Option<Bounds<Pixels>>>>;
@@ -66,7 +67,7 @@ impl Tip {
     }
 
     /// Whether the keyboard is on the trigger: its owner says (a control focused from the
-    /// keyboard, the row the keys of a list are on).
+    /// keyboard, the row the keys of a list are on, a toggletip focused by a click too).
     pub(crate) fn keyboard(mut self, on: bool) -> Self {
         self.keyboard = on;
         self
@@ -86,7 +87,10 @@ impl Tip {
     }
 
     /// `trigger` with the tooltip: measured as it is drawn.
-    pub(crate) fn wrap(self, trigger: Stateful<Div>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    pub(crate) fn wrap<E>(self, trigger: E, window: &mut Window, cx: &mut App) -> E
+    where
+        E: StatefulInteractiveElement + ParentElement + Styled + FluentBuilder,
+    {
         let Self {
             id,
             text,
@@ -131,7 +135,7 @@ impl Tip {
             // One tooltip at a time: the keyboard's, or the pointer's.
             .when(cut && !open, |trigger| {
                 let text = text.clone();
-                trigger.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+                trigger.tooltip(move |window, cx| tooltip(&text).build(window, cx))
             })
             .when(by_keyboard, |trigger| {
                 trigger.on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -164,7 +168,12 @@ fn drawn(state: &Entity<TipState>, text: &SharedString, window: &mut Window, cx:
     {
         return view.clone();
     }
-    let view = Tooltip::new(text.clone()).build(window, cx);
+    let view = tooltip(text).build(window, cx);
     state.update(cx, |state, _| state.drawn = Some((text.clone(), view.clone())));
     view
+}
+
+/// gpui-kit's tooltip saying `text`, no wider than a side panel: a long text wraps.
+fn tooltip(text: &SharedString) -> Tooltip {
+    Tooltip::new(text.clone()).max_w(Width::Sidebar)
 }

@@ -9,6 +9,7 @@
 //! parses the same), free text and qualifiers such as `repo:`, `author:`, `reason:`, `is:` or
 //! `from:`; the list shows what it finds, in the same groups, kept current as the inbox is.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use gargouille_engine::{BriefGroup, Engine, Origin, Search};
@@ -232,7 +233,10 @@ pub struct InboxView {
     focus: FocusHandle,
     /// No connection is set up: the empty inbox offers to add one.
     no_connections: bool,
+    /// The items whose brief the model is writing (queued or being written): their rows say so.
+    briefing: HashSet<ItemKey>,
     _inbox: Subscription,
+    _status: Subscription,
 }
 
 impl std::fmt::Debug for InboxView {
@@ -265,6 +269,27 @@ impl InboxView {
             view.regroup(cx);
             cx.notify();
         });
+        let status = bridge.read(cx).status().clone();
+        let briefing = status
+            .read(cx)
+            .get()
+            .briefs
+            .being_briefed()
+            .cloned()
+            .collect::<HashSet<_>>();
+        let status = cx.observe(&status, |view: &mut Self, status, cx| {
+            let briefing = status
+                .read(cx)
+                .get()
+                .briefs
+                .being_briefed()
+                .cloned()
+                .collect::<HashSet<_>>();
+            if view.briefing != briefing {
+                view.briefing = briefing;
+                cx.notify();
+            }
+        });
         let mut view = Self {
             bridge: bridge.clone(),
             engine,
@@ -279,7 +304,9 @@ impl InboxView {
             selected: None,
             focus: cx.focus_handle(),
             no_connections,
+            briefing,
             _inbox: observe,
+            _status: status,
         };
         view.regroup(cx);
         view
@@ -489,6 +516,9 @@ impl InboxView {
             .map(|item| match row.brief.clone() {
                 Some(brief) => item.reference(row.meta.clone()).brief(brief),
                 None => item.meta(row.meta.clone()),
+            })
+            .when(self.briefing.contains(&row.key), |item| {
+                item.pending(text("brief.pending_row"))
             })
             .selected(selected)
             .highlighted(selected && keyboard)

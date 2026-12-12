@@ -6,7 +6,9 @@
 use std::sync::Arc;
 
 use futures::executor::block_on;
-use gargouille_model::{Action, Check, CheckConclusion, CheckStatus, Reason, Review, ReviewState, Section, Timestamp};
+use gargouille_model::{
+    Action, Check, CheckConclusion, CheckStatus, ItemKey, Reason, Review, ReviewState, Section, Timestamp,
+};
 use gargouille_source::http::{Method, Response};
 use gargouille_source::replay::ok;
 use serde_json::{Value, json};
@@ -1019,4 +1021,20 @@ fn failed_calls_count_again_from_one_once_what_is_asked_changes() {
         "an answer came"
     );
     assert_eq!(failures_in_a_row(Some(&latest("a", None, 0)), "a"), 1);
+}
+
+#[test]
+fn an_item_is_being_briefed_while_queued_or_written() {
+    let status = BriefsStatus {
+        queued: vec![key(1)],
+        writing: vec![key(2)],
+        failed: vec![key(3)],
+        ..BriefsStatus::default()
+    };
+    assert!(status.briefing(&key(1)), "queued");
+    assert!(status.briefing(&key(2)), "being written");
+    assert!(!status.briefing(&key(3)), "failed: no longer");
+    assert!(!status.briefing(&key(4)), "not in the round");
+    let being: Vec<&ItemKey> = status.being_briefed().collect();
+    assert_eq!(being, [&key(1), &key(2)], "the queued, then those being written");
 }

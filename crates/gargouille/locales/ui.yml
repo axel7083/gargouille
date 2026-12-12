@@ -1934,6 +1934,10 @@ brief.down:
   en: Bad brief
 brief.rated:
   en: Rating kept.
+brief.pending:
+  en: Writing the brief…
+brief.pending_row:
+  en: Writing the brief
 inbox.group.needs-you:
   en: Needs you
 inbox.group.dismissed:

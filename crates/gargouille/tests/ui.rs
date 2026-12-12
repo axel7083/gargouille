@@ -2384,6 +2384,72 @@ fn a_brief_written_while_the_conversation_is_open_leads_it(cx: &mut TestAppConte
     .unwrap();
 }
 
+/// In an open conversation, the brief's card being written is its first row, and the brief takes
+/// its place once written (#495).
+#[gpui_kit::test]
+fn a_pending_brief_leads_the_conversation_until_the_brief_replaces_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(asked_details());
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    // The model holds its answer until let go.
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+    let (release, held) = futures::channel::oneshot::channel();
+    setup.llm = Arc::new(FakeLlm {
+        held_brief: Arc::new(Mutex::new(Some(held))),
+        ..FakeLlm::default()
+    });
+    let (window, workspace) = open_workspace(cx, Arc::new(setup));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        window.try_find("brief-pending").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    write_first_message(cx, window, "what does it fix?");
+    start_in_form(cx, window, &dir.0);
+    wait_until(cx, window, |window, _| painted(window).contains("Hello, world"));
+    let first_message = |window: &Window| {
+        (0..10)
+            .find_map(|seq| window.try_find(format!("session-message-{seq}")))
+            .expect("the first message is drawn")
+            .bounds()
+            .top()
+    };
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            inside(window, "brief-pending", "session-conversation"),
+            "the card being written is a row of the conversation"
+        );
+        assert!(
+            window.find("brief-pending").bounds().bottom() <= first_message(window),
+            "before the turns"
+        );
+        assert!(window.try_find("brief").is_none(), "no brief yet");
+    })
+    .unwrap();
+
+    release.send(()).unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("brief-pending").is_none() && window.try_find("brief").is_some()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            inside(window, "brief", "session-conversation"),
+            "the brief is a row of the conversation"
+        );
+        assert!(
+            window.find("brief").bounds().bottom() <= first_message(window),
+            "before the turns"
+        );
+    })
+    .unwrap();
+}
+
 /// Items 1 to 4, sorted by the agent: change 2's brief says it is handled.
 fn open_sorted(cx: &mut TestAppContext, dir: &TempDir, fake: &Arc<Fake>) -> AnyWindowHandle {
     std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
@@ -5144,6 +5210,52 @@ fn the_status_bar_says_how_far_the_briefs_are(cx: &mut TestAppContext) {
         window.try_find("status-briefs").is_none()
             && written_by(window, (row_id(1), "brief")).as_deref() == Some("· Checks failed on a renamed task")
     });
+}
+
+/// While the model writes an item's brief, its row says so with a quiet marker and its page shows
+/// the brief's card being written; then the brief (#495).
+#[gpui_kit::test]
+fn an_item_being_briefed_says_so_in_its_row_and_on_its_page(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(asked_details());
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+    let (release, held) = futures::channel::oneshot::channel();
+    setup.llm = Arc::new(FakeLlm {
+        held_brief: Arc::new(Mutex::new(Some(held))),
+        ..FakeLlm::default()
+    });
+    let window = open(cx, Arc::new(setup));
+
+    let marker = (row_id(1), "pending");
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find(marker.clone())
+            .is_some_and(|marker| marker.label() == Some("Writing the brief"))
+    });
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| window.try_find("brief-pending").is_some());
+    cx.update_window(window, |_, window, _| {
+        let pending = window.find("brief-pending");
+        assert_eq!(pending.role(), Some(Role::Status));
+        assert_eq!(pending.label(), Some("Writing the brief…"));
+        assert!(inside(window, "brief-pending", "item-timeline"), "where the brief goes");
+        assert!(window.try_find("brief").is_none(), "no brief yet");
+    })
+    .unwrap();
+
+    release.send(()).unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("brief-pending").is_none()
+            && window.try_find(marker.clone()).is_none()
+            && window.try_find("brief").is_some()
+    });
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("brief").label(), Some("Checks failed on a renamed task"));
+    })
+    .unwrap();
 }
 
 /// Briefs the model failed to write are told in the status bar, and written again on Retry (#497).

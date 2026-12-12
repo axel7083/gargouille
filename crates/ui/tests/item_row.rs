@@ -18,6 +18,16 @@ struct Row {
     pending: bool,
     brief: bool,
     label: bool,
+    why: Why,
+}
+
+/// How a row says why it is here.
+#[derive(Clone, Copy, Debug)]
+enum Why {
+    /// A word in its tone.
+    Reason,
+    /// Plain text after where it is, as rows were before they had facts.
+    Meta,
 }
 
 impl Row {
@@ -33,6 +43,7 @@ impl Row {
             pending: false,
             brief: true,
             label: true,
+            why: Why::Reason,
         }
     }
 }
@@ -55,7 +66,10 @@ impl Row {
         .reference("podman-desktop/podman-desktop#20501")
         .when(self.label, |row| row.reference_label("podman-desktop#20501"))
         .author("DeviceDidWhat", None)
-        .reason("review requested", Tone::Primary)
+        .map(|row| match self.why {
+            Why::Reason => row.reason("review requested", Tone::Primary),
+            Why::Meta => row.meta("review requested by a teammate"),
+        })
         .when(self.brief, |row| {
             row.brief("Your requested change is in; one Windows e2e check still fails")
         })
@@ -412,4 +426,74 @@ fn in_the_side_panel_at_its_default_width_a_row_keeps_where_it_is_and_why(cx: &m
             "the reason still reads: {reason:?}"
         );
     });
+}
+
+/// Every text of the row, as `why` it is here is told, lies inside the row and in its own slot:
+/// the title before its checks, where it is and why before the time.
+fn texts_inside_the_row(window: &Window, why: Why, what: &str) {
+    let row = window.find("row").bounds();
+    let lead: &[&'static str] = match why {
+        // The dot is cut with the reason, in one text.
+        Why::Reason => &["reference", "reason"],
+        Why::Meta => &["meta"],
+    };
+    let texts = std::iter::once(part("title-text"))
+        .chain(lead.iter().map(|at| part(at)))
+        .chain([ElementId::from("row-time"), ElementId::from("row-checks")]);
+    for text in texts {
+        let bounds = window.find(text.clone()).bounds();
+        assert!(
+            bounds.left() >= row.left() && bounds.right() <= row.right(),
+            "{what}: {text:?} at {bounds:?} runs past the row at {row:?}"
+        );
+    }
+    let (title, checks, time) = (
+        window.find(part("title-text")).bounds(),
+        window.find("row-checks").bounds(),
+        window.find("row-time").bounds(),
+    );
+    assert!(title.right() <= checks.left(), "{what}: {title:?} under {checks:?}");
+    for at in lead {
+        let text = window.find(part(at)).bounds();
+        assert!(
+            text.right() <= time.left(),
+            "{what}: {at} {text:?} under the time {time:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn a_row_220_pixels_wide_cuts_every_text_inside_it(cx: &mut TestAppContext) {
+    // Where it is in full (no short label), why it is here, or only the plain reason; with and
+    // without the agent's headline.
+    for (label, why, brief) in [
+        (false, Why::Reason, true),
+        (false, Why::Reason, false),
+        (true, Why::Reason, true),
+        (false, Why::Meta, false),
+        (true, Why::Meta, false),
+    ] {
+        init(cx);
+        // 220 of the side panel's 320 pixels.
+        let width = Width::Side.times(220. / 320.);
+        let (_, cx) = cx.add_window_view(move |_, _| Row {
+            brief,
+            label,
+            why,
+            ..Row::at(width)
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let what = format!("label {label}, {why:?}, brief {brief}");
+            texts_inside_the_row(window, why, &what);
+            // The time and the checks keep their place.
+            assert!(shows(window, "second", "row-time"), "{what}");
+            assert!(shows(window, "first", "row-checks"), "{what}");
+            let reference = match why {
+                Why::Reason => part("reference"),
+                Why::Meta => part("meta"),
+            };
+            assert!(shows(window, "second", reference), "{what}");
+        });
+    }
 }

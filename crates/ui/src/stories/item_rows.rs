@@ -48,6 +48,13 @@ pub(super) fn stories() -> Vec<Story> {
             size: panel_size(420., 620.),
             render: inbox,
         },
+        // Narrower than any panel lets a row be: every text is cut inside it.
+        Story {
+            component: "ItemRow",
+            name: "item-row-narrow",
+            size: panel_size(220., 300.),
+            render: narrow,
+        },
         Story {
             component: "SelectionBar",
             name: "inbox-multi-select",
@@ -274,21 +281,27 @@ fn reference_label(reference: &str) -> String {
     format!("{shown}#{number}")
 }
 
-fn row(group: &'static str, at: usize, real: &Real) -> ItemRow {
-    let &(reference, item_type, state, title, author, (reason, tone), brief, (short, full), status, count, unread) =
-        real;
+/// What every row of `real` shows: its mark, title, where it is in full, its author, checks,
+/// comments and time.
+fn facts(group: &'static str, at: usize, real: &Real) -> ItemRow {
+    let &(reference, item_type, state, title, author, _, _, (short, full), status, count, _) = real;
     ItemRow::new((group, at), item_type, state, title)
         .source(samples::GITHUB)
         .reference(reference)
-        .reference_label(reference_label(reference))
         .author(author, None)
-        .reason(reason, tone)
-        .brief(brief)
         .when_some(status, |row, (state, failed)| {
             row.checks(checks_status((group, at + 100), state, failed))
         })
         .comments(count, comments_label(count))
         .time(RelativeTime::new((group, at + 200), short, full))
+}
+
+fn row(group: &'static str, at: usize, real: &Real) -> ItemRow {
+    let &(reference, _, _, _, _, (reason, tone), brief, _, _, _, unread) = real;
+    facts(group, at, real)
+        .reference_label(reference_label(reference))
+        .reason(reason, tone)
+        .brief(brief)
         .unread(unread)
         // The third of "Needs you" is open.
         .selected(group == "needs" && at == 2)
@@ -421,4 +434,37 @@ fn chosen_inbox(show_tip: bool, window: &mut Window, cx: &mut App) -> AnyElement
 fn panel_size(width: f32, height: f32) -> Size<Rems> {
     let around = 2. * (8. + 4.);
     size(rems((width + around) / 14.), rems((height + around) / 14.))
+}
+
+/// The rows of "Needs you" drawn narrow: two told why they are here (podman-desktop#20514 in
+/// full, podman#30482 short), two told only where they are and the plain reason.
+const NARROW: [usize; 4] = [1, 2, 6, 4];
+
+/// Rows 220 pixels wide, narrower than the side panel gets: a long reference drawn whole (no
+/// short label) and a short one, each with why it is here, then rows told only where they are
+/// and the plain reason (`meta`), as the app's rows still are. Nothing runs past its row.
+fn narrow(_: &mut Window, cx: &mut App) -> AnyElement {
+    let rows = |at: usize, _: &mut Window, _: &mut App| {
+        let real = &NEEDS[NARROW[at]];
+        let &(reference, _, _, _, author, (reason, tone), ..) = real;
+        let row = facts("narrow", at, real);
+        if at < 2 {
+            row.when(at == 1, |row| row.reference_label(reference_label(reference)))
+                .reason(reason, tone)
+        } else {
+            row.meta(format!("{reason} · {author}"))
+        }
+    };
+    div()
+        .size_full()
+        .bg(cx.surfaces().canvas)
+        .flex()
+        .p(Space::Xs)
+        .child(
+            SidePanel::new("inbox", "Inbox").flex_1().child(
+                GroupedList::new("narrow-list", "Inbox")
+                    .group(ListGroup::new("needs", "Needs you").count(4).open(true).rows(4, rows)),
+            ),
+        )
+        .into_any_element()
 }

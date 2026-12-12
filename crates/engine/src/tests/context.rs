@@ -425,7 +425,10 @@ fn engine_of_long_items(dir: &TempDir, numbers: &[u64]) -> (Engine, Arc<Script>,
     let long = "a long line of the description. ".repeat(4_000);
     *script.details_always.lock().unwrap() = Some(vec![
         Section::Description(long.clone()),
-        Section::Discussion((1..=30).map(|n| comment(n, &long)).collect()),
+        Section::Discussion(Discussion {
+            comments: (1..=30).map(|n| comment(n, &long)).collect(),
+            total: Some(30),
+        }),
     ]);
     let recorded = dir.0.join("prompts.jsonl");
     let recording = recorded.display().to_string();

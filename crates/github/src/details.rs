@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 
 use gargouille_model::{
-    ChangeSize, Check, CheckConclusion, CheckStatus, CheckStep, Comment, Discussion, Fact, ItemKey, Link, MergeMessage,
-    MergeMethod, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, ReviewState, RuleState,
-    Section, Timestamp,
+    Branch, ChangeSize, Check, CheckConclusion, CheckStatus, CheckStep, Comment, Discussion, Fact, ItemKey, Link,
+    MergeMessage, MergeMethod, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, ReviewState,
+    RuleState, Section, Timestamp,
 };
 use gargouille_source::http::{Method, Request, Transport};
 use gargouille_source::{Error, Fetched, Result, Validator};
@@ -111,7 +111,10 @@ pub(crate) async fn pull_request(
 
     let mut sections = vec![
         Section::Description(pull.body.clone()),
-        Section::Facts(vec![fact("base", &pull.base.name), fact("head", &pull.head.name)]),
+        Section::Facts(vec![
+            branch_fact("base", &pull.base.name, Branch::Base),
+            branch_fact("head", &pull.head.name, Branch::Head),
+        ]),
         Section::Changes(ChangeSize {
             added: pull.additions,
             removed: pull.deletions,
@@ -317,6 +320,15 @@ fn fact(label: &str, value: &str) -> Fact {
     Fact {
         label: label.to_owned(),
         value: value.to_owned(),
+        branch: None,
+    }
+}
+
+/// A fact naming `branch` of the change, labelled as the forge words it.
+fn branch_fact(label: &str, value: &str, branch: Branch) -> Fact {
+    Fact {
+        branch: Some(branch),
+        ..fact(label, value)
     }
 }
 

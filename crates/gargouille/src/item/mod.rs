@@ -485,16 +485,7 @@ fn participants(author: Option<&str>, sections: &[Section]) -> Vec<String> {
 /// otherwise; nothing without an author.
 fn byline(author: Option<&str>, sections: &[Section]) -> Option<SharedString> {
     let author = author?;
-    let fact = |names: [&str; 2]| {
-        sections.iter().find_map(|section| match section {
-            Section::Facts(facts) => facts
-                .iter()
-                .find(|fact| names.contains(&fact.label.as_str()))
-                .map(|fact| fact.value.as_str()),
-            _ => None,
-        })
-    };
-    let line = if let (Some(head), Some(base)) = (fact(["head", "source"]), fact(["base", "target"])) {
+    let line = if let (Some(head), Some(base)) = gargouille_model::change_branches(sections) {
         rust_i18n::t!("item.byline.change", author = author, head = head, base = base)
     } else {
         rust_i18n::t!("item.byline.opened", author = author)

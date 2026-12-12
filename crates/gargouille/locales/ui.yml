@@ -1676,6 +1676,58 @@ session.earlier.loading:
   en: Loading earlier messages…
 session.between:
   en: A message between sessions
+session.event.approved:
+  en: "You approved"
+session.event.approved.item:
+  en: "You approved %{item}"
+session.event.requested_changes:
+  en: "You requested changes"
+session.event.requested_changes.item:
+  en: "You requested changes on %{item}"
+session.event.reviewed:
+  en: "You reviewed"
+session.event.reviewed.item:
+  en: "You reviewed %{item}"
+session.event.commented:
+  en: "You commented"
+session.event.commented.item:
+  en: "You commented on %{item}"
+session.event.replied:
+  en: "You replied in a review thread"
+session.event.replied.item:
+  en: "You replied in a review thread of %{item}"
+session.event.merged_into:
+  en: "You merged into %{base}"
+session.event.merged_into.item:
+  en: "You merged %{item} into %{base}"
+session.event.merged:
+  en: "You merged"
+session.event.merged.item:
+  en: "You merged %{item}"
+session.event.reran_checks:
+  en: "You ran the checks again"
+session.event.reran_checks.item:
+  en: "You ran checks of %{item} again"
+session.event.updated_branch:
+  en: "You updated the branch"
+session.event.updated_branch.item:
+  en: "You updated the branch of %{item}"
+session.event.marked_ready:
+  en: "You marked ready for review"
+session.event.marked_ready.item:
+  en: "You marked %{item} ready for review"
+session.event.closed:
+  en: "You closed"
+session.event.closed.item:
+  en: "You closed %{item}"
+session.event.moved:
+  en: "You moved to %{to}"
+session.event.moved.item:
+  en: "You moved %{item} to %{to}"
+session.event.marked_done:
+  en: "You marked done"
+session.event.marked_done.item:
+  en: "You marked %{item} done"
 session.block.image:
   en: Image
 session.block.link:

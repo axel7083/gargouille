@@ -594,6 +594,7 @@ fn details_are_stored_and_touch_only_when_they_change() {
     let sections = vec![gargouille_model::Section::Facts(vec![gargouille_model::Fact {
         label: "base".into(),
         value: "main".into(),
+        branch: Some(gargouille_model::Branch::Base),
     }])];
     let ((), first) = store
         .write(|w| w.put_details(&key(1), &sections, Some("e1"), Timestamp(100), Timestamp(5)))
@@ -2421,6 +2422,7 @@ mod sessions {
 mod background;
 mod briefs;
 mod folds;
+mod item_events;
 mod llm_calls;
 mod review;
 mod subagents;

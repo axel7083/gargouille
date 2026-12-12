@@ -41,6 +41,7 @@ pub(crate) async fn ticket(connector: &JiraConnector, key: &str) -> Result<Vec<S
             facts.push(Fact {
                 label: label.to_owned(),
                 value,
+                branch: None,
             });
         }
     };

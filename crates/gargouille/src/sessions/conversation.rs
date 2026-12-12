@@ -3,16 +3,16 @@
 //!
 //! The user's messages and the agent's are [`Message`]s; what the agent did between them (its
 //! thoughts, tool calls, terminals) is one [`Trace`]; plans, permission requests, questions,
-//! notices and compactions have a row each.
+//! notices, compactions and what the user did on an item (a [`Marker`] with when) have a row each.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gargouille_model::ItemKey;
 use gargouille_model::agent::{
     CloseReason, CompactionStatus, Entry, MessageRole, NoticeSeverity, PermissionAnswer, PermissionRequest, Plan,
     PromptBlock, Question, QuestionAnswer, RequestId, ToolCall, ToolCallContent, ToolKind, TranscriptEntry,
 };
+use gargouille_model::{ItemKey, Timestamp, UserAction};
 use gargouille_ui::{
     Author, Confirmation, ContextChip, IconName, ItemMark, LineStatus, Markdown, Marker, Message, QuestionForm,
     QuestionFormState, QuestionLabels, Trace, TraceLine, tool_icon,
@@ -70,6 +70,14 @@ pub(crate) enum ConvRow {
     /// Something to know, on a line of its own.
     Note {
         seq: i64,
+        icon: IconName,
+        text: SharedString,
+    },
+    /// What the user did on an item the session is about or links (the item named when it is
+    /// not the conversation's own), and when.
+    Event {
+        seq: i64,
+        at: Timestamp,
         icon: IconName,
         text: SharedString,
     },
@@ -139,6 +147,7 @@ pub(crate) fn rows(
     loading: bool,
     running: bool,
     forms: &HashMap<RequestId, Entity<QuestionFormState>>,
+    named: &dyn Fn(&ItemKey) -> Option<SharedString>,
 ) -> Vec<ConvRow> {
     let mut rows = Vec::new();
     if more_before {
@@ -167,7 +176,7 @@ pub(crate) fn rows(
             }
             _ => flush(&mut steps, &mut rows),
         }
-        rows.push(row_of(entry, forms));
+        rows.push(row_of(entry, forms, named));
     }
     flush(&mut steps, &mut rows);
     if running {
@@ -199,49 +208,16 @@ pub(crate) fn led_by(rows: &[ConvRow]) -> Option<BriefCard> {
 }
 
 /// The row of `entry`, one that is not a step of a trace.
-fn row_of(entry: &TranscriptEntry, forms: &HashMap<RequestId, Entity<QuestionFormState>>) -> ConvRow {
+fn row_of(
+    entry: &TranscriptEntry,
+    forms: &HashMap<RequestId, Entity<QuestionFormState>>,
+    named: &dyn Fn(&ItemKey) -> Option<SharedString>,
+) -> ConvRow {
     let seq = entry.seq;
     match &entry.entry {
         Entry::Message {
             role, text, content, ..
-        } => {
-            let mut shown = text.clone();
-            // The items given, as chips under it (an item embedded with its link is that chip);
-            // what else a prompt held besides text, named: its payload is read apart.
-            let links: Vec<(SharedString, SharedString)> = content
-                .iter()
-                .filter_map(|block| match block {
-                    PromptBlock::ResourceLink { name, uri, .. } => {
-                        Some((SharedString::from(name.clone()), SharedString::from(uri.clone())))
-                    }
-                    _ => None,
-                })
-                .collect();
-            for named in content
-                .iter()
-                .filter(|block| match block {
-                    PromptBlock::ResourceLink { .. } => false,
-                    PromptBlock::Resource { uri, .. } => !links.iter().any(|(_, link)| link.as_ref() == uri.as_str()),
-                    _ => true,
-                })
-                .filter_map(block_name)
-            {
-                shown.push_str("\n\n_");
-                shown.push_str(&named);
-                shown.push('_');
-            }
-            match role {
-                MessageRole::User => ConvRow::User {
-                    seq,
-                    text: shown.into(),
-                    links,
-                },
-                _ => ConvRow::Agent {
-                    seq,
-                    text: shown.into(),
-                },
-            }
-        }
+        } => message_row(seq, *role, text, content),
         Entry::Plan { plan, .. } => ConvRow::Plan {
             seq,
             plan: plan.clone(),
@@ -296,7 +272,54 @@ fn row_of(entry: &TranscriptEntry, forms: &HashMap<RequestId, Entity<QuestionFor
             icon: IconName::MessageCircle,
             text: text("session.between"),
         },
+        Entry::ItemEvent(event) => ConvRow::Event {
+            seq,
+            at: entry.at,
+            icon: event_icon(&event.action),
+            text: event_text(&event.action, named(&event.item).as_deref()),
+        },
         Entry::ToolCall(_) | Entry::Terminal(_) => unreachable!("a step, gathered above"),
+    }
+}
+
+/// The row of message `seq`, by `role`: its `text`, and the items its prompt's `content` gave
+/// (chips) or named.
+fn message_row(seq: i64, role: MessageRole, text: &str, content: &[PromptBlock]) -> ConvRow {
+    let mut shown = text.to_owned();
+    // The items given, as chips under it (an item embedded with its link is that chip);
+    // what else a prompt held besides text, named: its payload is read apart.
+    let links: Vec<(SharedString, SharedString)> = content
+        .iter()
+        .filter_map(|block| match block {
+            PromptBlock::ResourceLink { name, uri, .. } => {
+                Some((SharedString::from(name.clone()), SharedString::from(uri.clone())))
+            }
+            _ => None,
+        })
+        .collect();
+    for named in content
+        .iter()
+        .filter(|block| match block {
+            PromptBlock::ResourceLink { .. } => false,
+            PromptBlock::Resource { uri, .. } => !links.iter().any(|(_, link)| link.as_ref() == uri.as_str()),
+            _ => true,
+        })
+        .filter_map(block_name)
+    {
+        shown.push_str("\n\n_");
+        shown.push_str(&named);
+        shown.push('_');
+    }
+    match role {
+        MessageRole::User => ConvRow::User {
+            seq,
+            text: shown.into(),
+            links,
+        },
+        _ => ConvRow::Agent {
+            seq,
+            text: shown.into(),
+        },
     }
 }
 
@@ -470,6 +493,9 @@ pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, _window: &mut Window,
         ConvRow::Note { seq, icon, text: said } => {
             Marker::new(entry_id("note", *seq), *icon, said.clone()).into_any_element()
         }
+        ConvRow::Event { seq, at, icon, text } => Marker::new(entry_id("event", *seq), *icon, text.clone())
+            .time(crate::item::short_time(*at, Timestamp::now()))
+            .into_any_element(),
         ConvRow::Compaction { seq, text: said } => {
             Marker::divider(entry_id("compaction", *seq), said.clone()).into_any_element()
         }
@@ -479,6 +505,55 @@ pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, _window: &mut Window,
             .and_then(|panel| ItemPanel::brief(panel, cx))
             .unwrap_or_else(|| gpui_kit::div().into_any_element()),
         ConvRow::Working => Marker::working("session-working", text("session.working")).into_any_element(),
+    }
+}
+
+/// What the user did (`action`), in their conversation: "You approved"; on `item`, named when it
+/// is not the conversation's own: "You approved acme/widget#12".
+fn event_text(action: &UserAction, item: Option<&str>) -> SharedString {
+    let key = match action {
+        UserAction::Approved => "session.event.approved",
+        UserAction::RequestedChanges => "session.event.requested_changes",
+        UserAction::Reviewed => "session.event.reviewed",
+        UserAction::Commented => "session.event.commented",
+        UserAction::Replied => "session.event.replied",
+        UserAction::Merged { into: Some(_) } => "session.event.merged_into",
+        UserAction::Merged { into: None } => "session.event.merged",
+        UserAction::ReranChecks => "session.event.reran_checks",
+        UserAction::UpdatedBranch => "session.event.updated_branch",
+        UserAction::MarkedReady => "session.event.marked_ready",
+        UserAction::Closed => "session.event.closed",
+        UserAction::Moved { .. } => "session.event.moved",
+        UserAction::MarkedDone => "session.event.marked_done",
+    };
+    let (base, to) = match action {
+        UserAction::Merged { into: Some(base) } => (base.as_str(), ""),
+        UserAction::Moved { to } => ("", to.as_str()),
+        _ => ("", ""),
+    };
+    let said = if let Some(item) = item {
+        rust_i18n::t!(&format!("{key}.item"), item = item, base = base, to = to)
+    } else {
+        rust_i18n::t!(key, base = base, to = to)
+    };
+    said.into_owned().into()
+}
+
+/// The icon of what the user did (`action`), as the item's page shows it where it can.
+fn event_icon(action: &UserAction) -> IconName {
+    match action {
+        UserAction::Approved => IconName::Check,
+        UserAction::RequestedChanges => IconName::FileDiff,
+        UserAction::Reviewed => IconName::Eye,
+        UserAction::Commented => IconName::MessageCircle,
+        UserAction::Replied => IconName::Reply,
+        UserAction::Merged { .. } => IconName::GitMerge,
+        UserAction::ReranChecks => IconName::RefreshCw,
+        UserAction::UpdatedBranch => IconName::GitBranch,
+        UserAction::MarkedReady => IconName::GitPullRequest,
+        UserAction::Closed => IconName::CircleSlash,
+        UserAction::Moved { .. } => IconName::ArrowRight,
+        UserAction::MarkedDone => IconName::CircleCheck,
     }
 }
 
@@ -701,18 +776,21 @@ mod tests {
             message(5, MessageRole::Agent, "hello"),
         ];
         let led = lead(
-            rows(&entries, false, false, false, &HashMap::new()),
+            rows(&entries, false, false, false, &HashMap::new(), &|_| None),
             Some(written(7, 2)),
         );
         assert_eq!(led[0], ConvRow::Brief(written(7, 2)));
         assert_eq!(led.len(), 3);
         assert_eq!(led_by(&led), Some(written(7, 2)));
         // Earlier entries to read: the marker stays first, at the top.
-        let led = lead(rows(&entries, true, false, false, &HashMap::new()), Some(written(7, 0)));
+        let led = lead(
+            rows(&entries, true, false, false, &HashMap::new(), &|_| None),
+            Some(written(7, 0)),
+        );
         assert!(matches!(led[0], ConvRow::Earlier { .. }));
         assert_eq!(led[1], ConvRow::Brief(written(7, 0)));
         // No brief: the rows as they were.
-        let plain = rows(&entries, false, false, false, &HashMap::new());
+        let plain = rows(&entries, false, false, false, &HashMap::new(), &|_| None);
         assert_eq!(lead(plain.clone(), None), plain);
         assert_eq!(led_by(&plain), None);
         // A new brief replaces only its row.
@@ -741,6 +819,58 @@ mod tests {
         )
     }
 
+    /// What the user did on an item is a row of its own, between the turns: it ends the trace
+    /// before it.
+    #[test]
+    fn what_the_user_did_on_an_item_is_a_row_of_its_own() {
+        let event = gargouille_model::ItemEvent {
+            item: ItemKey::change("github", "github.com", "acme/widget", 12),
+            action: UserAction::Approved,
+        };
+        let entries = [call(1), entry(2, Entry::ItemEvent(event.clone())), call(3)];
+
+        let plain = rows(&entries, false, false, false, &HashMap::new(), &|_| None);
+
+        assert_eq!(plain.len(), 3);
+        assert_eq!(
+            plain[1],
+            ConvRow::Event {
+                seq: 2,
+                at: Timestamp(0),
+                icon: IconName::Check,
+                text: "You approved".into(),
+            }
+        );
+        // In a conversation about other items, it is named.
+        let named = rows(&entries, false, false, false, &HashMap::new(), &|key: &ItemKey| {
+            (*key == event.item).then(|| "acme/widget#12".into())
+        });
+        assert!(matches!(&named[1], ConvRow::Event { text, .. } if text.as_ref() == "You approved acme/widget#12"));
+    }
+
+    /// The item's own conversation says what the user did; another one names the item too.
+    #[test]
+    fn an_item_event_says_what_the_user_did_and_names_the_item_elsewhere() {
+        assert_eq!(event_text(&UserAction::Approved, None), "You approved");
+        assert_eq!(
+            event_text(&UserAction::Approved, Some("acme/widget#12")),
+            "You approved acme/widget#12"
+        );
+        let merged = UserAction::Merged {
+            into: Some("main".into()),
+        };
+        assert_eq!(event_text(&merged, None), "You merged into main");
+        assert_eq!(
+            event_text(&merged, Some("acme/widget#12")),
+            "You merged acme/widget#12 into main"
+        );
+        assert_eq!(event_text(&UserAction::Merged { into: None }, None), "You merged");
+        let moved = UserAction::Moved { to: "In review".into() };
+        assert_eq!(event_text(&moved, Some("ACME-1")), "You moved ACME-1 to In review");
+        assert_eq!(event_text(&UserAction::MarkedDone, None), "You marked done");
+        assert_eq!(event_icon(&merged), IconName::GitMerge);
+    }
+
     fn call(seq: i64) -> TranscriptEntry {
         entry(
             seq,
@@ -760,7 +890,7 @@ mod tests {
             call(4),
             message(5, MessageRole::Agent, "done"),
         ];
-        let rows = rows(&entries, false, false, false, &HashMap::new());
+        let rows = rows(&entries, false, false, false, &HashMap::new(), &|_| None);
         assert_eq!(rows.len(), 3);
         assert!(matches!(&rows[1], ConvRow::Trace { seq: 2, steps, running: false } if steps.len() == 3));
     }
@@ -795,7 +925,7 @@ mod tests {
                 ],
             },
         );
-        let rows = rows(&[sent], false, false, false, &HashMap::new());
+        let rows = rows(&[sent], false, false, false, &HashMap::new(), &|_| None);
         let ConvRow::User { text, links, .. } = &rows[0] else {
             panic!("{rows:?}");
         };
@@ -807,11 +937,11 @@ mod tests {
     #[test]
     fn a_running_turn_shows_it_works() {
         let entries = [message(1, MessageRole::User, "fix it")];
-        let rows_running = rows(&entries, true, false, true, &HashMap::new());
+        let rows_running = rows(&entries, true, false, true, &HashMap::new(), &|_| None);
         assert_eq!(rows_running.first(), Some(&ConvRow::Earlier { loading: false }));
         assert_eq!(rows_running.last(), Some(&ConvRow::Working));
         let entries = [message(1, MessageRole::User, "fix it"), call(2)];
-        let rows_running = rows(&entries, false, false, true, &HashMap::new());
+        let rows_running = rows(&entries, false, false, true, &HashMap::new(), &|_| None);
         assert!(matches!(
             rows_running.last(),
             Some(ConvRow::Trace { running: true, .. })

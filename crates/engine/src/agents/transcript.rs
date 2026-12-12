@@ -9,7 +9,7 @@
 //! - after the first record wakes it, the writer collects for [`WINDOW`], then writes all that
 //!   came; at once, without waiting, when a record cannot wait: a flush ([`Queue::flush`], a turn's
 //!   prompt resolving), the drain on drop, a permission request, a question, a turn ending
-//!   (`SessionState::Idle`);
+//!   (`SessionState::Idle`), what the user did on an item ([`Queue::item_event`]);
 //! - a session's record folds into its last one: a chunk of the same message (role and id) is
 //!   appended to it, a patch of the same tool call merged into it (the patches written at once,
 //!   one write of the entry), a piece of the same compaction's summary added to it;
@@ -56,8 +56,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use gargouille_model::Timestamp;
 use gargouille_model::agent::{MessageRole, Patch, PromptContent, SessionKey, SessionState, ToolCall, Update};
+use gargouille_model::{ItemEvent, Timestamp};
 use gargouille_store::{Commit, Store, TERMINAL_OUTPUT_KEPT};
 use tokio::sync::{Notify, broadcast, oneshot};
 
@@ -135,6 +135,8 @@ enum Record {
     },
     /// The user's prompt, shared with what is sent to the agent.
     UserMessage(SessionKey, Arc<[PromptContent]>, Timestamp),
+    /// What the user did on an item the session is about or links.
+    ItemEvent(SessionKey, ItemEvent, Timestamp),
 }
 
 impl Record {
@@ -147,7 +149,8 @@ impl Record {
             | Self::SessionMessage(session, ..)
             | Self::TerminalOutput { session, .. }
             | Self::Subagent { parent: session, .. }
-            | Self::UserMessage(session, ..) => *session,
+            | Self::UserMessage(session, ..)
+            | Self::ItemEvent(session, ..) => *session,
         }
     }
 
@@ -160,6 +163,8 @@ impl Record {
             ),
             // A sub-agent's events wait for it.
             Self::Subagent { stored, .. } => stored.is_some(),
+            // The user's action waits for it.
+            Self::ItemEvent(..) => true,
             _ => false,
         }
     }
@@ -749,6 +754,12 @@ impl Queue {
         self.send(Record::UserMessage(session, prompt, Timestamp::now()));
     }
 
+    /// What the user did on an item (`event`), for session `session`: in order with what its
+    /// agent tells.
+    pub(crate) fn item_event(&self, session: SessionKey, event: ItemEvent) {
+        self.send(Record::ItemEvent(session, event, Timestamp::now()));
+    }
+
     /// Resolves once everything queued before is written (or the writer stopped), at once: it
     /// does not wait for the writer's window.
     pub(crate) async fn flush(&self) {
@@ -1035,6 +1046,7 @@ fn apply(
                 writer.append_compaction_summary(*session, id, pieces, *at)?;
             }
             Record::UserMessage(session, prompt, at) => writer.add_user_prompt(*session, prompt, *at)?,
+            Record::ItemEvent(session, event, at) => writer.add_item_event(*session, event, *at)?,
         }
     }
     Ok(())

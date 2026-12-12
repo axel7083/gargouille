@@ -40,7 +40,7 @@ pub use write::{FeedCursor, Origin, StillFailing, Writer};
 
 /// The cache's schema version: bump it with any change to `sql/cache.sql`, or to what a
 /// cached value means (a source's details read differently).
-pub const CACHE_VERSION: i64 = 8;
+pub const CACHE_VERSION: i64 = 9;
 
 const CACHE: &str = include_str!("../sql/cache.sql");
 const CACHE_TABLES: &[&str] = &[
@@ -72,6 +72,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../sql/user/0014.sql"),
     include_str!("../sql/user/0015.sql"),
     include_str!("../sql/user/0016.sql"),
+    include_str!("../sql/user/0017.sql"),
 ];
 const READERS: usize = 3;
 

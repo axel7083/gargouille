@@ -1,9 +1,9 @@
 //! A merge request's or an issue's details, as sections.
 
 use gargouille_model::{
-    ApprovalRule, ApprovalRuleKind, Check, CheckConclusion, CheckStatus, CheckStep, Comment, Discussion, Fact, ItemKey,
-    Link, MergeMethod, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, ReviewState, Reviews,
-    RuleState, Section, Timestamp,
+    ApprovalRule, ApprovalRuleKind, Branch, Check, CheckConclusion, CheckStatus, CheckStep, Comment, Discussion, Fact,
+    ItemKey, Link, MergeMethod, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, ReviewState,
+    Reviews, RuleState, Section, Timestamp,
 };
 use gargouille_source::http::{Request, Transport};
 use gargouille_source::{Error, Fetched, Result};
@@ -36,8 +36,8 @@ pub(crate) async fn merge_request(
     )?;
 
     let mut facts = vec![
-        fact("target", &request.target_branch),
-        fact("source", &request.source_branch),
+        branch_fact("target", &request.target_branch, Branch::Base),
+        branch_fact("source", &request.source_branch, Branch::Head),
     ];
     if !request.changes_count.is_empty() {
         // A count of files ("1000+" past that), not of lines.
@@ -364,6 +364,15 @@ fn fact(label: &str, value: &str) -> Fact {
     Fact {
         label: label.to_owned(),
         value: value.to_owned(),
+        branch: None,
+    }
+}
+
+/// A fact naming `branch` of the change, labelled as the forge words it.
+fn branch_fact(label: &str, value: &str, branch: Branch) -> Fact {
+    Fact {
+        branch: Some(branch),
+        ..fact(label, value)
     }
 }
 

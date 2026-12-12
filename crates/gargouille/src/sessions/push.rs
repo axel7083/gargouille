@@ -38,16 +38,10 @@ struct PushForm {
     reading_base: Option<Task<()>>,
 }
 
-/// The branch a pull request about `about` goes into, as its details say (`base` on GitHub,
-/// `target` on GitLab), when they were read.
+/// The branch a pull request about `about` goes into, as its details say
+/// ([`gargouille_model::change_branches`]), when they were read.
 fn base_of(sections: Option<&[Section]>) -> Option<String> {
-    sections?.iter().find_map(|section| match section {
-        Section::Facts(facts) => facts
-            .iter()
-            .find(|fact| fact.label == "base" || fact.label == "target")
-            .map(|fact| fact.value.clone()),
-        _ => None,
-    })
+    gargouille_model::change_branches(sections?).1.map(str::to_owned)
 }
 
 /// Opens the form pushing `model`'s worktree; once pushed, `pushed` says what was done.
@@ -298,22 +292,26 @@ fn submit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gargouille_model::Fact;
+    use gargouille_model::{Branch, Fact};
 
     #[test]
     fn the_base_is_the_items_as_its_details_say() {
-        let facts = |label: &str| {
+        let facts = |label: &str, branch| {
             vec![
                 Section::Description(String::new()),
                 Section::Facts(vec![Fact {
                     label: label.into(),
                     value: "release".into(),
+                    branch,
                 }]),
             ]
         };
-        assert_eq!(base_of(Some(&facts("base"))).as_deref(), Some("release"));
-        assert_eq!(base_of(Some(&facts("target"))).as_deref(), Some("release"));
-        assert_eq!(base_of(Some(&facts("head"))), None);
+        assert_eq!(
+            base_of(Some(&facts("target", Some(Branch::Base)))).as_deref(),
+            Some("release")
+        );
+        assert_eq!(base_of(Some(&facts("head", Some(Branch::Head)))), None);
+        assert_eq!(base_of(Some(&facts("base", None))), None, "a label names no branch");
         assert_eq!(base_of(None), None);
     }
 }

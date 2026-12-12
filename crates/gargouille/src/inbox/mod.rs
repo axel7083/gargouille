@@ -106,8 +106,7 @@ impl Group {
             return Self::of(row);
         }
         match row.care {
-            Care::NeedsMe if row.moved => Self::NeedsMe,
-            Care::NeedsMe => match row.group {
+            Care::NeedsMe => match gargouille_engine::agent_group(row.care, row.moved, row.group, agent) {
                 Some(BriefGroup::Handled) => Self::Dismissed,
                 Some(BriefGroup::Fyi) => Self::Later,
                 Some(BriefGroup::NeedsYou) | None => Self::NeedsMe,
@@ -253,10 +252,30 @@ pub struct InboxView {
     focus: FocusHandle,
     /// No connection is set up: the empty inbox offers to add one.
     no_connections: bool,
-    /// The items whose brief the model is writing (queued or being written): their rows say so.
-    briefing: HashSet<ItemKey>,
+    /// Where the briefs stand, as the status says: the items whose brief the model is writing
+    /// (queued or being written), and those whose brief failed, listed where the rules put them
+    /// (#583). Their rows say so.
+    briefs: BriefMarks,
     _inbox: Subscription,
     _status: Subscription,
+}
+
+/// What the inbox's rows say of their briefs.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct BriefMarks {
+    /// Queued or being written.
+    writing: HashSet<ItemKey>,
+    /// Failed: the rules placed the item.
+    failed: HashSet<ItemKey>,
+}
+
+impl BriefMarks {
+    fn of(briefs: &gargouille_engine::BriefsStatus) -> Self {
+        Self {
+            writing: briefs.being_briefed().cloned().collect(),
+            failed: briefs.failed.iter().cloned().collect(),
+        }
+    }
 }
 
 impl std::fmt::Debug for InboxView {
@@ -291,23 +310,11 @@ impl InboxView {
             cx.notify();
         });
         let status = bridge.read(cx).status().clone();
-        let briefing = status
-            .read(cx)
-            .get()
-            .briefs
-            .being_briefed()
-            .cloned()
-            .collect::<HashSet<_>>();
+        let briefs = BriefMarks::of(&status.read(cx).get().briefs);
         let status = cx.observe(&status, |view: &mut Self, status, cx| {
-            let briefing = status
-                .read(cx)
-                .get()
-                .briefs
-                .being_briefed()
-                .cloned()
-                .collect::<HashSet<_>>();
-            if view.briefing != briefing {
-                view.briefing = briefing;
+            let briefs = BriefMarks::of(&status.read(cx).get().briefs);
+            if view.briefs != briefs {
+                view.briefs = briefs;
                 cx.notify();
             }
         });
@@ -328,7 +335,7 @@ impl InboxView {
             group_keys: Default::default(),
             focus: cx.focus_handle(),
             no_connections,
-            briefing,
+            briefs,
             _inbox: observe,
             _status: status,
         };
@@ -633,7 +640,10 @@ impl InboxView {
             &id,
         )
         .when_some(source, ItemRow::source)
-        .when(self.briefing.contains(&row.key), |item| {
+        .when(self.briefs.failed.contains(&row.key), |item| {
+            item.failed(text("brief.failed_row"))
+        })
+        .when(self.briefs.writing.contains(&row.key), |item| {
             item.pending(text("brief.pending_row"))
         })
         .selected(selected)

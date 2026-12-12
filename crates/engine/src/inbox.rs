@@ -5,7 +5,7 @@ use gargouille_model::{Action, Care, ChecksSummary, DetailCounts, Item, ItemKey,
 use gargouille_store::{BriefRow, CommentFold, EntryRow, Store};
 
 use crate::attention::{self, Facts, ReviewFacts, Why};
-use crate::briefs::ItemBrief;
+use crate::briefs::{self, ItemBrief};
 use crate::search::Search;
 use crate::{Result, Shared};
 
@@ -18,6 +18,21 @@ pub struct InboxQuery {
     pub care: Option<Care>,
     /// Only items this search matches (all of them when it is empty).
     pub search: Search,
+}
+
+/// What the inbox lists, and how many items it does not list yet (#583).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InboxList {
+    /// The items it lists: those placed (see [`InboxList::sorting`]), newest first.
+    pub rows: Vec<InboxRow>,
+    /// How many items the agent is sorting: open items the rules say need the user, whose first
+    /// brief is still to be written. They are listed once it is, where it puts them, or, when it
+    /// cannot be written (the call failed, its answer was refused, the day's calls are spent),
+    /// where the rules put them. Always 0 when briefs are off: the rules place every item.
+    pub sorting: usize,
+    /// A model briefs the items, as read for this list: it is sorted by the agent
+    /// ([`crate::agent_group`]).
+    pub briefs_on: bool,
 }
 
 /// An item of the inbox, merged across the feeds that returned it.
@@ -129,9 +144,10 @@ pub(crate) fn events_only(entries: Vec<EntryRow>, events: &HashSet<String>) -> V
         .collect()
 }
 
-pub(crate) async fn query(shared: &Shared, query: InboxQuery) -> Result<Vec<InboxRow>> {
+pub(crate) async fn query(shared: &Shared, query: InboxQuery) -> Result<InboxList> {
+    let sorting = briefs::Sorting::read(shared).await;
     let (entries, known) = event_entries(shared).await?;
-    let mut rows: Vec<InboxRow> = merge(entries, &known)
+    let (held, mut rows): (Vec<InboxRow>, Vec<InboxRow>) = merge(entries, &known)
         .into_iter()
         .filter(|row| query.include_done || !row.done)
         .filter(|row| query.care.is_none_or(|care| care == row.care))
@@ -141,9 +157,13 @@ pub(crate) async fn query(shared: &Shared, query: InboxQuery) -> Result<Vec<Inbo
                     .search
                     .matches(row, &gargouille_source::reference(&shared.kinds, &row.item.key))
         })
-        .collect();
+        .partition(|row| sorting.holds_back(row, &known));
     with_pictures(shared, rows.iter_mut()).await;
-    Ok(rows)
+    Ok(InboxList {
+        rows,
+        sorting: held.len(),
+        briefs_on: sorting.on(),
+    })
 }
 
 /// `rows` given the local files of their authors' pictures kept. Those not kept are asked for:

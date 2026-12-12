@@ -84,7 +84,7 @@ fn a_list_feeds_items_are_in_views_and_never_in_the_inbox() {
     // Item 2 also through an event: someone commented on it.
     put(&engine, "inbox", &[entry(2, Reason::Comment, Timestamp(20))]);
 
-    let inbox = block_on(engine.inbox(InboxQuery::default())).unwrap();
+    let inbox = block_on(engine.inbox(InboxQuery::default())).unwrap().rows;
     assert_eq!(
         keys(inbox.iter().map(|row| row.item.key.clone())),
         [key(2)],

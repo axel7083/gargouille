@@ -435,6 +435,7 @@ fn reviews(reviews: &[(&str, ReviewState, bool, bool)]) -> Fetched<Vec<Section>>
 fn attention(engine: &Engine, number: u64) -> (Care, Option<Why>) {
     let row = block_on(engine.inbox(InboxQuery::default()))
         .unwrap()
+        .rows
         .into_iter()
         .find(|row| row.item.key == key(number))
         .expect("in the inbox");
@@ -525,7 +526,7 @@ fn my_approval_made_out_of_date_by_a_push_needs_me_until_i_approve_again_or_mark
     assert_eq!(attention(&engine, 1), (Care::NeedsMe, Some(Why::ApprovalReset)));
     block_on(engine.mark_done(key(1), Origin::Click)).unwrap();
     sync(&engine);
-    let open = block_on(engine.inbox(InboxQuery::default())).unwrap();
+    let open = block_on(engine.inbox(InboxQuery::default())).unwrap().rows;
     assert!(open.iter().all(|row| row.item.key != key(1)), "done");
 }
 

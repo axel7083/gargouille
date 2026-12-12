@@ -2550,6 +2550,7 @@ fn without_a_model_an_items_page_says_briefs_are_off_until_dismissed(cx: &mut Te
     wait_until(cx, window, |_, _| {
         futures::executor::block_on(engine.inbox(gargouille_engine::InboxQuery::default()))
             .unwrap()
+            .rows
             .iter()
             .any(|row| {
                 row.brief.as_ref().and_then(|brief| brief.rule) == Some(gargouille_engine::BriefRule::ReviewRequested)
@@ -2772,8 +2773,8 @@ fn a_pending_brief_leads_the_conversation_until_the_brief_replaces_it(cx: &mut T
         ..FakeLlm::default()
     });
     let (window, workspace) = open_workspace(cx, Arc::new(setup));
-    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
-    click(cx, window, row_id(1));
+    // Not listed while it is sorted (#583): opened from a link.
+    open_while_sorted(cx, window, &workspace);
     wait_until(cx, window, |window, cx| {
         let shell = workspace.read(cx).shell().unwrap().read(cx);
         window.try_find("brief-pending").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
@@ -2815,6 +2816,89 @@ fn a_pending_brief_leads_the_conversation_until_the_brief_replaces_it(cx: &mut T
         assert!(
             window.find("brief").bounds().bottom() <= first_message(window),
             "before the turns"
+        );
+    })
+    .unwrap();
+}
+
+/// With briefs on, a new item is not listed until its brief places it: the inbox says how many
+/// are being sorted, and neither counts them nor says they need the user (#583).
+#[gpui_kit::test]
+fn a_new_item_is_listed_once_its_brief_places_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(asked_details());
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    // The model holds its answer until let go.
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+    let (release, held) = futures::channel::oneshot::channel();
+    setup.llm = Arc::new(FakeLlm {
+        held_brief: Arc::new(Mutex::new(Some(held))),
+        ..FakeLlm::default()
+    });
+    let (window, workspace) = open_workspace(cx, Arc::new(setup));
+    let inbox = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let inbox = workspace.read(cx).shell().unwrap().read(cx).inbox().read(cx);
+            (inbox.count(), inbox.needs_me())
+        })
+    };
+    wait_until(cx, window, |window, _| window.try_find("inbox-sorting").is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let spinner = window.find("inbox-sorting");
+        assert_eq!(spinner.role(), Some(Role::ProgressIndicator));
+        assert_eq!(spinner.label(), Some("Being sorted by the agent: 1"));
+        assert!(inside(window, "inbox-sorting", "inbox-header"), "the header's status");
+        assert!(window.try_find(row_id(1)).is_none(), "not listed before its brief");
+    })
+    .unwrap();
+    assert_eq!(inbox(cx), (0, 0), "neither counted nor told");
+
+    release.send(()).unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find(row_id(1)).is_some() && window.try_find("inbox-sorting").is_none()
+    });
+    assert_eq!(
+        groups_named(cx, window, &["needs-me"])[0].3,
+        [1],
+        "in Needs you, where its brief put it"
+    );
+    assert_eq!(inbox(cx), (1, 1));
+}
+
+/// An item open in its tab moves to the group its next brief says, even into a folded one: no
+/// pinning (#583).
+#[gpui_kit::test]
+fn an_open_item_moves_where_its_next_brief_puts_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, workspace) = open_with_brief(cx, &dir, &fake);
+    assert_eq!(groups_named(cx, window, &["needs-me"])[0].3, [1]);
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find(row_id(1)).selected(), Some(true));
+    })
+    .unwrap();
+
+    // Its details change: its next brief says nothing is left for the user.
+    let mut changed = asked_details();
+    changed.push(Section::Description("Change 2 lands first; this one waits.".into()));
+    *fake.details.lock().unwrap() = Some(changed);
+    let engine = engine(cx, &workspace);
+    futures::executor::block_on(engine.refresh_details(key(1))).unwrap();
+    wait_until(cx, window, |window, _| {
+        window.find("brief").label() == Some("Waits on the 1.3 pipeline; nothing for you yet")
+    });
+    let groups = groups_named(cx, window, &["needs-me", "dismissed"]);
+    assert_eq!(
+        (groups[0].2.as_str(), groups[1].2.as_str(), groups[1].1),
+        ("0", "1", false),
+        "moved to Dismissed, folded"
+    );
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window.try_find(row_id(1)).is_none(),
+            "its row folded away with its group"
         );
     })
     .unwrap();
@@ -5606,20 +5690,18 @@ fn an_item_being_briefed_says_so_in_its_row_and_on_its_page(cx: &mut TestAppCont
     *fake.details.lock().unwrap() = Some(asked_details());
     *fake.actions.lock().unwrap() = Some(forge_actions());
     let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+    let held_brief = Arc::new(Mutex::new(None));
     let (release, held) = futures::channel::oneshot::channel();
+    *held_brief.lock().unwrap() = Some(held);
     setup.llm = Arc::new(FakeLlm {
-        held_brief: Arc::new(Mutex::new(Some(held))),
+        held_brief: Arc::clone(&held_brief),
         ..FakeLlm::default()
     });
-    let window = open(cx, Arc::new(setup));
+    let (window, workspace) = open_workspace(cx, Arc::new(setup));
 
-    let marker = (row_id(1), "pending");
-    wait_until(cx, window, |window, _| {
-        window
-            .try_find(marker.clone())
-            .is_some_and(|marker| marker.label() == Some("Writing the brief"))
-    });
-    click(cx, window, row_id(1));
+    // Its first brief: not listed while it is sorted (#583); its page, opened from a link, shows
+    // the brief's card being written.
+    open_while_sorted(cx, window, &workspace);
     wait_until(cx, window, |window, _| window.try_find("brief-pending").is_some());
     cx.update_window(window, |_, window, _| {
         let pending = window.find("brief-pending");
@@ -5629,15 +5711,51 @@ fn an_item_being_briefed_says_so_in_its_row_and_on_its_page(cx: &mut TestAppCont
         assert!(window.try_find("brief").is_none(), "no brief yet");
     })
     .unwrap();
-
     release.send(()).unwrap();
     wait_until(cx, window, |window, _| {
         window.try_find("brief-pending").is_none()
-            && window.try_find(marker.clone()).is_none()
             && window.try_find("brief").is_some()
+            && window.try_find(row_id(1)).is_some()
+            && window.try_find("status-briefs").is_none()
     });
     cx.update_window(window, |_, window, _| {
         assert_eq!(window.find("brief").label(), Some("Checks failed on a renamed task"));
+    })
+    .unwrap();
+
+    // Listed, its brief written again (its details changed): its row says so, its brief stays.
+    let (release, held) = futures::channel::oneshot::channel();
+    *held_brief.lock().unwrap() = Some(held);
+    let mut changed = asked_details();
+    changed.push(Section::Description("The lint job calls a renamed task.".into()));
+    *fake.details.lock().unwrap() = Some(changed);
+    let engine = engine(cx, &workspace);
+    futures::executor::block_on(engine.refresh_details(key(1))).unwrap();
+    let marker = (row_id(1), "pending");
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find(marker.clone())
+            .is_some_and(|marker| marker.label() == Some("Writing the brief"))
+    });
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("brief").is_some(), "the brief stays shown (#581)");
+        assert!(window.try_find("brief-pending").is_none());
+    })
+    .unwrap();
+    release.send(()).unwrap();
+    wait_until(cx, window, |window, _| window.try_find(marker.clone()).is_none());
+}
+
+/// Opens item 1, not listed while the agent sorts it (#583), by its key, as a link does.
+fn open_while_sorted(cx: &mut TestAppContext, window: AnyWindowHandle, workspace: &gpui_kit::Entity<Workspace>) {
+    wait_until(cx, window, |window, _| window.try_find("inbox-sorting").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find(row_id(1)).is_none(), "not listed while it is sorted");
+    })
+    .unwrap();
+    let shell = cx.update(|cx| workspace.read(cx).shell().expect("the engine started").clone());
+    cx.update_window(window, |_, window, cx| {
+        shell.update(cx, |shell, cx| shell.open_item(key(1), window, cx));
     })
     .unwrap();
 }
@@ -5665,11 +5783,19 @@ fn failed_briefs_are_told_and_retried_from_the_status_bar(cx: &mut TestAppContex
             .as_deref()
             == Some("1 brief failed")
     });
+    // Listed where the rules put it (#583), its row says the agent did not place it (#571).
+    let marker = (row_id(1), "failed");
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find(marker.clone())
+            .is_some_and(|marker| marker.label() == Some("The brief failed"))
+    });
     offline.store(false, Ordering::SeqCst);
     click(cx, window, "status-briefs-retry");
     wait_until(cx, window, |window, _| {
         window.try_find("status-briefs").is_none()
             && written_by(window, (row_id(1), "brief")).as_deref() == Some("· Checks failed on a renamed task")
+            && window.try_find(marker.clone()).is_none()
     });
 }
 

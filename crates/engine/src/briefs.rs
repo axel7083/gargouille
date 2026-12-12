@@ -12,11 +12,12 @@
 //! wrote none (waiting for a call, no answer, an answer refused) is stored as where its next call
 //! stands and never replaces it (#581); the brief stays, for the item's newer versions too, until
 //! the next one is written. A round reads the inbox once and queues what is due (the newest
-//! first), writing at once, as waiting for its call, the rules' brief of each item that has no
-//! brief yet (the model's replaces it: an item opened while it waits is not empty), then asks the
+//! first), writing nothing while an item waits for its call: the inbox lists an item once its
+//! brief placed it ([`Sorting`], #583). It then asks the
 //! model about [`CONCURRENT_CALLS`] items at a time until the queue is empty or
 //! [`MAX_CALLS_PER_DAY`] calls were sent in the last day; those left are then written as waiting
-//! (their brief stays shown; one with none shows the rules'). Each item is read again just before its call, so what changed since the round began is in
+//! (their brief stays shown; one with none shows the rules', and is listed where they put it).
+//! A brief written tells the user when it placed its item in Needs you. Each item is read again just before its call, so what changed since the round began is in
 //! its prompt. An item opened while a round runs goes to the front of its queue; items that come
 //! due while it runs (a feed read) join its end. A call that gave no answer is tried again later,
 //! longer after each failure in a row ([`retry_after`]: 30 min, 2 h, then a day; the count is kept
@@ -36,7 +37,7 @@ use gargouille_llm::Role;
 use gargouille_model::{Care, ItemKey, ItemState, Timestamp};
 use gargouille_store::{BriefRow, NewBrief, WrittenRow};
 
-use crate::{Result, Shared, agents, inbox, models};
+use crate::{Result, Shared, agents, details, inbox, models, sync};
 
 /// How many brief calls a round has running at once.
 pub(crate) const CONCURRENT_CALLS: usize = 4;
@@ -260,6 +261,80 @@ async fn open_needing(shared: &Shared) -> Result<(Vec<inbox::InboxRow>, inbox::K
     Ok((open, known))
 }
 
+/// Where the inbox's items stand with their briefs (#583): with briefs on, an item briefs are
+/// written for is listed once its brief places it; one they can't be written for (briefs off, not
+/// connected, not open, not the user's to do, moved by hand) is placed by the rules at once.
+pub(crate) struct Sorting {
+    /// A model briefs the items.
+    on: bool,
+    /// The connections connected: an item of another is not briefed.
+    connected: std::collections::HashSet<String>,
+}
+
+impl Sorting {
+    /// Whether briefs are on (a configuration that cannot be read is off, as the briefs
+    /// themselves fall back to the rules), and which connections are connected, as of now.
+    pub(crate) async fn read(shared: &Shared) -> Self {
+        let on = models::model(shared, Role::Brief)
+            .await
+            .is_ok_and(|choice| choice.is_some());
+        let connected = shared
+            .connectors
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect();
+        Self { on, connected }
+    }
+
+    /// Whether `row`'s brief places it: briefs are on and one is written for it.
+    fn briefed(&self, row: &inbox::InboxRow) -> bool {
+        self.on && !row.moved && needs_a_brief(row) && self.connected.contains(&row.item.connection)
+    }
+
+    /// Whether the inbox holds `row` back while the agent sorts it: its brief places it, and
+    /// nothing was tried for it yet ([`inbox::Known::briefs`]: a brief, or an attempt that failed
+    /// or waits for tomorrow's calls, places it, by the rules for an attempt). Once listed, it is
+    /// never held back again: a newer brief moves it.
+    pub(crate) fn holds_back(&self, row: &inbox::InboxRow, known: &inbox::Known) -> bool {
+        self.briefed(row) && !known.briefs.contains_key(&row.item.key)
+    }
+
+    /// Whether `row` was placed as it is now: by the rules, or by a brief (or an attempt) of its
+    /// latest version. A notification waits for it.
+    pub(crate) fn placed(&self, row: &inbox::InboxRow, known: &inbox::Known) -> bool {
+        !self.briefed(row)
+            || known
+                .briefs
+                .get(&row.item.key)
+                .is_some_and(|latest| latest.version >= row.item.updated_at)
+    }
+
+    /// Whether a model briefs the items: the inbox is sorted by the agent.
+    pub(crate) fn on(&self) -> bool {
+        self.on
+    }
+
+    /// Whether `row` is in the inbox's Needs you: it needs the user, not done, and its brief
+    /// does not put it elsewhere ([`agent_group`]).
+    pub(crate) fn needs_you(&self, row: &inbox::InboxRow) -> bool {
+        let group = row.brief.as_ref().and_then(|brief| brief.group);
+        !row.done
+            && row.care == Care::NeedsMe
+            && agent_group(row.care, row.moved, group, self.on).is_none_or(|group| group == Group::NeedsYou)
+    }
+}
+
+/// Where the agent puts an item, sorted by the agent (`agent`: a model briefs the items): an item
+/// that needs the user (`care`) goes where its brief says (`brief`), unless the user moved it by
+/// hand (`moved`). None when it is not the agent's to place: the rules' care says where it goes.
+/// The one rule the inbox's groups and its notifications follow.
+#[must_use]
+pub fn agent_group(care: Care, moved: bool, brief: Option<Group>, agent: bool) -> Option<Group> {
+    (agent && care == Care::NeedsMe && !moved).then_some(brief).flatten()
+}
+
 /// Whether `row` is briefed: open, not done, it needs the user.
 fn needs_a_brief(row: &inbox::InboxRow) -> bool {
     row.care == Care::NeedsMe && !row.done && matches!(row.item.state, ItemState::Open | ItemState::Draft)
@@ -311,8 +386,12 @@ async fn prepare(
         return Ok(None);
     };
     // Details read in the background come first: a brief written without them would be written
-    // again once they are.
-    if sections.is_none() && connector.refresh_every(item, Some(Care::NeedsMe)).is_some() {
+    // again once they are. Not when they won't come (refused, failed, the quota kept for the
+    // user): briefed from its row, the item is placed, not held back for good (#583).
+    if sections.is_none()
+        && connector.refresh_every(item, Some(Care::NeedsMe)).is_some()
+        && details::coming(shared, item, std::time::Instant::now())
+    {
         return Ok(None);
     }
     let actions = connector.actions(item, sections.as_deref().unwrap_or_default());
@@ -357,19 +436,33 @@ async fn prepare(
     }))
 }
 
-/// Writes `brief` and tells.
-async fn put(shared: &Shared, brief: NewBrief) -> Result<()> {
-    let (_, commit) = shared.store(move |store| store.write(|w| w.put_brief(&brief))).await?;
+/// Writes `briefs` in one transaction and tells.
+async fn put(shared: &Shared, briefs: Vec<NewBrief>) -> Result<()> {
+    if briefs.is_empty() {
+        return Ok(());
+    }
+    let ((), commit) = shared
+        .store(move |store| {
+            store.write(|w| {
+                for brief in &briefs {
+                    w.put_brief(brief)?;
+                }
+                Ok(())
+            })
+        })
+        .await?;
     shared.publish(commit);
     Ok(())
 }
 
 /// The open items that need the user whose brief is due and asks the model, newest first, but
-/// those in `known` (queued, written or being written). Written at once, in one transaction: the
-/// rules' brief of each when no model is asked; else, as waiting for its call (`budget`), that of
-/// each item with nothing stored yet, so that it is not empty while it waits, and of each item
-/// when the day has no call left. An item with a brief keeps it until the next one replaces it,
-/// and one asked from the same (a call that failed, asked again) is left as it is.
+/// those in `known` (queued, written or being written). Without a model, the rules' brief of each
+/// is written at once, in one transaction. With one, nothing is written while an item waits for
+/// its call: an item with a brief keeps it until the next one replaces it (#581), one with none
+/// is not listed until its brief places it (#583); when the day has no call left, each is written
+/// as waiting (`budget`), the rules placing an item with no brief. One asked from the same (a
+/// call that failed, asked again) is left as it is. A brief that still holds is kept for the
+/// item's version ([`prepare`]); what this placed is told ([`sync::notify_new`]).
 async fn scan(
     shared: &Shared,
     asking: &Asking<'_>,
@@ -384,36 +477,28 @@ async fn scan(
             continue;
         };
         if asking.choice.is_some() {
-            // Asked from the same, it already shows: a call that failed, asked again.
-            let asked_already = latest.is_some_and(|latest| latest.fingerprint == brief.fingerprint);
-            // Something shows while it waits for its call: its brief, or an earlier attempt's.
-            // Not reached today, it is written as waiting once the round's calls are spent.
-            let shows_meanwhile = latest.is_some() && can_call;
+            // Asked today: nothing is written while it waits for its call. An item with a brief
+            // keeps it until the next one replaces it (#581); one with none is not listed until
+            // its brief places it (#583). Not reached today, it is written as waiting once the
+            // round's calls are spent.
             if can_call {
                 due.push(row);
-            }
-            if asked_already || shows_meanwhile {
                 continue;
             }
+            // No call left today: written as waiting, the rules' brief placing an item with none.
             brief.failure = Some("budget".to_owned());
         }
         writes.push(brief);
     }
-    if writes.is_empty() {
-        return Ok((due, false));
+    let wrote = !writes.is_empty();
+    put(shared, writes).await?;
+    // A brief that holds for the item's new version, or one written as waiting (the rules placing
+    // it), places it as it is now: told now. Without a model, the rules placed every item when
+    // its feed stored it: told then.
+    if asking.choice.is_some() {
+        sync::notify_new(shared).await;
     }
-    let ((), commit) = shared
-        .store(move |store| {
-            store.write(|w| {
-                for brief in &writes {
-                    w.put_brief(brief)?;
-                }
-                Ok(())
-            })
-        })
-        .await?;
-    shared.publish(commit);
-    Ok((due, true))
+    Ok((due, wrote))
 }
 
 /// The item asked first, when the round has it to brief: to the front of `queue`, or from the
@@ -532,24 +617,41 @@ async fn write_due(shared: &Shared) -> Result<(bool, Option<usize>)> {
             Some(brief) = calls.next() => {
                 writing.retain(|key| key != &brief.item);
                 written += 1;
-                put(shared, brief).await?;
+                put(shared, vec![brief]).await?;
+                // Placed by the agent: told when in Needs you.
+                sync::notify_new(shared).await;
                 wrote = true;
             }
             // An item opened, or new ones due: looked at above.
             () = shared.briefs_nudge.notified() => {}
         }
     }
-    // No call left today: those still queued are written as waiting; their brief stays shown.
+    wrote |= wait_for_tomorrow(shared, queue, &asking).await?;
+    // What the round placed and was not told yet (written as waiting, a brief held for a newer
+    // version): told once.
+    sync::notify_new(shared).await;
+    Ok((wrote, Some(day_left)))
+}
+
+/// No call left today: the items still in `queue` are written as waiting, in one transaction;
+/// their brief stays shown, the rules placing one with none. Says whether it wrote any.
+async fn wait_for_tomorrow(
+    shared: &Shared,
+    queue: std::collections::VecDeque<inbox::InboxRow>,
+    asking: &Asking<'_>,
+) -> Result<bool> {
+    let mut left = Vec::new();
     for row in queue {
         let lookup = row.item.key.clone();
         let latest = shared.store(move |store| store.read(|r| r.brief(&lookup))).await?;
-        if let Some(Due { mut brief, .. }) = prepare(shared, &row, latest.as_ref(), &asking, false).await? {
+        if let Some(Due { mut brief, .. }) = prepare(shared, &row, latest.as_ref(), asking, false).await? {
             brief.failure = Some("budget".to_owned());
-            put(shared, brief).await?;
-            wrote = true;
+            left.push(brief);
         }
     }
-    Ok((wrote, Some(day_left)))
+    let wrote = !left.is_empty();
+    put(shared, left).await?;
+    Ok(wrote)
 }
 
 /// Asks `choice` (the `brief` role's model) `prompt`, `offered` actions to suggest: `brief` takes

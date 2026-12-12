@@ -122,6 +122,10 @@ fn sync(engine: &Engine) {
 }
 
 fn rows(engine: &Engine) -> Vec<InboxRow> {
+    list(engine).rows
+}
+
+fn list(engine: &Engine) -> crate::InboxList {
     block_on(engine.inbox(InboxQuery::default())).unwrap()
 }
 
@@ -270,29 +274,33 @@ fn a_round_writes_every_brief_due_while_calls_are_left() {
 
 /// The items `numbers` to brief, whose answers each wait for a permit, `sent` brief calls already
 /// made today; the round runs in a thread.
-fn held_round(
-    numbers: &[u64],
-    sent: u64,
-) -> (
+fn held_round(numbers: &[u64], sent: u64) -> HeldRound {
+    held_round_of(script(numbers, failed()), &vec!["needs_you"; numbers.len()], sent)
+}
+
+/// An engine, its provider, the permits its answers wait for and its source.
+type HeldRound = (
     TempDir,
     Arc<Provider>,
     Arc<tokio::sync::Semaphore>,
     Arc<Engine>,
     Arc<Script>,
-) {
+);
+
+/// [`held_round`] on `script`, the model putting the items in `groups`, in the order it is asked.
+fn held_round_of(script: Arc<Script>, groups: &[&str], sent: u64) -> HeldRound {
     let dir = TempDir::new();
     providers(&dir, MODELS);
     let provider = Arc::new(Provider::default());
-    for _ in numbers {
+    for group in groups {
         provider.anthropic.on(
             Method::Post,
             "/v1/messages",
-            answer(&written("Checks failed", "needs_you", &json!([]))),
+            answer(&written("Checks failed", group, &json!([]))),
         );
     }
     let permits = Arc::new(tokio::sync::Semaphore::new(0));
     *provider.permits.lock().unwrap() = Some(Arc::clone(&permits));
-    let script = script(numbers, failed());
     let engine = Arc::new(start(&dir, &script, &provider));
     let calls: Vec<gargouille_store::NewLlmCall> = (0..sent)
         .map(|_| gargouille_store::NewLlmCall {
@@ -355,19 +363,213 @@ fn the_briefs_progress_is_published_as_they_are_written_a_few_at_once() {
 }
 
 #[test]
-fn an_item_queued_shows_the_rules_brief_before_its_call() {
+fn a_new_item_is_not_listed_until_its_brief_places_it() {
+    let (_dir, _provider, permits, engine, _script) = held_round_of(script(&[1], failed()), &["fyi"], 0);
+    briefs_when(&engine, |status| status.writing == [key(1)]);
+
+    let inbox = list(&engine);
+    assert!(inbox.rows.is_empty(), "not listed before its brief (#583)");
+    assert_eq!(inbox.sorting, 1, "the inbox says one is being sorted");
+    assert!(
+        engine.shared.store.read(|r| r.brief(&key(1))).unwrap().is_none(),
+        "nothing stored while it waits for its call: nothing shows it"
+    );
+
+    permits.add_permits(1);
+    briefs_when(&engine, |status| *status == BriefsStatus::default());
+    let inbox = list(&engine);
+    assert_eq!(inbox.sorting, 0);
+    let brief = row(&engine, 1).brief.expect("listed once its brief is written");
+    assert_eq!(brief.group, Some(BriefGroup::Fyi), "where its brief put it");
+}
+
+#[test]
+fn an_item_queued_behind_others_is_not_listed_before_its_call() {
     let numbers: Vec<u64> = (1..=6).collect();
     let (_dir, _provider, permits, engine, _script) = held_round(&numbers, 0);
     briefs_when(&engine, |status| {
         status.writing.len() == crate::briefs::CONCURRENT_CALLS
     });
 
-    // Behind 4 others: not asked yet, but not empty either.
-    let brief = row(&engine, 1).brief.expect("the rules' brief at once");
-    assert!(brief.rule.is_some() && brief.written.is_none());
+    // Behind 4 others: not asked yet, not listed either.
+    assert_eq!(rows(&engine), []);
+    assert_eq!(list(&engine).sorting, 6);
     permits.add_permits(6);
     briefs_when(&engine, |status| *status == BriefsStatus::default());
-    assert!(row(&engine, 1).brief.unwrap().written.is_some(), "then the model's");
+    assert!(
+        row(&engine, 1).brief.unwrap().written.is_some(),
+        "then listed with the model's"
+    );
+    assert_eq!(list(&engine).sorting, 0);
+}
+
+#[test]
+fn without_a_model_an_item_is_listed_at_once() {
+    let dir = TempDir::new();
+    providers(&dir, "");
+    let script = script(&[1], failed());
+    // Its details never read: no brief, not even the rules'.
+    *script.refresh_every.lock().unwrap() = None;
+    *script.details_always.lock().unwrap() = None;
+    let engine = start(&dir, &script, &Arc::new(Provider::default()));
+    block_on(engine.sync_once()).unwrap();
+
+    let inbox = list(&engine);
+    assert_eq!(inbox.sorting, 0, "briefs off: the rules place every item");
+    assert_eq!(inbox.rows.len(), 1);
+}
+
+#[test]
+fn an_item_whose_brief_failed_is_listed_where_the_rules_put_it() {
+    let dir = TempDir::new();
+    providers(&dir, MODELS);
+    let provider = Arc::new(Provider::default());
+    // Off the schema, asked again once: no answer, each call.
+    let off = answer(&json!({"title": "No group", "body": "", "why": "", "actions": []}));
+    for _ in 0..4 {
+        provider.anthropic.on(Method::Post, "/v1/messages", off.clone());
+    }
+    let engine = start(&dir, &script(&[1, 2], failed()), &provider);
+    sync(&engine);
+
+    assert_eq!(sorted(engine.status().borrow().briefs.failed.clone()), [key(1), key(2)]);
+    let inbox = list(&engine);
+    assert_eq!(inbox.sorting, 0, "not held back through the retries");
+    for number in [1, 2] {
+        let brief = row(&engine, number).brief.expect("the rules' brief");
+        assert_eq!(
+            (brief.rule, brief.group, brief.written),
+            (Some(BriefRule::ReviewRequested), Some(BriefGroup::NeedsYou), None),
+            "where the rules put it"
+        );
+    }
+}
+
+/// Briefs on, item 1 needs the user and its details can't be read (`error`, each time): its brief
+/// can't wait for them.
+fn details_refused(error: fn() -> gargouille_source::Error) -> (TempDir, Engine) {
+    let dir = TempDir::new();
+    providers(&dir, MODELS);
+    let provider = Arc::new(Provider::default());
+    provider.anthropic.on(
+        Method::Post,
+        "/v1/messages",
+        answer(&written("Your review is asked", "needs_you", &json!([]))),
+    );
+    let script = script(&[1], failed());
+    *script.details_always.lock().unwrap() = None;
+    for _ in 0..4 {
+        script.details.lock().unwrap().push_back(Err(error()));
+    }
+    let engine = start(&dir, &script, &provider);
+    sync(&engine);
+    (dir, engine)
+}
+
+#[test]
+fn an_item_whose_details_cannot_be_read_is_briefed_from_its_row_and_listed() {
+    let (_dir, engine) = details_refused(|| gargouille_source::Error::NotFound);
+    super::eventually(|| list(&engine).sorting == 0);
+    let brief = row(&engine, 1).brief.expect("briefed from its row alone");
+    assert!(brief.written.is_some(), "the model wrote it without the details");
+}
+
+#[test]
+fn an_item_of_a_connection_whose_details_are_refused_is_briefed_from_its_row_and_listed() {
+    let (_dir, engine) = details_refused(|| gargouille_source::Error::Unauthorized("SSO".into()));
+    super::eventually(|| list(&engine).sorting == 0);
+    assert!(row(&engine, 1).brief.is_some_and(|brief| brief.written.is_some()));
+}
+
+#[test]
+fn a_new_notification_and_a_different_brief_move_an_item_even_while_open() {
+    let (_dir, provider, permits, engine, script) = held_round(&[1], 0);
+    briefs_when(&engine, |status| status.writing == [key(1)]);
+    permits.add_permits(1);
+    super::eventually(|| rows(&engine).first().is_some_and(|row| row.brief.is_some()));
+    assert_eq!(row(&engine, 1).brief.unwrap().group, Some(BriefGroup::NeedsYou));
+
+    // A new notification, the item open in its tab: its details read again, its next brief says
+    // it is handled.
+    provider.anthropic.on(
+        Method::Post,
+        "/v1/messages",
+        answer(&written("Merged by the release bot", "handled", &json!([]))),
+    );
+    let mut fresh = failed();
+    fresh.push(Section::Description("The release bot takes it from here.".into()));
+    *script.details_always.lock().unwrap() = Some(fresh);
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(500))], "e2")));
+    let syncing = Arc::clone(&engine);
+    std::thread::spawn(move || {
+        sync(&syncing);
+        block_on(syncing.refresh_details(key(1))).unwrap();
+    });
+    briefs_when(&engine, |status| status.writing == [key(1)]);
+    assert_eq!(
+        row(&engine, 1).brief.unwrap().group,
+        Some(BriefGroup::NeedsYou),
+        "listed where its brief put it until the next one: never hidden again"
+    );
+
+    permits.add_permits(1);
+    super::eventually(|| row(&engine, 1).brief.unwrap().group == Some(BriefGroup::Handled));
+    assert_eq!(list(&engine).sorting, 0);
+}
+
+#[test]
+fn an_item_is_notified_once_its_brief_places_it_in_needs_you() {
+    let fresh = Timestamp(Timestamp::now().0 + 60_000);
+    let script = script(&[], failed());
+    script.polls.lock().unwrap().clear();
+    script.polls.lock().unwrap().push_back(Ok(poll(
+        vec![
+            entry(1, Reason::ReviewRequested, fresh),
+            entry(2, Reason::ReviewRequested, Timestamp(fresh.0 + 1)),
+        ],
+        "e1",
+    )));
+    // Change 2, the newest, is asked first: handled; change 1 needs the user.
+    let (_dir, _provider, permits, engine, script) = held_round_of(script, &["handled", "needs_you"], 0);
+    let mut notifications = engine.notifications();
+    briefs_when(&engine, |status| status.writing.len() == 2);
+    // The feed read told what it could before we listened: read what was recorded.
+    let told = |number| {
+        let version = Timestamp(fresh.0 + i64::try_from(number).unwrap() - 1);
+        engine
+            .shared
+            .store
+            .read(|r| r.was_notified(&key(number), version))
+            .unwrap()
+    };
+    assert!(!told(1) && !told(2), "nothing told before it is placed");
+
+    permits.add_permits(2);
+    briefs_when(&engine, |status| *status == BriefsStatus::default());
+    super::eventually(|| told(1));
+    let notification = notifications.try_recv().expect("told once placed");
+    assert_eq!(notification.key, key(1));
+    assert!(
+        notifications.try_recv().is_err(),
+        "change 2 was placed out of Needs you"
+    );
+    assert!(told(1) && !told(2));
+
+    // Updated, asked the same: its brief holds for the new version, which is told at once, not
+    // at the next feed read.
+    let newer = Timestamp(fresh.0 + 10);
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, newer)], "e2")));
+    sync(&engine);
+    super::eventually(|| engine.shared.store.read(|r| r.was_notified(&key(1), newer)).unwrap());
+    assert_eq!(notifications.try_recv().map(|told| told.key), Ok(key(1)));
 }
 
 #[test]
@@ -380,7 +582,11 @@ fn a_model_brief_stays_until_the_next_one_replaces_it() {
     );
     briefs_when(&engine, |status| status.writing == [key(1)]);
     permits.add_permits(1);
-    super::eventually(|| row(&engine, 1).brief.is_some_and(|brief| brief.written.is_some()));
+    super::eventually(|| {
+        rows(&engine)
+            .first()
+            .is_some_and(|row| row.brief.as_ref().is_some_and(|brief| brief.written.is_some()))
+    });
     let first = row(&engine, 1).brief.expect("the model's brief");
 
     // Opened: its details changed, its brief is written again (#581).
@@ -500,7 +706,11 @@ fn an_item_updated_keeps_its_brief_shown_until_the_next_one_is_written() {
     );
     briefs_when(&engine, |status| status.writing == [key(1)]);
     permits.add_permits(1);
-    super::eventually(|| row(&engine, 1).brief.is_some_and(|brief| brief.written.is_some()));
+    super::eventually(|| {
+        rows(&engine)
+            .first()
+            .is_some_and(|row| row.brief.as_ref().is_some_and(|brief| brief.written.is_some()))
+    });
     let first = row(&engine, 1).brief.expect("the model's brief");
 
     // A comment: the feed lists it updated, its details changed.

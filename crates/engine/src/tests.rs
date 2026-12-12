@@ -597,7 +597,7 @@ fn eventually(mut check: impl FnMut() -> bool) {
 }
 
 fn inbox(engine: &Engine, query: InboxQuery) -> Vec<crate::InboxRow> {
-    futures::executor::block_on(engine.inbox(query)).unwrap()
+    futures::executor::block_on(engine.inbox(query)).unwrap().rows
 }
 
 // ----- tests -----
@@ -1712,7 +1712,9 @@ fn an_opened_items_people_pictures_are_kept_and_given_to_its_view() {
     futures::executor::block_on(engine.sync_once()).unwrap();
     let view = futures::executor::block_on(engine.item(key(1))).unwrap().unwrap();
     assert!(view.avatars.is_empty(), "nothing read before it is opened or listed");
-    let rows = futures::executor::block_on(engine.inbox(InboxQuery::default())).unwrap();
+    let rows = futures::executor::block_on(engine.inbox(InboxQuery::default()))
+        .unwrap()
+        .rows;
     assert_eq!(rows[0].author_picture, None, "its row: initials until it is kept");
 
     let mut changes = engine.changes();
@@ -1747,7 +1749,9 @@ fn an_opened_items_people_pictures_are_kept_and_given_to_its_view() {
     );
 
     // The lists' rows draw their author's picture once it is kept.
-    let rows = futures::executor::block_on(engine.inbox(InboxQuery::default())).unwrap();
+    let rows = futures::executor::block_on(engine.inbox(InboxQuery::default()))
+        .unwrap()
+        .rows;
     assert_eq!(rows[0].author_picture.as_ref(), Some(author), "the inbox's row");
     let rows = futures::executor::block_on(engine.view(crate::ViewId::ReviewRequests)).unwrap();
     assert_eq!(rows[0].row.author_picture.as_ref(), Some(author), "a view's row");

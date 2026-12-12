@@ -32,8 +32,8 @@ use futures::StreamExt as _;
 use futures::channel::{mpsc, oneshot};
 use futures::future::Either;
 use gargouille_engine::{
-    BriefGroup, Change, Changed, Engine, InboxQuery, InboxRow, ItemView, RecvError, Search, Status, TryRecvError,
-    ViewId, ViewInfo, ViewRow,
+    BriefGroup, Change, Changed, Engine, InboxList, InboxQuery, InboxRow, ItemView, RecvError, Search, Status,
+    TryRecvError, ViewId, ViewInfo, ViewRow,
 };
 use gargouille_model::agent::{RequestId, SessionKey, SessionState, Update, Window};
 use gargouille_model::{Care, ItemKey, ItemState, ItemType, Timestamp};
@@ -153,6 +153,8 @@ pub struct LiveQuery {
     loaded: bool,
     /// A model briefs the items: the inbox is sorted by the agent.
     agent_sorted: bool,
+    /// How many items it does not list yet: the agent is sorting them (#583).
+    sorting: usize,
 }
 
 impl LiveQuery {
@@ -185,6 +187,21 @@ impl LiveQuery {
     #[must_use]
     pub fn rules_only(&self) -> bool {
         self.loaded && !self.agent_sorted
+    }
+
+    /// How many items it does not list yet, the agent sorting them: each is listed once its brief
+    /// places it ([`gargouille_engine::InboxList::sorting`]).
+    #[must_use]
+    pub fn sorting(&self) -> usize {
+        self.sorting
+    }
+
+    /// Says how many items the agent is sorting (the bridge, and tests).
+    pub fn set_sorting(&mut self, sorting: usize, cx: &mut Context<Self>) {
+        if self.sorting != sorting {
+            self.sorting = sorting;
+            cx.notify();
+        }
     }
 
     /// Says whether a model briefs the items (the bridge, and tests).
@@ -366,6 +383,7 @@ impl Bridge {
                 rows: Vec::new(),
                 loaded: false,
                 agent_sorted: false,
+                sorting: 0,
             });
             let status = cx.new(|_| SyncStatus::default());
             let views = cx.new(|_| ViewList::default());
@@ -465,6 +483,7 @@ impl Bridge {
             rows: Vec::new(),
             loaded: false,
             agent_sorted,
+            sorting: 0,
         });
         self.searches.retain(|search| search.upgrade().is_some());
         self.searches.push(model.downgrade());
@@ -847,15 +866,12 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
                 return;
             };
             let inbox_touched = everything || touched.iter().any(|change| touches_inbox(change.entity));
-            // `providers.toml` is read anew: sorted by the agent once a model briefs the items.
-            let (rows, agent_sorted) = if inbox_touched {
-                (
-                    Some(engine.inbox(query).await),
-                    // Unreadable: rules only, as the briefs themselves fall back to.
-                    Some(engine.briefs_on().await.unwrap_or(false)),
-                )
+            // Read with whether a model briefs the items (`providers.toml` read anew): sorted by
+            // the agent once one does.
+            let rows = if inbox_touched {
+                Some(engine.inbox(query).await)
             } else {
-                (None, None)
+                None
             };
             let (views, view_rows) = read_views(&engine, open_views, everything || touches_views_any(&touched)).await;
             let fetched = read_fetched(&engine, &touched, rows.as_ref(), fetched_keys, everything).await;
@@ -882,7 +898,7 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
             everything = false;
             first_round = false;
             let applied = bridge.update(cx, |bridge, cx| {
-                bridge.apply_inbox(rows, agent_sorted, &fetched, context, cx);
+                bridge.apply_inbox(rows, &fetched, context, cx);
                 bridge.apply_views(views, view_rows, cx);
                 bridge.apply_searches(found, cx);
                 for (key, view) in items {
@@ -936,12 +952,12 @@ async fn read_views(engine: &Engine, open: Vec<ViewId>, touched: bool) -> ViewsR
 async fn read_fetched(
     engine: &Engine,
     touched: &[Change],
-    rows: Option<&gargouille_engine::Result<Vec<InboxRow>>>,
+    rows: Option<&gargouille_engine::Result<InboxList>>,
     held: Vec<ItemKey>,
     everything: bool,
 ) -> Vec<gargouille_model::Item> {
     let in_inbox: HashSet<&ItemKey> = match rows {
-        Some(Ok(rows)) => rows.iter().map(|row| &row.item.key).collect(),
+        Some(Ok(list)) => list.rows.iter().map(|row| &row.item.key).collect(),
         // The inbox was not read: nothing it holds changed.
         _ => HashSet::new(),
     };
@@ -1051,7 +1067,7 @@ async fn read_searches(
     engine: &Engine,
     searches: Vec<(WeakEntity<LiveQuery>, InboxQuery)>,
     touched: bool,
-) -> Vec<(WeakEntity<LiveQuery>, gargouille_engine::Result<Vec<InboxRow>>)> {
+) -> Vec<(WeakEntity<LiveQuery>, gargouille_engine::Result<InboxList>)> {
     let mut found = Vec::new();
     if touched {
         for (search, query) in searches {
@@ -1081,23 +1097,28 @@ impl Bridge {
     /// changed.
     fn apply_inbox(
         &mut self,
-        rows: Option<gargouille_engine::Result<Vec<InboxRow>>>,
-        agent_sorted: Option<bool>,
+        rows: Option<gargouille_engine::Result<InboxList>>,
         fetched: &[gargouille_model::Item],
         context: Option<gargouille_engine::Result<gargouille_engine::ReferenceContext>>,
         cx: &mut Context<Self>,
     ) {
         let mut references = false;
-        if let Some(sorted) = agent_sorted {
-            self.inbox.update(cx, |inbox, cx| inbox.set_agent_sorted(sorted, cx));
-        }
-        if let Some(Ok(rows)) = rows {
+        if let Some(Ok(list)) = rows {
+            self.inbox
+                .update(cx, |inbox, cx| inbox.set_agent_sorted(list.briefs_on, cx));
             let now = Timestamp::now();
-            let rows: Vec<Row> = rows.iter().map(|row| Row::from_inbox(&self.engine, row, now)).collect();
+            let rows: Vec<Row> = list
+                .rows
+                .iter()
+                .map(|row| Row::from_inbox(&self.engine, row, now))
+                .collect();
             // The items in text change in the frame their rows do.
             let agent = self.inbox.read(cx).agent_sorted();
             references |= self.live.set_rows(&rows, agent, cx);
-            self.inbox.update(cx, |inbox, cx| inbox.set(rows, cx));
+            self.inbox.update(cx, |inbox, cx| {
+                inbox.set_sorting(list.sorting, cx);
+                inbox.set(rows, cx);
+            });
         }
         // Items read by their key, after the rows: an item the inbox holds shows its row.
         references |= self.live.set_fetched(fetched, cx);
@@ -1142,7 +1163,7 @@ impl Bridge {
     /// Applies what each search found, in the update the inbox's rows change in.
     fn apply_searches(
         &self,
-        found: Vec<(WeakEntity<LiveQuery>, gargouille_engine::Result<Vec<InboxRow>>)>,
+        found: Vec<(WeakEntity<LiveQuery>, gargouille_engine::Result<InboxList>)>,
         cx: &mut Context<Self>,
     ) {
         for (search, read) in found {
@@ -1163,13 +1184,16 @@ impl Bridge {
 fn apply_search(
     engine: &Engine,
     search: &mut LiveQuery,
-    read: gargouille_engine::Result<Vec<InboxRow>>,
+    read: gargouille_engine::Result<InboxList>,
     cx: &mut Context<LiveQuery>,
 ) {
     match read {
-        Ok(rows) => {
+        Ok(list) => {
             let now = Timestamp::now();
-            search.set(rows.iter().map(|row| Row::from_inbox(engine, row, now)).collect(), cx);
+            search.set(
+                list.rows.iter().map(|row| Row::from_inbox(engine, row, now)).collect(),
+                cx,
+            );
         }
         Err(error) => tracing::warn!("cannot search the inbox: {error}"),
     }

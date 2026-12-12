@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use crate::keyboard;
-use crate::overlays::{Drawn, Escape, Tip};
+use crate::overlays::{Drawn, Escape, Tip, natural_width};
 use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, TypographyExt as _};
 use crate::{ContextMenu, Label, Menu};
 
@@ -998,41 +998,6 @@ impl Tips {
             .keyboard(self.keyboard)
             .over(self.drawn.clone())
     }
-}
-
-/// What a part's natural width was measured for (its text, the rem size) and that width.
-type Natural = Option<(SharedString, gpui_kit::Pixels, gpui_kit::Pixels)>;
-
-/// The width of the `part` of the item `id` saying `text`, laid out by `natural` at its natural
-/// width on one line: measured again only when its text or the rem size changes.
-fn natural_width(
-    id: &ElementId,
-    part: &'static str,
-    text: &SharedString,
-    natural: impl FnOnce(&mut Window, &mut App) -> AnyElement,
-    window: &mut Window,
-    cx: &mut App,
-) -> gpui_kit::Pixels {
-    let rem = window.rem_size();
-    let kept = window.use_keyed_state((id.clone(), part), cx, |_, _| Natural::None);
-    if let Some((measured, at, width)) = kept.read(cx).clone()
-        && measured == *text
-        && at == rem
-    {
-        return width;
-    }
-    let width = natural(window, cx)
-        .layout_as_root(
-            gpui_kit::size(
-                gpui_kit::AvailableSpace::MaxContent,
-                gpui_kit::AvailableSpace::MaxContent,
-            ),
-            window,
-            cx,
-        )
-        .width;
-    kept.update(cx, |kept, _| *kept = Some((text.clone(), rem, width)));
-    width
 }
 
 /// Keeps where the item is drawn in `drawn`, for its tooltips to go over it.

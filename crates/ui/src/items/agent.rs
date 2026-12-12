@@ -7,11 +7,12 @@ use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, FocusHandle, FontWeight, Role, SharedString, StyleRefinement,
-    TestSupportExt as _, Window, div,
+    TestSupportExt as _, Window, canvas, div,
 };
 
 use crate::display::ChipRemove;
 use crate::keyboard;
+use crate::overlays::{Drawn, Escape, Tip, natural_width};
 use crate::theme::ActiveSurfaces as _;
 use gpui_kit::component::bubble::{Bubble, BubbleVariant};
 use gpui_kit::component::message::{
@@ -1053,7 +1054,9 @@ impl std::fmt::Debug for Conversation {
 }
 
 /// Something given to the agent as context: an item, a task, a file. A small pill with its mark
-/// and name.
+/// and name; a name longer than its room is cut in its middle (a reference keeps its owner and
+/// its number), whole in its tooltip (`{id}-label-tip`: on hover, and while its × has the focus
+/// from the keyboard, Escape hiding it) and its accessible name.
 #[derive(IntoElement)]
 pub struct ContextChip {
     style: StyleRefinement,
@@ -1061,6 +1064,7 @@ pub struct ContextChip {
     label: SharedString,
     leading: Option<AnyElement>,
     remove: Option<(SharedString, ClickHandler)>,
+    show_tip: bool,
 }
 
 impl ContextChip {
@@ -1072,6 +1076,7 @@ impl ContextChip {
             label: label.into(),
             leading: None,
             remove: None,
+            show_tip: false,
         }
     }
 
@@ -1089,6 +1094,15 @@ impl ContextChip {
         self
     }
 
+    /// Shows its tooltip (its name whole, while it is cut) as the keyboard on it does: for a
+    /// story.
+    #[must_use]
+    #[cfg(feature = "stories")]
+    pub(crate) fn show_tip(mut self, show: bool) -> Self {
+        self.show_tip = show;
+        self
+    }
+
     /// Its mark: a [`SourceMark`](crate::SourceMark), an [`ItemIcon`](crate::ItemIcon).
     #[must_use]
     pub fn leading(mut self, element: impl IntoElement) -> Self {
@@ -1098,16 +1112,72 @@ impl ContextChip {
 }
 
 impl RenderOnce for ContextChip {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
         let theme = cx.theme();
         let (background, border, muted) = (theme.background, theme.border, theme.muted_foreground);
+        let id = self.id.clone();
+        // The keys are on it while its × has the focus from the keyboard: it shows its tooltip,
+        // and its Escape hides it.
+        let within = window
+            .use_keyed_state((id.clone(), "within"), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let keyboard = within.contains_focused(window, cx) && window.last_input_was_keyboard();
+        let escape = window
+            .use_keyed_state((id.clone(), "escape"), cx, |_, _| Escape::default())
+            .read(cx)
+            .clone();
+        escape.frame();
+        let drawn = window
+            .use_keyed_state((id.clone(), "drawn"), cx, |_, _| Drawn::default())
+            .read(cx)
+            .clone();
+        // Its label cut in its middle past its room, so a reference keeps its owner and number;
+        // whole in its tooltip and its name.
+        let label = |label_id: ElementId| {
+            Label::new(self.label.clone())
+                .id(label_id)
+                .typography(Typography::Sm)
+                .whitespace_nowrap()
+        };
+        let whole = {
+            let natural = label((id.clone(), "natural").into());
+            natural_width(
+                &id,
+                "label",
+                &self.label,
+                move |_, _| natural.into_any_element(),
+                window,
+                cx,
+            )
+        };
+        let text = div()
+            .id((id.clone(), "text"))
+            .flex()
+            .min_w_0()
+            .child(super::reference::cut_reference(label((id.clone(), "label").into())).max_w(Width::RowSummary));
+        let text = Tip::new(
+            ElementId::Name(format!("{id}-label").into()),
+            self.label.clone(),
+            escape.clone(),
+        )
+        .when_narrower_than(whole)
+        .keyboard(keyboard || self.show_tip)
+        .over(drawn.clone())
+        .wrap(text, window, cx);
+        let keys = escape;
         (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Label)
             .aria_label(self.label.clone())
+            .track_focus(&within)
+            .on_key_down(move |event, window, cx| keys.on_key(event, window, cx))
+            .relative()
+            .max_w_full()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(Space::Xs)
@@ -1117,16 +1187,18 @@ impl RenderOnce for ContextChip {
             .bg(background)
             .border_1()
             .border_color(border)
-            .children(self.leading)
             .child(
-                Label::new(self.label)
-                    .id((self.id.clone(), "label"))
-                    .typography(Typography::Sm),
+                canvas(move |bounds, _, _| drawn.set(Some(bounds)), |_, (), _, _| {})
+                    .absolute()
+                    .inset_0(),
             )
+            .children(self.leading.map(|leading| div().flex_shrink_0().child(leading)))
+            .child(text)
             .when(self.remove.is_some(), |chip| chip.pr(Space::Xs))
             .children(self.remove.map(|(label, handler)| {
                 // The × a line of the chip's text tall, in its quiet colour.
                 div()
+                    .flex_shrink_0()
                     .typography(Typography::Sm)
                     .text_color(muted)
                     .child(ChipRemove::new((self.id, "remove"), label, handler))

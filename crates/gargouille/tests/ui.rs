@@ -941,67 +941,71 @@ fn group(name: &str) -> gpui_kit::ElementId {
     gpui_kit::ElementId::Name(format!("inbox-group-{name}").into())
 }
 
-/// The inbox's groups `names` (as [`groups_named`]) once `check` holds of them (5 s at most).
+/// An inbox group as drawn: its title, whether it is open, its count, and the items drawn under it.
+type DrawnGroup = (String, bool, String, Vec<u64>);
+
+/// The inbox's groups `names` (as [`groups_named`]) in the first frame `check` holds of them (5 s
+/// at most).
+#[track_caller]
 fn groups_when(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
     names: &[&str],
-    check: impl Fn(&[(String, bool, String, Vec<u64>)]) -> bool,
-) -> Vec<(String, bool, String, Vec<u64>)> {
-    for _ in 0..500 {
-        let groups = groups_named(cx, window, names);
-        if check(&groups) {
-            return groups;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    panic!("the groups never got there: {:?}", groups_named(cx, window, names));
+    check: impl Fn(&[DrawnGroup]) -> bool,
+) -> Vec<DrawnGroup> {
+    let mut held = Vec::new();
+    wait_until(cx, window, |window, _| {
+        held = groups_in(window, names);
+        check(&held)
+    });
+    held
 }
 
 /// The inbox's groups as drawn: each one's title, whether it is open, its count, and the items
 /// drawn under it.
-fn groups(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<(String, bool, String, Vec<u64>)> {
+fn groups(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<DrawnGroup> {
     groups_named(cx, window, &["needs-me", "later", "done"])
 }
 
 /// [`groups`], those named `names`.
-fn groups_named(
-    cx: &mut TestAppContext,
-    window: AnyWindowHandle,
-    names: &[&str],
-) -> Vec<(String, bool, String, Vec<u64>)> {
+fn groups_named(cx: &mut TestAppContext, window: AnyWindowHandle, names: &[&str]) -> Vec<DrawnGroup> {
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        names
-            .iter()
-            .copied()
-            .map(|name| {
-                let header = window.find(child_of(&format!("inbox-group-{name}"), "header"));
-                let count_id = child_of(&format!("inbox-group-{name}"), "count");
-                let count = gpui_kit::base::test_support::texts(window)
-                    .into_iter()
-                    .find(|text| text.path().contains(&count_id))
-                    .map_or_else(String::new, |text| text.text().to_owned());
-                let rows = window
-                    .find_all_by_role(Role::ListBoxOption)
-                    .into_iter()
-                    .filter(|row| row.path().contains(&group(name)))
-                    .filter_map(|row| {
-                        let id = row.path().last()?.to_string();
-                        (0..100).find(|&number| id.ends_with(&format!("row-{}", key(number))))
-                    })
-                    .collect();
-                (
-                    header.label().unwrap_or_default().to_owned(),
-                    header.expanded() == Some(true),
-                    count,
-                    rows,
-                )
-            })
-            .collect()
+        groups_in(window, names)
     })
     .unwrap()
+}
+
+/// The inbox's groups `names` in the frame `window` last drew.
+fn groups_in(window: &Window, names: &[&str]) -> Vec<DrawnGroup> {
+    names
+        .iter()
+        .copied()
+        .map(|name| {
+            let header = window.find(child_of(&format!("inbox-group-{name}"), "header"));
+            let count_id = child_of(&format!("inbox-group-{name}"), "count");
+            let count = gpui_kit::base::test_support::texts(window)
+                .into_iter()
+                .find(|text| text.path().contains(&count_id))
+                .map_or_else(String::new, |text| text.text().to_owned());
+            let rows = window
+                .find_all_by_role(Role::ListBoxOption)
+                .into_iter()
+                .filter(|row| row.path().contains(&group(name)))
+                .filter_map(|row| {
+                    let id = row.path().last()?.to_string();
+                    (0..100).find(|&number| id.ends_with(&format!("row-{}", key(number))))
+                })
+                .collect();
+            (
+                header.label().unwrap_or_default().to_owned(),
+                header.expanded() == Some(true),
+                count,
+                rows,
+            )
+        })
+        .collect()
 }
 
 /// Opens or closes the inbox's group `name` with a click on its title.
@@ -2920,8 +2924,9 @@ fn an_open_item_moves_where_its_next_brief_puts_it(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| {
         window.find("brief").label() == Some("Waits on the 1.3 pipeline; nothing for you yet")
     });
-    // The bridge reads the inbox and the open items one after the other: a brief written between
-    // the two shows in the item first, and moves its row in the round its own change starts.
+    // Known gap (#675): the bridge reads the inbox and the open items one after the other, so a
+    // brief written between the two shows in the item a round before its row moves. Read the
+    // groups in this same frame once #675 makes a round one snapshot.
     let groups = groups_when(cx, window, &["needs-me", "dismissed"], |groups| groups[1].2 == "1");
     assert_eq!(
         (groups[0].2.as_str(), groups[1].2.as_str(), groups[1].1),
@@ -2948,16 +2953,8 @@ fn open_sorted(cx: &mut TestAppContext, dir: &TempDir, fake: &Arc<Fake>) -> AnyW
     ];
     let window = open(cx, setup(dir, fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
-    for _ in 0..500 {
-        if groups_named(cx, window, &["dismissed"])[0].2 == "2" {
-            return window;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    panic!(
-        "the agent never sorted the inbox: {:?}",
-        groups_named(cx, window, &["needs-me", "later", "dismissed", "done"])
-    );
+    groups_when(cx, window, &["dismissed"], |groups| groups[0].2 == "2");
+    window
 }
 
 #[gpui_kit::test]
@@ -3048,12 +3045,7 @@ fn the_rules_icon_stays_beside_show_more(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| {
         window.try_find(child_of("inbox-group-dismissed", "header")).is_some()
     });
-    for _ in 0..500 {
-        if groups_named(cx, window, &["dismissed"])[0].2 == count {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    groups_when(cx, window, &["dismissed"], |groups| groups[0].2 == count);
     toggle_group(cx, window, "dismissed");
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -3138,13 +3130,7 @@ fn a_move_by_hand_wins_over_the_brief(cx: &mut TestAppContext) {
     tab_to(cx, window, &"inbox-rows".into());
     cx.simulate_keystrokes(window, "n");
     let names = ["needs-me", "later", "dismissed", "done"];
-    for _ in 0..500 {
-        if groups_named(cx, window, &names)[0].3 == [2, 1] {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    panic!("not moved: {:?}", groups_named(cx, window, &names));
+    groups_when(cx, window, &names, |groups| groups[0].3 == [2, 1]);
 }
 
 /// The text written by the element `id`, when it is drawn.
@@ -4778,12 +4764,7 @@ fn sorted_by_the_agent_the_tray_says_what_the_agent_says_needs_you(cx: &mut Test
     let desktop = Arc::new(FakeDesktop::default());
     let window = open(cx, setup_on(&dir, &fake, Arc::clone(&desktop)));
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
-    for _ in 0..500 {
-        if groups_named(cx, window, &["dismissed"])[0].2 == "2" {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    groups_when(cx, window, &["dismissed"], |groups| groups[0].2 == "2");
     assert_eq!(
         groups_named(cx, window, &["needs-me", "dismissed"])
             .iter()
@@ -9335,16 +9316,10 @@ fn a_model_chosen_sorts_the_inbox_by_the_agent_without_a_restart(cx: &mut TestAp
         max_tokens: None,
     };
     futures::executor::block_on(engine.set_model(None, Some(local))).unwrap();
-    let mut sorted = false;
-    for _ in 0..500 {
-        cx.run_until_parked();
-        if shown(cx, window, handled.clone()) && groups_named(cx, window, &["dismissed"])[0].2 == "2" {
-            sorted = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(sorted, "the agent never sorted the inbox");
+    // Sorted by the agent: its Dismissed group drawn, counting two.
+    wait_until(cx, window, |window, _| {
+        window.try_find(handled.clone()).is_some() && groups_in(window, &["dismissed"])[0].2 == "2"
+    });
     assert_eq!(engine_of(cx, &workspace), started, "the same engine");
 
     futures::executor::block_on(engine.set_model(None, None)).unwrap();

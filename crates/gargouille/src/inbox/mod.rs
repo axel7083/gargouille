@@ -344,6 +344,12 @@ impl InboxView {
             .unwrap_or(&self.inbox)
     }
 
+    /// Whether there is no connection: its empty state asks for one.
+    #[must_use]
+    pub fn no_connections(&self) -> bool {
+        self.no_connections
+    }
+
     /// Whether the search field is open.
     #[must_use]
     pub fn is_searching(&self) -> bool {

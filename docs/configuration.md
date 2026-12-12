@@ -21,7 +21,12 @@ by it; it has a required `version` too.
 version = 1
 side_panel_width = 30.0     # the list's and the details' width, in rems (30 × 14 px = 420 px)
 side_panel_collapsed = true # the place's list hidden (the rail stays); left out when shown
+briefs_off_dismissed = true # "briefs are off" no longer said; left out until dismissed
 ```
+
+With no model for the briefs (Settings › AI providers), the inbox says it is sorted by its rules
+only, and an item's page says briefs are off, where its brief would be; dismissing either stops
+both (`briefs_off_dismissed`), written as the list collapsed is.
 
 The list is collapsed from its header's button or with Ctrl+B (Cmd+B on macOS), and shown again by
 the same shortcut or a click on a place in the rail. Written half a second after the user stops

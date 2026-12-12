@@ -212,3 +212,63 @@ fn a_brief_keeps_how_many_calls_failed_in_a_row() {
     assert_eq!((stored.failure.as_deref(), stored.call_failures), (Some("call"), 2));
     assert_eq!(store.read(|r| r.latest_briefs()).unwrap()[&key(1)].call_failures, 2);
 }
+
+/// `brief`, an attempt that wrote no brief: `failure` says why (`call`, `guard`, `budget`).
+fn attempt(number: u64, fingerprint: &str, failure: &str, at: i64) -> NewBrief {
+    NewBrief {
+        failure: Some(failure.into()),
+        ..brief(number, fingerprint, false, at)
+    }
+}
+
+#[test]
+fn an_attempt_that_wrote_no_brief_does_not_replace_the_brief_shown() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let written = put(&store, &brief(1, "a", true, 1));
+    put(&store, &attempt(1, "b", "budget", 2));
+    let failed = put(&store, &attempt(1, "b", "call", 3));
+    // Never written by the model: its latest attempt is all it has.
+    let only = put(&store, &attempt(2, "c", "budget", 4));
+
+    let shown = store.read(|r| r.shown_briefs()).unwrap();
+    assert_eq!(
+        shown[&key(1)].id,
+        written,
+        "the model's brief, not the attempts after it"
+    );
+    assert_eq!(shown[&key(2)].id, only);
+    assert_eq!(store.read(|r| r.shown_brief(&key(1))).unwrap().unwrap().id, written);
+    assert_eq!(store.read(|r| r.shown_brief(&key(3))).unwrap(), None);
+    // What the next call is asked from and how it failed stay on the latest attempt.
+    assert_eq!(store.read(|r| r.brief(&key(1))).unwrap().unwrap().id, failed);
+    assert_eq!(store.read(|r| r.latest_briefs()).unwrap()[&key(1)].id, failed);
+    assert!(
+        store.read(|r| r.outcomes(written)).unwrap().is_empty(),
+        "not ignored: nothing replaced it"
+    );
+
+    // A brief again (the model's, or the rules' alone once no model is asked): it is shown.
+    let rules = put(&store, &brief(1, "d", false, 5));
+    assert_eq!(store.read(|r| r.shown_brief(&key(1))).unwrap().unwrap().id, rules);
+    let kinds: Vec<String> = store
+        .read(|r| r.outcomes(written))
+        .unwrap()
+        .into_iter()
+        .map(|outcome| outcome.kind)
+        .collect();
+    assert_eq!(kinds, ["ignored"], "replaced with nothing done");
+}
+
+#[test]
+fn pruning_keeps_the_brief_shown_behind_newer_attempts() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let written = put(&store, &brief(1, "a", true, 1));
+    for at in 2..6 {
+        put(&store, &attempt(1, "b", "call", at));
+    }
+    let (removed, _) = store.write(|w| w.prune_briefs(2)).unwrap();
+    assert_eq!(removed, 2, "the two older attempts");
+    assert_eq!(store.read(|r| r.shown_brief(&key(1))).unwrap().unwrap().id, written);
+}

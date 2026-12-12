@@ -8,12 +8,15 @@
 //! An item is briefed again only when what its brief is asked from changes (its fingerprint: the
 //! prompt, the model, the actions offered with what they carry, the prompt's version); a brief
 //! asked from the same still holds for the
-//! item's newer versions. A round reads the inbox once and queues what is due (the newest first),
-//! writing the rules' brief of each at once (the model's replaces it: an item opened while it waits
-//! is not empty; one the model already wrote a brief of keeps it until the next replaces it, #581),
-//! then asks the model about [`CONCURRENT_CALLS`] items at a time until the queue is empty or
-//! [`MAX_CALLS_PER_DAY`] calls were sent in the last day; those left then keep the rules' brief and
-//! wait. Each item is read again just before its call, so what changed since the round began is in
+//! item's newer versions. An item's brief, the one shown, is its latest brief: an attempt that
+//! wrote none (waiting for a call, no answer, an answer refused) is stored as where its next call
+//! stands and never replaces it (#581); the brief stays, for the item's newer versions too, until
+//! the next one is written. A round reads the inbox once and queues what is due (the newest
+//! first), writing at once, as waiting for its call, the rules' brief of each item that has no
+//! brief yet (the model's replaces it: an item opened while it waits is not empty), then asks the
+//! model about [`CONCURRENT_CALLS`] items at a time until the queue is empty or
+//! [`MAX_CALLS_PER_DAY`] calls were sent in the last day; those left are then written as waiting
+//! (their brief stays shown; one with none shows the rules'). Each item is read again just before its call, so what changed since the round began is in
 //! its prompt. An item opened while a round runs goes to the front of its queue; items that come
 //! due while it runs (a feed read) join its end. A call that gave no answer is tried again later,
 //! longer after each failure in a row ([`retry_after`]: 30 min, 2 h, then a day; the count is kept
@@ -144,8 +147,8 @@ pub struct BriefsStatus {
     /// The open items that need the user whose brief the model did not write (no answer, or an
     /// answer refused), once no round runs: [`crate::Engine::retry_briefs`] asks again.
     pub failed: Vec<ItemKey>,
-    /// The day's brief calls are spent (200 in the last 24 hours) and items wait for one, with the
-    /// rules' brief.
+    /// The day's brief calls are spent (200 in the last 24 hours) and items wait for one, showing
+    /// their brief meanwhile (the rules' when they have none).
     pub budget_spent: bool,
 }
 
@@ -362,12 +365,11 @@ async fn put(shared: &Shared, brief: NewBrief) -> Result<()> {
 }
 
 /// The open items that need the user whose brief is due and asks the model, newest first, but
-/// those in `known` (queued, written or being written). The rules' brief of each is written at
-/// once, in one transaction: as the brief when no model is asked; else as waiting for its call
-/// (`budget`), which the model's replaces, so that an item opened while it waits is not empty. One
-/// asked from the same already shows (a call that failed, asked again) and is left as it is; so is
-/// a brief the model wrote while a call is left to replace it: the brief shown stays until the
-/// next one is written, never the rules' in between (#581).
+/// those in `known` (queued, written or being written). Written at once, in one transaction: the
+/// rules' brief of each when no model is asked; else, as waiting for its call (`budget`), that of
+/// each item with nothing stored yet, so that it is not empty while it waits, and of each item
+/// when the day has no call left. An item with a brief keeps it until the next one replaces it,
+/// and one asked from the same (a call that failed, asked again) is left as it is.
 async fn scan(
     shared: &Shared,
     asking: &Asking<'_>,
@@ -382,13 +384,15 @@ async fn scan(
             continue;
         };
         if asking.choice.is_some() {
-            let kept = latest.is_some_and(|latest| {
-                latest.fingerprint == brief.fingerprint || (can_call && latest.written.is_some())
-            });
+            // Asked from the same, it already shows: a call that failed, asked again.
+            let asked_already = latest.is_some_and(|latest| latest.fingerprint == brief.fingerprint);
+            // Something shows while it waits for its call: its brief, or an earlier attempt's.
+            // Not reached today, it is written as waiting once the round's calls are spent.
+            let shows_meanwhile = latest.is_some() && can_call;
             if can_call {
                 due.push(row);
             }
-            if kept {
+            if asked_already || shows_meanwhile {
                 continue;
             }
             brief.failure = Some("budget".to_owned());
@@ -535,7 +539,7 @@ async fn write_due(shared: &Shared) -> Result<(bool, Option<usize>)> {
             () = shared.briefs_nudge.notified() => {}
         }
     }
-    // No call left today: those still queued keep the rules' brief and wait.
+    // No call left today: those still queued are written as waiting; their brief stays shown.
     for row in queue {
         let lookup = row.item.key.clone();
         let latest = shared.store(move |store| store.read(|r| r.brief(&lookup))).await?;

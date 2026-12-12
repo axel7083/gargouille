@@ -927,7 +927,7 @@ impl Engine {
                             Care::Later => BriefGroup::Fyi,
                             Care::Dismissed => BriefGroup::Handled,
                         };
-                        let corrected = store.read(|r| r.brief(&key))?.filter(|brief| {
+                        let corrected = store.read(|r| r.shown_brief(&key))?.filter(|brief| {
                             brief.written.is_some()
                                 && version.is_some_and(|version| brief.version >= version)
                                 && brief.group.as_deref().is_some_and(|group| group != to.as_str())

@@ -6091,59 +6091,103 @@ fn nothing_open_shows_what_to_do_and_no_tab_bar(cx: &mut TestAppContext) {
     });
 }
 
-/// With nothing open the centre lists the main shortcuts, a place each, as the app binds them:
-/// each row's keys are those of its action in the keymap, and pressing them shows the place.
+/// With nothing open the centre lists the main shortcuts: the rail's places, in its order and
+/// named as it names them, each with the keys its action is bound to; pressing them shows it.
 #[gpui_kit::test]
 fn nothing_open_lists_the_places_shortcuts_as_bound(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let window = open(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let places: [(&str, Box<dyn gpui_kit::Action>, &str); 4] = [
-        ("Inbox", Box::new(gargouille::ShowInbox), "place-inbox"),
-        ("Agents", Box::new(gargouille::ShowAgents), "place-agents"),
-        ("Views", Box::new(gargouille::ShowViews), "place-views"),
-        ("Settings", Box::new(OpenSettings), "place-settings"),
-    ];
-    let bound: Vec<gpui_kit::Keystroke> = cx.update(|cx| {
-        let keymap = cx.key_bindings();
-        let keymap = keymap.borrow();
-        places
-            .iter()
-            .map(|(label, action, _)| {
-                let binding = keymap
-                    .bindings_for_action(action.as_ref())
-                    .last()
-                    .unwrap_or_else(|| panic!("{label} is bound"));
-                binding.keystrokes()[0].inner().clone()
-            })
-            .collect()
-    });
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        let list = window.find(child("center-none", "shortcuts"));
-        assert_eq!(list.role(), Some(Role::List));
-        for (at, ((label, _, _), keys)) in places.iter().zip(&bound).enumerate() {
-            let row = window.find(format!("center-none-shortcut-{at}"));
-            assert_eq!(row.role(), Some(Role::ListItem));
-            let name = format!("{label}, {}", gpui_kit::component::kbd::Kbd::format(keys));
-            assert_eq!(row.label(), Some(name.as_str()), "row {at}");
+    // The rail's places, top to bottom: their names and ids.
+    let rail: Vec<(String, String)> = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let rail = gpui_kit::ElementId::from("rail");
+            let mut places: Vec<_> = window
+                .find_all_by_role(Role::Link)
+                .into_iter()
+                .filter(|link| link.path().contains(&rail))
+                .collect();
+            places.sort_by(|a, b| a.bounds().top().partial_cmp(&b.bounds().top()).unwrap());
+            places
+                .into_iter()
+                .map(|place| {
+                    let id = place.path().last().map_or_else(String::new, ToString::to_string);
+                    (place.label().unwrap_or_default().to_owned(), id)
+                })
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(rail.len(), 4, "the rail's places: {rail:?}");
+    // What each place's keys do: its action, as the app binds it.
+    let action = |id: &str| -> Box<dyn gpui_kit::Action> {
+        match id {
+            "place-inbox" => Box::new(gargouille::ShowInbox),
+            "place-agents" => Box::new(gargouille::ShowAgents),
+            "place-views" => Box::new(gargouille::ShowViews),
+            "place-settings" => Box::new(OpenSettings),
+            other => panic!("no action known for {other}"),
         }
-        assert!(
-            window
-                .try_find(format!("center-none-shortcut-{}", places.len()))
-                .is_none(),
-            "only the places"
-        );
-    })
-    .unwrap();
+    };
+    // The keys of each: its last binding of a single keystroke.
+    let bound = |cx: &mut TestAppContext| -> Vec<gpui_kit::Keystroke> {
+        cx.update(|cx| {
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            rail.iter()
+                .map(|(name, id)| {
+                    keymap
+                        .bindings_for_action(action(id).as_ref())
+                        .rev()
+                        .find_map(|binding| match binding.keystrokes() {
+                            [keys] => Some(keys.inner().clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("{name} is bound"))
+                })
+                .collect()
+        })
+    };
+    let rows = |cx: &mut TestAppContext| -> Vec<String> {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let list = window.find(child("center-none", "shortcuts"));
+            assert_eq!(list.role(), Some(Role::List));
+            (0..)
+                .map_while(|at| window.try_find(format!("center-none-shortcut-{at}")))
+                .map(|row| {
+                    assert_eq!(row.role(), Some(Role::ListItem));
+                    row.label().unwrap_or_default().to_owned()
+                })
+                .collect()
+        })
+        .unwrap()
+    };
+    let keys = bound(cx);
+    let expected: Vec<String> = rail
+        .iter()
+        .zip(&keys)
+        .map(|((name, _), keys)| format!("{name}, {}", gpui_kit::component::kbd::Kbd::format(keys)))
+        .collect();
+    assert_eq!(rows(cx), expected, "the rail's places, in its order, with their keys");
+
+    // A chord bound over a place's keys leaves them shown: the list shows single keys alone.
+    cx.update(|cx| {
+        cx.bind_keys([gpui_kit::KeyBinding::new(
+            "ctrl-k v",
+            gargouille::ShowViews,
+            Some("Workspace"),
+        )]);
+    });
+    assert_eq!(rows(cx), expected, "a chord on top hides no place");
 
     // Each shortcut shown does what it says: pressing its keys shows its place.
-    for ((label, _, place), keys) in places.iter().zip(&bound) {
-        cx.dispatch_keystroke(window, keys.clone());
+    for ((name, id), keys) in rail.iter().zip(keys) {
+        cx.dispatch_keystroke(window, keys);
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            assert_eq!(window.find(*place).selected(), Some(true), "{label}");
+            assert_eq!(window.find(id.clone()).selected(), Some(true), "{name}");
         })
         .unwrap();
     }

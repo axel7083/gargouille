@@ -71,6 +71,8 @@ pub enum Place {
 impl Place {
     /// The places at the top of the rail, in its order; the settings are at its bottom.
     pub const ALL: [Self; 3] = [Self::Inbox, Self::Agents, Self::Views];
+    /// Every place of the rail, top to bottom: [`ALL`](Self::ALL), then the settings.
+    const RAIL: [Self; 4] = [Self::ALL[0], Self::ALL[1], Self::ALL[2], Self::Settings];
 
     fn id(self) -> &'static str {
         match self {
@@ -92,6 +94,16 @@ impl Place {
 
     fn name(self) -> SharedString {
         text(&format!("place.{}", self.id()))
+    }
+
+    /// The action that shows it, its keys bound in `init`.
+    fn action(self) -> &'static dyn Action {
+        match self {
+            Self::Inbox => &crate::ShowInbox,
+            Self::Agents => &crate::ShowAgents,
+            Self::Views => &crate::ShowViews,
+            Self::Settings => &OpenSettings,
+        }
     }
 }
 
@@ -2353,25 +2365,25 @@ impl Render for Shell {
     }
 }
 
-/// The main shortcuts, each a label and its keys: the places, in the rail's order, with the keys
-/// the keymap binds them to in the main window. A place bound to no single keystroke is left out.
+/// The main shortcuts, each a label and its keys: the rail's places, in its order and named as
+/// it names them, with the keys the keymap binds their actions to in the main window. Of an
+/// action's bindings, the one of highest precedence that is a single keystroke shows (a chord
+/// can't be shown as one); a place with none is left out.
 fn main_shortcuts(window: &Window) -> Vec<(SharedString, Keystroke)> {
     let mut workspace = KeyContext::default();
     workspace.add(crate::WORKSPACE);
-    let places: [(&str, &dyn Action); 4] = [
-        ("place.inbox", &crate::ShowInbox),
-        ("place.agents", &crate::ShowAgents),
-        ("place.views", &crate::ShowViews),
-        ("place.settings", &OpenSettings),
-    ];
-    places
+    Place::RAIL
         .into_iter()
-        .filter_map(|(label, action)| {
-            let binding = window.highest_precedence_binding_for_action_in_context(action, workspace.clone())?;
-            match binding.keystrokes() {
-                [keys] => Some((text(label), keys.inner().clone())),
-                _ => None,
-            }
+        .filter_map(|place| {
+            let keys = window
+                .bindings_for_action_in_context(place.action(), workspace.clone())
+                .into_iter()
+                .rev()
+                .find_map(|binding| match binding.keystrokes() {
+                    [keys] => Some(keys.inner().clone()),
+                    _ => None,
+                })?;
+            Some((place.name(), keys))
         })
         .collect()
 }
@@ -2550,7 +2562,7 @@ fn rail() -> Rail {
 fn settings_entry(active: bool) -> RailItem {
     RailItem::new("place-settings", Place::Settings.icon(), Place::Settings.name())
         .active(active)
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx))
+        .on_click(|_, window, cx| window.dispatch_action(Place::Settings.action().boxed_clone(), cx))
 }
 
 /// A review's tab, named after its pull or merge request: "Review · acme/widget#12".

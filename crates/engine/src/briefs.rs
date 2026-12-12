@@ -613,6 +613,15 @@ fn with_text(brief: &mut NewBrief, written: Written, provider: &str, model: &str
     });
 }
 
+/// Keeps what the user said was wrong with brief `brief`, with its latest 👎 (written before).
+pub(crate) async fn explain_down(shared: &Shared, brief: i64, what: String) -> Result<()> {
+    let ((), commit) = shared
+        .store(move |store| store.write(|w| w.explain_down(brief, &what)))
+        .await?;
+    shared.publish(commit);
+    Ok(())
+}
+
 /// Records what the user did with brief `brief`.
 pub(crate) async fn record_outcome(shared: &Shared, brief: i64, outcome: Outcome) -> Result<()> {
     let ((), commit) = shared

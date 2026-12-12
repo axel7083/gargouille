@@ -1052,6 +1052,13 @@ impl Engine {
         self.spawn(move |shared| Box::pin(async move { briefs::record_outcome(&shared, brief, outcome).await }))
     }
 
+    /// Keeps what the user said was wrong with brief `brief` (`what`, the answer to its 👎's
+    /// question) with its latest 👎, which must be written first (an error otherwise). The change is
+    /// published as its item's.
+    pub fn explain_down(&self, brief: i64, what: String) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(async move { briefs::explain_down(&shared, brief, what).await }))
+    }
+
     /// Whether items are briefed by a model: `providers.toml` gives the `brief` role one (its own,
     /// or the default). Read anew at each call.
     pub fn briefs_on(&self) -> Handle<bool> {

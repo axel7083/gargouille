@@ -109,6 +109,50 @@ fn an_outcome_is_recorded_with_its_detail_and_needs_a_brief() {
 }
 
 #[test]
+fn what_was_wrong_is_kept_with_the_latest_down() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let id = put(&store, &brief(1, "a", true, 1));
+    store
+        .write(|w| w.record_outcome(id, "down", None, Timestamp(2)))
+        .unwrap();
+    store.write(|w| w.record_outcome(id, "up", None, Timestamp(3))).unwrap();
+    store
+        .write(|w| w.record_outcome(id, "down", None, Timestamp(4)))
+        .unwrap();
+    let ((), commit) = store
+        .write(|w| w.explain_down(id, "It missed the failed checks"))
+        .unwrap();
+    assert_eq!(commit.changes[0].key, key(1).to_string());
+    let outcomes: Vec<(String, Option<String>)> = store
+        .read(|r| r.outcomes(id))
+        .unwrap()
+        .into_iter()
+        .map(|outcome| (outcome.kind, outcome.detail))
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            ("down".to_owned(), None),
+            ("up".to_owned(), None),
+            ("down".to_owned(), Some("It missed the failed checks".to_owned())),
+        ],
+        "the latest 👎 says what was wrong; no outcome is added"
+    );
+    // Nothing to explain without a 👎: the app sends the answer once its 👎 is written.
+    let other = put(&store, &brief(2, "b", true, 1));
+    assert!(
+        store.write(|w| w.explain_down(other, "Wrong item")).is_err(),
+        "no 👎 to explain"
+    );
+    assert!(store.read(|r| r.outcomes(other)).unwrap().is_empty(), "nothing stored");
+    assert!(
+        store.write(|w| w.explain_down(other + 1, "x")).is_err(),
+        "no such brief"
+    );
+}
+
+#[test]
 fn the_calls_of_a_role_are_counted_since_a_time() {
     let dir = TempDir::new();
     let store = open(&dir.db());

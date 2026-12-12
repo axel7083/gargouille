@@ -281,6 +281,34 @@ impl Writer<'_> {
         self.touch(Entity::ItemState, item);
         Ok(())
     }
+
+    /// Keeps what the user said was wrong with brief `brief`, `what`, with its latest 👎 (a
+    /// `down` outcome's detail); its item is touched.
+    ///
+    /// # Errors
+    ///
+    /// When the brief has no 👎 (no such brief, or not rated down), or a statement fails.
+    pub fn explain_down(&mut self, brief: i64, what: &str) -> Result<()> {
+        let latest: Option<(i64, String)> = self
+            .transaction
+            .query_row(
+                "SELECT outcomes.id, briefs.item FROM outcomes JOIN briefs ON briefs.id = outcomes.brief
+                 WHERE outcomes.brief = ?1 AND outcomes.kind = 'down' ORDER BY outcomes.id DESC LIMIT 1",
+                [brief],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((latest, item)) = latest else {
+            return Err(Error::Unstorable {
+                column: "outcomes.detail",
+                reason: format!("brief {brief} has no 👎"),
+            });
+        };
+        self.transaction
+            .execute("UPDATE outcomes SET detail = ?2 WHERE id = ?1", params![latest, what])?;
+        self.touch(Entity::ItemState, item);
+        Ok(())
+    }
 }
 
 impl Reader<'_> {

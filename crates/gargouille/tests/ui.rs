@@ -2325,10 +2325,42 @@ fn a_briefs_rating_is_recorded(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| {
         said_by(window, "item-action-result").as_deref() == Some("Rating kept.")
     });
+    // 👎 counts at once, and asks what was wrong; the answer is kept with it.
     click(cx, window, (gpui_kit::ElementId::from("brief"), "down"));
     assert_eq!(
         outcomes(cx, &workspace, 2),
         [("up".to_owned(), None), ("down".to_owned(), None)]
+    );
+    wait_until(cx, window, |window, _| {
+        window.try_find((gpui_kit::ElementId::from("brief"), "wrong")).is_some()
+    });
+    cx.update_window(window, |_, window, cx| {
+        assert_eq!(
+            window.find((gpui_kit::ElementId::from("brief"), "wrong")).label(),
+            Some("What was wrong?")
+        );
+        window.input("It missed the failed checks", cx);
+    })
+    .unwrap();
+    click(cx, window, (gpui_kit::ElementId::from("brief"), "wrong-send"));
+    wait_until(cx, window, |window, _| {
+        window.try_find((gpui_kit::ElementId::from("brief"), "wrong")).is_none()
+    });
+    let mut recorded = Vec::new();
+    for _ in 0..500 {
+        recorded = outcomes(cx, &workspace, 2);
+        if recorded.get(1).is_some_and(|(_, detail)| detail.is_some()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        recorded,
+        [
+            ("up".to_owned(), None),
+            ("down".to_owned(), Some("It missed the failed checks".to_owned()))
+        ],
+        "what was wrong, with the 👎; no outcome added"
     );
     assert_eq!(performed(&fake), [], "a rating writes nothing at the source");
 }

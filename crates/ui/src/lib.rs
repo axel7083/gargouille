@@ -32,9 +32,9 @@ pub use assets::Assets;
 pub use card::Card;
 pub use display::{
     Alert, AlertVariant, Avatar, AvatarGroup, Badge, Change, ChangeCounts, DescriptionList, Diff, DiffStat, Empty,
-    Hint, HoverAction, Icon, IconSize, IconTone, Item, ItemGroup, ItemSize, ItemVariant, Label, Markdown, Progress,
-    SecretLabels, SecretValue, Separator, Skeleton, Spinner, Tag, TagVariant, change, line_changes, patch_rows,
-    unified_patch,
+    Hint, HoverAction, Icon, IconSize, IconTone, Item, ItemGroup, ItemSize, ItemVariant, KeyValueItem, Label, Markdown,
+    Progress, SecretLabels, SecretValue, Separator, Skeleton, Spinner, Tag, TagVariant, change, line_changes,
+    patch_rows, unified_patch,
 };
 pub use forms::typeahead;
 pub use forms::{

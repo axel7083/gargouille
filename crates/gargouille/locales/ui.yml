@@ -1986,6 +1986,8 @@ brief.pending:
   en: Writing the brief…
 brief.pending_row:
   en: Writing the brief
+brief.failed_row:
+  en: The brief failed
 brief.off.page:
   en: "Briefs are off: choose a model in Settings › AI providers"
 brief.off.inbox:

@@ -866,15 +866,12 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
                 return;
             };
             let inbox_touched = everything || touched.iter().any(|change| touches_inbox(change.entity));
-            // `providers.toml` is read anew: sorted by the agent once a model briefs the items.
-            let (rows, agent_sorted) = if inbox_touched {
-                (
-                    Some(engine.inbox(query).await),
-                    // Unreadable: rules only, as the briefs themselves fall back to.
-                    Some(engine.briefs_on().await.unwrap_or(false)),
-                )
+            // Read with whether a model briefs the items (`providers.toml` read anew): sorted by
+            // the agent once one does.
+            let rows = if inbox_touched {
+                Some(engine.inbox(query).await)
             } else {
-                (None, None)
+                None
             };
             let (views, view_rows) = read_views(&engine, open_views, everything || touches_views_any(&touched)).await;
             let fetched = read_fetched(&engine, &touched, rows.as_ref(), fetched_keys, everything).await;
@@ -901,7 +898,7 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
             everything = false;
             first_round = false;
             let applied = bridge.update(cx, |bridge, cx| {
-                bridge.apply_inbox(rows, agent_sorted, &fetched, context, cx);
+                bridge.apply_inbox(rows, &fetched, context, cx);
                 bridge.apply_views(views, view_rows, cx);
                 bridge.apply_searches(found, cx);
                 for (key, view) in items {
@@ -1101,16 +1098,14 @@ impl Bridge {
     fn apply_inbox(
         &mut self,
         rows: Option<gargouille_engine::Result<InboxList>>,
-        agent_sorted: Option<bool>,
         fetched: &[gargouille_model::Item],
         context: Option<gargouille_engine::Result<gargouille_engine::ReferenceContext>>,
         cx: &mut Context<Self>,
     ) {
         let mut references = false;
-        if let Some(sorted) = agent_sorted {
-            self.inbox.update(cx, |inbox, cx| inbox.set_agent_sorted(sorted, cx));
-        }
         if let Some(Ok(list)) = rows {
+            self.inbox
+                .update(cx, |inbox, cx| inbox.set_agent_sorted(list.briefs_on, cx));
             let now = Timestamp::now();
             let rows: Vec<Row> = list
                 .rows
@@ -1195,7 +1190,6 @@ fn apply_search(
     match read {
         Ok(list) => {
             let now = Timestamp::now();
-            search.set_sorting(list.sorting, cx);
             search.set(
                 list.rows.iter().map(|row| Row::from_inbox(engine, row, now)).collect(),
                 cx,

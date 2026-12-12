@@ -25,8 +25,8 @@ use gargouille_engine::{Display, GroupBy, ViewDefinition, ViewId, ViewInfo, View
 use gargouille_ui::{
     AlertDialog, AlertVariant, AppFrame, Button, ButtonVariant, Collapsible, Composer, ComposerEvent, ComposerState,
     ContextChip, ConversationStart, Document, DocumentHead, DropdownMenu, Empty, Hint, IconName, Item, ItemIcon,
-    ItemMark, ItemSize, Menu, MenuItem, Notification, PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark, Tab,
-    TabBar, TabVariant, open_alert_dialog, push_notification,
+    ItemMark, ItemSize, Menu, MenuItem, Notification, PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark,
+    Spinner, Tab, TabBar, TabVariant, open_alert_dialog, push_notification,
     tokens::{ControlSize, Space, Width},
 };
 use gpui_kit::prelude::*;
@@ -1589,12 +1589,19 @@ impl Shell {
                 // Without a connection, the inbox's empty state asks for one: no hint above it.
                 let rules_only = !self.inbox.read(cx).no_connections()
                     && briefs_off_shown(self.bridge.read(cx).inbox().read(cx), cx);
-                // Items the agent is still sorting are not listed: a line says how many (#583).
+                // Items the agent is still sorting are not listed: the header's spinner says how
+                // many (#583), the status bar how far its briefs are.
                 let sorting = self.bridge.read(cx).inbox().read(cx).sorting();
                 panel
                     .header(
                         header
                             .count(self.inbox.read(cx).count())
+                            .when(sorting > 0, |header| {
+                                header.status(Spinner::new(
+                                    "inbox-sorting",
+                                    rust_i18n::t!("brief.sorting.inbox", count = sorting).into_owned(),
+                                ))
+                            })
                             // Open, the search shows the button that closes it.
                             .show_actions(searching)
                             .action(
@@ -1619,15 +1626,6 @@ impl Shell {
                                     }),
                                 )
                                 .on_close(text("brief.off.dismiss"), |_, _, cx| BriefsOffDismissed::set(true, cx)),
-                        )
-                    })
-                    .when(sorting > 0, |panel| {
-                        panel.notice(
-                            Hint::new(
-                                "inbox-sorting",
-                                rust_i18n::t!("brief.sorting.inbox", count = sorting).into_owned(),
-                            )
-                            .icon(IconName::Sparkles),
                         )
                     })
                     .child(self.inbox.clone())

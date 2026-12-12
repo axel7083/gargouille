@@ -34,6 +34,9 @@ pub(crate) struct Schedule {
     reads: Mutex<HashMap<ItemKey, Read>>,
     /// Connections whose quota is spent, until it resets.
     paused: Mutex<HashMap<String, Instant>>,
+    /// Connections whose last round stopped, refused or unreachable, until one of their reads
+    /// succeeds.
+    stopped: Mutex<HashSet<String>>,
     /// Held by a round: rounds started together (a feed read waking the background one while
     /// `sync_once` runs its own) run one after the other, so no item is read twice.
     round: tokio::sync::Mutex<()>,
@@ -43,18 +46,56 @@ pub(crate) struct Schedule {
 struct Read {
     version: Timestamp,
     at: Instant,
+    /// The read failed: nothing was stored.
+    failed: bool,
 }
 
 impl Schedule {
     /// `item` was read at `at` (opened, or in a round).
     pub(crate) fn read(&self, item: &Item, at: Instant) {
+        self.record(item, at, false);
+        self.stopped
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&item.connection);
+    }
+
+    /// Reading `item` at `at` failed: read again when it changes or its time comes.
+    fn failed(&self, item: &Item, at: Instant) {
+        self.record(item, at, true);
+    }
+
+    fn record(&self, item: &Item, at: Instant, failed: bool) {
         self.reads.lock().unwrap_or_else(PoisonError::into_inner).insert(
             item.key.clone(),
             Read {
                 version: item.updated_at,
                 at,
+                failed,
             },
         );
+    }
+
+    /// `connection`'s background reads stopped (refused, unreachable) until one succeeds.
+    fn stop(&self, connection: &str) {
+        self.stopped
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(connection.to_owned());
+    }
+
+    /// Whether reading `item` as it is now failed, or its connection's reads stopped.
+    fn refused(&self, item: &Item) -> bool {
+        self.stopped
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&item.connection)
+            || self
+                .reads
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&item.key)
+                .is_some_and(|read| read.failed && read.version == item.updated_at)
     }
 
     /// Whether `item` is to be read at `now`, its kind asking for it every `every`.
@@ -188,6 +229,13 @@ pub(crate) fn may_read(shared: &Shared, connection: &str, now: Instant) -> bool 
     !shared.details.paused(connection, now) && !low(quota)
 }
 
+/// Whether `item`'s details are to come from the background reads at `now`: its connection's
+/// reads run (its quota is neither spent nor low, they were not refused, it was reachable) and
+/// reading it as it is now did not fail. A brief waits for them only then (#583).
+pub(crate) fn coming(shared: &Shared, item: &Item, now: Instant) -> bool {
+    may_read(shared, &item.connection, now) && !shared.details.refused(item)
+}
+
 /// Whether the quota left is the user's: under a tenth of it, background reads stop.
 fn low(quota: Option<Quota>) -> bool {
     quota.is_some_and(|quota| quota.limit > 0 && quota.remaining.saturating_mul(10) < quota.limit)
@@ -271,17 +319,19 @@ async fn read_connection(shared: &Shared, connector: Arc<dyn Connector>, items: 
             }
             Err(Error::Source(SourceError::Unreachable(_))) => {
                 tracing::info!(connection = item.connection, "unreachable: background details stop");
+                shared.details.stop(&item.connection);
                 return;
             }
             Err(Error::Source(SourceError::Unauthorized(_))) => {
                 // Every other read would be refused too; the next round tries again.
                 tracing::warn!(connection = item.connection, "token refused: background details stop");
+                shared.details.stop(&item.connection);
                 return;
             }
             Err(error) => {
                 // Read again when it changes or its time comes, not on every round.
                 tracing::warn!(connection = item.connection, "cannot read an item's details: {error}");
-                shared.details.read(&item, now);
+                shared.details.failed(&item, now);
             }
         }
     }

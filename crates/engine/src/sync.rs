@@ -459,20 +459,27 @@ pub(crate) async fn notify_new(shared: &Shared) {
     let fresh = shared
         .store(move |store| {
             let (entries, known) = inbox::Known::read(store, logins)?;
-            let rows = inbox::merge(inbox::events_only(entries, &events), &known);
-            let mut fresh = Vec::new();
-            for row in rows {
-                let version = row.item.updated_at;
-                if version < started_at || !sorting.needs_you(&row) || !sorting.placed(&row, &known) {
-                    continue;
-                }
-                // Checked and recorded in one transaction: two feeds finishing together tell once.
-                let (new, _) =
-                    store.write(|w| w.record_notified(&row.item.key, version, Tier::Interrupt, Timestamp::now()))?;
-                if new {
-                    fresh.push(row.item);
-                }
+            let placed: Vec<gargouille_model::Item> = inbox::merge(inbox::events_only(entries, &events), &known)
+                .into_iter()
+                .filter(|row| {
+                    row.item.updated_at >= started_at && sorting.needs_you(row) && sorting.placed(row, &known)
+                })
+                .map(|row| row.item)
+                .collect();
+            if placed.is_empty() {
+                return Ok(Vec::new());
             }
+            // Checked and recorded in one transaction: two feeds finishing together tell once.
+            let (fresh, _) = store.write(|w| {
+                let now = Timestamp::now();
+                let mut fresh = Vec::new();
+                for item in placed {
+                    if w.record_notified(&item.key, item.updated_at, Tier::Interrupt, now)? {
+                        fresh.push(item);
+                    }
+                }
+                Ok(fresh)
+            })?;
             Ok(fresh)
         })
         .await;

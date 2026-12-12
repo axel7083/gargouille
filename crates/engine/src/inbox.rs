@@ -30,6 +30,9 @@ pub struct InboxList {
     /// cannot be written (the call failed, its answer was refused, the day's calls are spent),
     /// where the rules put them. Always 0 when briefs are off: the rules place every item.
     pub sorting: usize,
+    /// A model briefs the items, as read for this list: it is sorted by the agent
+    /// ([`crate::agent_group`]).
+    pub briefs_on: bool,
 }
 
 /// An item of the inbox, merged across the feeds that returned it.
@@ -159,6 +162,7 @@ pub(crate) async fn query(shared: &Shared, query: InboxQuery) -> Result<InboxLis
     Ok(InboxList {
         rows,
         sorting: held.len(),
+        briefs_on: sorting.on(),
     })
 }
 

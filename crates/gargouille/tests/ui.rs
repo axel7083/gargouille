@@ -2847,13 +2847,10 @@ fn a_new_item_is_listed_once_its_brief_places_it(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| window.try_find("inbox-sorting").is_some());
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        let line = window.find("inbox-sorting");
-        assert_eq!(line.role(), Some(Role::Status));
-        assert_eq!(line.label(), Some("Being sorted by the agent: 1"));
-        assert!(
-            inside(window, "inbox-sorting", "inbox-panel"),
-            "under the inbox's header"
-        );
+        let spinner = window.find("inbox-sorting");
+        assert_eq!(spinner.role(), Some(Role::ProgressIndicator));
+        assert_eq!(spinner.label(), Some("Being sorted by the agent: 1"));
+        assert!(inside(window, "inbox-sorting", "inbox-header"), "the header's status");
         assert!(window.try_find(row_id(1)).is_none(), "not listed before its brief");
     })
     .unwrap();
@@ -2869,6 +2866,42 @@ fn a_new_item_is_listed_once_its_brief_places_it(cx: &mut TestAppContext) {
         "in Needs you, where its brief put it"
     );
     assert_eq!(inbox(cx), (1, 1));
+}
+
+/// An item open in its tab moves to the group its next brief says, even into a folded one: no
+/// pinning (#583).
+#[gpui_kit::test]
+fn an_open_item_moves_where_its_next_brief_puts_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, workspace) = open_with_brief(cx, &dir, &fake);
+    assert_eq!(groups_named(cx, window, &["needs-me"])[0].3, [1]);
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find(row_id(1)).selected(), Some(true));
+    })
+    .unwrap();
+
+    // Its details change: its next brief says nothing is left for the user.
+    let mut changed = asked_details();
+    changed.push(Section::Description("Change 2 lands first; this one waits.".into()));
+    *fake.details.lock().unwrap() = Some(changed);
+    let engine = engine(cx, &workspace);
+    futures::executor::block_on(engine.refresh_details(key(1))).unwrap();
+    wait_until(cx, window, |window, _| {
+        window.find("brief").label() == Some("Waits on the 1.3 pipeline; nothing for you yet")
+    });
+    let groups = groups_named(cx, window, &["needs-me", "dismissed"]);
+    assert_eq!(
+        (groups[0].2.as_str(), groups[1].2.as_str(), groups[1].1),
+        ("0", "1", false),
+        "moved to Dismissed, folded"
+    );
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window.try_find(row_id(1)).is_none(),
+            "its row folded away with its group"
+        );
+    })
+    .unwrap();
 }
 
 /// Items 1 to 4, sorted by the agent: change 2's brief says it is handled.
@@ -5750,11 +5783,19 @@ fn failed_briefs_are_told_and_retried_from_the_status_bar(cx: &mut TestAppContex
             .as_deref()
             == Some("1 brief failed")
     });
+    // Listed where the rules put it (#583), its row says the agent did not place it (#571).
+    let marker = (row_id(1), "failed");
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find(marker.clone())
+            .is_some_and(|marker| marker.label() == Some("The brief failed"))
+    });
     offline.store(false, Ordering::SeqCst);
     click(cx, window, "status-briefs-retry");
     wait_until(cx, window, |window, _| {
         window.try_find("status-briefs").is_none()
             && written_by(window, (row_id(1), "brief")).as_deref() == Some("· Checks failed on a renamed task")
+            && window.try_find(marker.clone()).is_none()
     });
 }
 

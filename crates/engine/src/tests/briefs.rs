@@ -445,6 +445,42 @@ fn an_item_whose_brief_failed_is_listed_where_the_rules_put_it() {
     }
 }
 
+/// Briefs on, item 1 needs the user and its details can't be read (`error`, each time): its brief
+/// can't wait for them.
+fn details_refused(error: fn() -> gargouille_source::Error) -> (TempDir, Engine) {
+    let dir = TempDir::new();
+    providers(&dir, MODELS);
+    let provider = Arc::new(Provider::default());
+    provider.anthropic.on(
+        Method::Post,
+        "/v1/messages",
+        answer(&written("Your review is asked", "needs_you", &json!([]))),
+    );
+    let script = script(&[1], failed());
+    *script.details_always.lock().unwrap() = None;
+    for _ in 0..4 {
+        script.details.lock().unwrap().push_back(Err(error()));
+    }
+    let engine = start(&dir, &script, &provider);
+    sync(&engine);
+    (dir, engine)
+}
+
+#[test]
+fn an_item_whose_details_cannot_be_read_is_briefed_from_its_row_and_listed() {
+    let (_dir, engine) = details_refused(|| gargouille_source::Error::NotFound);
+    super::eventually(|| list(&engine).sorting == 0);
+    let brief = row(&engine, 1).brief.expect("briefed from its row alone");
+    assert!(brief.written.is_some(), "the model wrote it without the details");
+}
+
+#[test]
+fn an_item_of_a_connection_whose_details_are_refused_is_briefed_from_its_row_and_listed() {
+    let (_dir, engine) = details_refused(|| gargouille_source::Error::Unauthorized("SSO".into()));
+    super::eventually(|| list(&engine).sorting == 0);
+    assert!(row(&engine, 1).brief.is_some_and(|brief| brief.written.is_some()));
+}
+
 #[test]
 fn a_new_notification_and_a_different_brief_move_an_item_even_while_open() {
     let (_dir, provider, permits, engine, script) = held_round(&[1], 0);
@@ -498,7 +534,7 @@ fn an_item_is_notified_once_its_brief_places_it_in_needs_you() {
         "e1",
     )));
     // Change 2, the newest, is asked first: handled; change 1 needs the user.
-    let (_dir, _provider, permits, engine, _script) = held_round_of(script, &["handled", "needs_you"], 0);
+    let (_dir, _provider, permits, engine, script) = held_round_of(script, &["handled", "needs_you"], 0);
     let mut notifications = engine.notifications();
     briefs_when(&engine, |status| status.writing.len() == 2);
     // The feed read told what it could before we listened: read what was recorded.
@@ -522,6 +558,18 @@ fn an_item_is_notified_once_its_brief_places_it_in_needs_you() {
         "change 2 was placed out of Needs you"
     );
     assert!(told(1) && !told(2));
+
+    // Updated, asked the same: its brief holds for the new version, which is told at once, not
+    // at the next feed read.
+    let newer = Timestamp(fresh.0 + 10);
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, newer)], "e2")));
+    sync(&engine);
+    super::eventually(|| engine.shared.store.read(|r| r.was_notified(&key(1), newer)).unwrap());
+    assert_eq!(notifications.try_recv().map(|told| told.key), Ok(key(1)));
 }
 
 #[test]

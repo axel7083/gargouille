@@ -80,7 +80,7 @@ pub use agents::{
     MAX_REVIEW_COMMENTS_BYTES, NewAgent, agent_route,
 };
 pub use attention::{Attention, Facts, ReviewFacts, Why, attention, care};
-pub use briefs::{BriefText, BriefsStatus, ItemBrief};
+pub use briefs::{BriefText, BriefsStatus, ItemBrief, agent_group};
 pub use config::{SOURCES_VERSION, SourcesConfig};
 pub use gargouille_brief::{Group as BriefGroup, Outcome as BriefOutcome, Rule as BriefRule, Suggested};
 pub use gargouille_llm::{

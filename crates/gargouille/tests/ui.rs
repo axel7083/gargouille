@@ -1420,7 +1420,7 @@ fn an_opened_pull_request_shows_its_checks_merge_box_reviewers_and_discussion(cx
         assert_eq!(header.role(), Some(Role::Group));
         assert_eq!(header.label(), Some("Change 1"));
         assert_eq!(window.find("item-state").label(), Some("Open"));
-        assert_eq!(window.find("item-open").label(), Some("Open in the browser"));
+        assert_eq!(window.find("item-more").label(), Some("More"));
         assert_eq!(window.find("item-done").label(), Some("Done"));
         assert_eq!(
             window.find(child_of("item-header", "reference")).label(),
@@ -3187,7 +3187,7 @@ fn the_more_menu_holds_the_less_frequent_actions(cx: &mut TestAppContext) {
     })
     .unwrap();
     let items = menu_items(cx, window, "item-more");
-    assert_eq!(labels(&items), ["Close", "Copy link"]);
+    assert_eq!(labels(&items), ["Close", "Open in the browser", "Copy link"]);
     let close = items[0].1.clone();
     cx.update_window(window, |_, window, cx| window.click(close, cx))
         .unwrap();
@@ -5628,8 +5628,10 @@ fn an_item_opens_in_one_tab_and_its_tab_closes(cx: &mut TestAppContext) {
     );
     cx.update_window(window, |_, window, _| {
         assert_eq!(window.find("tabs-close-0").label(), Some("Close acme/widget#1"));
-        let linked = window.find(child("linked", "header"));
-        assert_eq!(linked.expanded(), Some(true), "the margin starts with the linked items");
+        assert!(
+            window.try_find(child("linked", "header")).is_none(),
+            "linking nothing, the item is not listed above itself"
+        );
     })
     .unwrap();
 
@@ -12544,11 +12546,11 @@ fn head_drawn(window: &Window) -> bool {
     head_buttons(window).iter().any(|label| label == "Done")
 }
 
-/// The item's head in the margin offers only what it does to the item (Done, Open in the
-/// browser, its menu), and no text in the margin offers a session.
+/// The item's head in the margin offers only what it does to the item (Done, its menu), and no
+/// text in the margin offers a session.
 #[track_caller]
 fn assert_head_offers_no_session(window: &Window, place: &str) {
-    assert_eq!(head_buttons(window), ["Open in the browser", "More", "Done"], "{place}");
+    assert_eq!(head_buttons(window), ["More", "Done"], "{place}");
     let margin = margin();
     let offers: Vec<String> = gpui_kit::base::test_support::texts(window)
         .iter()
@@ -12629,9 +12631,22 @@ fn an_item_tab_is_a_page_its_conversation_in_the_column_the_item_in_the_margin(c
             Some("acme/widget#2, fixes, Change 2"),
             "what it links, with how"
         );
-        for id in ["item-header", "item-done", "item-open"] {
+        for id in ["item-header", "item-done", "item-more"] {
             assert!(in_margin(window, &id.into()), "{id} is in the margin");
         }
+        // Each row opens its item in the browser, and has its menu: the head does not repeat it.
+        for (number, reference) in [(1, "acme/widget#1"), (2, "acme/widget#2")] {
+            let row = link_row(number);
+            assert_eq!(
+                window.find(child_of(&row, "browse")).label(),
+                Some(format!("Open {reference} in the browser").as_str())
+            );
+            assert_eq!(
+                window.find(child_of(&row, "more")).label(),
+                Some(format!("More on {reference}").as_str())
+            );
+        }
+        assert!(window.try_find("item-open").is_none(), "not in the head: on its row");
         assert_head_offers_no_session(window, "its conversation starts in the column");
         assert!(window.try_find_by_label("Facts").is_some(), "its sections under it");
         assert!(
@@ -12647,6 +12662,60 @@ fn an_item_tab_is_a_page_its_conversation_in_the_column_the_item_in_the_margin(c
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_linked_rows_hover_action_opens_its_item_in_the_browser(cx: &mut TestAppContext) {
+    let (_dir, window, _) = open_items(&[1])(cx);
+    wait_until(cx, window, |window, _| window.try_find(link_of(2)).is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(child_of(&link_row(2), "browse"), cx);
+    })
+    .unwrap();
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://example.com/acme/widget/pull/2")
+    );
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find("item-header").label(),
+            Some("Change 1"),
+            "the row's own: the item shown stays"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_item_linking_nothing_is_not_listed_above_itself(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(vec![Section::Description("Alone.".into())]);
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("item-more").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window.try_find(child("linked", "header")).is_none(),
+            "no list of the item alone"
+        );
+        assert!(window.try_find(link_of(1)).is_none());
+        assert!(window.try_find("item-open").is_none());
+    })
+    .unwrap();
+    // Its head's menu opens it in the browser.
+    let items = menu_items(cx, window, "item-more");
+    assert_eq!(labels(&items), ["Open in the browser", "Copy link"]);
+    let browse = items[0].1.clone();
+    cx.update_window(window, |_, window, cx| window.click(browse, cx))
+        .unwrap();
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://example.com/acme/widget/pull/1")
+    );
 }
 
 /// An item's head never offers a session about it: its conversation starts in its tab's column,

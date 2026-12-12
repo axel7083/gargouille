@@ -1,7 +1,9 @@
 //! The items linked to what a tab shows, on top of its page's margin: the item the tab is about
 //! first, the items it links, then those a session's turns opened or pushed (offered in a section
 //! of their own, each linked or dismissed by the user, never linked by itself) and those linked
-//! to the session. Choosing one shows it under the list, which does not move.
+//! to the session. Choosing one shows it under the list, which does not move. A row opens its
+//! item in the browser and has its menu on hover and focus; the tab's item alone is not listed
+//! above itself.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,7 +11,9 @@ use std::sync::Arc;
 use gargouille_engine::Engine;
 use gargouille_model::agent::{LinkFound, LinkState, SessionKey, SessionLink};
 use gargouille_model::{ItemKey, ItemState, SourceIdentity};
-use gargouille_ui::{Button, ButtonVariant, IconName, ItemMark, LinkedItem, LinkedItems, tokens::ControlSize};
+use gargouille_ui::{
+    Button, ButtonVariant, DropdownMenu, IconName, ItemMark, LinkedItem, LinkedItems, tokens::ControlSize,
+};
 use gpui_kit::{App, ElementId, Entity, SharedString, Window};
 
 use super::{kind_of, run};
@@ -88,18 +92,35 @@ impl Margin<'_> {
         (row, over(state))
     }
 
-    /// `row` of `key`: chosen when it is shown, a click shows it; its menu opens it in a tab.
+    /// `row` of `key`: chosen when it is shown, a click shows it. On hover and focus, it opens
+    /// its item in the browser (when it has a page on the web) and has its menu (⋯, the same as
+    /// a right click), which opens it in a tab.
     fn choosable(&self, row: LinkedItem, key: &ItemKey) -> LinkedItem {
+        let id = format!("link-{key}");
+        let reference = self.engine.reference(key);
         let (choose, chosen) = (Rc::clone(self.choose), key.clone());
-        let row = row
+        let mut row = row
             .selected(self.chosen == Some(key))
             .on_click(move |_, window, cx| choose(&chosen, window, cx));
+        // Only a page on the web opens: never what another scheme would start.
+        if let Some(url) = self.live.web_url(key) {
+            row = row.hover_action(
+                Button::icon(
+                    (ElementId::Name(id.clone().into()), "browse"),
+                    IconName::ExternalLink,
+                    rust_i18n::t!("details.linked.browse", item = reference.as_str()).into_owned(),
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .on_click(move |_, _, cx| cx.open_url(&url)),
+            );
+        }
         let Some((group, done)) = self.live.place(key) else {
             return row;
         };
         let (engine, open, menu_key) = (Arc::clone(self.engine), Rc::clone(self.open), key.clone());
         let agent = self.live.agent_sorted();
-        row.context_menu(move |_, _| {
+        let menu = Rc::new(move |_: &mut Window, _: &mut App| {
             let (open, opened) = (Rc::clone(&open), menu_key.clone());
             item_menu(
                 &engine,
@@ -111,19 +132,32 @@ impl Margin<'_> {
                     open(&opened, window, cx);
                 },
             )
-        })
+        });
+        let more = Rc::clone(&menu);
+        row.hover_action(DropdownMenu::new(
+            Button::icon(
+                (ElementId::Name(id.into()), "more"),
+                IconName::Ellipsis,
+                rust_i18n::t!("details.linked.more", item = reference.as_str()).into_owned(),
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm),
+            move |window, cx| more(window, cx),
+        ))
+        .context_menu(move |window, cx| menu(window, cx))
     }
 
     /// The list: `first` (the tab's item, those it links), then `session`'s linked items, those
     /// over folded under them; the items `session`'s turns offered, in a section of their own
     /// above it (each with Link and Dismiss: not links themselves, their buttons are what a
-    /// click or a key does).
+    /// click or a key does). No list when its only row is the tab's own item, shown under it:
+    /// it would repeat its head.
     pub fn linked_items(
         &self,
         first: &[Listed],
         session: Option<&Entity<SessionModel>>,
         cx: &App,
-    ) -> (Option<LinkedItems>, LinkedItems) {
+    ) -> (Option<LinkedItems>, Option<LinkedItems>) {
         let mut listed: Vec<&ItemKey> = Vec::new();
         let (mut going, mut done): (Vec<LinkedItem>, Vec<LinkedItem>) = (Vec::new(), Vec::new());
         for item in first {
@@ -163,6 +197,14 @@ impl Margin<'_> {
                 _ => {}
             }
         }
+        // The tab's own item alone, shown under the list: listed, it would repeat its head.
+        let own = first.iter().find(|item| item.relation.is_none()).map(|item| &item.key);
+        if let [only] = listed.as_slice()
+            && own == Some(*only)
+            && self.chosen == own
+        {
+            return (any_offered.then_some(offered), None);
+        }
         let linked = going.into_iter().fold(
             LinkedItems::new("linked", text("details.linked")).empty(text("details.linked.none")),
             LinkedItems::item,
@@ -172,7 +214,7 @@ impl Margin<'_> {
         } else {
             linked.done(text("details.linked.done"), done)
         };
-        (any_offered.then_some(offered), linked)
+        (any_offered.then_some(offered), Some(linked))
     }
 
     /// An item `session`'s turns offered: Link and Dismiss.

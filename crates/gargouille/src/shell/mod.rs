@@ -2120,7 +2120,7 @@ impl Shell {
             .flex_col()
             .gap(Space::Md)
             .children(offered)
-            .child(linked);
+            .children(linked);
         let panel = chosen
             .map(|chosen| &chosen.panel)
             .or(shown.own.map(|(_, panel)| panel))

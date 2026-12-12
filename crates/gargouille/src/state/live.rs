@@ -65,6 +65,8 @@ struct Known {
     group: Group,
     /// Its reference and title, lower case: what an `@` query is matched against.
     search: String,
+    /// Its page on the web, when it has one.
+    url: Option<SharedString>,
 }
 
 /// The items shown live and the resolver of references: shared by the bridge, which feeds it,
@@ -163,6 +165,12 @@ impl LiveItems {
             .map(|known| (known.group, known.done))
     }
 
+    /// The page of `key` on the web, when it is held and has one. Only looks up.
+    #[must_use]
+    pub fn web_url(&self, key: &ItemKey) -> Option<SharedString> {
+        self.items.borrow().get(key).and_then(|known| known.url.clone())
+    }
+
     /// Whether the inbox's groups are the agent's ([`Group::sorted`]), as of the rows last taken.
     #[must_use]
     pub fn agent_sorted(&self) -> bool {
@@ -195,6 +203,7 @@ impl LiveItems {
                     // The inbox's row is what shows it.
                     Some(known) if known.in_inbox => {}
                     Some(known) => {
+                        known.url = crate::item::web_url(&item.url);
                         if *known.entity.read(cx) != snapshot {
                             changed.push((known.entity.clone(), snapshot));
                         }
@@ -211,6 +220,7 @@ impl LiveItems {
                                 done: false,
                                 group: Group::Done,
                                 search,
+                                url: crate::item::web_url(&item.url),
                             },
                         );
                     }
@@ -267,6 +277,7 @@ impl LiveItems {
                     known.done = row.done;
                     known.group = group;
                     known.search = search;
+                    known.url.clone_from(&row.url);
                     if *known.entity.read(cx) != snapshot {
                         changed.push((known.entity.clone(), snapshot));
                     }
@@ -281,6 +292,7 @@ impl LiveItems {
                             done: row.done,
                             group,
                             search,
+                            url: row.url.clone(),
                         },
                     );
                 }

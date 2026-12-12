@@ -290,12 +290,13 @@ fn without_a_system_prompt_capability_it_goes_before_the_first_prompt_once_even_
     let key = start(&engine, &dir, with_prompt("Be brief."));
     assert_eq!(summary(&engine, key).system_prompt_sent, None);
 
-    // The fake agent answers the prompt as a whole: not `setup` any more.
-    assert_eq!(said(&engine, key, "setup"), "Hello, world");
-    assert_eq!(
-        said(&engine, key, "setup"),
-        "system prompt: none; directories: []; resumes: 0"
-    );
+    // Not through ACP: before the first prompt's words (the fake agent answers those).
+    for _ in 0..2 {
+        assert_eq!(
+            said(&engine, key, "setup"),
+            "system prompt: none; directories: []; resumes: 0"
+        );
+    }
     assert_eq!(
         prompts(&engine, key),
         [

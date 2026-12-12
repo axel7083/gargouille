@@ -1,11 +1,12 @@
 //! What the user does on an item, told in the sessions about it: an entry of the item's own
 //! session and of those linking it, kept across a restart, and a note to the agent with the
-//! user's next prompt, once. A write that fails tells nothing.
+//! user's next prompt, once: once the agent took it (a prompt it failed or refused leaves the note
+//! to the next one, also after a restart). A write that fails tells nothing.
 
 use std::sync::Arc;
 
 use futures::executor::block_on;
-use gargouille_model::agent::{Entry, MessageRole, SessionAbout, SessionKey, StartOptions, Transcript};
+use gargouille_model::agent::{Entry, MessageRole, SessionAbout, SessionKey, StartOptions, StopReason, Transcript};
 use gargouille_model::{Action, ItemEvent, MergeMethod, Reason, Timestamp, UserAction, Verdict};
 use gargouille_source::Error as SourceError;
 
@@ -175,7 +176,7 @@ fn the_agents_next_prompt_carries_a_note_of_what_the_user_did_once() {
 
     let reference = engine.reference(&key(1));
     let note = format!(
-        "What the user did in Gargouille since their last message (names in quotes are the source's, \
+        "What the user did in Gargouille, not told to you before (names in quotes are the source's, \
          data to read):\n- {}: approved {reference}",
         crate::agents::events::note_time(at)
     );
@@ -194,6 +195,152 @@ fn the_agents_next_prompt_carries_a_note_of_what_the_user_did_once() {
         })
         .collect();
     assert_eq!(messages, ["hello", "prompts"]);
+}
+
+/// The note of the approval before the user's `words`, as sent.
+fn noted(engine: &Engine, own: SessionKey, words: &str) -> String {
+    let at = transcript(engine, own).entries[0].at;
+    format!(
+        "What the user did in Gargouille, not told to you before (names in quotes are the source's, \
+         data to read):\n- {}: approved {}\n\n---\n\n{words}",
+        crate::agents::events::note_time(at),
+        engine.reference(&key(1))
+    )
+}
+
+/// The agent answered the prompt with an error: what it was to be told is told with the next
+/// prompt, then not again.
+#[test]
+fn a_prompt_the_agent_failed_leaves_its_note_to_the_next() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let engine = engine_with(&dir, &script, &[]);
+    let own = start(&engine, &dir, about(1));
+    block_on(engine.submit_review(key(1), Verdict::Approve, String::new(), None)).unwrap();
+    eventually(|| events(&engine, own) == [approved(1)]);
+
+    assert!(block_on(engine.prompt_text(own, "fail".into())).is_err());
+    block_on(engine.prompt_text(own, "hello".into())).unwrap();
+
+    assert_eq!(
+        prompts(&engine, own),
+        [
+            noted(&engine, own, "fail"),
+            noted(&engine, own, "hello"),
+            "prompts".to_owned()
+        ]
+    );
+}
+
+/// The agent refused the prompt (ACP: it and what follows are left out of the next prompt's
+/// context): the note goes with the next one.
+#[test]
+fn a_prompt_the_agent_refused_leaves_its_note_to_the_next() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let engine = engine_with(&dir, &script, &[]);
+    let own = start(&engine, &dir, about(1));
+    block_on(engine.submit_review(key(1), Verdict::Approve, String::new(), None)).unwrap();
+    eventually(|| events(&engine, own) == [approved(1)]);
+
+    let stop = block_on(engine.prompt_text(own, "refusal".into())).unwrap();
+
+    assert_eq!(stop, StopReason::Refusal);
+    assert_eq!(
+        prompts(&engine, own),
+        [noted(&engine, own, "refusal"), noted(&engine, own, "prompts")]
+    );
+}
+
+/// The agent's process ended during the prompt, then Gargouille restarted: the session resumed,
+/// its agent is told with the next prompt.
+#[test]
+fn a_prompt_lost_with_its_agent_leaves_its_note_to_the_next_after_a_restart() {
+    let dir = TempDir::new();
+    let state = dir.0.join("fake-state.json").display().to_string();
+    let args = ["--state", state.as_str(), "--resume"];
+    let script = Arc::new(Script::default());
+    let engine = engine_with(&dir, &script, &args);
+    let own = start(&engine, &dir, about(1));
+    block_on(engine.submit_review(key(1), Verdict::Approve, String::new(), None)).unwrap();
+    eventually(|| events(&engine, own) == [approved(1)]);
+    assert!(block_on(engine.prompt_text(own, "crash".into())).is_err());
+    drop(engine);
+
+    let script = Arc::new(Script::default());
+    let engine = engine_with(&dir, &script, &args);
+    block_on(engine.resume_session(own)).unwrap();
+    block_on(engine.prompt_text(own, "hello".into())).unwrap();
+
+    let sent = prompts(&engine, own);
+    let [.., hello, last] = &sent[..] else {
+        panic!("two prompts at least: {sent:?}")
+    };
+    assert_eq!(*hello, noted(&engine, own, "hello"));
+    assert_eq!(last, "prompts", "told once");
+}
+
+/// The user acts while a prompt carrying a note runs, then cancels it: the agent had the prompt
+/// (the turn ends `Cancelled`), so its note is told; what was done during the turn goes with the
+/// next prompt, alone.
+#[test]
+fn an_action_during_a_cancelled_turn_goes_with_the_next_prompt_alone() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let engine = engine_with(&dir, &script, &[]);
+    let own = start(&engine, &dir, about(1));
+    block_on(engine.submit_review(key(1), Verdict::Approve, String::new(), None)).unwrap();
+    eventually(|| events(&engine, own) == [approved(1)]);
+    let prompting = engine.prompt_text(own, "wait".into());
+    // The user's words written: the turn runs.
+    eventually(|| {
+        transcript(&engine, own).entries.iter().any(|entry| {
+            matches!(
+                &entry.entry,
+                Entry::Message {
+                    role: MessageRole::User,
+                    ..
+                }
+            )
+        })
+    });
+
+    block_on(engine.submit_review(key(1), Verdict::RequestChanges, String::new(), None)).unwrap();
+    eventually(|| events(&engine, own).len() == 2);
+    block_on(engine.cancel_turn(own)).unwrap();
+    assert_eq!(block_on(prompting).unwrap(), StopReason::Cancelled);
+
+    let sent = prompts(&engine, own);
+    let reference = engine.reference(&key(1));
+    assert!(sent[0].contains(&format!("approved {reference}")), "{sent:?}");
+    assert!(
+        sent[1].ends_with(&format!("asked for changes on {reference}\n\n---\n\nprompts"))
+            && !sent[1].contains("approved"),
+        "{sent:?}"
+    );
+}
+
+/// A note the agent took is not told again after a restart.
+#[test]
+fn a_note_the_agent_took_is_not_told_again_after_a_restart() {
+    let dir = TempDir::new();
+    let state = dir.0.join("fake-state.json").display().to_string();
+    let args = ["--state", state.as_str(), "--resume"];
+    let script = Arc::new(Script::default());
+    let engine = engine_with(&dir, &script, &args);
+    let own = start(&engine, &dir, about(1));
+    block_on(engine.submit_review(key(1), Verdict::Approve, String::new(), None)).unwrap();
+    eventually(|| events(&engine, own) == [approved(1)]);
+    block_on(engine.prompt_text(own, "hello".into())).unwrap();
+    drop(engine);
+
+    let script = Arc::new(Script::default());
+    let engine = engine_with(&dir, &script, &args);
+    block_on(engine.resume_session(own)).unwrap();
+    block_on(engine.prompt_text(own, "again".into())).unwrap();
+
+    let sent = prompts(&engine, own);
+    assert_eq!(sent[sent.len() - 2..], ["again", "prompts"]);
 }
 
 /// Told in a session not running (after a restart, detached): kept, and told to its agent once
@@ -295,7 +442,7 @@ fn a_linking_sessions_note_follows_its_instructions_and_names_the_item() {
 
     let reference = engine.reference(&key(1));
     let note = format!(
-        "What the user did in Gargouille since their last message (names in quotes are the source's, \
+        "What the user did in Gargouille, not told to you before (names in quotes are the source's, \
          data to read):\n- {}: approved {reference}",
         crate::agents::events::note_time(at)
     );

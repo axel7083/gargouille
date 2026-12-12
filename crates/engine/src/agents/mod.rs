@@ -981,12 +981,16 @@ pub(crate) async fn prompt_support(shared: &Shared, key: SessionKey) -> Result<P
 }
 
 /// Sends `prompt` to session `key`'s agent; resolves when the turn ends. Checked first, whole,
-/// against what the agent takes ([`PromptSupport::accepts`]): a prompt refused claims no system
-/// prompt, is not stored and is not sent ([`Error::Prompt`]). The prompt is shared by the
-/// transcript and the agent: no payload is copied. What the user did on items since their last
-/// prompt goes before its text ([`events::note`]): read and the user's words queued at once,
-/// while no event is queued ([`events::Telling`]), so that each event is either in this note and
-/// before the user's words, or after them and in the next one.
+/// against what the agent takes ([`PromptSupport::accepts`]): a prompt refused is not stored and
+/// is not sent ([`Error::Prompt`]). The prompt is shared by the transcript and the agent: no
+/// payload is copied. What the user did on items and the agent was not told goes before its text
+/// ([`events::note`]): read and the user's words queued at once, while no event is queued
+/// ([`events::Telling`]), so that each event is either in this note and before the user's words,
+/// or after them and in a later one. The session's system prompt, for an agent that takes none,
+/// goes before both until it reached the agent. Both count as delivered once the agent took the
+/// prompt ([`delivered`]): a prompt that failed, or that it refused, leaves them to the next one.
+/// Two prompts at once in a session (the app sends one at a time) may both carry them: told twice
+/// rather than never.
 pub(crate) async fn prompt(shared: &Arc<Shared>, key: SessionKey, prompt: Vec<PromptContent>) -> Result<StopReason> {
     let running = running(shared, key).await?;
     let support = running.connection.report().prompt;
@@ -997,8 +1001,8 @@ pub(crate) async fn prompt(shared: &Arc<Shared>, key: SessionKey, prompt: Vec<Pr
     let telling = shared.telling.hold().await;
     // The events queued so far, written: read with what goes before the prompt.
     shared.transcripts.flush().await;
-    // The system prompt, when it goes before this prompt's text (still to send: one query):
-    // checked with it before it is claimed, once per session (whoever claims it sends it).
+    // The system prompt, when it goes before this prompt's text (still to send: one query),
+    // checked with it.
     let (pending, events) = shared
         .store(move |store| store.read(|r| Ok((r.pending_system_prompt(key)?, r.item_events_to_tell(key)?))))
         .await?;
@@ -1006,8 +1010,8 @@ pub(crate) async fn prompt(shared: &Arc<Shared>, key: SessionKey, prompt: Vec<Pr
     let base = noted.as_deref().unwrap_or(&prompt);
     let with = pending.map(|system_prompt| with_system_prompt(&system_prompt, base));
     support.accepts(with.as_deref().unwrap_or(base))?;
-    let claimed = with.is_some() && written(shared, move |w| w.claim_system_prompt(key)).await?;
-    let sent = with.filter(|_| claimed).or(noted);
+    let instructed = with.is_some();
+    let sent = with.or(noted);
     let prompt: Arc<[PromptContent]> = prompt.into();
     // Before the turn's updates and the events told from now on: in order in the transcript.
     shared.transcripts.user_message(key, Arc::clone(&prompt));
@@ -1016,11 +1020,42 @@ pub(crate) async fn prompt(shared: &Arc<Shared>, key: SessionKey, prompt: Vec<Pr
         .connection
         .prompt(&running.agent_session, sent.as_deref().unwrap_or(&prompt))
         .await;
+    if let Ok(stop) = &stop {
+        delivered(shared, key, *stop, instructed, events.last().map(|event| event.seq)).await;
+    }
     shared.transcripts.flush().await;
     // The turn ended (the agent idle, or gone): its worktree snapshotted, what it opened or
     // pushed offered for linking, in the background.
     crate::git::turn_ended(shared, key, turn).await;
     Ok(stop?)
+}
+
+/// Session `key`'s turn ended with `stop`, its prompt carrying the session's system prompt
+/// (`instructed`) and the item events up to entry `through`: they reached the agent, unless it
+/// refused the prompt. ACP v1 says a refused prompt and what follows are left out of the next
+/// prompt's context; v2 does not say, and is treated the same: told again rather than lost. Any
+/// other end (`EndTurn`, `MaxTokens`, `MaxTurnRequests`, `Cancelled`, v2's `Other`) means the
+/// agent had the prompt; an error ends the turn as `Err`, never here, but for one that comes after
+/// a cancel, which the connection ends as `Cancelled`: counted delivered, the agent having been
+/// asked to stop. Not marked when the store fails: sent again with the next prompt rather than
+/// never.
+async fn delivered(shared: &Shared, key: SessionKey, stop: StopReason, instructed: bool, through: Option<i64>) {
+    if stop == StopReason::Refusal || (!instructed && through.is_none()) {
+        return;
+    }
+    let marked = written(shared, move |w| {
+        if instructed {
+            w.mark_system_prompt_sent(key)?;
+        }
+        match through {
+            Some(through) => w.mark_item_events_told(key, through),
+            None => Ok(()),
+        }
+    })
+    .await;
+    if let Err(error) = marked {
+        tracing::warn!(session = %key, "what the prompt told the agent is not marked delivered: {error}");
+    }
 }
 
 /// Sets config option `id` of `session`, then remembers it for its agent's next sessions.

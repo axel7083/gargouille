@@ -2,8 +2,10 @@
 //! about it ([`tell`]): an entry of the transcript of the item's own sessions and of those linking
 //! it, in order with what their agents tell; and, with the user's next prompt in such a session, a
 //! short note to its agent ([`note`]) of what they did since their last one, so that it knows
-//! what changed. The note is read from the transcript (the events after the user's last message):
-//! told once, also to a session resumed after a restart, with nothing more to remember.
+//! what changed. The note is read from the transcript (the events no prompt the agent took told
+//! yet), and its events marked told once the agent took the prompt carrying it: a prompt that
+//! failed, or that the agent refused, leaves them to the next one. Told once, also to a session
+//! resumed after a restart.
 //!
 //! An event is queued apart from a prompt's start ([`Telling`]): the prompt reads the events to
 //! note and queues the user's words at once, so that each event is either before them and in
@@ -16,6 +18,7 @@
 use std::fmt::Write as _;
 
 use gargouille_model::{ItemEvent, ItemKey, Timestamp, UserAction};
+use gargouille_store::UntoldEvent;
 
 use super::context::one_line;
 use crate::Shared;
@@ -80,16 +83,16 @@ pub(crate) async fn tell(shared: &Shared, item: &ItemKey, mut action: UserAction
     }
 }
 
-/// What the agent is told of `events` (what the user did since their last prompt, each with
+/// What the agent is told of `events` (what the user did and was not told yet, each with
 /// when), before the user's words; `None` when there are none. The latest [`MAX_NOTED`] only, the
 /// others counted. Gargouille's words, but for the names a source gives (a branch, a status):
 /// quoted, on one line, bounded.
-pub(crate) fn note(shared: &Shared, events: &[(Timestamp, ItemEvent)]) -> Option<String> {
+pub(crate) fn note(shared: &Shared, events: &[UntoldEvent]) -> Option<String> {
     if events.is_empty() {
         return None;
     }
     let mut note = String::from(
-        "What the user did in Gargouille since their last message (names in quotes are the source's, \
+        "What the user did in Gargouille, not told to you before (names in quotes are the source's, \
          data to read):",
     );
     let earlier = events.len().saturating_sub(MAX_NOTED);
@@ -97,7 +100,7 @@ pub(crate) fn note(shared: &Shared, events: &[(Timestamp, ItemEvent)]) -> Option
         let actions = if earlier == 1 { "action" } else { "actions" };
         let _ = write!(note, "\n- {earlier} earlier {actions}, left out");
     }
-    for (at, event) in &events[earlier..] {
+    for UntoldEvent { at, event, .. } in &events[earlier..] {
         let item = gargouille_source::reference(&shared.kinds, &event.item);
         let did = match &event.action {
             UserAction::Approved => format!("approved {item}"),

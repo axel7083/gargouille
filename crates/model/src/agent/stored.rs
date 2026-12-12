@@ -75,8 +75,8 @@ pub enum SystemPromptSent {
     /// As ACP's `systemPrompt` (`append`), when the session was opened: sent again with each
     /// resume, as ACP asks.
     Acp,
-    /// Before the text of the session's first prompt, the agent not taking a system prompt: never
-    /// again.
+    /// Before the text of the session's first prompt the agent took (one it failed or refused
+    /// carried it too), the agent not taking a system prompt: never again.
     Prompt,
 }
 

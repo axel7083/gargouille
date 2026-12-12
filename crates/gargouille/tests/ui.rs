@@ -2211,6 +2211,16 @@ fn outcomes(
     workspace: &gpui_kit::Entity<Workspace>,
     count: usize,
 ) -> Vec<(String, Option<String>)> {
+    outcomes_until(cx, workspace, |outcomes| outcomes.len() >= count)
+}
+
+/// Waits (5 s at most) until what the user did with the briefs of item 1, as the engine recorded
+/// it (a brief replaced with nothing done left out), is `done`; returns each one's kind and detail.
+fn outcomes_until(
+    cx: &mut TestAppContext,
+    workspace: &gpui_kit::Entity<Workspace>,
+    done: impl Fn(&[(String, Option<String>)]) -> bool,
+) -> Vec<(String, Option<String>)> {
     let engine = cx.update(|cx| Arc::clone(workspace.read(cx).engine().expect("the engine started")));
     for _ in 0..500 {
         cx.run_until_parked();
@@ -2225,7 +2235,7 @@ fn outcomes(
             .filter(|outcome| outcome.kind != "ignored")
             .map(|outcome| (outcome.kind, outcome.detail))
             .collect();
-        if outcomes.len() >= count {
+        if done(&outcomes) {
             return outcomes;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -2346,14 +2356,9 @@ fn a_briefs_rating_is_recorded(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| {
         window.try_find((gpui_kit::ElementId::from("brief"), "wrong")).is_none()
     });
-    let mut recorded = Vec::new();
-    for _ in 0..500 {
-        recorded = outcomes(cx, &workspace, 2);
-        if recorded.get(1).is_some_and(|(_, detail)| detail.is_some()) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let recorded = outcomes_until(cx, &workspace, |outcomes| {
+        outcomes.get(1).is_some_and(|(_, detail)| detail.is_some())
+    });
     assert_eq!(
         recorded,
         [
@@ -2362,7 +2367,64 @@ fn a_briefs_rating_is_recorded(cx: &mut TestAppContext) {
         ],
         "what was wrong, with the 👎; no outcome added"
     );
+    wait_until(cx, window, |window, _| {
+        said_by(window, "item-action-result").as_deref() == Some("Answer kept.")
+    });
     assert_eq!(performed(&fake), [], "a rating writes nothing at the source");
+}
+
+/// The answer to a 👎's "What was wrong?" goes to that 👎, even when the brief it rated was
+/// rewritten while the user typed it.
+#[gpui_kit::test]
+fn a_downs_answer_goes_to_the_brief_rated_though_rewritten_since(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(asked_details());
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+    let held_brief = Arc::new(Mutex::new(None));
+    setup.llm = Arc::new(FakeLlm {
+        held_brief: Arc::clone(&held_brief),
+        ..FakeLlm::default()
+    });
+    let (window, workspace) = open_workspace(cx, Arc::new(setup));
+    // Briefed from its row alone; opened, it is briefed again from its details, held for now.
+    wait_until(cx, window, |window, _| {
+        written_by(window, (row_id(1), "brief")).as_deref() == Some("· Checks failed on a renamed task")
+    });
+    let engine = engine(cx, &workspace);
+    let brief_id = || {
+        futures::executor::block_on(engine.item(key(1)))
+            .unwrap()
+            .and_then(|view| view.row.brief)
+            .map(|brief| brief.id)
+    };
+    let rated = brief_id().expect("item 1 has a brief");
+    let (release, held) = futures::channel::oneshot::channel();
+    *held_brief.lock().unwrap() = Some(held);
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| window.try_find("brief").is_some());
+    click(cx, window, (gpui_kit::ElementId::from("brief"), "down"));
+    wait_until(cx, window, |window, _| {
+        window.try_find((gpui_kit::ElementId::from("brief"), "wrong")).is_some()
+    });
+    cx.update_window(window, |_, window, cx| window.input("It missed the failed checks", cx))
+        .unwrap();
+    // The next brief lands while the question is open.
+    release.send(()).unwrap();
+    wait_until(cx, window, |_, _| brief_id().is_some_and(|id| id > rated));
+    click(cx, window, (gpui_kit::ElementId::from("brief"), "wrong-send"));
+    let recorded = outcomes_until(cx, &workspace, |outcomes| {
+        outcomes.iter().any(|(_, detail)| detail.is_some())
+    });
+    assert_eq!(
+        recorded,
+        [("down".to_owned(), Some("It missed the failed checks".to_owned()))],
+        "the answer is the rated brief's 👎's"
+    );
+    let rated_outcomes = futures::executor::block_on(engine.outcomes(rated)).unwrap();
+    assert_eq!(rated_outcomes.len(), 1, "the 👎 was on the rated brief");
 }
 
 /// Opening an item briefed before its details were read (an issue, never read in the background)

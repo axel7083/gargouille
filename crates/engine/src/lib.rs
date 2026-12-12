@@ -1047,16 +1047,17 @@ impl Engine {
     }
 
     /// Records what the user did with brief `brief` ([`ItemBrief::id`]): clicked one of its
-    /// actions, rated it, moved its item elsewhere. The change is published as its item's.
-    pub fn record_outcome(&self, brief: i64, outcome: BriefOutcome) -> Handle<()> {
+    /// actions, rated it, moved its item elsewhere. The change is published as its item's. Gives
+    /// the outcome's id: a 👎's, for [`Engine::explain_down`].
+    pub fn record_outcome(&self, brief: i64, outcome: BriefOutcome) -> Handle<i64> {
         self.spawn(move |shared| Box::pin(async move { briefs::record_outcome(&shared, brief, outcome).await }))
     }
 
-    /// Keeps what the user said was wrong with brief `brief` (`what`, the answer to its 👎's
-    /// question) with its latest 👎, which must be written first (an error otherwise). The change is
-    /// published as its item's.
-    pub fn explain_down(&self, brief: i64, what: String) -> Handle<()> {
-        self.spawn(move |shared| Box::pin(async move { briefs::explain_down(&shared, brief, what).await }))
+    /// Keeps what the user said was wrong (`what`, the answer to a 👎's question) as the detail of
+    /// the 👎 `outcome`, as [`Engine::record_outcome`] gave it; an error when it is not a 👎. The
+    /// change is published as its item's.
+    pub fn explain_down(&self, outcome: i64, what: String) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(async move { briefs::explain_down(&shared, outcome, what).await }))
     }
 
     /// Whether items are briefed by a model: `providers.toml` gives the `brief` role one (its own,

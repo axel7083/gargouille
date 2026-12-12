@@ -122,7 +122,14 @@ enum Shows {
 }
 
 /// A 👎's write ([`ItemPanel::record`]), awaited by what was wrong, which comes after it.
-type OutcomeWrite = futures::future::Shared<futures::future::BoxFuture<'static, ()>>;
+/// The latest 👎: which brief it rated, and its write.
+struct DownWritten {
+    brief: i64,
+    /// Its outcome's id once written; `None` when the write failed.
+    outcome: OutcomeWrite,
+}
+
+type OutcomeWrite = futures::future::Shared<futures::future::BoxFuture<'static, Option<i64>>>;
 
 /// What a click does in the window: close a preview, open the settings.
 type WindowHandler = std::rc::Rc<dyn Fn(&mut Window, &mut gpui_kit::App)>;
@@ -182,7 +189,7 @@ pub struct ItemPanel {
     /// What the user writes when the brief's 👎 asks what was wrong.
     what_was_wrong: Entity<TextareaState>,
     /// The latest 👎's write: what was wrong is kept with it once it is written.
-    down_written: Option<OutcomeWrite>,
+    down_written: Option<DownWritten>,
     _model: Subscription,
     _editor: Subscription,
     _status: Subscription,
@@ -893,8 +900,8 @@ impl ItemPanel {
         let shown = panel.read(cx).shown.as_ref()?.brief.clone()?;
         let rate = |up: bool| {
             let panel = panel.downgrade();
-            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut gpui_kit::App| {
-                let _ = panel.update(cx, |panel, cx| panel.rate_brief(up, cx));
+            move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut gpui_kit::App| {
+                let _ = panel.update(cx, |panel, cx| panel.rate_brief(up, window, cx));
             }
         };
         let mut card = Brief::new("brief", text("brief.author"), shown.title.clone())
@@ -904,7 +911,7 @@ impl ItemPanel {
             .provenance(shown.provenance.clone())
             .rating(text("brief.up"), text("brief.down"), rate(true), rate(false))
             .what_was_wrong({
-                let (weak, id) = (panel.downgrade(), shown.id);
+                let weak = panel.downgrade();
                 let labels = WhatWasWrongLabels {
                     title: text("brief.wrong.title"),
                     field: text("brief.wrong.field"),
@@ -912,7 +919,7 @@ impl ItemPanel {
                     skip: text("brief.wrong.skip"),
                 };
                 WhatWasWrong::new(&panel.read(cx).what_was_wrong, labels, move |what, window, cx| {
-                    let _ = weak.update(cx, |panel, cx| panel.explain_down(id, what, window, cx));
+                    let _ = weak.update(cx, |panel, cx| panel.explain_down(what, window, cx));
                 })
             });
         for (index, (suggested, primary)) in shown.actions.iter().enumerate() {
@@ -946,7 +953,7 @@ impl ItemPanel {
     }
 
     /// The user rated the brief: 👍 (`up`) or 👎.
-    fn rate_brief(&mut self, up: bool, cx: &mut Context<Self>) {
+    fn rate_brief(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self
             .shown
             .as_ref()
@@ -955,48 +962,74 @@ impl ItemPanel {
         else {
             return;
         };
-        self.record(id, if up { BriefOutcome::Up } else { BriefOutcome::Down }, cx);
+        let outcome = self.write_outcome(id, if up { BriefOutcome::Up } else { BriefOutcome::Down }, cx);
+        if !up {
+            // A draft about another brief is not this one's answer.
+            if self.down_written.as_ref().is_some_and(|down| down.brief != id) {
+                self.what_was_wrong
+                    .update(cx, |field, cx| field.set_value("", window, cx));
+            }
+            self.down_written = Some(DownWritten { brief: id, outcome });
+        }
         self.notice = Some(text("brief.rated"));
         cx.notify();
     }
 
-    /// The user said what was wrong with brief `id`, `what`, after its 👎: kept with the 👎 once
-    /// the 👎 is written (both writes would race otherwise), the field cleared for the next one.
-    /// A failure is only logged, as for the rating.
-    fn explain_down(&mut self, id: i64, what: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
+    /// The user said what was wrong, `what`, after the latest 👎: kept as that 👎's detail once
+    /// it is written (its outcome's id), whichever brief is shown by then; the field cleared for
+    /// the next one. Said in the margin, kept or not.
+    fn explain_down(&mut self, what: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(down) = self.down_written.as_ref().map(|down| down.outcome.clone()) else {
+            return;
+        };
         let engine = std::sync::Arc::clone(self.bridge.read(cx).engine());
-        let down = self.down_written.clone();
         let what = what.to_string();
         #[allow(
             clippy::disallowed_methods,
-            reason = "one-shot engine call; a failure is logged, the user's answer went on"
+            reason = "one-shot engine call; its result is said in the margin of a panel still there"
         )]
-        cx.spawn(async move |_, _| {
-            if let Some(down) = down {
-                down.await;
-            }
-            if let Err(error) = engine.explain_down(id, what).await {
-                tracing::warn!("cannot keep what was wrong with a brief: {error}");
-            }
+        cx.spawn(async move |panel, cx| {
+            let kept = match down.await {
+                Some(outcome) => engine
+                    .explain_down(outcome, what)
+                    .await
+                    .map_err(|error| error.to_string()),
+                None => Err(text("brief.wrong.no_down").to_string()),
+            };
+            let _ = panel.update(cx, |panel, cx| {
+                match kept {
+                    Ok(()) => panel.notice = Some(text("brief.wrong.kept")),
+                    Err(error) => {
+                        tracing::warn!("cannot keep what was wrong with a brief: {error}");
+                        panel.error = Some(text("brief.wrong.failed").replace("{}", &error).into());
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
         self.what_was_wrong
             .update(cx, |field, cx| field.set_value("", window, cx));
     }
 
-    /// Records `outcome` of brief `id`; a failure is only logged: it never stands in the way. A
-    /// 👎's write is kept: what was wrong waits for it.
-    fn record(&mut self, id: i64, outcome: BriefOutcome, cx: &mut Context<Self>) {
-        let down = outcome == BriefOutcome::Down;
+    /// Records `outcome` of brief `id`; a failure is only logged: it never stands in the way.
+    fn record(&self, id: i64, outcome: BriefOutcome, cx: &mut Context<Self>) {
+        // It goes on unawaited.
+        drop(self.write_outcome(id, outcome, cx));
+    }
+
+    /// [`record`](Self::record), returning the write: it gives the outcome's id (`None` when it
+    /// failed), and goes on whether awaited or not.
+    fn write_outcome(&self, id: i64, outcome: BriefOutcome, cx: &mut Context<Self>) -> OutcomeWrite {
         let written = self
             .bridge
             .read(cx)
             .engine()
             .record_outcome(id, outcome)
             .map(|result| {
-                if let Err(error) = result {
-                    tracing::warn!("cannot record what was done with a brief: {error}");
-                }
+                result
+                    .inspect_err(|error| tracing::warn!("cannot record what was done with a brief: {error}"))
+                    .ok()
             })
             .boxed()
             .shared();
@@ -1006,9 +1039,7 @@ impl ItemPanel {
             reason = "one-shot engine call; a failure is logged, the user's click went on"
         )]
         cx.spawn(async move |_, _| logged.await).detach();
-        if down {
-            self.down_written = Some(written);
-        }
+        written
     }
 
     /// Performs `action`'s writes, after asking when it is an outward one (with what the user

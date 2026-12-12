@@ -94,7 +94,7 @@ fn an_outcome_is_recorded_with_its_detail_and_needs_a_brief() {
     let dir = TempDir::new();
     let store = open(&dir.db());
     let id = put(&store, &brief(1, "a", true, 1));
-    let ((), commit) = store
+    let (_, commit) = store
         .write(|w| w.record_outcome(id, "accepted", Some("rerun_failed"), Timestamp(2)))
         .unwrap();
     assert_eq!(commit.changes[0].key, key(1).to_string());
@@ -109,19 +109,20 @@ fn an_outcome_is_recorded_with_its_detail_and_needs_a_brief() {
 }
 
 #[test]
-fn what_was_wrong_is_kept_with_the_latest_down() {
+fn what_was_wrong_is_kept_with_the_down_it_answers() {
     let dir = TempDir::new();
     let store = open(&dir.db());
     let id = put(&store, &brief(1, "a", true, 1));
-    store
+    let (first, _) = store
         .write(|w| w.record_outcome(id, "down", None, Timestamp(2)))
         .unwrap();
-    store.write(|w| w.record_outcome(id, "up", None, Timestamp(3))).unwrap();
+    let (up, _) = store.write(|w| w.record_outcome(id, "up", None, Timestamp(3))).unwrap();
     store
         .write(|w| w.record_outcome(id, "down", None, Timestamp(4)))
         .unwrap();
+    // The 👎 it answers, even with a newer one.
     let ((), commit) = store
-        .write(|w| w.explain_down(id, "It missed the failed checks"))
+        .write(|w| w.explain_down(first, "It missed the failed checks"))
         .unwrap();
     assert_eq!(commit.changes[0].key, key(1).to_string());
     let outcomes: Vec<(String, Option<String>)> = store
@@ -133,22 +134,22 @@ fn what_was_wrong_is_kept_with_the_latest_down() {
     assert_eq!(
         outcomes,
         [
-            ("down".to_owned(), None),
-            ("up".to_owned(), None),
             ("down".to_owned(), Some("It missed the failed checks".to_owned())),
+            ("up".to_owned(), None),
+            ("down".to_owned(), None),
         ],
-        "the latest 👎 says what was wrong; no outcome is added"
+        "the 👎 answered says what was wrong; no outcome is added"
     );
-    // Nothing to explain without a 👎: the app sends the answer once its 👎 is written.
-    let other = put(&store, &brief(2, "b", true, 1));
+    // Only a 👎 is answered.
+    assert!(store.write(|w| w.explain_down(up, "x")).is_err(), "not a 👎");
     assert!(
-        store.write(|w| w.explain_down(other, "Wrong item")).is_err(),
-        "no 👎 to explain"
+        store.write(|w| w.explain_down(up + 100, "x")).is_err(),
+        "no such outcome"
     );
-    assert!(store.read(|r| r.outcomes(other)).unwrap().is_empty(), "nothing stored");
-    assert!(
-        store.write(|w| w.explain_down(other + 1, "x")).is_err(),
-        "no such brief"
+    assert_eq!(
+        store.read(|r| r.outcomes(id)).unwrap()[1].detail,
+        None,
+        "nothing stored"
     );
 }
 

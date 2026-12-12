@@ -11,8 +11,8 @@ use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyView, App, Bounds, Div, ElementId, Entity, KeyDownEvent, Pixels, SharedString, Stateful,
-    TestSupportExt as _, Window, anchored, canvas, deferred, div,
+    Anchor, AnyView, App, Bounds, ElementId, Entity, KeyDownEvent, Pixels, SharedString, TestSupportExt as _, Window,
+    anchored, canvas, deferred, div,
 };
 
 use crate::keyboard;
@@ -86,7 +86,10 @@ impl Tip {
     }
 
     /// `trigger` with the tooltip: measured as it is drawn.
-    pub(crate) fn wrap(self, trigger: Stateful<Div>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    pub(crate) fn wrap<E>(self, trigger: E, window: &mut Window, cx: &mut App) -> E
+    where
+        E: StatefulInteractiveElement + ParentElement + Styled + FluentBuilder,
+    {
         let Self {
             id,
             text,

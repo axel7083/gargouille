@@ -99,6 +99,7 @@ pub struct Collapsible {
     id: ElementId,
     title: SharedString,
     count: Option<usize>,
+    after_count: Option<AnyElement>,
     description: Option<SharedString>,
     status: Option<AnyElement>,
     open: bool,
@@ -115,6 +116,7 @@ impl Collapsible {
             id: id.into(),
             title: title.into(),
             count: None,
+            after_count: None,
             description: None,
             open: false,
             status: None,
@@ -128,6 +130,14 @@ impl Collapsible {
     #[must_use]
     pub fn count(mut self, count: usize) -> Self {
         self.count = Some(count);
+        self
+    }
+
+    /// Something right after the count, its own control: an [`InfoTip`](crate::InfoTip) on what
+    /// the count leaves out. A click or a key on it does not open or close the part.
+    #[must_use]
+    pub fn after_count(mut self, element: impl IntoElement) -> Self {
+        self.after_count = Some(element.into_any_element());
         self
     }
 
@@ -190,7 +200,7 @@ impl RenderOnce for Collapsible {
         });
         let open = own.as_ref().map_or(self.open, |own| *own.read(cx));
         let header_id = ElementId::from((self.id.clone(), "header"));
-        // Only the chevron, the title and the count toggle: the trailing actions do not.
+        // The chevron, the title and the count: the disclosure, one tab stop.
         let toggle = div()
             .id(header_id.clone())
             .test_support()
@@ -198,15 +208,12 @@ impl RenderOnce for Collapsible {
             .aria_label(self.title.clone())
             .aria_expanded(open)
             .h_full()
-            .flex_1()
-            .min_w_0()
+            .flex_shrink_0()
             .flex()
             .items_center()
             .gap(Space::Xs)
-            .px(Space::Xs)
+            .pl(Space::Xs)
             .rounded(Radius::Md.get(cx))
-            .cursor_pointer()
-            .hover(move |row| row.bg(hover))
             .child(
                 Icon::new(if open {
                     IconName::ChevronDown
@@ -228,32 +235,80 @@ impl RenderOnce for Collapsible {
                     .flex_shrink_0()
                     .typography(Typography::Sm)
                     .muted(true)
-            }))
+            }));
+        // What opening or closing does: its owner's handler, else its own state.
+        let flip: Option<Rc<dyn Fn(&mut Window, &mut App)>> = match (&own, &on_toggle) {
+            (Some(own), _) => {
+                let own = own.clone();
+                Some(Rc::new(move |_, cx| {
+                    own.update(cx, |open, cx| {
+                        *open = !*open;
+                        cx.notify();
+                    });
+                }))
+            }
+            (None, Some(handler)) => {
+                let handler = handler.clone();
+                Some(Rc::new(move |window, cx| handler(&!open, window, cx)))
+            }
+            (None, None) => None,
+        };
+        // A disclosure: a click, a tab stop, Enter or Space opens or closes it.
+        let toggle = match &flip {
+            Some(flip) => {
+                let flip = flip.clone();
+                let (focus, ring) = keyboard::tab_stop(&header_id, window, cx);
+                toggle
+                    .track_focus(&focus)
+                    .on_click(move |_, window, cx| flip(window, cx))
+                    .when(ring, |toggle| toggle.focus_ring_style(window, cx))
+                    .into_any_element()
+            }
+            None => toggle.into_any_element(),
+        };
+        // The rest of the title, up to the trailing actions: a click there opens or closes it
+        // too, as the mouse expects of a group's title.
+        let rest = div()
+            .id((self.id.clone(), "rest"))
+            .test_support()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(Space::Xs)
+            .pr(Space::Xs)
+            .when_some(flip, |rest, flip| rest.on_click(move |_, window, cx| flip(window, cx)))
             .children(self.description.map(|description| {
                 Label::secondary(description)
                     .id((self.id.clone(), "description"))
                     .truncate()
             }))
             .children(self.status.map(|status| div().flex_shrink_0().child(status)));
-        // A disclosure: a click, a tab stop, Enter or Space opens or closes it.
-        let toggle = match (own, on_toggle) {
-            (Some(own), _) => keyboard::disclosure(toggle, &own, &header_id, window, cx).into_any_element(),
-            (None, Some(handler)) => {
-                let (focus, ring) = keyboard::tab_stop(&header_id, window, cx);
-                toggle
-                    .track_focus(&focus)
-                    .on_click(move |_, window, cx| handler(&!open, window, cx))
-                    .when(ring, |toggle| toggle.focus_ring_style(window, cx))
-                    .into_any_element()
-            }
-            (None, None) => toggle.into_any_element(),
-        };
+        // One band, hovered as one: the disclosure, what follows the count, the rest.
+        let band = div()
+            .id((self.id.clone(), "band"))
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(Space::Xs)
+            .rounded(Radius::Md.get(cx))
+            .cursor_pointer()
+            .hover(move |band| band.bg(hover))
+            .child(toggle)
+            .children(
+                self.after_count
+                    .map(|after| div().flex_shrink_0().cursor_default().child(after)),
+            )
+            .child(rest);
         let header = div()
             .h(height)
             .flex()
             .items_center()
             .gap(Space::Sm)
-            .child(toggle)
+            .child(band)
             .children(self.trailing);
         (div()
             .id(self.id)

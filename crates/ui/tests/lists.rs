@@ -687,3 +687,88 @@ fn a_row_moved_between_groups_above_what_shows_keeps_the_rows_in_view_in_place(c
         assert_eq!(row_across(cx, "folding", 100.), Some(before.clone()), "above: {above}");
     }
 }
+
+/// A group whose count an ⓘ follows, with how many times it was opened or closed.
+struct Dismissed {
+    toggled: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl Render for Dismissed {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let toggled = self.toggled.clone();
+        div().size_full().child(
+            GroupedList::new("inbox", "Inbox").group(
+                ListGroup::new("dismissed", "Dismissed")
+                    .count(2)
+                    .after_count(|_, _| gargouille_ui::InfoTip::new("info", "1 of them ruled out by your rules"))
+                    .on_toggle(move |_, _, _| toggled.set(toggled.get() + 1)),
+            ),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn an_info_tip_after_a_groups_count_tells_the_keyboard_and_does_not_fold_the_group(cx: &mut TestAppContext) {
+    init(cx);
+    let toggled = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (_, cx) = cx.add_window_view({
+        let toggled = toggled.clone();
+        |_, _| Dismissed { toggled }
+    });
+    let info = cx.update(|window, cx| {
+        window.render_frame(cx);
+        let (count, info) = (
+            window.find((gpui_kit::ElementId::from("dismissed"), "count")).bounds(),
+            window.find("info"),
+        );
+        assert!(count.right() <= info.bounds().left(), "right after the count");
+        assert_eq!(info.role(), Some(gpui_kit::Role::Image));
+        assert_eq!(info.label(), Some("1 of them ruled out by your rules"));
+        assert!(window.try_find("info-tip").is_none(), "no tooltip at rest");
+        info.bounds()
+    });
+
+    // A click on it is its own: the group does not open.
+    cx.simulate_click(info.center(), gpui_kit::Modifiers::default());
+    assert_eq!(toggled.get(), 0, "a click on the ⓘ does not open the group");
+
+    // The keyboard reaches it after the group's title, and sees its tooltip.
+    cx.update(|window, cx| {
+        window.blur(cx);
+        for _ in 0..4 {
+            window.render_frame(cx);
+            if window.find("info").focused() == Some(true) {
+                break;
+            }
+            window.focus_next(cx);
+        }
+    });
+    cx.simulate_keystrokes("shift");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("info").focused(), Some(true), "one tab stop");
+        assert!(window.try_find("info-tip").is_some(), "the keyboard sees the tooltip");
+        let painted: Vec<String> = gpui_kit::base::test_support::texts(window)
+            .iter()
+            .map(|text| text.text().to_owned())
+            .collect();
+        assert!(painted.iter().any(|text| text == "1 of them ruled out by your rules"));
+    });
+
+    // Its keys do not fold the group; Escape hides the tooltip and keeps the focus.
+    cx.simulate_keystrokes("enter space");
+    assert_eq!(toggled.get(), 0, "Enter and Space on the ⓘ do not open the group");
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("info-tip").is_none(), "Escape hides it");
+        assert_eq!(window.find("info").focused(), Some(true));
+    });
+
+    // The rest of the title still opens it.
+    let rest = cx.update(|window, _| window.find((gpui_kit::ElementId::from("dismissed"), "rest")).bounds());
+    cx.simulate_click(rest.center(), gpui_kit::Modifiers::default());
+    assert_eq!(toggled.get(), 1, "a click on the rest of the title opens it");
+}

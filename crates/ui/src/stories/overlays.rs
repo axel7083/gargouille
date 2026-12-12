@@ -13,8 +13,8 @@ use super::Story;
 use crate::tokens::{Space, Typography, TypographyExt as _};
 use crate::{
     AlertDialog, AlertVariant, Button, ButtonVariant, Card, ContextMenu, Dialog, DropdownMenu, HoverCard, IconName,
-    ItemCard, ItemChip, Label, Menu, MenuItem, Notification, Popover, PopoverSide, Sheet, Suggestion, SuggestionList,
-    Switch,
+    InfoTip, ItemCard, ItemChip, Label, Menu, MenuItem, Notification, Popover, PopoverSide, Sheet, Suggestion,
+    SuggestionList, Switch,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -24,6 +24,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "hover-card",
             size: size(rems(28.), rems(10.)),
             render: hover_card,
+        },
+        Story {
+            component: "InfoTip",
+            name: "info-tip",
+            size: size(rems(24.), rems(7.)),
+            render: info_tip,
         },
         Story {
             component: "Menu",
@@ -295,4 +301,25 @@ fn hover_card(_: &mut Window, cx: &mut App) -> AnyElement {
     })
     .open(true)
     .into_any_element()
+}
+
+/// An ⓘ after a count: at rest, and with its tooltip (as hover or the keyboard show it).
+fn info_tip(_: &mut Window, _: &mut App) -> AnyElement {
+    let line = |id: &'static str, show: bool| {
+        div()
+            .flex()
+            .items_center()
+            .gap(Space::Xs)
+            .child(Label::new("Dismissed").font_weight(gpui_kit::FontWeight::SEMIBOLD))
+            .child(Label::new("2").muted(true))
+            .child(InfoTip::new(id, "1 of them ruled out by your rules").show_tip(show))
+    };
+    div()
+        .p(Space::Md)
+        .flex()
+        .flex_col()
+        .gap(Space::Xxl)
+        .child(line("info-rest", false))
+        .child(line("info-shown", true))
+        .into_any_element()
 }

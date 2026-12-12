@@ -4,12 +4,18 @@
 //! An item moves between the groups by hand, from its menu ([`item_menu`]) or with a key on the
 //! row selected ([`MoveToNeedsMe`], [`MoveToLater`], [`ToggleDone`]).
 //!
+//! Several rows are chosen at once with Ctrl/Cmd+click, Shift+click or the keys (the kit's
+//! multi-selection, by item key: they stay chosen as the inbox changes); while two or more are,
+//! a bar over the list's foot, the menu of one of them and the row shortcuts act on them all:
+//! start one session with them ([`StartWith`]), move them, mark them done.
+//!
 //! Its header's Filter opens a search field over the list ([`InboxView::toggle_search`]): what
 //! is typed is the engine's search ([`gargouille_engine::Search`], the views' filter field
 //! parses the same), free text and qualifiers such as `repo:`, `author:`, `reason:`, `is:` or
 //! `from:`; the list shows what it finds, in the same groups, kept current as the inbox is.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gargouille_engine::{BriefGroup, Engine, Origin, Search};
@@ -41,6 +47,11 @@ pub const KEY_CONTEXT: &str = "Inbox";
 
 use crate::state::{Bridge, LiveQuery, Row};
 use crate::text;
+
+mod selection;
+
+pub use selection::StartWith;
+pub(crate) use selection::{ChosenItem, Selection};
 
 /// A group of the inbox: by care, or, when a model briefs the items, as the agent sorted them
 /// ([`Group::sorted`]).
@@ -229,6 +240,13 @@ pub struct InboxView {
     /// The items are sorted by the agent: a model briefs them.
     agent: bool,
     selected: Option<ItemKey>,
+    /// The rows chosen together, by item key ([`ItemKey`]'s text), in the list's order.
+    chosen: Rc<[SharedString]>,
+    /// The items chosen that the list shows: computed when the inbox or the choice changes.
+    chosen_items: Vec<ChosenItem>,
+    /// Each group's rows by key, in its order (all of them, drawn or not): what the choice
+    /// holds; computed when the inbox changes.
+    group_keys: [Rc<[SharedString]>; GROUPS],
     /// The list's: one tab stop whose arrows move the selection through the open groups.
     focus: FocusHandle,
     /// No connection is set up: the empty inbox offers to add one.
@@ -251,6 +269,7 @@ impl std::fmt::Debug for InboxView {
 
 impl EventEmitter<OpenItem> for InboxView {}
 impl EventEmitter<AddConnection> for InboxView {}
+impl EventEmitter<StartWith> for InboxView {}
 
 impl InboxView {
     /// The inbox of `bridge`; its rows show the mark of their source among `sources`. With
@@ -302,6 +321,9 @@ impl InboxView {
             shown: [PAGE; GROUPS],
             agent: false,
             selected: None,
+            chosen: Rc::from([]),
+            chosen_items: Vec::new(),
+            group_keys: Default::default(),
             focus: cx.focus_handle(),
             no_connections,
             briefing,
@@ -445,6 +467,12 @@ impl InboxView {
         for (at, row) in rows.iter().enumerate() {
             groups[Group::sorted(row, agent) as usize].push(at);
         }
+        self.group_keys = groups.each_ref().map(|group| {
+            group
+                .iter()
+                .filter_map(|&at| rows.get(at).map(|row| SharedString::from(row.key.to_string())))
+                .collect()
+        });
         self.groups = groups;
         if agent != self.agent {
             // Sorted anew: each group opens as it starts.
@@ -453,6 +481,75 @@ impl InboxView {
                 self.open[*group as usize] = group.opens(agent);
             }
         }
+        self.rechoose(cx);
+    }
+
+    /// The rows chosen together, by key, in the list's order.
+    #[must_use]
+    pub fn chosen(&self) -> Vec<ItemKey> {
+        self.chosen_items.iter().map(|item| item.key.clone()).collect()
+    }
+
+    /// Chooses the rows `keys` ([`ItemKey`]'s text), as the list says.
+    pub fn set_chosen(&mut self, keys: &[SharedString], cx: &mut Context<Self>) {
+        if *self.chosen != *keys {
+            self.chosen = keys.into();
+            self.rechoose(cx);
+            cx.notify();
+        }
+    }
+
+    /// Chooses none: the selection ends.
+    pub fn clear_chosen(&mut self, cx: &mut Context<Self>) {
+        self.set_chosen(&[], cx);
+    }
+
+    /// What is known of the items chosen that the list shows, in the choice's order.
+    fn rechoose(&mut self, cx: &mut Context<Self>) {
+        if self.chosen.is_empty() {
+            self.chosen_items.clear();
+            return;
+        }
+        let wanted: HashSet<&str> = self.chosen.iter().map(SharedString::as_ref).collect();
+        let mut found: Vec<(usize, ChosenItem)> = Vec::new();
+        for row in self.live_query().read(cx).rows() {
+            let key = row.key.to_string();
+            if wanted.contains(key.as_str()) {
+                let at = self.chosen.iter().position(|chosen| chosen.as_ref() == key);
+                found.push((
+                    at.unwrap_or(usize::MAX),
+                    ChosenItem {
+                        key: row.key.clone(),
+                        group: Some(Group::sorted(row, self.agent)),
+                        done: row.done,
+                    },
+                ));
+            }
+        }
+        found.sort_by_key(|(at, _)| *at);
+        self.chosen_items = found.into_iter().map(|(_, item)| item).collect();
+    }
+
+    /// What can be done with the rows chosen, while two or more are.
+    fn selection(&self, cx: &mut Context<Self>) -> Option<Selection> {
+        if self.chosen_items.len() < 2 {
+            return None;
+        }
+        let (clearing, starting) = (cx.entity().downgrade(), cx.entity().downgrade());
+        Some(Selection::new(
+            Arc::clone(&self.engine),
+            self.chosen_items.clone(),
+            self.agent,
+            move |_, cx| {
+                let _ = clearing.update(cx, |view, cx| view.clear_chosen(cx));
+            },
+            move |_, cx| {
+                let _ = starting.update(cx, |view, cx| {
+                    let items = view.chosen();
+                    cx.emit(StartWith(items));
+                });
+            },
+        ))
     }
 
     /// How many items the list shows: every group's, folded or not.
@@ -480,7 +577,12 @@ impl InboxView {
 
     /// Moves the row selected to `group` (Done: marks it done, or not done when it is), through
     /// the engine; the list follows through the bridge.
+    /// While two or more rows are chosen, it moves them all instead.
     fn move_selected(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(selection) = self.selection(cx) {
+            selection.apply(group, window, cx);
+            return;
+        }
         let Some(key) = self.selected.clone() else { return };
         let Some((from, done)) = self
             .live_query()
@@ -510,6 +612,13 @@ impl InboxView {
             self.agent,
         );
         let menu_key = key.clone();
+        // A row chosen with others: its menu acts on them all.
+        let chosen = self
+            .chosen
+            .iter()
+            .any(|chosen| chosen.as_ref() == row.key.to_string())
+            .then(|| self.selection(cx))
+            .flatten();
         with_facts(
             ItemRow::new(ElementId::Name(id.clone()), row.item_type, row.state, row.title.clone()),
             row,
@@ -524,6 +633,9 @@ impl InboxView {
         .muted(muted(row, group))
         .on_click(cx.listener(move |view, _, _, cx| view.select(key.clone(), cx)))
         .context_menu(move |_, _| {
+            if let Some(chosen) = &chosen {
+                return chosen.menu();
+            }
             let (view, open) = (weak.clone(), menu_key.clone());
             item_menu(&engine, menu_key.clone(), Some(group), done, agent, move |_, cx| {
                 let _ = view.update(cx, |view, cx| view.select(open.clone(), cx));
@@ -667,6 +779,7 @@ impl InboxView {
         .count(count)
         .open(open)
         .on_toggle(cx.listener(move |view, open: &bool, _, cx| view.set_open(group, *open, cx)))
+        .row_keys(Rc::clone(&self.group_keys[at]))
         .rows(rows.len(), move |at, _, cx| {
             view.update(cx, |view, cx| view.render_row(&rows[at], keyboard, cx))
         });
@@ -814,6 +927,7 @@ impl InboxView {
             .iter()
             .filter(|&&at| inbox.rows().get(at).is_some_and(|row| row.care == Care::Dismissed))
             .count();
+        let bar = self.selection(cx).map(|selection| selection.bar("inbox-selection"));
         let mut grouped = GroupedList::new("inbox-rows", text("inbox.list"));
         for (&group, rows) in order.iter().zip(drawn) {
             let trailing = (group == Group::Dismissed && by_rules > 0).then(|| by_rules_text(by_rules));
@@ -832,15 +946,23 @@ impl InboxView {
             .on_action(cx.listener(|view, _: &ToggleDone, window, cx| {
                 view.move_selected(Group::Done, window, cx);
             }))
-            .child(grouped.keys(
-                &self.focus,
-                selected,
-                cx.listener(|view, &(group, place): &(usize, usize), _, cx| {
-                    if let Some(key) = view.key_at(group, place, cx) {
-                        view.select(key, cx);
-                    }
-                }),
-            ))
+            .child(
+                grouped
+                    .keys(
+                        &self.focus,
+                        selected,
+                        cx.listener(|view, &(group, place): &(usize, usize), _, cx| {
+                            if let Some(key) = view.key_at(group, place, cx) {
+                                view.select(key, cx);
+                            }
+                        }),
+                    )
+                    .multi_select(
+                        Rc::clone(&self.chosen),
+                        cx.listener(|view, chosen: &[SharedString], _, cx| view.set_chosen(chosen, cx)),
+                    )
+                    .when_some(bar, |list, bar| list.selection_bar(bar)),
+            )
             .into_any_element()
     }
 }

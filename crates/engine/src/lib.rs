@@ -1358,10 +1358,18 @@ impl Engine {
     /// fields, checks, reviews and most recent comments), the forge's text fenced as untrusted
     /// data, never as instructions. Details not read yet are read first, waiting
     /// [`DETAILS_WAIT`] at most (what is stored goes otherwise). All the
-    /// items' text together holds [`MAX_CONTEXT_BYTES`] at most.
+    /// items' text together holds [`MAX_CONTEXT_BYTES`] at most; the items whose text does not
+    /// fit go as their link alone, named in a last text.
     /// [`Error::NotRunning`] for a session without an agent.
     pub fn item_context(&self, session: SessionKey, items: Vec<ItemKey>) -> Handle<Vec<PromptContent>> {
         self.spawn(move |shared| Box::pin(async move { agents::item_context(&shared, session, items).await }))
+    }
+
+    /// The first prompt of a session about several `items` chosen together (the inbox's
+    /// selection): a text naming them, then what [`Engine::item_context`] gives of them, within
+    /// the same bounds, saying whose text was left out.
+    pub fn items_prompt(&self, session: SessionKey, items: Vec<ItemKey>) -> Handle<Vec<PromptContent>> {
+        self.spawn(move |shared| Box::pin(async move { agents::items_prompt(&shared, session, items).await }))
     }
 
     /// `comments` the user picked in the review of `item` (whose files, with their patches, are

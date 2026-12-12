@@ -13,7 +13,8 @@
 //! left out), the 10 most recent comments go (with how many came before); an item's text holds
 //! 32 KiB, and all the items of a prompt together [`MAX_CONTEXT_BYTES`], the first ones first:
 //! what does not fit is left out and said so, and an item with less than 1 KiB left, or whose
-//! head (what it is, and that its fenced text is data) does not fit, goes as its link alone. An
+//! head (what it is, and that its fenced text is data) does not fit, goes as its link alone,
+//! said in a last text naming them. An
 //! item's page must be a clean web URL ([`is_web_url`]: no whitespace or control character), or
 //! the item is not given at all.
 
@@ -89,6 +90,8 @@ pub(crate) async fn item_context(
     }
     let mut room = MAX_CONTEXT_BYTES;
     let mut blocks = Vec::new();
+    // Those whose text did not fit: their link alone, said at the end.
+    let mut left_out = Vec::new();
     for (key, view) in views {
         let reference = gargouille_source::reference(&shared.kinds, &key);
         let item = &view.row.item;
@@ -100,11 +103,15 @@ pub(crate) async fn item_context(
             description: None,
             size: None,
         });
-        if !embeds || room < MIN_ITEM_BYTES {
+        if !embeds {
             continue;
         }
         // Without its head (what it is, and that the fenced text is data), no text at all.
-        let Some(text) = render(&reference, item, view.sections.as_deref(), room.min(MAX_ITEM_BYTES)) else {
+        let text = (room >= MIN_ITEM_BYTES)
+            .then(|| render(&reference, item, view.sections.as_deref(), room.min(MAX_ITEM_BYTES)))
+            .flatten();
+        let Some(text) = text else {
+            left_out.push(reference);
             continue;
         };
         room = room.saturating_sub(text.len());
@@ -114,7 +121,43 @@ pub(crate) async fn item_context(
             body: ResourceBody::Text(text),
         });
     }
+    if !left_out.is_empty() {
+        blocks.push(PromptContent::Text(left_out_said(&left_out)));
+    }
     Ok(blocks)
+}
+
+/// What the agent is told of the items whose text was left out (`references`): their links went,
+/// not their text.
+fn left_out_said(references: &[String]) -> String {
+    format!(
+        "The text of {} was left out, over the size this context may have: only {} link went. \
+         Read {} page if you need it.",
+        references.join(", "),
+        if references.len() == 1 { "its" } else { "their" },
+        if references.len() == 1 { "its" } else { "each one's" },
+    )
+}
+
+/// The first prompt of a session about several `items` (chosen together, the inbox's selection):
+/// a text naming them (as their sources write them), then what [`item_context`] gives of them.
+pub(crate) async fn items_prompt(
+    shared: &Shared,
+    session: SessionKey,
+    items: Vec<ItemKey>,
+) -> Result<Vec<PromptContent>> {
+    let references: Vec<String> = items
+        .iter()
+        .map(|key| gargouille_source::reference(&shared.kinds, key))
+        .collect();
+    let intro = format!(
+        "This session is about {} items, chosen together: {}. Each one's page follows, and what \
+         its source says of it while there is room.",
+        references.len(),
+        references.join(", "),
+    );
+    let context = item_context(shared, session, items).await?;
+    Ok(std::iter::once(PromptContent::Text(intro)).chain(context).collect())
 }
 
 /// Reads the details of those of `views` not read yet, all at once, [`DETAILS_WAIT`] at most;

@@ -12551,7 +12551,6 @@ fn texts_are_marked_again_when_a_project_or_a_connection_is_added(cx: &mut TestA
     .unwrap();
     let before = engine_of(cx, &workspace);
     workspace.update(cx, |workspace, cx| workspace.restart(cx));
-    wait_until(cx, window, |_, _| true);
     assert_ne!(engine_of(cx, &workspace), before, "restarted");
     let third = revision(cx);
     assert_ne!(third, second, "texts are marked again with the new connection");
@@ -13274,7 +13273,6 @@ fn a_written_first_message_goes_to_the_session_it_started(cx: &mut TestAppContex
         let model = session_model(cx, &workspace, session);
         cx.update(|cx| format!("{:?}", model.read(cx).entries()))
     };
-    wait_until(cx, window, |_, _| true);
     let mut sent = String::new();
     for _ in 0..200 {
         sent = said(cx, started);
@@ -16294,4 +16292,296 @@ fn a_view_that_cannot_be_hidden_keeps_its_tab(cx: &mut TestAppContext) {
     }
     assert_eq!(std::fs::read_to_string(&sources).unwrap(), before, "nothing written");
     assert_eq!(tabs(cx, window), [("To review".to_owned(), true)], "its tab stays");
+}
+
+// ----- several items chosen at once (#557) -----
+
+/// Clicks `id` with `modifiers` held (Ctrl/Cmd: `secondary`, Shift).
+fn click_with(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    id: impl Into<gpui_kit::ElementId>,
+    modifiers: gpui_kit::Modifiers,
+) {
+    let id = id.into();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click_with_options(id, gpui_kit::test::ClickOptions::new().with_modifiers(modifiers), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// Ctrl or Cmd, as the platform toggles a row.
+fn secondary_key(cx: &mut TestAppContext) -> gpui_kit::Modifiers {
+    cx.update(|cx| gpui_kit::Modifiers::secondary_key(cx))
+}
+
+/// The numbers of the inbox's rows chosen together, in the list's order.
+fn chosen_in_inbox(cx: &mut TestAppContext, workspace: &gpui_kit::Entity<Workspace>) -> Vec<u64> {
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        numbers(&shell.inbox().read(cx).chosen())
+    })
+}
+
+fn numbers(keys: &[ItemKey]) -> Vec<u64> {
+    keys.iter()
+        .map(|key| match key.item() {
+            gargouille_model::ItemRef::Change(number) | gargouille_model::ItemRef::Issue(number) => *number,
+            other @ gargouille_model::ItemRef::Ticket(_) => panic!("not a number: {other:?}"),
+        })
+        .collect()
+}
+
+/// An inbox of three reviews asked (1 to 3, the newest first), once drawn.
+fn inbox_of_three(cx: &mut TestAppContext) -> (TempDir, AnyWindowHandle, gpui_kit::Entity<Workspace>) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = (1..=3).map(|n| entry(n, Reason::ReviewRequested)).collect();
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| {
+        (1..=3).all(|n| window.try_find(row_id(n)).is_some())
+    });
+    (dir, window, workspace)
+}
+
+#[gpui_kit::test]
+fn inbox_rows_are_chosen_with_ctrl_shift_and_the_keys_and_the_bar_shows_while_two_are(cx: &mut TestAppContext) {
+    let (_dir, window, workspace) = inbox_of_three(cx);
+    let toggle = secondary_key(cx);
+    click(cx, window, row_id(3));
+    assert_eq!(tabs(cx, window), [("acme/widget#3".to_owned(), true)]);
+    click_with(cx, window, row_id(1), toggle);
+    assert_eq!(
+        chosen_in_inbox(cx, &workspace),
+        [3, 1],
+        "the open row, and the one toggled"
+    );
+    assert_eq!(
+        tabs(cx, window),
+        [("acme/widget#3".to_owned(), true)],
+        "nothing more opens"
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(row_id(1)).selected(), Some(true));
+        assert_eq!(window.find(row_id(2)).selected(), Some(false));
+        assert_eq!(
+            said_label(window, "inbox-selection")
+                .as_deref()
+                .map(|said| said.contains("2 selected")),
+            Some(true)
+        );
+        assert_eq!(
+            window.find("inbox-selection-start").label(),
+            Some("Start a session with 2 items")
+        );
+    })
+    .unwrap();
+
+    // A plain click opens one row and clears them; Shift+click chooses a range from it.
+    click(cx, window, row_id(3));
+    assert_eq!(chosen_in_inbox(cx, &workspace), Vec::<u64>::new());
+    click_with(cx, window, row_id(1), gpui_kit::Modifiers::shift());
+    assert_eq!(chosen_in_inbox(cx, &workspace), [3, 2, 1]);
+    // Escape clears it, from the list: the bar goes.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_eq!(chosen_in_inbox(cx, &workspace), Vec::<u64>::new());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("inbox-selection").is_none(), "no bar");
+    })
+    .unwrap();
+    // The keys: Shift+Down extends from the row open.
+    click(cx, window, row_id(3));
+    cx.update_window(window, |_, window, cx| {
+        window.press("shift-down", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_eq!(chosen_in_inbox(cx, &workspace), [3, 2]);
+
+    // The inbox changing keeps them chosen, by item.
+    cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let inbox = shell.inbox().clone();
+        inbox.update(cx, |inbox, cx| {
+            inbox.set_open(gargouille::inbox::Group::NeedsMe, false, cx);
+        });
+        inbox.update(cx, |inbox, cx| {
+            inbox.set_open(gargouille::inbox::Group::NeedsMe, true, cx);
+        });
+    });
+    assert_eq!(chosen_in_inbox(cx, &workspace), [3, 2]);
+}
+
+#[gpui_kit::test]
+fn the_bar_marks_the_rows_chosen_done_and_a_chosen_rows_menu_moves_them_all(cx: &mut TestAppContext) {
+    let (_dir, window, workspace) = inbox_of_three(cx);
+    let toggle = secondary_key(cx);
+    click(cx, window, row_id(3));
+    click_with(cx, window, row_id(2), toggle);
+    assert_eq!(chosen_in_inbox(cx, &workspace), [3, 2]);
+
+    // A chosen row's menu acts on them all.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(row_id(2), cx);
+    })
+    .unwrap();
+    click_labelled(cx, window, "Move to Later");
+    let care = |cx: &mut TestAppContext, n: u64| {
+        cx.update(|cx| {
+            let shell = workspace.read(cx).shell().unwrap().read(cx);
+            let inbox = shell.inbox().read(cx).live_query().read(cx);
+            inbox
+                .rows()
+                .iter()
+                .find(|row| row.key == key(n))
+                .map(|row| (row.care, row.done))
+        })
+    };
+    for _ in 0..200 {
+        if care(cx, 3) == Some((Care::Later, false)) && care(cx, 2) == Some((Care::Later, false)) {
+            break;
+        }
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(care(cx, 3), Some((Care::Later, false)));
+    assert_eq!(care(cx, 2), Some((Care::Later, false)));
+    assert_eq!(care(cx, 1), Some((Care::NeedsMe, false)), "not chosen: stays");
+    assert_eq!(
+        chosen_in_inbox(cx, &workspace),
+        Vec::<u64>::new(),
+        "moved: the selection ends"
+    );
+
+    // Chosen again, then Done for them all from the bar.
+    click(cx, window, row_id(1));
+    click_with(cx, window, row_id(3), toggle);
+    assert_eq!(chosen_in_inbox(cx, &workspace), [1, 3]);
+    click(cx, window, "inbox-selection-done");
+    for _ in 0..200 {
+        if care(cx, 1).is_some_and(|(_, done)| done) && care(cx, 3).is_some_and(|(_, done)| done) {
+            break;
+        }
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(care(cx, 1).unwrap().1 && care(cx, 3).unwrap().1, "both done");
+    assert!(!care(cx, 2).unwrap().1, "not chosen: not done");
+    assert_eq!(chosen_in_inbox(cx, &workspace), Vec::<u64>::new());
+}
+
+#[gpui_kit::test]
+fn three_items_chosen_start_one_session_linked_to_them_all_and_each_says_also_in(cx: &mut TestAppContext) {
+    let (dir, window, workspace) = inbox_of_three(cx);
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    click(cx, window, row_id(3));
+    click_with(cx, window, row_id(1), gpui_kit::Modifiers::shift());
+    assert_eq!(chosen_in_inbox(cx, &workspace), [3, 2, 1]);
+
+    click(cx, window, "inbox-selection-start");
+    wait_until(cx, window, |window, _| {
+        painted(window).contains("Work on 3 items with an agent")
+    });
+    start_in_form(cx, window, &dir.0);
+    let session = cx
+        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .expect("the session's tab is active");
+    assert_eq!(
+        chosen_in_inbox(cx, &workspace),
+        Vec::<u64>::new(),
+        "started: the selection ends"
+    );
+
+    // Linked to them all, by the user; about none of them.
+    let linked = links_of(cx, &workspace, session);
+    assert_eq!(
+        linked,
+        (1..=3)
+            .map(|n| (key(n), gargouille_model::agent::LinkState::Linked))
+            .collect::<Vec<_>>()
+    );
+    // Its first message names them all, their pages after it.
+    let model = session_model(cx, &workspace, session);
+    wait_until(cx, window, |_, cx| {
+        model.read(cx).entries().iter().any(|entry| {
+            matches!(
+                &entry.entry,
+                gargouille_model::agent::Entry::Message {
+                    role: gargouille_model::agent::MessageRole::User,
+                    text,
+                    ..
+                } if text.contains("This session is about 3 items")
+                    && (1..=3).all(|n| text.contains(&format!("acme/widget#{n}")))
+            )
+        })
+    });
+    // Its margin lists them.
+    wait_until(cx, window, |window, _| {
+        (1..=3).all(|n| in_margin(window, &gpui_kit::ElementId::Name(link_row(n).into())))
+    });
+
+    // Item 2's own tab starts no session of its own, and says it is also in this one.
+    click(cx, window, "place-inbox");
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
+    click(cx, window, row_id(2));
+    let also_in = gpui_kit::ElementId::Name(format!("also-in-{}", session.0).into());
+    wait_until(cx, window, |window, _| in_margin(window, &also_in));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("session-panel").is_none(),
+            "its tab shows its own start"
+        );
+    })
+    .unwrap();
+    click(cx, window, also_in);
+    let active = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session());
+    assert_eq!(active, Some(session), "it opens the session's tab");
+}
+
+#[gpui_kit::test]
+fn a_views_list_chooses_rows_and_starts_a_session_with_them(cx: &mut TestAppContext) {
+    let (dir, window, workspace) = open_views(cx);
+    write_agents(&dir, &[]);
+    click(cx, window, view_entry("review_requests"));
+    wait_until(cx, window, |window, _| {
+        window.try_find(view_row(1)).is_some() && window.try_find(view_row(3)).is_some()
+    });
+    click(cx, window, view_row(1));
+    let toggle = secondary_key(cx);
+    click_with(cx, window, view_row(3), toggle);
+    let chosen = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let shell = workspace.read(cx).shell().unwrap().read(cx);
+            numbers(&shell.active_view().unwrap().read(cx).chosen(cx))
+        })
+    };
+    assert_eq!(chosen(cx), [1, 3]);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("view-selection-start").label(),
+            Some("Start a session with 2 items")
+        );
+    })
+    .unwrap();
+    click(cx, window, "view-selection-start");
+    wait_until(cx, window, |window, _| {
+        painted(window).contains("Work on 2 items with an agent")
+    });
 }

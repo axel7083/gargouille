@@ -116,6 +116,9 @@ pub struct StartOptions {
     /// Where it works in git: the folder is then the clone, and the session runs in a worktree
     /// of it (or in the clone itself).
     pub worktree: Option<super::WorktreeRequest>,
+    /// Items the user links to it from the start, in order (those it was started with: the
+    /// inbox's selection, say); stored linked with it.
+    pub links: Vec<ItemKey>,
 }
 
 /// A stored session, as lists show it.
@@ -161,6 +164,9 @@ pub struct SessionSummary {
     /// then not known: resumed, detached, closed). An empty list: nothing runs. Read with the
     /// tool calls and terminals it names.
     pub background: Option<Vec<BackgroundWork>>,
+    /// The items linked to it (by the user, or offered and linked), by item: those it is
+    /// listed with, besides what it is about.
+    pub linked: Vec<ItemKey>,
 }
 
 impl SessionSummary {

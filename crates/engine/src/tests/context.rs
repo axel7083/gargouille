@@ -410,3 +410,92 @@ fn review_comments_reach_the_agent_cited_fenced_with_links_to_their_files() {
     ));
     block_on(engine.close_session(session)).unwrap();
 }
+
+/// A session started about several items (the inbox's selection, say): linked to them all from
+/// the start, by the user; its first prompt names them, gives each one's link and, while room is
+/// left, its text, and says whose text was left out for size.
+#[test]
+fn a_session_about_several_items_is_linked_to_them_and_its_first_prompt_gives_them_all() {
+    use gargouille_model::agent::{LinkFound, LinkState};
+
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script.polls.lock().unwrap().push_back(Ok(poll(
+        (1..=5).map(|n| entry(n, Reason::Subscribed, Timestamp(100))).collect(),
+        "e1",
+    )));
+    // Long enough that the first ones fill the context: the last go as their links.
+    let long = "a long line of the description. ".repeat(4_000);
+    *script.details_always.lock().unwrap() = Some(vec![
+        Section::Description(long.clone()),
+        Section::Discussion((1..=30).map(|n| comment(n, &long)).collect()),
+    ]);
+    let recorded = dir.0.join("prompts.jsonl");
+    let recording = recorded.display().to_string();
+    let engine = start_with_fake_agent_for(&dir, &["--embedded-context", "--prompts-to", &recording], &script, None);
+    block_on(engine.sync_once()).unwrap();
+    let items: Vec<_> = (1..=5).map(key).collect();
+    let options = StartOptions {
+        links: items.clone(),
+        ..StartOptions::default()
+    };
+    let session = block_on(engine.start_session("fake".into(), dir.0.clone(), options)).unwrap();
+
+    let links = block_on(engine.session_links(session)).unwrap();
+    assert_eq!(
+        links
+            .iter()
+            .map(|link| (link.item.clone(), link.state, link.found))
+            .collect::<Vec<_>>(),
+        items
+            .iter()
+            .map(|item| (item.clone(), LinkState::Linked, LinkFound::User))
+            .collect::<Vec<_>>()
+    );
+    let listed = |engine: &Engine| {
+        block_on(engine.sessions())
+            .unwrap()
+            .into_iter()
+            .find(|summary| summary.key == session)
+            .unwrap()
+            .linked
+    };
+    assert_eq!(listed(&engine), items, "the list says what it links");
+
+    let prompt = block_on(engine.items_prompt(session, items.clone())).unwrap();
+    block_on(engine.prompt(session, prompt)).unwrap();
+    let first = received(&recorded).remove(0);
+    let intro = first[0]["text"].as_str().unwrap();
+    assert!(intro.contains("5 items"), "{intro}");
+    for n in 1..=5 {
+        assert!(intro.contains(&format!("acme/widget#{n}")), "{intro}");
+    }
+    let linked: Vec<&str> = first
+        .iter()
+        .filter(|block| block["type"] == "resource_link")
+        .map(|block| block["uri"].as_str().unwrap())
+        .collect();
+    let page = |n: u64| format!("https://example.com/acme/widget/pull/{n}");
+    assert_eq!(linked, (1..=5).map(page).collect::<Vec<_>>(), "every item's link");
+    let embedded: Vec<&str> = first
+        .iter()
+        .filter(|block| block["type"] == "resource")
+        .map(|block| block["resource"]["uri"].as_str().unwrap())
+        .collect();
+    let given = embedded.len();
+    assert!((1..5).contains(&given), "the first ones only: {embedded:?}");
+    assert_eq!(embedded, (1..=5).take(given).map(page).collect::<Vec<_>>());
+    let note = first.last().unwrap();
+    assert_eq!(note["type"], "text", "{note}");
+    let note = note["text"].as_str().unwrap();
+    assert!(note.contains("left out"), "{note}");
+    for n in 1..=5u64 {
+        let named = note.contains(&format!("acme/widget#{n} ")) || note.contains(&format!("acme/widget#{n},"));
+        assert_eq!(named, usize::try_from(n).unwrap() > given, "item {n} in {note}");
+    }
+
+    // Dismissed: no longer what it links.
+    block_on(engine.dismiss_link(session, key(2))).unwrap();
+    assert_eq!(listed(&engine), [key(1), key(3), key(4), key(5)]);
+    block_on(engine.close_session(session)).unwrap();
+}

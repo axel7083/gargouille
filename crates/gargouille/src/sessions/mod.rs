@@ -352,6 +352,16 @@ pub struct About {
     pub git: Option<String>,
 }
 
+/// What a session being started is about: one item, or several chosen together (linked to it
+/// from the start, none the one it is about).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Subject {
+    /// One item, started from it.
+    Item(About),
+    /// Several items chosen together (the inbox's selection, a view's), in order.
+    Items(Vec<ItemKey>),
+}
+
 /// The form starting a session: the agent, the folder, where it works, what went wrong with each.
 struct NewSessionForm {
     /// The agents, in the picker's order.
@@ -359,6 +369,8 @@ struct NewSessionForm {
     agent: Entity<SelectState<SearchableVec<SharedString>>>,
     folder: Entity<InputState>,
     about: Option<ItemKey>,
+    /// The items it is linked to from the start.
+    links: Vec<ItemKey>,
     /// The connection a worktree is made through; where it may work, and the one chosen.
     git: Option<String>,
     places: Vec<Place>,
@@ -431,17 +443,22 @@ fn fill_agents(
     });
 }
 
-/// Opens the form starting a session (about `about`, when it is about an item: in a worktree
-/// when Gargouille's git reaches its repository), agent `chosen` selected in it (the default
-/// one when none is); once it started, `started` opens it.
+/// Opens the form starting a session (about `subject`: about an item, in a worktree when
+/// Gargouille's git reaches its repository; with several, linked to them all), agent `chosen`
+/// selected in it (the default one when none is); once it started, `started` opens it.
 pub fn new_session(
     bridge: &Entity<Bridge>,
-    about: Option<About>,
+    subject: Option<Subject>,
     chosen: Option<String>,
     started: impl Fn(StartedSession, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let (about, links) = match subject {
+        Some(Subject::Item(about)) => (Some(about), Vec::new()),
+        Some(Subject::Items(items)) => (None, items),
+        None => (None, Vec::new()),
+    };
     let git = about.as_ref().and_then(|about| about.git.clone());
     let picked = match (&about, &git) {
         (Some(about), Some(connection)) => Some((connection.clone(), about.key.path().to_owned())),
@@ -472,6 +489,7 @@ pub fn new_session(
         agent,
         folder,
         about: about.cloned(),
+        links: links.clone(),
         git,
         places,
         place: 0,
@@ -502,6 +520,7 @@ pub fn new_session(
     let started: Started = std::rc::Rc::new(started);
     let title = match about {
         Some(key) => rust_i18n::t!("session.new.title_about", item = engine.reference(key)).into_owned(),
+        None if !links.is_empty() => rust_i18n::t!("session.new.title_items", count = links.len()).into_owned(),
         None => text("session.new.title").to_string(),
     };
     open_dialog(window, cx, move |_, cx| {
@@ -679,7 +698,7 @@ fn start_from(
     let Some((started, own_clone)) = before_start(form, engine, started, window, cx) else {
         return;
     };
-    let (agent, folder, about, worktree) = {
+    let (agent, folder, about, links, worktree) = {
         let state = form.read(cx);
         // By its place in the picker: two agents may share a name.
         let agent = state
@@ -701,7 +720,7 @@ fn start_from(
             }),
             _ => None,
         };
-        (agent, folder, state.about.clone(), worktree)
+        (agent, folder, state.about.clone(), state.links.clone(), worktree)
     };
     let agent_error = agent.is_none().then(|| text("session.new.no_agent"));
     let folder_error = (!folder.is_dir()).then(|| text("session.new.no_folder"));
@@ -717,6 +736,7 @@ fn start_from(
     let options = StartOptions {
         about: about.clone().map(SessionAbout::Item),
         worktree,
+        links,
         ..StartOptions::default()
     };
     let start = engine.start_session(agent, folder, options);

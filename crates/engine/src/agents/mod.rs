@@ -52,15 +52,16 @@ use gargouille_agent::{AgentCommand, Connection, SessionSetup};
 use gargouille_model::Timestamp;
 use gargouille_model::agent::{
     AgentDeletion, AgentFailure, AgentSession, CheckedAgent, ConfigOption, ConfigValue, ConfiguredAgent, Event,
-    MAX_SUBAGENTS, PermissionAnswer, PromptContent, PromptSupport, QuestionAnswer, RequestId, SessionEvent, SessionId,
-    SessionKey, SessionStatus, SessionSummary, StartOptions, StopReason, SystemPromptSent, Update,
+    LinkFound, LinkState, MAX_SUBAGENTS, PermissionAnswer, PromptContent, PromptSupport, QuestionAnswer, RequestId,
+    SessionEvent, SessionId, SessionKey, SessionStatus, SessionSummary, StartOptions, StopReason, SystemPromptSent,
+    Update,
 };
 use gargouille_store::NewSession;
 use tokio::sync::broadcast;
 
 pub use config::{AGENTS_VERSION, AgentConfig, AgentsConfig};
-pub(crate) use context::item_context;
 pub use context::{DETAILS_WAIT, MAX_CONTEXT_BYTES};
+pub(crate) use context::{item_context, items_prompt};
 pub use file::{AgentsFile, NewAgent};
 pub use review::MAX_REVIEW_COMMENTS_BYTES;
 pub use route::agent_route;
@@ -729,6 +730,9 @@ async fn open(
         })?;
         if let Some(worktree) = &worktree {
             w.set_session_worktree(key, worktree)?;
+        }
+        for item in &options.links {
+            w.set_link(key, item, LinkState::Linked, LinkFound::User, now)?;
         }
         Ok(key)
     })

@@ -53,6 +53,8 @@ pub struct SessionRow {
     pub unread: bool,
     /// Marked done.
     pub done: bool,
+    /// The items linked to it, by item.
+    pub linked: Vec<ItemKey>,
 }
 
 impl SessionRow {
@@ -80,6 +82,7 @@ impl SessionRow {
                 .flatten(),
             unread: summary.unread,
             done: summary.done_at.is_some(),
+            linked: summary.linked.clone(),
         }
     }
 }
@@ -154,6 +157,18 @@ impl SessionList {
             .iter()
             .find(|row| row.about.as_ref() == Some(item))
             .map(|row| row.key)
+    }
+
+    /// The sessions linked to item `item`, but `besides` (the one its tab shows): those started
+    /// with it among others, those it was linked to; in the list's order.
+    pub fn linking<'a>(
+        &'a self,
+        item: &'a ItemKey,
+        besides: Option<SessionKey>,
+    ) -> impl Iterator<Item = &'a SessionRow> {
+        self.rows
+            .iter()
+            .filter(move |row| Some(row.key) != besides && row.linked.contains(item))
     }
 
     /// The session `key`, as stored.

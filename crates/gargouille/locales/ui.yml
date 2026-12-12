@@ -388,6 +388,16 @@ inbox.move:
   en: "Move to %{group}"
 inbox.list:
   en: Items
+selection.count:
+  en: "%{count} selected"
+selection.clear:
+  en: Clear selection
+selection.move:
+  en: Move to…
+selection.done:
+  en: Done
+selection.start:
+  en: "Start a session with %{count} items"
 inbox.loading:
   en: Loading…
 inbox.empty.title:
@@ -1772,6 +1782,10 @@ session.new.title:
   en: New session
 session.new.title_about:
   en: "Work on %{item} with an agent"
+session.new.title_items:
+  en: "Work on %{count} items with an agent"
+session.also_in:
+  en: Also in
 session.new.description:
   en: The agent works in the folder you choose.
 session.new.agent:

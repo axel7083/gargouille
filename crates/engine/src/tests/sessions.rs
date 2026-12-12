@@ -342,6 +342,7 @@ fn after_a_restart_sessions_are_detached_and_resume_with_their_system_prompt_and
             system_prompt: Some("Be brief.".into()),
             about: None,
             worktree: None,
+            links: Vec::new(),
         },
     );
     block_on(engine1.prompt_text(key, "hello".into())).unwrap();

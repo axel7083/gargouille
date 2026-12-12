@@ -13,7 +13,9 @@
 //! left out), the 10 most recent comments go (with how many came before); an item's text holds
 //! 32 KiB, and all the items of a prompt together [`MAX_CONTEXT_BYTES`], the first ones first:
 //! what does not fit is left out and said so, and an item with less than 1 KiB left, or whose
-//! head (what it is, and that its fenced text is data) does not fit, goes as its link alone. An
+//! head (what it is, and that its fenced text is data) does not fit, goes as its link alone,
+//! said in a last text naming them. Items chosen together ([`items_prompt`]) share the room
+//! fairly instead: each a share of what is left, [`MAX_ITEMS_EMBEDDED`] texts at most. An
 //! item's page must be a clean web URL ([`is_web_url`]: no whitespace or control character), or
 //! the item is not given at all.
 
@@ -38,6 +40,10 @@ const MAX_ITEM_BYTES: usize = 32 * 1024;
 /// Below this much room left, an item goes as its link alone (1 KiB).
 const MIN_ITEM_BYTES: usize = 1024;
 
+/// The most items whose text one prompt about several items gives (48): each gets at least
+/// 1 KiB of [`MAX_CONTEXT_BYTES`]; the others go as their links.
+pub const MAX_ITEMS_EMBEDDED: usize = MAX_CONTEXT_BYTES / MIN_ITEM_BYTES;
+
 /// The most of a description given (8 KiB).
 const MAX_DESCRIPTION_BYTES: usize = 8 * 1024;
 
@@ -59,16 +65,75 @@ const MAX_NAME_BYTES: usize = 100;
 /// What is kept free at the end of an item's text for saying what was left out.
 pub(crate) const NOTE_BYTES: usize = 120;
 
+/// How many items' details are read from their sources at once.
+const DETAILS_AT_ONCE: usize = 4;
+
+/// How the context's room is shared among the items of a prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Budget {
+    /// The first ones first: an item and those it links, the item itself mattering most.
+    FirstFirst,
+    /// A fair share each ([`MAX_ITEMS_EMBEDDED`] at most), what one leaves going to the next:
+    /// items chosen together, none mattering more.
+    Fair,
+}
+
+/// What a prompt gives of its items.
+struct Given {
+    /// The items given (their links at least), as their sources write them, in order.
+    references: Vec<String>,
+    /// Their links, and their texts while room is left.
+    blocks: Vec<PromptContent>,
+    /// The items whose text was left out for size: their links alone.
+    left_out: Vec<String>,
+    /// The items that could not be given at all: not stored, not readable, without a clean page.
+    unreadable: Vec<String>,
+}
+
 /// The blocks giving session `session`'s agent `items`, in order: for each item stored with a web
 /// page ([`is_web_url`]), a link to it, then, when the agent takes embedded context and room is
-/// left, its text ([`render`]). The details of those not read yet are read first, together,
-/// [`DETAILS_WAIT`] at most for all. A session whose agent does not run (or an item that cannot
-/// be read) still gets the links it can: nothing here fails the message.
+/// left, its text ([`render`]), the first ones first. The details of those not read yet are read
+/// first, a few at a time, [`DETAILS_WAIT`] at most for all. A session whose agent does not run
+/// (or an item that cannot be read) still gets the links it can: nothing here fails the message.
+/// The items whose text did not fit are named in a last text.
 pub(crate) async fn item_context(
     shared: &Shared,
     session: SessionKey,
     items: Vec<ItemKey>,
 ) -> Result<Vec<PromptContent>> {
+    let mut given = give(shared, session, items, Budget::FirstFirst).await;
+    if let Some(note) = note(&given.left_out, &[]) {
+        given.blocks.push(PromptContent::Text(note));
+    }
+    Ok(given.blocks)
+}
+
+/// The first prompt of a session about several `items` (chosen together, the inbox's selection):
+/// a text naming those given (as their sources write them, in order), each one's link, and its
+/// text in a fair share of the context ([`MAX_ITEMS_EMBEDDED`] texts at most: only their details
+/// are read); a last text names the items whose text was left out, and those that could not be
+/// read.
+pub(crate) async fn items_prompt(
+    shared: &Shared,
+    session: SessionKey,
+    items: Vec<ItemKey>,
+) -> Result<Vec<PromptContent>> {
+    let given = give(shared, session, items, Budget::Fair).await;
+    let intro = format!(
+        "This session is about {} items, chosen together: {}. Each one's page follows, and what \
+         its source says of it while there is room.",
+        given.references.len(),
+        given.references.join(", "),
+    );
+    let note = note(&given.left_out, &given.unreadable);
+    Ok(std::iter::once(PromptContent::Text(intro))
+        .chain(given.blocks)
+        .chain(note.map(PromptContent::Text))
+        .collect())
+}
+
+/// What `items` give session `session`'s agent, the room shared as `budget` says.
+async fn give(shared: &Shared, session: SessionKey, items: Vec<ItemKey>, budget: Budget) -> Given {
     let embeds = match super::prompt_support(shared, session).await {
         Ok(support) => support.embedded_context,
         Err(error) => {
@@ -77,22 +142,36 @@ pub(crate) async fn item_context(
         }
     };
     let mut views = Vec::new();
+    let mut unreadable = Vec::new();
     for key in items {
         match crate::inbox::item(shared, key.clone()).await {
             Ok(Some(view)) if is_web_url(&view.row.item.url) => views.push((key, view)),
-            Ok(_) => {}
-            Err(error) => tracing::warn!(%key, "cannot read the item to give it: {error}"),
+            Ok(_) => unreadable.push(gargouille_source::reference(&shared.kinds, &key)),
+            Err(error) => {
+                tracing::warn!(%key, "cannot read the item to give it: {error}");
+                unreadable.push(gargouille_source::reference(&shared.kinds, &key));
+            }
         }
     }
-    if embeds {
-        read_details(shared, &mut views).await;
-    }
+    // Those whose text may go: all, the first ones first; a fair share each, as many as hold one.
+    let texts = match (embeds, budget) {
+        (false, _) => 0,
+        (true, Budget::FirstFirst) => views.len(),
+        (true, Budget::Fair) => views.len().min(MAX_ITEMS_EMBEDDED),
+    };
+    read_details(shared, &mut views[..texts]).await;
     let mut room = MAX_CONTEXT_BYTES;
-    let mut blocks = Vec::new();
-    for (key, view) in views {
+    let mut given = Given {
+        references: Vec::with_capacity(views.len()),
+        blocks: Vec::new(),
+        left_out: Vec::new(),
+        unreadable,
+    };
+    for (at, (key, view)) in views.into_iter().enumerate() {
         let reference = gargouille_source::reference(&shared.kinds, &key);
         let item = &view.row.item;
-        blocks.push(PromptContent::ResourceLink {
+        given.references.push(reference.clone());
+        given.blocks.push(PromptContent::ResourceLink {
             uri: item.url.clone(),
             name: reference.clone(),
             mime_type: None,
@@ -100,26 +179,65 @@ pub(crate) async fn item_context(
             description: None,
             size: None,
         });
-        if !embeds || room < MIN_ITEM_BYTES {
+        if !embeds {
             continue;
         }
+        let max = match budget {
+            _ if at >= texts => 0,
+            Budget::FirstFirst => room,
+            Budget::Fair => room / (texts - at),
+        }
+        .min(MAX_ITEM_BYTES);
         // Without its head (what it is, and that the fenced text is data), no text at all.
-        let Some(text) = render(&reference, item, view.sections.as_deref(), room.min(MAX_ITEM_BYTES)) else {
+        let text = (max >= MIN_ITEM_BYTES)
+            .then(|| render(&reference, item, view.sections.as_deref(), max))
+            .flatten();
+        let Some(text) = text else {
+            given.left_out.push(reference);
             continue;
         };
         room = room.saturating_sub(text.len());
-        blocks.push(PromptContent::Resource {
+        given.blocks.push(PromptContent::Resource {
             uri: item.url.clone(),
             mime_type: Some("text/markdown".to_owned()),
             body: ResourceBody::Text(text),
         });
     }
-    Ok(blocks)
+    given
 }
 
-/// Reads the details of those of `views` not read yet, all at once, [`DETAILS_WAIT`] at most;
-/// then each takes what is stored by then.
+/// What the agent is told of the items whose text was left out (`left_out`: their links went, not
+/// their text) and of those that could not be read at all (`unreadable`); `None` when neither.
+fn note(left_out: &[String], unreadable: &[String]) -> Option<String> {
+    let one = |references: &[String], single: &'static str, several: &'static str| {
+        if references.len() == 1 { single } else { several }
+    };
+    let mut said = Vec::new();
+    if !left_out.is_empty() {
+        said.push(format!(
+            "The text of {} was left out, over the size this context may have: only {} link went. \
+             Read {} page if you need it.",
+            left_out.join(", "),
+            one(left_out, "its", "their"),
+            one(left_out, "its", "each one's"),
+        ));
+    }
+    if !unreadable.is_empty() {
+        said.push(format!(
+            "{} could not be read: neither {} page nor {} text went.",
+            unreadable.join(", "),
+            one(unreadable, "its", "their"),
+            one(unreadable, "its", "their"),
+        ));
+    }
+    (!said.is_empty()).then(|| said.join("\n\n"))
+}
+
+/// Reads the details of those of `views` not read yet, [`DETAILS_AT_ONCE`] at a time,
+/// [`DETAILS_WAIT`] at most for all; then each takes what is stored by then.
 async fn read_details(shared: &Shared, views: &mut [(ItemKey, crate::ItemView)]) {
+    use futures::StreamExt as _;
+
     let unread: Vec<ItemKey> = views
         .iter()
         .filter(|(_, view)| view.sections.is_none())
@@ -128,9 +246,15 @@ async fn read_details(shared: &Shared, views: &mut [(ItemKey, crate::ItemView)])
     if unread.is_empty() {
         return;
     }
-    let reads = futures::future::join_all(unread.iter().map(|key| crate::refresh_details(shared, key.clone())));
+    let reads = futures::stream::iter(unread)
+        .map(|key| async move {
+            let outcome = crate::refresh_details(shared, key.clone()).await;
+            (key, outcome)
+        })
+        .buffer_unordered(DETAILS_AT_ONCE)
+        .collect::<Vec<_>>();
     if let Ok(outcomes) = tokio::time::timeout(DETAILS_WAIT, reads).await {
-        for (key, outcome) in unread.iter().zip(outcomes) {
+        for (key, outcome) in outcomes {
             if let Err(error) = outcome {
                 tracing::debug!(%key, "the details are not read, what is stored goes: {error}");
             }

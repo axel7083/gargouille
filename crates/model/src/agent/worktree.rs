@@ -207,7 +207,8 @@ pub enum LinkFound {
     Pushed,
     /// Opened by Gargouille when the user pushed ([`PushOptions::open_change`]).
     Opened,
-    /// Linked by the user.
+    /// Linked by the user: offered and linked by hand, or one of the items the session was started
+    /// with (any item: an issue, a ticket, not only a pull or merge request).
     User,
 }
 

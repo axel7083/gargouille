@@ -23,10 +23,10 @@ use std::rc::Rc;
 
 use gargouille_engine::{Display, GroupBy, ViewDefinition, ViewId, ViewInfo, ViewQuery};
 use gargouille_ui::{
-    AlertDialog, AlertVariant, AppFrame, Button, ButtonVariant, Composer, ComposerEvent, ComposerState, ContextChip,
-    ConversationStart, Document, DocumentHead, DropdownMenu, Empty, IconName, ItemIcon, ItemMark, Menu, MenuItem,
-    Notification, PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark, Tab, TabBar, TabVariant,
-    open_alert_dialog, push_notification,
+    AlertDialog, AlertVariant, AppFrame, Button, ButtonVariant, Collapsible, Composer, ComposerEvent, ComposerState,
+    ContextChip, ConversationStart, Document, DocumentHead, DropdownMenu, Empty, IconName, Item, ItemIcon, ItemMark,
+    ItemSize, Menu, MenuItem, Notification, PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark, Tab, TabBar,
+    TabVariant, open_alert_dialog, push_notification,
     tokens::{ControlSize, Space, Width},
 };
 use gpui_kit::prelude::*;
@@ -37,12 +37,12 @@ use gpui_kit::{
 
 pub use self::stopped::Stopped;
 use self::tabs::{TabId, Tabs};
-use crate::inbox::{AddConnection, InboxView, OpenItem};
+use crate::inbox::{AddConnection, InboxView, OpenItem, StartWith};
 use crate::item::ItemPanel;
 use crate::review::{ReviewPage, SendToAgent};
 use crate::sessions::{
     About, Listed, Margin, OpenHandler, OpenSession, SessionDetails, SessionPanel, SessionsView, StartSession,
-    StartedSession, new_session,
+    StartedSession, Subject, new_session,
 };
 use crate::settings::{OpenPage, Section, Settings, SettingsPage, SettingsTab, add_connection, sections_panel};
 use crate::state::{Bridge, ItemModel, SessionModel, session_title};
@@ -173,7 +173,8 @@ struct SessionTab {
 struct ViewTab {
     id: ViewId,
     page: Entity<ViewPage>,
-    _page: Subscription,
+    /// Following the page, and the sessions it asks to start with its items.
+    _page: [Subscription; 2],
 }
 
 /// An open review of a pull or merge request: its changes, its threads, the review written.
@@ -202,6 +203,8 @@ enum First {
     Written(Prompt),
     /// Review comments picked to give the agent.
     Review(SendToAgent),
+    /// Several items chosen together: the session is about them all.
+    Items(Vec<ItemKey>),
 }
 
 /// What a tab shows, to find it again.
@@ -338,6 +341,13 @@ impl Shell {
             }),
             cx.subscribe_in(&inbox, window, |shell, _, AddConnection, window, cx| {
                 shell.add_connection(window, cx);
+            }),
+            cx.subscribe_in(&inbox, window, |shell, inbox, StartWith(items), window, cx| {
+                let inbox = inbox.downgrade();
+                let clear = move |cx: &mut App| {
+                    let _ = inbox.update(cx, |inbox, cx| inbox.clear_chosen(cx));
+                };
+                shell.start_with(items.clone(), clear, window, cx);
             }),
             // A connection removed takes its tab with it; the tabs say what the settings say.
             cx.observe(&settings, |shell, settings, cx| {
@@ -513,10 +523,17 @@ impl Shell {
         let page = cx.new(|cx| ViewPage::new(bridge, &info, sources, on_open, on_start, window, cx));
         // Its tab shows the page as it is now: what it keeps, its preview.
         let observe = cx.observe(&page, |_, _, cx| cx.notify());
+        let starts = cx.subscribe_in(&page, window, |shell, page, StartWith(items), window, cx| {
+            let page = page.downgrade();
+            let clear = move |cx: &mut App| {
+                let _ = page.update(cx, |page, cx| page.clear_chosen(cx));
+            };
+            shell.start_with(items.clone(), clear, window, cx);
+        });
         self.tabs.push(OpenTab::View(ViewTab {
             id,
             page,
-            _page: observe,
+            _page: [observe, starts],
         }));
         self.follow_active(cx);
     }
@@ -1037,7 +1054,47 @@ impl Shell {
             (First::Written(prompt), Some(item)) => self.send_written(session, item, prompt, window, cx),
             (First::Written(_), None) => tracing::warn!("a first message written about no item"),
             (First::Review(review), _) => self.send_review(session, review, true, cx),
+            (First::Items(items), _) => self.send_items(session, items, cx),
         }
+    }
+
+    /// Opens the form starting one session with `items`, chosen together in a list (the default
+    /// agent chosen); once it started, `started` (the list's selection ends), the session opens
+    /// in its tab, linked to them all, and its first message gives them all
+    /// ([`Engine::items_prompt`](gargouille_engine::Engine::items_prompt)).
+    pub fn start_with(
+        &mut self,
+        items: Vec<ItemKey>,
+        started: impl Fn(&mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shell: WeakEntity<Self> = cx.entity().downgrade();
+        let first = First::Items(items.clone());
+        new_session(
+            &self.bridge,
+            Some(Subject::Items(items)),
+            None,
+            move |session, window, cx| {
+                started(cx);
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.open_tab_of(session.key, Some(session), Some(first.clone()), window, cx);
+                });
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Sends session `session`'s first message about `items`, through its tab's panel, once a
+    /// prompt may go.
+    fn send_items(&mut self, session: SessionKey, items: Vec<ItemKey>, cx: &mut Context<Self>) {
+        let Some(panel) = self.session_panel(session).cloned() else {
+            tracing::warn!(%session, "no tab shows the session its items go to");
+            return;
+        };
+        let prompt = self.bridge.read(cx).engine().items_prompt(session, items);
+        panel.update(cx, |panel, cx| panel.send_when_ready(prompt, cx));
     }
 
     /// Review comments picked to give the agent of the item's session: into its session (one
@@ -1309,7 +1366,7 @@ impl Shell {
         });
         new_session(
             &self.bridge,
-            about,
+            about.map(Subject::Item),
             agent,
             move |started, window, cx| {
                 let _ = shell.update(cx, |shell, cx| {
@@ -2083,6 +2140,31 @@ impl Shell {
         }
     }
 
+    /// The other sessions that link item `key` (`besides` the one its tab shows: started with it
+    /// among other items, say), "Also in", each opening its session's tab; none when there are
+    /// none.
+    fn also_in(&self, key: &ItemKey, besides: Option<SessionKey>, cx: &mut Context<Self>) -> Option<Collapsible> {
+        let list = self.bridge.read(cx).sessions().read(cx);
+        let rows: Vec<Item> = list
+            .linking(key, besides)
+            .map(|row| {
+                let session = row.key;
+                Item::new(ElementId::Name(format!("also-in-{}", session.0).into()))
+                    .size(ItemSize::Sm)
+                    .title(row.title.clone())
+                    .description(row.agent.clone())
+                    .link(true)
+                    .on_click(cx.listener(move |shell, _, window, cx| shell.open_session(session, window, cx)))
+            })
+            .collect();
+        (!rows.is_empty()).then(|| {
+            Collapsible::new("also-in", text("session.also_in"))
+                .count(rows.len())
+                .open(true)
+                .content(div().flex().flex_col().gap(Space::Xxs).children(rows))
+        })
+    }
+
     /// `document` with its margin, always shown: the linked items on top, the chosen one under
     /// them, a session's details after it.
     fn with_margin(&self, document: Document, shown: &Shown<'_>, cx: &mut Context<Self>) -> Document {
@@ -2114,13 +2196,17 @@ impl Shell {
             shown.conversation.map(|conversation| &conversation.model),
             cx,
         );
+        let also_in = shown
+            .own
+            .and_then(|(key, _)| self.also_in(key, shown.conversation.map(|conversation| conversation.key), cx));
         let top = div()
             .px(Space::Xs)
             .flex()
             .flex_col()
             .gap(Space::Md)
             .children(offered)
-            .child(linked);
+            .child(linked)
+            .children(also_in);
         let panel = chosen
             .map(|chosen| &chosen.panel)
             .or(shown.own.map(|(_, panel)| panel))

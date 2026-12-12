@@ -59,8 +59,8 @@ use gargouille_store::NewSession;
 use tokio::sync::broadcast;
 
 pub use config::{AGENTS_VERSION, AgentConfig, AgentsConfig};
-pub(crate) use context::item_context;
-pub use context::{DETAILS_WAIT, MAX_CONTEXT_BYTES};
+pub use context::{DETAILS_WAIT, MAX_CONTEXT_BYTES, MAX_ITEMS_EMBEDDED};
+pub(crate) use context::{item_context, items_prompt};
 pub use file::{AgentsFile, NewAgent};
 pub use review::MAX_REVIEW_COMMENTS_BYTES;
 pub use route::agent_route;
@@ -730,6 +730,7 @@ async fn open(
         if let Some(worktree) = &worktree {
             w.set_session_worktree(key, worktree)?;
         }
+        w.link_from_start(key, &options.links, now)?;
         Ok(key)
     })
     .await;

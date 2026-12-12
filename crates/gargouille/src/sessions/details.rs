@@ -309,6 +309,7 @@ mod tests {
                 state: Some(state),
             }),
             background: None,
+            linked: Vec::new(),
         };
         let running = gargouille_model::agent::SubagentState::Running;
         let waits = gargouille_model::agent::SubagentState::RequiresAction;

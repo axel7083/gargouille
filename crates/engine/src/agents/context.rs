@@ -41,7 +41,7 @@ const MAX_ITEM_BYTES: usize = 32 * 1024;
 const MIN_ITEM_BYTES: usize = 1024;
 
 /// The most items whose text one prompt about several items gives (48): each gets at least
-/// [`MIN_ITEM_BYTES`] of [`MAX_CONTEXT_BYTES`]; the others go as their links.
+/// 1 KiB of [`MAX_CONTEXT_BYTES`]; the others go as their links.
 pub const MAX_ITEMS_EMBEDDED: usize = MAX_CONTEXT_BYTES / MIN_ITEM_BYTES;
 
 /// The most of a description given (8 KiB).

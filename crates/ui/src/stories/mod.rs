@@ -53,7 +53,10 @@ pub struct Story {
 
 /// The stories drawn with the pointer resting on an element, by its id, at its centre: over what
 /// shows on hover. Every other story has the pointer outside.
-const POINTERS: &[(&str, &str)] = &[("linked-items-hover", "hover-20063")];
+const POINTERS: &[(&str, &str)] = &[
+    ("linked-items-hover", "hover-20063"),
+    ("linked-items-long", "long-1633"),
+];
 
 /// The id of the element the pointer rests on while the story `name` is captured, if any.
 #[must_use]

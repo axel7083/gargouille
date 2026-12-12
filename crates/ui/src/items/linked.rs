@@ -2,8 +2,11 @@ use gargouille_model::{ItemState, ItemType};
 use gpui_kit::StyleRefinement;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Icon;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, SharedString, Window, div};
+use gpui_kit::{
+    AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, SharedString, TestSupportExt as _, Window, div,
+};
 
 use gargouille_model::SourceIdentity;
 
@@ -311,19 +314,23 @@ impl From<LinkedItem> for Item {
                     .into_any_element(),
             ),
         };
+        // A long reference is cut, the title first gone: what the row says whole in its tooltip.
+        let tooltip = name.clone();
         let title = div()
+            .id((id.clone(), "title-row"))
+            .test_support()
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .flex_1()
             .min_w_0()
             .flex()
             .items_center()
             .gap(Space::Sm)
-            .child(
-                Label::new(linked.reference)
+            .child(super::reference::cut_reference(
+                Label::new(linked.reference.clone())
                     .id((id.clone(), "reference"))
-                    .flex_shrink_0()
                     .typography(Typography::Sm)
                     .font_weight(FontWeight::MEDIUM),
-            )
+            ))
             .children(
                 linked
                     .relation

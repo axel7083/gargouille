@@ -1406,3 +1406,98 @@ fn a_failed_brief_says_so_once_and_retries(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(retried.get(), 1, "Retry is its owner's");
 }
+
+/// A linked item whose reference is longer than its row, with "Open in the browser" and ⋯ shown
+/// on hover and focus, after a button.
+struct LongReference;
+
+/// The reference of [`LongReference`]: real and public, too long for the row.
+const LONG_REFERENCE: &str = "podman-desktop/extension-kubernetes-dashboard#1633";
+
+impl Render for LongReference {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mark = gargouille_ui::ItemMark::new(
+            gargouille_model::ItemType::PullRequest,
+            gargouille_model::ItemState::Merged,
+            gargouille_ui::samples::GITHUB,
+        );
+        div()
+            .size_full()
+            // Away from the window's corner, where the pointer rests: not hovered.
+            .pt(gargouille_ui::tokens::Space::Xxl)
+            .child(gargouille_ui::Button::new("before", "Before"))
+            .child(
+                gargouille_ui::ItemGroup::new("linked", "Linked items")
+                    .w(gargouille_ui::tokens::Width::Sidebar)
+                    .item(
+                        gargouille_ui::LinkedItem::new(
+                            "long",
+                            mark,
+                            LONG_REFERENCE,
+                            "build(deps): Bump cronstrue from 3.64.0 to 3.66.0",
+                        )
+                        .on_click(|_, _, _| {})
+                        .hover_action(gargouille_ui::Button::icon(
+                            "long-browse",
+                            IconName::ExternalLink,
+                            "Open in the browser",
+                        ))
+                        .hover_action(gargouille_ui::Button::icon(
+                            "long-more",
+                            IconName::Ellipsis,
+                            "More",
+                        )),
+                    ),
+            )
+    }
+}
+
+/// The right edge of the reference of the row `long` and the left edge of its actions.
+fn reference_and_actions(cx: &mut gpui_kit::VisualTestContext) -> (gpui_kit::Pixels, gpui_kit::Pixels) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        (
+            window
+                .find((gpui_kit::ElementId::from("long"), "reference"))
+                .bounds()
+                .right(),
+            window
+                .find((gpui_kit::ElementId::from("long"), "actions"))
+                .bounds()
+                .left(),
+        )
+    })
+}
+
+#[gpui_kit::test]
+fn a_long_reference_is_cut_before_the_rows_actions(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| LongReference);
+    let (reference, actions) = reference_and_actions(cx);
+    assert!(
+        reference <= actions,
+        "at rest, the reference ends before the room of the actions"
+    );
+
+    let row = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find("long").bounds()
+    });
+    cx.simulate_mouse_move(row.center(), None, gpui_kit::Modifiers::default());
+    assert!(shown(cx, "long"), "hover shows the actions");
+    let (reference, actions) = reference_and_actions(cx);
+    assert!(reference <= actions, "hovered, the actions are not drawn over it");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .find("long")
+                .label()
+                .is_some_and(|name| name.starts_with(LONG_REFERENCE)),
+            "its accessible name says it whole"
+        );
+    });
+}

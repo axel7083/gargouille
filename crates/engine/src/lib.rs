@@ -1232,7 +1232,8 @@ impl Engine {
     /// ([`StartOptions::worktree`]), `folder` is a clone and the session runs in a new worktree
     /// of it (at a pull or merge request's head, or at the default branch; fetched with the
     /// connection's token, which the agent never gets) or in the clone itself
-    /// ([`Engine::worktree`]). A failure is explained: [`Error::Agent`] with
+    /// ([`Engine::worktree`]). With [`StartOptions::new_folder`], `folder` is a root: the session
+    /// works in a new empty folder made under it, removed when the session does not start. A failure is explained: [`Error::Agent`] with
     /// [`AgentFailure::NotInstalled`], [`AgentFailure::SignInRequired`]…, [`Error::Git`];
     /// nothing is stored then, and a worktree created for it is removed.
     pub fn start_session(&self, agent: String, folder: PathBuf, options: StartOptions) -> Handle<SessionKey> {
@@ -1490,7 +1491,8 @@ impl Engine {
     /// Deletes `session` and its transcript; its agent is stopped first when it runs. The agent
     /// is asked to delete it too (`session/delete`) when it can, started for that when needed:
     /// what became of it there is the answer ([`AgentDeletion`]), and the session is deleted here
-    /// whatever it is.
+    /// whatever it is. A folder made for it ([`StartOptions::new_folder`]) goes with it while it
+    /// is empty; what the agent wrote there stays.
     pub fn delete_session(&self, session: SessionKey) -> Handle<AgentDeletion> {
         self.spawn(move |shared| Box::pin(agents::delete(shared, session)))
     }

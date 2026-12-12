@@ -856,6 +856,7 @@ fn setup_full(
         database: dir.0.join("gargouille.db"),
         ui_state: dir.0.join("state").join("ui.toml"),
         notifications: dir.0.join("notifications.toml"),
+        settings: dir.0.join("settings.toml"),
         kinds: vec![Arc::new(FakeKind(Arc::clone(fake)))],
         vault: Arc::new(FakeVault::default()),
         llm: Arc::new(FakeLlm::default()),
@@ -14332,7 +14333,18 @@ fn open_views_of(
     cx: &mut TestAppContext,
     fake: Arc<Fake>,
 ) -> (TempDir, AnyWindowHandle, gpui_kit::Entity<Workspace>, Arc<Fake>) {
+    open_views_after(cx, fake, |_| {})
+}
+
+/// The Views place on `fake`, `before` done in the test's directory first, once its views are
+/// read.
+fn open_views_after(
+    cx: &mut TestAppContext,
+    fake: Arc<Fake>,
+    before: impl FnOnce(&TempDir),
+) -> (TempDir, AnyWindowHandle, gpui_kit::Entity<Workspace>, Arc<Fake>) {
     let dir = TempDir::new();
+    before(&dir);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES_WITH_BOARD));
     click(cx, window, "place-views");
     wait_until(cx, window, |window, _| {
@@ -16859,28 +16871,8 @@ fn the_bar_marks_the_rows_chosen_done_and_a_chosen_rows_menu_moves_them_all(cx: 
 
 #[gpui_kit::test]
 fn three_items_chosen_start_one_session_linked_to_them_all_and_each_says_also_in(cx: &mut TestAppContext) {
-    let (dir, window, workspace) = inbox_of_three(cx);
-    wait_until(cx, window, |_, cx| {
-        let shell = workspace.read(cx).shell().unwrap().read(cx);
-        !shell.sessions().read(cx).list().read(cx).agents().is_empty()
-    });
-    click(cx, window, row_id(3));
-    click_with(cx, window, row_id(1), gpui_kit::Modifiers::shift());
-    assert_eq!(chosen_in_inbox(cx, &workspace), [3, 2, 1]);
-
-    click(cx, window, "inbox-selection-start");
-    wait_until(cx, window, |window, _| {
-        painted(window).contains("Work on 3 items with an agent")
-    });
-    start_in_form(cx, window, &dir.0);
-    let session = cx
-        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
-        .expect("the session's tab is active");
-    assert_eq!(
-        chosen_in_inbox(cx, &workspace),
-        Vec::<u64>::new(),
-        "started: the selection ends"
-    );
+    let (_dir, window, workspace) = inbox_of_three(cx);
+    let session = start_with_chosen(cx, window, &workspace, &[3, 2, 1]);
 
     // Linked to them all, by the user; about none of them.
     let linked = links_of(cx, &workspace, session);
@@ -16891,21 +16883,6 @@ fn three_items_chosen_start_one_session_linked_to_them_all_and_each_says_also_in
             .to_vec(),
         "in the list's order"
     );
-    // Its first message names them all, their pages after it.
-    let model = session_model(cx, &workspace, session);
-    wait_until(cx, window, |_, cx| {
-        model.read(cx).entries().iter().any(|entry| {
-            matches!(
-                &entry.entry,
-                gargouille_model::agent::Entry::Message {
-                    role: gargouille_model::agent::MessageRole::User,
-                    text,
-                    ..
-                } if text.contains("This session is about 3 items")
-                    && (1..=3).all(|n| text.contains(&format!("acme/widget#{n}")))
-            )
-        })
-    });
     // Its margin lists them.
     wait_until(cx, window, |window, _| {
         (1..=3).all(|n| in_margin(window, &gpui_kit::ElementId::Name(link_row(n).into())))
@@ -16930,10 +16907,209 @@ fn three_items_chosen_start_one_session_linked_to_them_all_and_each_says_also_in
     assert_eq!(active, Some(session), "it opens the session's tab");
 }
 
+/// Chooses the inbox's rows `numbers` (the first clicked, the others toggled), starts a session
+/// with them from the bar and waits for its tab: no form asks anything (#603). Its key.
+fn start_with_chosen(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    workspace: &gpui_kit::Entity<Workspace>,
+    numbers: &[u64],
+) -> SessionKey {
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    let toggle = secondary_key(cx);
+    click(cx, window, row_id(numbers[0]));
+    for &n in &numbers[1..] {
+        click_with(cx, window, row_id(n), toggle);
+    }
+    assert_eq!(chosen_in_inbox(cx, workspace), numbers);
+    click(cx, window, "inbox-selection-start");
+    let mut started = None;
+    wait_until(cx, window, |window, cx| {
+        assert!(
+            window.try_find("new-session-folder-input").is_none(),
+            "no form: the session starts at once"
+        );
+        started = workspace.read(cx).shell().unwrap().read(cx).active_session();
+        started.is_some()
+    });
+    assert_eq!(
+        chosen_in_inbox(cx, workspace),
+        Vec::<u64>::new(),
+        "started: the selection ends"
+    );
+    started.unwrap()
+}
+
+/// The user messages of session `key`'s transcript, as stored.
+fn user_messages(cx: &mut TestAppContext, workspace: &gpui_kit::Entity<Workspace>, key: SessionKey) -> Vec<String> {
+    let model = session_model(cx, workspace, key);
+    cx.update(|cx| {
+        model
+            .read(cx)
+            .entries()
+            .iter()
+            .filter_map(|entry| match &entry.entry {
+                gargouille_model::agent::Entry::Message {
+                    role: gargouille_model::agent::MessageRole::User,
+                    text,
+                    ..
+                } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn items_chosen_together_open_their_session_in_a_new_empty_folder_on_its_start_nothing_sent(cx: &mut TestAppContext) {
+    let (dir, window, workspace) = inbox_of_three(cx);
+    let session = start_with_chosen(cx, window, &workspace, &[3, 2, 1]);
+
+    // With the default agent, in a new empty folder under the data directory's `sessions`.
+    let model = session_model(cx, &workspace, session);
+    let mut summary = None;
+    wait_until(cx, window, |_, cx| {
+        summary = model.read(cx).summary().cloned();
+        summary.is_some()
+    });
+    let summary = summary.unwrap();
+    assert_eq!(summary.agent, "fake", "the default agent");
+    assert_eq!(summary.folder.parent(), Some(dir.0.join("sessions").as_path()));
+    assert!(summary.folder.is_dir());
+    assert_eq!(std::fs::read_dir(&summary.folder).unwrap().count(), 0, "empty");
+
+    // Its start: every item a chip under "Fake reads"; nothing sent for the user.
+    wait_until(cx, window, |window, _| {
+        window.try_find("session-start").is_some() && (1..=3).all(|n| window.try_find(session_chip(n)).is_some())
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(painted(window).contains("Fake reads"), "{}", painted(window));
+        assert!(window.try_find("session-conversation").is_none(), "no conversation yet");
+    })
+    .unwrap();
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(user_messages(cx, &workspace, session), Vec::<String>::new());
+
+    // Item 2 left out: its chip goes, and the first message the user sends carries the others.
+    click(cx, window, session_chip_remove(2));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(session_chip(2)).is_none(), "left out");
+        assert!(window.try_find(session_chip(3)).is_some() && window.try_find(session_chip(1)).is_some());
+    })
+    .unwrap();
+    write_in_composer(cx, window, &workspace, session, "what do they share?");
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    let mut sent = Vec::new();
+    for _ in 0..300 {
+        sent = user_messages(cx, &workspace, session);
+        if !sent.is_empty() {
+            break;
+        }
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let first = &sent[0];
+    assert!(first.starts_with("what do they share?"), "{first}");
+    assert!(first.contains("This session is about 2 items"), "{first}");
+    assert!(
+        first.contains("acme/widget#3") && first.contains("acme/widget#1"),
+        "{first}"
+    );
+    assert!(!first.contains("acme/widget#2"), "left out: {first}");
+    // The conversation takes the start's place.
+    wait_until(cx, window, |window, _| {
+        window.try_find("session-start").is_none() && window.try_find("session-conversation").is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn new_sessions_folders_go_under_the_root_settings_toml_names_and_settings_changes_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = (1..=3).map(|n| entry(n, Reason::ReviewRequested)).collect();
+    write_agents(&dir, &[]);
+    let first_root = dir.0.join("first-root");
+    std::fs::write(
+        dir.0.join("settings.toml"),
+        format!(
+            "version = 1\n\n[sessions]\nroot = {:?}\n",
+            first_root.display().to_string()
+        ),
+    )
+    .unwrap();
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| {
+        (1..=3).all(|n| window.try_find(row_id(n)).is_some())
+    });
+    let session = start_with_chosen(cx, window, &workspace, &[2, 1]);
+    let folder = |cx: &mut TestAppContext, session| {
+        let model = session_model(cx, &workspace, session);
+        let mut folder = None;
+        wait_until(cx, window, |_, cx| {
+            folder = model.read(cx).summary().map(|summary| summary.folder.clone());
+            folder.is_some()
+        });
+        folder.unwrap()
+    };
+    assert_eq!(folder(cx, session).parent(), Some(first_root.as_path()));
+
+    // Settings › Agents shows it, and changes it: written to `settings.toml`.
+    click(cx, window, "place-settings");
+    click(cx, window, "settings-section-agents");
+    wait_until(cx, window, |window, _| window.try_find("sessions-root").is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            painted(window).contains(&first_root.display().to_string()),
+            "{}",
+            painted(window)
+        );
+    })
+    .unwrap();
+    click(cx, window, "sessions-root-edit");
+    let second_root = dir.0.join("second-root");
+    cx.update_window(window, |_, window, cx| {
+        window.click("sessions-root-input", cx);
+        window.press(&format!("{SECONDARY}-a"), cx);
+        window.input(&second_root.display().to_string(), cx);
+    })
+    .unwrap();
+    click(cx, window, gpui_kit::ElementId::from(("dialog-action", 1usize)));
+    let written = std::fs::read_to_string(dir.0.join("settings.toml")).unwrap();
+    let parsed = gargouille::app_settings::AppSettings::parse(&written).unwrap().0;
+    assert_eq!(
+        parsed.sessions_root.as_deref(),
+        Some(second_root.as_path()),
+        "{written}"
+    );
+
+    // The next session goes there.
+    click(cx, window, "place-inbox");
+    wait_until(cx, window, |window, _| window.try_find(row_id(3)).is_some());
+    let next = start_with_chosen(cx, window, &workspace, &[3, 1]);
+    assert_eq!(folder(cx, next).parent(), Some(second_root.as_path()));
+}
+
+fn session_chip(number: u64) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::Name(format!("session-start-chip-{}", key(number)).into())
+}
+
+fn session_chip_remove(number: u64) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::from((session_chip(number), "remove"))
+}
+
 #[gpui_kit::test]
 fn a_views_list_chooses_rows_and_starts_a_session_with_them(cx: &mut TestAppContext) {
-    let (dir, window, workspace) = open_views(cx);
-    write_agents(&dir, &[]);
+    let (_dir, window, workspace, _) = open_views_after(cx, views_fake(), |dir| write_agents(dir, &[]));
     click(cx, window, view_entry("review_requests"));
     wait_until(cx, window, |window, _| {
         window.try_find(view_row(1)).is_some() && window.try_find(view_row(3)).is_some()
@@ -16956,10 +17132,22 @@ fn a_views_list_chooses_rows_and_starts_a_session_with_them(cx: &mut TestAppCont
         );
     })
     .unwrap();
-    click(cx, window, "view-selection-start");
-    wait_until(cx, window, |window, _| {
-        painted(window).contains("Work on 2 items with an agent")
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
+    click(cx, window, "view-selection-start");
+    let mut started = None;
+    wait_until(cx, window, |window, cx| {
+        assert!(window.try_find("new-session-folder-input").is_none(), "no form");
+        started = workspace.read(cx).shell().unwrap().read(cx).active_session();
+        started.is_some()
+    });
+    let session = started.unwrap();
+    wait_until(cx, window, |window, _| {
+        [1, 3].iter().all(|&n| window.try_find(session_chip(n)).is_some())
+    });
+    assert_eq!(user_messages(cx, &workspace, session), Vec::<String>::new());
 }
 
 #[gpui_kit::test]

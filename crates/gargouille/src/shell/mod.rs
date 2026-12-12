@@ -17,8 +17,8 @@ mod tabs;
 
 use std::sync::Arc;
 
-use gargouille_model::agent::SessionKey;
-use gargouille_model::{ItemKey, ItemRef, ItemState, ItemType, SourceIdentity};
+use gargouille_model::agent::{SessionKey, StartOptions};
+use gargouille_model::{ItemKey, ItemState, ItemType, SourceIdentity};
 use std::rc::Rc;
 
 use gargouille_engine::{Display, GroupBy, ViewDefinition, ViewId, ViewInfo, ViewQuery};
@@ -32,7 +32,7 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable as _, Pixels, Role, SharedString, Subscription,
-    TestSupportExt as _, WeakEntity, Window, div,
+    Task, TestSupportExt as _, WeakEntity, Window, div,
 };
 
 pub use self::stopped::Stopped;
@@ -42,7 +42,7 @@ use crate::item::ItemPanel;
 use crate::review::{ReviewPage, SendToAgent};
 use crate::sessions::{
     About, Listed, Margin, OpenHandler, OpenSession, SessionDetails, SessionPanel, SessionsView, StartSession,
-    StartedSession, Subject, new_session,
+    StartedSession, new_session,
 };
 use crate::settings::{OpenPage, Section, Settings, SettingsPage, SettingsTab, add_connection, sections_panel};
 use crate::state::{Bridge, ItemModel, SessionModel, session_title};
@@ -204,8 +204,6 @@ enum First {
     Written(Prompt),
     /// Review comments picked to give the agent.
     Review(SendToAgent),
-    /// Several items chosen together: the session is about them all.
-    Items(Vec<ItemKey>),
 }
 
 /// What a tab shows, to find it again.
@@ -307,6 +305,8 @@ pub struct Shell {
     /// too narrow for it: its place is selected in the rail and the status bar says why the list
     /// is hidden. The page keeps its room.
     list_wanted: bool,
+    /// A session being started with items chosen together ([`Shell::start_with`]).
+    starting_with: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -404,6 +404,7 @@ impl Shell {
             tabs,
             pending_view: None,
             list_wanted: false,
+            starting_with: None,
             _subscriptions: subscriptions,
         }
     }
@@ -1064,47 +1065,72 @@ impl Shell {
             (First::Written(prompt), Some(item)) => self.send_written(session, item, prompt, window, cx),
             (First::Written(_), None) => tracing::warn!("a first message written about no item"),
             (First::Review(review), _) => self.send_review(session, review, true, cx),
-            (First::Items(items), _) => self.send_items(session, items, cx),
         }
     }
 
-    /// Opens the form starting one session with `items`, chosen together in a list (the default
-    /// agent chosen); once it started, `started` (the list's selection ends), the session opens
-    /// in its tab, linked to them all, and its first message gives them all
-    /// ([`Engine::items_prompt`](gargouille_engine::Engine::items_prompt)).
+    /// Starts one session with `items`, chosen together in a list, at once: with the default
+    /// agent, in a new empty folder under the root Settings names, linked to them all. Once it
+    /// started, `started` (the list's selection ends) and the session opens in its tab, on its
+    /// start: nothing is sent, the items are what its agent reads with the user's first message
+    /// ([`SessionPanel`]). Why it could not start is told; the selection stays. A start already
+    /// on its way is not asked twice.
     pub fn start_with(
         &mut self,
         items: Vec<ItemKey>,
-        started: impl Fn(&mut App) + 'static,
+        started: impl FnOnce(&mut App) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let shell: WeakEntity<Self> = cx.entity().downgrade();
-        let first = First::Items(items.clone());
-        new_session(
-            &self.bridge,
-            Some(Subject::Items(items)),
-            None,
-            move |session, window, cx| {
-                started(cx);
-                let _ = shell.update(cx, |shell, cx| {
-                    shell.open_tab_of(session.key, Some(session), Some(first.clone()), window, cx);
-                });
-            },
-            window,
-            cx,
-        );
-    }
-
-    /// Sends session `session`'s first message about `items`, through its tab's panel, once a
-    /// prompt may go.
-    fn send_items(&mut self, session: SessionKey, items: Vec<ItemKey>, cx: &mut Context<Self>) {
-        let Some(panel) = self.session_panel(session).cloned() else {
-            tracing::warn!(%session, "no tab shows the session its items go to");
+        if self.starting_with.is_some() {
             return;
+        }
+        let agent = self.bridge.read(cx).sessions().read(cx).agent_for(None).cloned();
+        let agent = match agent {
+            Some(agent) if agent.installed => agent,
+            Some(agent) => {
+                let said = rust_i18n::t!("session.error.not_installed", command = agent.command).into_owned();
+                push_notification(window, cx, Notification::new(AlertVariant::Destructive, said));
+                return;
+            }
+            None => {
+                let said = text("session.new.no_agent");
+                push_notification(window, cx, Notification::new(AlertVariant::Destructive, said));
+                return;
+            }
         };
-        let prompt = self.bridge.read(cx).engine().items_prompt(session, items);
-        panel.update(cx, |panel, cx| panel.send_when_ready(prompt, cx));
+        let root = self.settings.read(cx).sessions_root();
+        let options = StartOptions {
+            links: items,
+            new_folder: true,
+            ..StartOptions::default()
+        };
+        let start = self.bridge.read(cx).engine().start_session(agent.id, root, options);
+        let name = SharedString::from(agent.name);
+        self.starting_with = Some(cx.spawn_in(window, async move |shell, cx| {
+            let outcome = start.await;
+            let _ = shell.update_in(cx, |shell, window, cx| {
+                shell.starting_with = None;
+                match outcome {
+                    Ok(key) => {
+                        started(cx);
+                        let session = StartedSession {
+                            key,
+                            agent: name,
+                            about: None,
+                        };
+                        shell.open_tab_of(key, Some(session), None, window, cx);
+                    }
+                    Err(error) => {
+                        let said = crate::sessions::explain(&error);
+                        push_notification(
+                            window,
+                            cx,
+                            Notification::new(AlertVariant::Destructive, said).title(text("session.new.failed")),
+                        );
+                    }
+                }
+            });
+        }));
     }
 
     /// Review comments picked to give the agent of the item's session: into its session (one
@@ -1376,7 +1402,7 @@ impl Shell {
         });
         new_session(
             &self.bridge,
-            about.map(Subject::Item),
+            about,
             agent,
             move |started, window, cx| {
                 let _ = shell.update(cx, |shell, cx| {
@@ -1557,7 +1583,7 @@ impl Shell {
             .view()
             .map(|view| (view.row.item.item_type, view.row.item.state))
             .or(tab.known)
-            .unwrap_or_else(|| (kind_of(&tab.key), ItemState::Unknown));
+            .unwrap_or_else(|| (crate::item::kind_of(&tab.key), ItemState::Unknown));
         (item_type, state, self.source(&tab.key))
     }
 
@@ -2172,15 +2198,7 @@ impl Shell {
 
     /// The mark of item `key`: its kind and state as known, its source's mark.
     fn mark_of(&self, key: &ItemKey, cx: &App) -> gpui_kit::AnyElement {
-        let known = self.bridge.read(cx).live().item(key).map(|item| {
-            let item = item.read(cx);
-            (item.item_type, item.state)
-        });
-        let (item_type, state) = known.unwrap_or_else(|| (kind_of(key), ItemState::Unknown));
-        match self.source(key) {
-            Some(source) => ItemMark::new(item_type, state, source).into_any_element(),
-            None => ItemIcon::new(item_type, state).into_any_element(),
-        }
+        crate::item::mark_of(self.bridge.read(cx), key, cx)
     }
 
     /// The other sessions that link item `key` (`besides` the one its tab shows: started with it
@@ -2393,15 +2411,6 @@ fn view_slug(id: &ViewId) -> &'static str {
         ViewId::List(_) => "list",
         ViewId::Board(_) => "board",
         ViewId::Saved(_) => "saved",
-    }
-}
-
-/// The kind an item's key says, before the item is read.
-fn kind_of(key: &ItemKey) -> ItemType {
-    match key.item() {
-        ItemRef::Issue(_) => ItemType::Issue,
-        ItemRef::Change(_) => ItemType::PullRequest,
-        ItemRef::Ticket(_) => ItemType::Ticket,
     }
 }
 

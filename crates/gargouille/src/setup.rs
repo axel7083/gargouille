@@ -89,6 +89,9 @@ pub struct Setup {
     /// `notifications.toml`: what Gargouille tells, and how it runs in the background
     /// ([`crate::notifications`]).
     pub notifications: PathBuf,
+    /// `settings.toml`: the app's own settings, as where new sessions' folders are made
+    /// ([`crate::app_settings`]).
+    pub settings: PathBuf,
     /// The source kinds this build knows.
     pub kinds: Vec<Arc<dyn SourceKind>>,
     /// Where tokens, and the AI providers' keys, are kept. The app asks it off the UI thread
@@ -122,13 +125,15 @@ impl std::fmt::Debug for Setup {
             .field("database", &self.database)
             .field("ui_state", &self.ui_state)
             .field("notifications", &self.notifications)
+            .field("settings", &self.settings)
             .field("kinds", &self.kinds.iter().map(|kind| kind.id()).collect::<Vec<_>>())
             .finish_non_exhaustive()
     }
 }
 
 impl Setup {
-    /// The user's: `sources.toml`, `agents.toml`, `providers.toml` and `notifications.toml` in the config directory, the database in the data directory,
+    /// The user's: `sources.toml`, `agents.toml`, `providers.toml`, `notifications.toml` and
+    /// `settings.toml` in the config directory, the database in the data directory,
     /// `ui.toml` in the state directory, tokens in the system keychain, every source kind of this build.
     ///
     /// # Errors
@@ -144,6 +149,7 @@ impl Setup {
             database: paths.data().join("gargouille.db"),
             ui_state: paths.state().join("ui.toml"),
             notifications: paths.config().join("notifications.toml"),
+            settings: paths.config().join("settings.toml"),
             kinds: kinds(),
             vault: Arc::new(Keychain::new(&app)),
             llm: Arc::new(HttpConnect),
@@ -164,8 +170,7 @@ impl Setup {
     /// When the data directory cannot be created, `sources.toml`, `agents.toml` or
     /// `providers.toml` is invalid, or the database cannot be opened.
     pub fn start_engine(&self) -> anyhow::Result<Arc<Engine>> {
-        // The data directory: the database's, and Gargouille's clones and sessions' worktrees.
-        let data = self.database.parent().map_or_default(Path::to_path_buf);
+        let data = self.data();
         std::fs::create_dir_all(&data).with_context(|| format!("cannot create {}", data.display()))?;
         let tokens: Arc<dyn TokenStore> = Arc::clone(&self.vault) as Arc<dyn TokenStore>;
         let engine = Engine::start(EngineOptions {
@@ -185,6 +190,13 @@ impl Setup {
             pictures: Arc::clone(&self.pictures),
         })?;
         Ok(Arc::new(engine))
+    }
+
+    /// The data directory: the database's, and Gargouille's clones, sessions' worktrees and new
+    /// sessions' folders (unless `settings.toml` puts those elsewhere).
+    #[must_use]
+    pub fn data(&self) -> PathBuf {
+        self.database.parent().map_or_default(Path::to_path_buf)
     }
 
     /// The kind `id`.

@@ -18,6 +18,7 @@ use gpui_kit::{
     SharedString, Subscription, Task, TitlebarOptions, Window, WindowDecorations, WindowOptions, div,
 };
 
+pub mod app_settings;
 pub mod background;
 pub mod inbox;
 pub mod item;

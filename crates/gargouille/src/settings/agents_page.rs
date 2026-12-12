@@ -89,20 +89,23 @@ impl SettingsPageView {
         page(
             "agents-page",
             text("settings.section.agents"),
-            [form_section(
-                "agents-section",
-                text("settings.section.agents"),
-                column()
-                    .gap(Space::Md)
-                    .child(surface("agents", text("settings.section.agents"), rows, cx))
-                    .child(
-                        div().flex().child(
-                            Button::new("add-agent", text("settings.agent.add.open"))
-                                .leading_icon(IconName::Plus)
-                                .on_click(move |_, window, cx| add_agent(&entity, window, cx)),
+            [
+                form_section(
+                    "agents-section",
+                    text("settings.section.agents"),
+                    column()
+                        .gap(Space::Md)
+                        .child(surface("agents", text("settings.section.agents"), rows, cx))
+                        .child(
+                            div().flex().child(
+                                Button::new("add-agent", text("settings.agent.add.open"))
+                                    .leading_icon(IconName::Plus)
+                                    .on_click(move |_, window, cx| add_agent(&entity, window, cx)),
+                            ),
                         ),
-                    ),
-            )],
+                ),
+                self.sessions_section(settings, cx),
+            ],
         )
         .into_any_element()
     }

@@ -33,6 +33,40 @@ use actions::{ActionShown, Place};
 use sections::{Extras, FactValue, Part, TimeShown};
 pub(crate) use sections::{full_time, short_time};
 
+/// The kind an item's key says, before the item is read.
+pub(crate) fn kind_of(key: &gargouille_model::ItemKey) -> gargouille_model::ItemType {
+    use gargouille_model::{ItemRef, ItemType};
+    match key.item() {
+        ItemRef::Issue(_) => ItemType::Issue,
+        ItemRef::Change(_) => ItemType::PullRequest,
+        ItemRef::Ticket(_) => ItemType::Ticket,
+    }
+}
+
+/// Item `key`'s mark, as `bridge` knows it: its kind and state (as read, or its key's kind), its
+/// source's mark when the engine knows its source.
+pub(crate) fn mark_of(
+    bridge: &crate::state::Bridge,
+    key: &gargouille_model::ItemKey,
+    cx: &gpui_kit::App,
+) -> gpui_kit::AnyElement {
+    use gpui_kit::IntoElement as _;
+    let known = bridge.live().item(key).map(|item| {
+        let item = item.read(cx);
+        (item.item_type, item.state)
+    });
+    let (item_type, state) = known.unwrap_or_else(|| (kind_of(key), gargouille_model::ItemState::Unknown));
+    let source = bridge
+        .engine()
+        .identities()
+        .into_iter()
+        .find(|identity| identity.id == key.kind());
+    match source {
+        Some(source) => gargouille_ui::ItemMark::new(item_type, state, source).into_any_element(),
+        None => gargouille_ui::ItemIcon::new(item_type, state).into_any_element(),
+    }
+}
+
 /// The items `view` links, each with how it relates ("fixes"), in the source's order.
 #[must_use]
 pub fn links(view: &ItemView) -> Vec<(gargouille_model::ItemKey, SharedString)> {

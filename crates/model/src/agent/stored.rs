@@ -119,6 +119,10 @@ pub struct StartOptions {
     /// Items the user links to it from the start, in order (those it was started with: the
     /// inbox's selection, say); stored linked with it.
     pub links: Vec<ItemKey>,
+    /// The session gets a new empty folder of its own, made under the folder given (made too
+    /// when missing), named for when it starts; deleted, the session takes it with it only while
+    /// it is still empty. Not with a worktree.
+    pub new_folder: bool,
 }
 
 /// A stored session, as lists show it.

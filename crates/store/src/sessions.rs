@@ -476,6 +476,19 @@ impl Writer<'_> {
         Ok(key)
     }
 
+    /// Session `key` works in a folder Gargouille made for it
+    /// ([`StartOptions::new_folder`](gargouille_model::agent::StartOptions::new_folder)): removed
+    /// with it while still empty.
+    ///
+    /// # Errors
+    ///
+    /// When the statement fails.
+    pub fn set_session_owns_folder(&mut self, key: SessionKey) -> Result<()> {
+        self.transaction
+            .execute("UPDATE sessions SET own_folder = 1 WHERE id = ?1", [key.0])?;
+        Ok(())
+    }
+
     /// Updates columns of session `key` with `set` (SQL, `?1` is the key, then `values`), when it
     /// changes something; touches the session then. Returns whether the session is stored.
     fn update_session(
@@ -2217,6 +2230,22 @@ impl Reader<'_> {
             .query_row([key.0], |row| Ok(summary_from(row)))
             .optional()?
             .transpose()
+    }
+
+    /// Whether session `key` works in a folder Gargouille made for it
+    /// ([`Writer::set_session_owns_folder`]); false for one not stored.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
+    pub fn session_owns_folder(&self, key: SessionKey) -> Result<bool> {
+        Ok(self
+            .connection
+            .query_row("SELECT own_folder FROM sessions WHERE id = ?1", [key.0], |row| {
+                row.get::<_, i64>(0)
+            })
+            .optional()?
+            == Some(1))
     }
 
     /// Session `key`'s system prompt, if it is stored and has one.

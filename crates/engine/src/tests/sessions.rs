@@ -343,6 +343,7 @@ fn after_a_restart_sessions_are_detached_and_resume_with_their_system_prompt_and
             about: None,
             worktree: None,
             links: Vec::new(),
+            new_folder: false,
         },
     );
     block_on(engine1.prompt_text(key, "hello".into())).unwrap();
@@ -683,4 +684,75 @@ fn a_dropped_queue_takes_nothing_more() {
     // Neither blocks nor panics.
     transcripts.update(SessionKey(1), agent_chunk("m", "late"));
     assert_eq!(transcripts.pending(), 0);
+}
+
+/// The folders under `root`, by name.
+fn folders_in(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(root).map_or_else(
+        |_| Vec::new(),
+        |entries| {
+            entries
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        },
+    );
+    names.sort();
+    names
+}
+
+/// A session given a new folder (several items chosen together, #603) works in a new empty
+/// folder made under the root given, its root made first; two starts never share one. Deleted,
+/// the session takes its folder with it only while it is empty: what the agent wrote stays.
+#[test]
+fn a_session_in_a_new_folder_gets_one_of_its_own_removed_with_it_only_while_empty() {
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &["--delete"]);
+    let root = dir.0.join("sessions").join("new");
+    let new_folder = || StartOptions {
+        new_folder: true,
+        ..StartOptions::default()
+    };
+    let first = block_on(engine.start_session("fake".into(), root.clone(), new_folder())).unwrap();
+    let second = block_on(engine.start_session("fake".into(), root.clone(), new_folder())).unwrap();
+    let (one, two) = (summary(&engine, first).folder, summary(&engine, second).folder);
+    assert_ne!(one, two, "each its own");
+    for folder in [&one, &two] {
+        assert_eq!(folder.parent(), Some(root.as_path()), "under the root");
+        assert!(folder.is_dir());
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0, "empty");
+    }
+    assert_eq!(folders_in(&root).len(), 2);
+
+    // The agent wrote in the second one: it stays, the first goes.
+    std::fs::write(two.join("notes.md"), "kept").unwrap();
+    block_on(engine.delete_session(first)).unwrap();
+    block_on(engine.delete_session(second)).unwrap();
+    assert!(!one.exists(), "empty: removed with its session");
+    assert!(two.join("notes.md").is_file(), "not empty: kept");
+
+    // A session in a folder of the user's never takes it, empty or not.
+    let mine = dir.0.join("mine");
+    std::fs::create_dir(&mine).unwrap();
+    let key = block_on(engine.start_session("fake".into(), mine.clone(), StartOptions::default())).unwrap();
+    block_on(engine.delete_session(key)).unwrap();
+    assert!(mine.is_dir(), "the user's folder stays");
+}
+
+/// A start that fails leaves no folder behind.
+#[test]
+fn a_session_that_does_not_start_leaves_no_new_folder() {
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &[]);
+    let root = dir.0.join("sessions");
+    let options = StartOptions {
+        new_folder: true,
+        ..StartOptions::default()
+    };
+    assert!(block_on(engine.start_session("missing".into(), root.clone(), options.clone())).is_err());
+    assert_eq!(folders_in(&root), Vec::<String>::new());
+    // The agent starts but fails.
+    let engine = engine_in(&dir, &["--fail-initialize"]);
+    let refused = block_on(engine.start_session("fake".into(), root.clone(), options));
+    assert!(refused.is_err());
+    assert_eq!(folders_in(&root), Vec::<String>::new());
 }

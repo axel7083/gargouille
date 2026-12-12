@@ -88,13 +88,32 @@ fn a_panels_status_shows_at_rest_when_its_actions_do_not(cx: &mut TestAppContext
                 .visible(),
             "the actions are quiet at rest"
         );
+        let actions = window.find((gpui_kit::ElementId::from("inbox-header"), "actions"));
         let status = window.find((gpui_kit::ElementId::from("inbox-header"), "status"));
-        assert!(status.visible(), "the status shows at rest");
         let count = window.find((gpui_kit::ElementId::from("inbox-header"), "count"));
+        // `visible` reads an element's own opacity, not its parent's: what is under the quiet
+        // actions would say it shows. The status is outside them, between the count and them.
+        assert!(status.visible(), "the status shows at rest");
         assert!(
-            status.bounds().left() >= count.bounds().right(),
-            "the status comes after the count"
+            !status.path().contains(&gpui_kit::ElementId::from((
+                gpui_kit::ElementId::from("inbox-header"),
+                "actions"
+            ))),
+            "not among the quiet actions"
         );
-        assert!(window.try_find("writing").is_some(), "the spinner is drawn in it");
+        assert!(
+            count.bounds().right() <= status.bounds().left() && status.bounds().right() <= actions.bounds().left(),
+            "after the count, before the actions"
+        );
+        let spinner = window.find("writing");
+        assert!(
+            spinner.path().contains(&gpui_kit::ElementId::from((
+                gpui_kit::ElementId::from("inbox-header"),
+                "status"
+            ))),
+            "the spinner is in the status"
+        );
+        assert_eq!(spinner.role(), Some(gpui_kit::Role::ProgressIndicator));
+        assert_eq!(spinner.label(), Some("Writing briefs · 12 of 34"));
     });
 }

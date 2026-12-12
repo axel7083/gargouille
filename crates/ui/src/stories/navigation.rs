@@ -7,7 +7,7 @@
 
 use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Window, div, rems, size};
+use gpui_kit::{AnyElement, App, ElementId, Window, div, rems, size};
 
 use gargouille_model::{ItemState, ItemType};
 
@@ -17,7 +17,7 @@ use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{
     AppFrame, Breadcrumb, Button, ButtonVariant, Collapsible, DocumentHead, GroupedList, IconName, Island, ItemRow,
     Label, ListBox, ListGroup, PanelHeader, Rail, RailItem, Resizable, SidePanel, Sidebar, SidebarGroup, SidebarItem,
-    StatusBar, Tab, TabBar, TabVariant, TitleBar, Toolbar, ViewSwitch, WindowControlLabels,
+    Spinner, StatusBar, Tab, TabBar, TabVariant, TitleBar, Toolbar, ViewSwitch, WindowControlLabels,
 };
 
 #[expect(clippy::too_many_lines, reason = "one entry per story, read top to bottom")]
@@ -657,10 +657,7 @@ fn panel_header_status(_: &mut Window, _: &mut App) -> AnyElement {
     let header = |id: &'static str, show: bool| {
         PanelHeader::new(id, "Inbox")
             .count(34)
-            .status(
-                crate::Spinner::new((gpui_kit::ElementId::from(id), "writing"), "Writing briefs · 12 of 34")
-                    .size(ControlSize::Sm),
-            )
+            .status(Spinner::new((ElementId::from(id), "writing"), "Writing briefs · 12 of 34").size(ControlSize::Sm))
             .action(
                 Button::icon((id, 1usize), IconName::Search, "Search")
                     .variant(ButtonVariant::Ghost)

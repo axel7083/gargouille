@@ -424,14 +424,17 @@ impl ReviewDiffState {
         self.diff.update(cx, |diff, cx| diff.set_selected_lines(range, cx));
     }
 
-    /// The words of the line `line` of the file at `path`, on `side`, that gpui-kit's highlighter
-    /// gives a style of their own, in the language the file is highlighted as (its own or the
-    /// one its path says): `["pub", "fn"]` for `pub fn new()` in a `.rs` file, nothing for a file
-    /// without a grammar. A line the change shows: on the new side an added or unchanged line,
-    /// on the old side a removed one; any other line has none.
+    /// The runs of text of the line `line` (1-based, as the patch numbers that side) of the file
+    /// at `path`, on `side`, that gpui-kit's highlighter gives a style of their own, each trimmed,
+    /// in the language the file is highlighted as (its own or the one its path says): `pub`, `fn`
+    /// and the rest for `pub fn new() {}` in a `.rs` file; a string or a comment comes whole;
+    /// nothing for a file without a grammar. Only a line the change lists has runs: on the new
+    /// side an added or unchanged line, on the old side a removed one. An unchanged line asked
+    /// on the old side, or a line or file not in the change, has none, which is not "plain".
     ///
-    /// The line is highlighted on its own, as the diff does in the background: what the diff
-    /// paints is gpui-kit's, out of reach.
+    /// The line is highlighted on its own, unlike the diff, which highlights a hunk side at once
+    /// in the background and keeps what it paints inside gpui-kit: this shows the language,
+    /// grammar and theme a line gets, not the painted result (#662).
     #[cfg(feature = "test-support")]
     pub fn highlighted_words(&self, path: &str, side: Side, line: u32, cx: &App) -> Vec<String> {
         let diff = self.diff.read(cx);

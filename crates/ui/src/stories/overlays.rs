@@ -28,7 +28,7 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             component: "InfoTip",
             name: "info-tip",
-            size: size(rems(24.), rems(9.)),
+            size: size(rems(26.), rems(19.)),
             render: info_tip,
         },
         Story {
@@ -303,23 +303,28 @@ fn hover_card(_: &mut Window, cx: &mut App) -> AnyElement {
     .into_any_element()
 }
 
-/// An ⓘ after a count: at rest, and with its tooltip (as hover or the keyboard show it).
+/// An ⓘ after a count: at rest, hovered (its tooltip), focused from the keyboard (its ring and
+/// its tooltip), with the app's text, which wraps.
 fn info_tip(_: &mut Window, _: &mut App) -> AnyElement {
-    let line = |id: &'static str, show: bool| {
-        div()
-            .flex()
-            .items_center()
-            .gap(Space::Xs)
-            .child(Label::new("Dismissed").font_weight(gpui_kit::FontWeight::SEMIBOLD))
-            .child(Label::new("2").muted(true))
-            .child(InfoTip::new(id, "1 of them ruled out by your rules").show_tip(show))
+    const TEXT: &str =
+        "1 of these was ruled out automatically by Gargouille's rules (subscribed threads, bots, closed items)";
+    let line = |id: &'static str, info: InfoTip| {
+        div().id(id).h(rems(7.)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(Space::Xs)
+                .child(Label::new("Dismissed").font_weight(gpui_kit::FontWeight::SEMIBOLD))
+                .child(Label::new("2").muted(true))
+                .child(info),
+        )
     };
     div()
         .p(Space::Md)
         .flex()
         .flex_col()
-        .gap(Space::Lg)
-        .child(line("info-rest", false))
-        .child(line("info-shown", true))
+        .child(line("rest", InfoTip::new("info-rest", TEXT)).h(rems(3.)))
+        .child(line("hovered", InfoTip::new("info-hovered", TEXT).show_tip(true)))
+        .child(line("focused", InfoTip::new("info-focused", TEXT).show_focus(true)))
         .into_any_element()
 }

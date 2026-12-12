@@ -1020,7 +1020,9 @@ fn grouped_list(_: &mut Window, _: &mut App) -> AnyElement {
         .group(
             ListGroup::new("closed-group", "Dismissed")
                 .count(2)
-                .after_count(|_, _| InfoTip::new("closed-info", "1 of them ruled out by your rules")),
+                .show_focus(true)
+                .after_count(|_, _| InfoTip::new("closed-info", "1 of them ruled out by your rules"))
+                .trailing(|_, _| Label::new("last 7 days").muted(true)),
         )
         .into_any_element()
 }

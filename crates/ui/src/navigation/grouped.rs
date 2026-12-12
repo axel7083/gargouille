@@ -31,6 +31,7 @@ pub struct ListGroup {
     title: SharedString,
     count: Option<usize>,
     open: bool,
+    show_focus: bool,
     after_count: Option<TrailingBuilder>,
     trailing: Option<TrailingBuilder>,
     rows: usize,
@@ -47,6 +48,7 @@ impl ListGroup {
             title: title.into(),
             count: None,
             open: false,
+            show_focus: false,
             after_count: None,
             trailing: None,
             rows: 0,
@@ -67,6 +69,13 @@ impl ListGroup {
     #[must_use]
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
+        self
+    }
+
+    /// Shows its title's focus ring without the focus: for a story.
+    #[must_use]
+    pub fn show_focus(mut self, show: bool) -> Self {
+        self.show_focus = show;
         self
     }
 
@@ -126,7 +135,9 @@ impl ListGroup {
 
     /// Its title, folding it: the row before its own.
     fn header(&self, window: &mut Window, cx: &mut App) -> Collapsible {
-        let mut part = Collapsible::new(self.id.clone(), self.title.clone()).open(self.open);
+        let mut part = Collapsible::new(self.id.clone(), self.title.clone())
+            .open(self.open)
+            .show_focus(self.show_focus);
         if let Some(count) = self.count {
             part = part.count(count);
         }

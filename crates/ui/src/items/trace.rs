@@ -325,7 +325,7 @@ impl RenderOnce for Trace {
             keyboard::toggling(
                 header.cursor_pointer().hover(move |row| row.bg(hover)),
                 &header_id,
-                move |cx| {
+                move |_, cx| {
                     fold.update(cx, |fold, cx| {
                         fold.open = !fold.open;
                         cx.notify();

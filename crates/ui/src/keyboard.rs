@@ -301,7 +301,7 @@ where
     toggling(
         element,
         id,
-        move |cx| {
+        move |_, cx| {
             open.update(cx, |open, cx| {
                 *open = !*open;
                 cx.notify();
@@ -317,7 +317,7 @@ where
 pub(crate) fn toggling<E>(
     element: E,
     id: &ElementId,
-    toggle: impl Fn(&mut App) + 'static,
+    toggle: impl Fn(&mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> E
@@ -326,7 +326,9 @@ where
 {
     let (focus, ring) = tab_stop(id, window, cx);
     // A click, and Enter or Space on the focused control: gpui clicks it as the key comes up.
-    let element = element.track_focus(&focus).on_click(move |_, _, cx| toggle(cx));
+    let element = element
+        .track_focus(&focus)
+        .on_click(move |_, window, cx| toggle(window, cx));
     if ring {
         element.focus_ring_style(window, cx)
     } else {

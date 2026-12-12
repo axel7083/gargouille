@@ -106,6 +106,7 @@ pub struct Collapsible {
     description: Option<SharedString>,
     status: Option<AnyElement>,
     open: bool,
+    show_focus: bool,
     trailing: Option<AnyElement>,
     content: Option<AnyElement>,
     on_toggle: Option<ToggleHandler>,
@@ -122,6 +123,7 @@ impl Collapsible {
             after_count: None,
             description: None,
             open: false,
+            show_focus: false,
             status: None,
             trailing: None,
             content: None,
@@ -166,6 +168,13 @@ impl Collapsible {
         self
     }
 
+    /// Shows its head's focus ring without the focus: for a story.
+    #[must_use]
+    pub fn show_focus(mut self, show: bool) -> Self {
+        self.show_focus = show;
+        self
+    }
+
     /// Something at the end of the title: actions on the part.
     #[must_use]
     pub fn trailing(mut self, element: impl IntoElement) -> Self {
@@ -205,21 +214,26 @@ impl RenderOnce for Collapsible {
         let header_id = ElementId::from((self.id.clone(), "header"));
         let toggle = head(&self.id, &header_id, self.title, self.count, open, muted, cx);
         let flip = flip(own.as_ref(), on_toggle, open);
-        // A disclosure: a click, a tab stop, Enter or Space opens or closes it.
+        let toggle = toggle.when(self.show_focus, |toggle| toggle.focus_ring_style(window, cx));
+        // A disclosure: a tab stop, Enter or Space opens or closes it; its click is the band's.
         let toggle = match &flip {
             Some(flip) => {
                 let flip = flip.clone();
-                let (focus, ring) = keyboard::tab_stop(&header_id, window, cx);
-                toggle
-                    .track_focus(&focus)
-                    .on_click(move |_, window, cx| flip(window, cx))
-                    .when(ring, |toggle| toggle.focus_ring_style(window, cx))
-                    .into_any_element()
+                keyboard::toggling(
+                    toggle,
+                    &header_id,
+                    move |window, cx| {
+                        flip(window, cx);
+                        cx.stop_propagation();
+                    },
+                    window,
+                    cx,
+                )
+                .into_any_element()
             }
             None => toggle.into_any_element(),
         };
-        // The rest of the title, up to the trailing actions: a click there opens or closes it
-        // too, as the mouse expects of a group's title.
+        // The rest of the title, up to the trailing actions.
         let rest = div()
             .id((self.id.clone(), "rest"))
             .test_support()
@@ -230,29 +244,30 @@ impl RenderOnce for Collapsible {
             .items_center()
             .gap(Space::Xs)
             .pr(Space::Xs)
-            .when_some(flip, |rest, flip| rest.on_click(move |_, window, cx| flip(window, cx)))
             .children(self.description.map(|description| {
                 Label::secondary(description)
                     .id((self.id.clone(), "description"))
                     .truncate()
             }))
             .children(self.status.map(|status| div().flex_shrink_0().child(status)));
-        // One band, hovered as one: the disclosure, what follows the count, the rest.
+        // One band, hovered and clicked as one: the disclosure, what follows the count (its own
+        // click), the rest. No gaps between them: each part pads its own end.
         let band = div()
             .id((self.id.clone(), "band"))
+            .test_support()
             .h_full()
             .flex_1()
             .min_w_0()
             .flex()
             .items_center()
-            .gap(Space::Xs)
             .rounded(Radius::Md.get(cx))
             .cursor_pointer()
             .hover(move |band| band.bg(hover))
+            .when_some(flip, |band, flip| band.on_click(move |_, window, cx| flip(window, cx)))
             .child(toggle)
             .children(
                 self.after_count
-                    .map(|after| div().flex_shrink_0().cursor_default().child(after)),
+                    .map(|after| div().flex_shrink_0().pr(Space::Xs).cursor_default().child(after)),
             )
             .child(rest);
         let header = div()
@@ -293,7 +308,7 @@ fn head(
         .flex()
         .items_center()
         .gap(Space::Xs)
-        .pl(Space::Xs)
+        .px(Space::Xs)
         .rounded(Radius::Md.get(cx))
         .child(
             Icon::new(if open {

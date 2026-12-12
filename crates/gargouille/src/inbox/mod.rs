@@ -844,7 +844,7 @@ impl Render for InboxView {
                     .id("inbox-search")
                     .test_support()
                     .role(Role::Search)
-                    .aria_label(text("inbox.search"))
+                    .aria_label(text("inbox.search.landmark"))
                     .flex_shrink_0()
                     // Inset on every side, as the kit lays out a focused search at the top of
                     // its panel: the panel's content scrolls and cuts what passes its top edge,

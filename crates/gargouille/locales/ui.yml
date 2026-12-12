@@ -362,6 +362,8 @@ start.agent.settings:
   en: Agents in Settings
 start.leave_out:
   en: "Leave out %{item}"
+start.label_items:
+  en: "Start a conversation about %{count} items"
 start.suggest.sum_up:
   en: Sum up the discussion
 start.suggest.left:
@@ -402,6 +404,8 @@ selection.done:
   en: Done
 selection.start:
   en: "Start a session with %{count} items"
+selection.starting:
+  en: Starting a session…
 inbox.loading:
   en: Loading…
 inbox.empty.title:
@@ -1284,6 +1288,28 @@ settings.error.login_cli:
   en: "The token could not be read: %{error}"
 settings.agents.unreadable:
   en: agents.toml cannot be read
+settings.sessions:
+  en: Sessions
+settings.sessions.root:
+  en: Folder of new sessions
+settings.sessions.root.description:
+  en: A session started with several items works in a new empty folder made here. Deleting the session removes its folder only while it is still empty.
+settings.sessions.root.row:
+  en: A new empty folder here for each session started with several items
+settings.sessions.root.edit:
+  en: Change the folder of new sessions
+settings.sessions.root.dialog:
+  en: Folder of new sessions
+settings.sessions.root.field.description:
+  en: "An absolute path. Empty: %{path}"
+settings.sessions.root.save:
+  en: Save
+settings.sessions.root.not_absolute:
+  en: Write an absolute path
+settings.sessions.root.unwritten:
+  en: "Used until Gargouille quits, but not saved: %{error}"
+settings.sessions.file_refused:
+  en: "%{path} is not this version's: changes hold until Gargouille quits"
 settings.agent.open:
   en: "Open %{agent}"
 settings.agent.gone:
@@ -1788,8 +1814,8 @@ session.new.title:
   en: New session
 session.new.title_about:
   en: "Work on %{item} with an agent"
-session.new.title_items:
-  en: "Work on %{count} items with an agent"
+session.new.failed:
+  en: The session did not start
 session.also_in:
   en: Also in
 session.new.description:

@@ -18,6 +18,7 @@ use gpui_kit::{
     SharedString, Subscription, Task, TitlebarOptions, Window, WindowDecorations, WindowOptions, div,
 };
 
+pub mod app_settings;
 pub mod background;
 pub mod inbox;
 pub mod item;
@@ -30,6 +31,7 @@ mod setup;
 pub mod shell;
 pub mod state;
 pub mod status;
+pub mod toml_file;
 pub mod tray;
 pub mod ui_state;
 pub mod update;

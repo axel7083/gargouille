@@ -13,13 +13,14 @@ use gargouille_model::agent::{
 };
 use gargouille_ui::{
     AgentStatus, Alert, AlertVariant, Button, ButtonVariant, Composer, ComposerEvent, ComposerState, ComposerStatus,
-    ConfigMenu, ContextUsage, Conversation, DocumentHead, DropdownMenu, IconName, Menu, MenuItem, MessageScrollerState,
-    QuestionEvent, QuestionFormState,
+    ConfigMenu, ContextUsage, Conversation, ConversationStart, DocumentHead, DropdownMenu, IconName, Menu, MenuItem,
+    MessageScrollerState, Prompt, QuestionEvent, QuestionFormState,
     tokens::{ControlSize, Space, Width},
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, Entity, EventEmitter, Role, SharedString, Subscription, Task, TestSupportExt as _, Window, div,
+    App, ClickEvent, Context, Entity, EventEmitter, Role, SharedString, Subscription, Task, TestSupportExt as _,
+    Window, div,
 };
 
 use super::background::SessionBackground;
@@ -98,6 +99,11 @@ pub struct SessionPanel {
     pushed: Option<gargouille_model::agent::Pushed>,
     /// In an item's tab: its brief changing, the row leading the conversation changes.
     brief_changes: Option<Subscription>,
+    /// On its start: the items the user removed the chip of, being unlinked
+    /// ([`SessionPanel::leave_out`]), until the session no longer lists them.
+    unlinking: HashMap<ItemKey, Task<()>>,
+    /// The user sent the first message from its start: it is no longer on it.
+    left_start: bool,
     subscriptions: Vec<Subscription>,
 }
 
@@ -183,7 +189,7 @@ impl SessionPanel {
                         let input = composer.read(cx).input().clone();
                         input.update(cx, |input, cx| input.set_value(prompt.text.clone(), window, cx));
                     }
-                    ComposerEvent::Send(prompt) => panel.send(prompt.text.clone(), cx),
+                    ComposerEvent::Send(prompt) => panel.send_written(prompt, cx),
                     ComposerEvent::Stop => panel.cancel(cx),
                 },
             ),
@@ -230,6 +236,8 @@ impl SessionPanel {
             background,
             pushed: None,
             brief_changes: None,
+            unlinking: HashMap::new(),
+            left_start: false,
             subscriptions,
         };
         panel.model_changed(window, cx);
@@ -335,6 +343,10 @@ impl SessionPanel {
 
     /// The model changed: the rows are built again, and the scroller told which changed.
     fn model_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(summary) = self.model.read(cx).summary() {
+            let linked = &summary.linked;
+            self.unlinking.retain(|item, _| linked.contains(item));
+        }
         if self.agent.is_empty() || self.model.read(cx).is_subagent() {
             self.name_agent(cx);
         }
@@ -513,6 +525,104 @@ impl SessionPanel {
         // Bodies and refusals change rows that compare equal: draw again.
         self.rows = Rc::new(rows);
         cx.notify();
+    }
+
+    /// The items the agent reads with the first message the user writes, while the session is
+    /// on its start: started with several items chosen together (linked to it from the start,
+    /// about none of them), nothing in its transcript yet. The links are what it reads: a chip
+    /// removed unlinks its item. `None` for any other session, and
+    /// once a message went.
+    #[must_use]
+    pub fn reads(&self, cx: &App) -> Option<Vec<ItemKey>> {
+        let model = self.model.read(cx);
+        let summary = model.summary()?;
+        let on_start = !self.left_start
+            && summary.about.is_none()
+            && summary.parent.is_none()
+            && !summary.linked.is_empty()
+            && model.loaded()
+            && model.entries().is_empty()
+            && !model.more_before()
+            && self.prompting.is_none()
+            && !self.has_queued();
+        on_start.then(|| {
+            summary
+                .linked
+                .iter()
+                .filter(|item| !self.unlinking.contains_key(item))
+                .cloned()
+                .collect()
+        })
+    }
+
+    /// Leaves `item` out of what the agent reads: it is unlinked from the session, through the
+    /// engine (dismissed: not offered again), so that the margin, the item's "Also in" and a
+    /// restart say the same. Its chip goes at once; why it could not be unlinked is said, and
+    /// it comes back.
+    fn leave_out(&mut self, item: ItemKey, cx: &mut Context<Self>) {
+        if self.unlinking.contains_key(&item) {
+            return;
+        }
+        let dismissed = self.engine.dismiss_link(self.model.read(cx).key(), item.clone());
+        let task = cx.spawn({
+            let item = item.clone();
+            async move |panel, cx| {
+                let outcome = dismissed.await;
+                // Unlinked, its chip stays away until the session no longer lists it
+                // ([`SessionPanel::model_changed`]); not unlinked, it comes back.
+                let _ = panel.update(cx, |panel, cx| {
+                    if let Err(error) = outcome {
+                        panel.unlinking.remove(&item);
+                        panel.error = Some(explain(&error));
+                    }
+                    cx.notify();
+                });
+            }
+        });
+        self.unlinking.insert(item, task);
+        cx.notify();
+    }
+
+    /// Sends what the user wrote in the composer: on the session's start, with the items its
+    /// agent reads ([`SessionPanel::reads`], and those the message mentions) as an item's first
+    /// message gives them ([`Engine::items_prompt`]).
+    fn send_written(&mut self, prompt: &Prompt, cx: &mut Context<Self>) {
+        let Some(mut items) = self.reads(cx) else {
+            self.send(prompt.text.clone(), cx);
+            return;
+        };
+        for item in &prompt.items {
+            if !items.contains(item) {
+                items.push(item.clone());
+            }
+        }
+        self.left_start = true;
+        if items.is_empty() {
+            self.send(prompt.text.clone(), cx);
+            return;
+        }
+        let context = self.engine.items_prompt(self.model.read(cx).key(), items);
+        self.send_first(prompt.text.clone(), context, cx);
+    }
+
+    /// Where the session starts, before its first message: the composer in the middle of the
+    /// column, the items its agent reads above it (`items`, each removable).
+    fn render_start(&self, items: &[ItemKey], composer: Composer, cx: &mut Context<Self>) -> ConversationStart {
+        let agent = (!self.agent.is_empty()).then_some(self.agent.as_ref());
+        let bridge = self.bridge.read(cx);
+        super::conversation_start(
+            "session-start",
+            super::start::items_label(bridge, items),
+            composer,
+            super::Reads {
+                agent,
+                items,
+                chips: "session-start-chip",
+            },
+            bridge,
+            |key| cx.listener(move |panel, _: &ClickEvent, _, cx| panel.leave_out(key.clone(), cx)),
+            cx,
+        )
     }
 
     /// Sends `prompt` to the agent.
@@ -1172,6 +1282,27 @@ impl Render for SessionPanel {
             composer = composer.usage(usage);
         }
         let changes = (self.view == SessionView::Changes).then(|| self.changes.clone());
+        // On its start, the composer is in the middle of the column, under what the agent reads.
+        let (start, composer) = match self.reads(cx) {
+            Some(items) if self.view == SessionView::Conversation => (
+                Some(
+                    div()
+                        .id("session-start-column")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            self.render_start(&items, composer, cx)
+                                .h_auto()
+                                .flex_grow(1.)
+                                .flex_shrink_0(),
+                        ),
+                ),
+                None,
+            ),
+            _ => (None, Some(composer)),
+        };
         let pushed = self.render_pushed(cx);
         div()
             .id("session-panel")
@@ -1181,9 +1312,10 @@ impl Render for SessionPanel {
             .size_full()
             .flex()
             .flex_col()
-            .child(div().flex_1().min_h_0().map(|center| match changes {
-                Some(changes) => center.child(changes),
-                None => center.child(conversation),
+            .child(div().flex_1().min_h_0().map(|center| match (start, changes) {
+                (Some(start), _) => center.child(start),
+                (None, Some(changes)) => center.child(changes),
+                (None, None) => center.child(conversation),
             }))
             .child(
                 div()
@@ -1209,9 +1341,10 @@ impl Render for SessionPanel {
                             ))
                     }))
                     .children(pushed)
-                    .when(self.view == SessionView::Conversation, |bottom| {
-                        bottom.child(self.background.clone()).child(composer)
-                    }),
+                    .when_some(
+                        composer.filter(|_| self.view == SessionView::Conversation),
+                        |bottom, composer| bottom.child(self.background.clone()).child(composer),
+                    ),
             )
     }
 }

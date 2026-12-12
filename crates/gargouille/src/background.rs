@@ -269,7 +269,7 @@ impl Background {
     /// What `notifications.toml` says.
     #[must_use]
     pub fn notifications(&self) -> NotificationSettings {
-        self.notifications.settings()
+        *self.notifications.settings()
     }
 
     /// Whether changes to `notifications.toml` are written: not when a newer Gargouille wrote it,

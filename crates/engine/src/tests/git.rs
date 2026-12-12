@@ -12,7 +12,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use gargouille_model::agent::{
     Entry, LinkFound, LinkState, MessageRole, OpenChange, PushOptions, SessionKey, SnapshotPoint, StartOptions,
-    WorktreeAt, WorktreeRequest,
+    Workplace, WorktreeAt, WorktreeRequest,
 };
 use gargouille_model::{Item, ItemKey, ItemState, ItemType, Timestamp};
 use gargouille_source::{
@@ -281,15 +281,15 @@ impl Setup {
     fn start(&self, engine: &Engine, agent: &str, at: WorktreeAt) -> crate::Result<SessionKey> {
         block_on(engine.start_session(
             agent.into(),
-            self.clone.clone(),
-            StartOptions {
-                worktree: Some(WorktreeRequest {
+            Workplace::Worktree {
+                clone: self.clone.clone(),
+                request: WorktreeRequest {
                     connection: "forge".into(),
                     repository: "acme/widget".into(),
                     at,
-                }),
-                ..StartOptions::default()
+                },
             },
+            StartOptions::default(),
         ))
     }
 

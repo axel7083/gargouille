@@ -17,6 +17,7 @@ mod notifications_page;
 mod page;
 mod providers;
 mod providers_page;
+mod sessions_root;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -43,6 +44,7 @@ pub use self::page::SettingsPageView;
 pub(crate) use self::page::feed_about;
 use self::providers::ProviderCheck;
 pub use self::providers::{add_provider, confirm_remove_provider};
+use crate::app_settings::AppSettingsFile;
 use crate::setup::off_the_ui;
 use crate::state::SyncStatus;
 use crate::{Setup, Workspace, text};
@@ -194,6 +196,8 @@ pub struct Settings {
     choosing_model: Option<(Option<ModelChoice>, Task<()>)>,
     /// The model chosen while another was written: written next.
     queued_model: Option<providers::Queued>,
+    /// `settings.toml`: where new sessions' folders are made.
+    app: AppSettingsFile,
 }
 
 impl std::fmt::Debug for Settings {
@@ -207,6 +211,7 @@ impl std::fmt::Debug for Settings {
 impl Settings {
     /// The settings of `setup`; a change restarts `workspace`'s engine.
     pub fn new(setup: Arc<Setup>, workspace: WeakEntity<Workspace>, cx: &mut Context<Self>) -> Self {
+        let app = AppSettingsFile::load(setup.settings.clone());
         let mut settings = Self {
             setup,
             workspace,
@@ -231,6 +236,7 @@ impl Settings {
             models: Models::default(),
             choosing_model: None,
             queued_model: None,
+            app,
         };
         settings.reload(cx);
         settings

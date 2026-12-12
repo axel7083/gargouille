@@ -10,6 +10,7 @@ on Windows). Each has a required `version` ([guidelines](guidelines.md)).
 | `agents.toml` | The coding agents a session can start with, over the ones Gargouille knows |
 | `providers.toml` | The LLM providers: where a model is reached, and in which API forms |
 | `notifications.toml` | Background mode, starting at login, the tray icon; changed by Settings › Notifications |
+| `settings.toml` | The app's own settings: where new sessions' folders are made; changed by Settings › Agents |
 
 Gargouille keeps how the window was left in the state directory (`~/.local/state/gargouille`
 on Linux, `state` in the data directory on macOS and Windows): `ui.toml`. It is the app's, written
@@ -75,6 +76,30 @@ shape, or written by a newer Gargouille (its `version` is read first) is not rea
 on with the defaults and never writes over it (Settings › Notifications says so: changes there hold until it quits). Gargouille changes the file in place: your comments
 and the keys this version does not know (logged) stay. A change that cannot be written holds for
 the run, and is written with the next one.
+
+## `settings.toml`
+
+```toml
+version = 1
+
+[sessions]
+root = "/home/me/work/sessions" # where new sessions' folders are made; absolute
+```
+
+A session started with several items chosen together (the inbox's selection, a view's) starts
+at once with the default agent, in a new empty folder made for it under `root`, named for when
+it starts (`2026-12-12T10-31-04Z`, `-2` after it when two start in the same second). Without
+`root`, that is the data directory's `sessions` (`~/.local/share/gargouille/sessions` on Linux).
+Deleting the session removes its folder only while it is still empty: what the agent wrote there
+stays. Should Gargouille stop between making the folder and storing the session (a crash), that
+empty folder stays under the root, Gargouille's no longer: nothing removes it. Settings › Agents
+shows the folder and changes it; writing the default there removes the key.
+
+Without the file, the defaults hold. A file without a `version`, with one there is none of, of
+another shape, with a `root` that is not an absolute path, or written by a newer Gargouille (its
+`version` is read first) is not read: Gargouille goes on with the defaults and never writes over
+it (Settings › Agents says so: changes there hold until it quits). Gargouille changes the file in
+place: your comments and the keys this version does not know (logged) stay.
 
 ## `agents.toml`
 

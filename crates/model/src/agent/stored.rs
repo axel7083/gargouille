@@ -113,12 +113,33 @@ pub struct StartOptions {
     pub about: Option<SessionAbout>,
     /// Instructions Gargouille trusts, for the whole session; blank is none.
     pub system_prompt: Option<String>,
-    /// Where it works in git: the folder is then the clone, and the session runs in a worktree
-    /// of it (or in the clone itself).
-    pub worktree: Option<super::WorktreeRequest>,
     /// Items the user links to it from the start, in order (those it was started with: the
     /// inbox's selection, say); stored linked with it.
     pub links: Vec<ItemKey>,
+}
+
+/// Where a session works.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Workplace {
+    /// In this folder, the user's.
+    Folder(PathBuf),
+    /// In a new empty folder of its own, made under this root (made too when missing), named for
+    /// when it starts; deleted, the session takes it with it only while it is still empty.
+    NewFolderIn(PathBuf),
+    /// In git: in a worktree of the clone `clone` (or in the clone itself), as `request` says.
+    Worktree {
+        /// The clone.
+        clone: PathBuf,
+        /// Where in it, and through which connection.
+        request: super::WorktreeRequest,
+    },
+}
+
+/// A folder of the user's.
+impl From<PathBuf> for Workplace {
+    fn from(folder: PathBuf) -> Self {
+        Self::Folder(folder)
+    }
 }
 
 /// A stored session, as lists show it.

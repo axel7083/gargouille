@@ -255,8 +255,11 @@ impl PromptContent {
         }
     }
 
-    /// What ACP requires of it, and [`MAX_BLOCK_BYTES`]: why not, if it is not fit to send.
-    fn problem(&self) -> Option<PromptProblem> {
+    /// What ACP requires of it, and [`MAX_BLOCK_BYTES`]: why not, if it is not fit to send,
+    /// whatever the agent takes. [`PromptSupport::accepts`] checks it of every block; a block
+    /// made of something else (an attachment) is checked as that thing.
+    #[must_use]
+    pub fn problem(&self) -> Option<PromptProblem> {
         let invalid = |reason: String| Some(PromptProblem::Invalid(reason));
         let bytes = self.counted_bytes();
         if bytes > MAX_BLOCK_BYTES {
@@ -343,9 +346,12 @@ pub fn file_uri(path: &std::path::Path) -> Option<String> {
     Some(uri)
 }
 
-/// Why a block is not fit to send.
-enum PromptProblem {
+/// Why a block is not fit to send ([`PromptContent::problem`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptProblem {
+    /// It is not what ACP requires: why.
     Invalid(String),
+    /// It holds more than [`MAX_BLOCK_BYTES`]: how much ([`PromptContent::counted_bytes`]).
     TooLarge(usize),
 }
 

@@ -28,6 +28,8 @@
 //! The config options the user sets (model, effort…) are remembered per agent in the store, and
 //! set again on each new session of that agent while it offers them ([`remembered`]).
 //!
+//! - `attachments`: what the user attaches to a prompt (an image, a file), as the blocks the
+//!   agent takes;
 //! - `config`: `agents.toml` read, over Gargouille's own agents (`defaults.toml`);
 //! - `context`: what an agent is given about items, bounded, the forge's text fenced;
 //! - `file`: `agents.toml` changed in place;
@@ -36,6 +38,7 @@
 //!
 //! Nothing here depends on which agent it is: what one needs is in its configuration.
 
+mod attachments;
 mod config;
 pub(crate) mod context;
 mod file;
@@ -58,6 +61,7 @@ use gargouille_model::agent::{
 use gargouille_store::NewSession;
 use tokio::sync::broadcast;
 
+pub(crate) use attachments::send;
 pub use config::{AGENTS_VERSION, AgentConfig, AgentsConfig};
 pub use context::{DETAILS_WAIT, MAX_CONTEXT_BYTES, MAX_ITEMS_EMBEDDED};
 pub(crate) use context::{item_context, items_prompt};

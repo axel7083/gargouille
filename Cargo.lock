@@ -2549,6 +2549,7 @@ dependencies = [
  "gargouille-platform",
  "gargouille-source",
  "gargouille-store",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.3",

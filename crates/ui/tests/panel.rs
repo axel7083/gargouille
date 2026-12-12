@@ -745,3 +745,63 @@ fn avatars_show_a_local_file_and_their_initials_until_then(cx: &mut TestAppConte
     });
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// An item's header without its reference line, as under a list that shows the item already:
+/// its state and tools, a long title.
+struct Unreferenced;
+
+impl Render for Unreferenced {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(gargouille_ui::tokens::Width::Margin).child(
+            gargouille_ui::ItemHeader::new(
+                "head",
+                ItemMark::new(ItemType::PullRequest, ItemState::Merged, samples::GITHUB),
+                "podman-desktop/podman-desktop#20170",
+                "fix(extension/podman): warn when WSL is too old for the installed Podman version (backport #20063)",
+            )
+            .without_reference()
+            .state(gargouille_ui::StateTag::new("head-state", ItemState::Merged, "Merged"))
+            .tool(gargouille_ui::Button::icon(
+                "head-open",
+                gargouille_ui::IconName::ExternalLink,
+                "Open in the browser",
+            )),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn an_item_header_without_its_reference_starts_with_its_title(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Unreferenced);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let part = |name: &'static str| ElementId::from((ElementId::from("head"), name));
+        assert!(window.try_find(part("reference")).is_none(), "no reference line");
+        let (head, title) = (window.find("head").bounds(), window.find(part("title")).bounds());
+        assert_eq!(title.top(), head.top(), "the title comes first");
+        let line = title.top()
+            + gargouille_ui::tokens::Typography::Lg
+                .line_height()
+                .to_pixels(window.rem_size());
+        for kept in ["head-state", "head-open"] {
+            let bounds = window.find(kept).bounds();
+            assert!(
+                bounds.center().y < line && bounds.left() >= title.right(),
+                "{kept} keeps its place, at the end of the title's first line"
+            );
+        }
+        assert!(
+            title.size.height >= line - title.top() + line - title.top(),
+            "the long title wraps"
+        );
+        assert_eq!(
+            window.find("head").label(),
+            Some(
+                "fix(extension/podman): warn when WSL is too old for the installed Podman version (backport #20063), \
+                 podman-desktop/podman-desktop#20170"
+            ),
+            "its name still says the reference"
+        );
+    });
+}

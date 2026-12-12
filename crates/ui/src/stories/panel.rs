@@ -63,6 +63,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: item_header_author_avatar,
         },
         Story {
+            component: "ItemHeader",
+            name: "item-header-without-reference",
+            size: size(rems(32.), rems(21.)),
+            render: item_header_without_reference,
+        },
+        Story {
             component: "LinkedItems",
             name: "linked-items-section",
             size: size(rems(32.), rems(16.)),
@@ -356,6 +362,67 @@ fn item_header_author_avatar(_: &mut Window, _: &mut App) -> AnyElement {
                     .child(branch("header-author-base", "main"))
                     .child(Label::secondary("· 1 day ago")),
             ),
+        )
+        .into_any_element()
+}
+
+/// The same item's header with its reference line, then without it, as under a Linked list
+/// that shows it already: the title first, its state and tools at the end of its first line. Real
+/// public pull requests of podman-desktop, a long title and a short one.
+fn item_header_without_reference(_: &mut Window, _: &mut App) -> AnyElement {
+    const LONG: &str =
+        "fix(extension/podman): warn when WSL is too old for the installed Podman version (backport #20063)";
+    let header = |[id, state, open, more]: [&'static str; 4], number: u32, title: &'static str| {
+        ItemHeader::new(
+            id,
+            ItemMark::new(ItemType::PullRequest, ItemState::Merged, samples::GITHUB),
+            format!("podman-desktop/podman-desktop#{number}"),
+            title,
+        )
+        .state(StateTag::new(state, ItemState::Merged, "Merged"))
+        .on_reference(|_, _, _| {})
+        .context_menu(item_menu)
+        .tool(tool(open, IconName::ExternalLink, "Open in browser"))
+        .tool(DropdownMenu::new(tool(more, IconName::Ellipsis, "More"), item_menu))
+    };
+    column()
+        .w(Width::Margin)
+        .gap(Space::Xl)
+        .child(header(
+            [
+                "unreferenced-with",
+                "unreferenced-with-state",
+                "unreferenced-with-open",
+                "unreferenced-with-more",
+            ],
+            20170,
+            LONG,
+        ))
+        .child(
+            header(
+                [
+                    "unreferenced-long",
+                    "unreferenced-long-state",
+                    "unreferenced-long-open",
+                    "unreferenced-long-more",
+                ],
+                20170,
+                LONG,
+            )
+            .without_reference(),
+        )
+        .child(
+            header(
+                [
+                    "unreferenced-short",
+                    "unreferenced-short-state",
+                    "unreferenced-short-open",
+                    "unreferenced-short-more",
+                ],
+                20063,
+                "fix(extension/podman): warn when WSL is too old",
+            )
+            .without_reference(),
         )
         .into_any_element()
 }

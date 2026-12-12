@@ -53,6 +53,10 @@ const EXTENSIONS: &[(&str, &str)] = &[
     ("ipp", "cpp"),
     ("tpp", "cpp"),
     ("inl", "cpp"),
+    ("tcc", "cpp"),
+    // C++20 modules.
+    ("cppm", "cpp"),
+    ("ixx", "cpp"),
     ("xhtml", "html"),
     ("pyw", "python"),
     ("markdown", "markdown"),
@@ -158,6 +162,10 @@ mod tests {
             renamed_highlighted_as("tooling/clang-format.json", ".clang-format"),
             "text"
         );
+        // The same language both sides, the old path one gpui-kit knows: the table can't say
+        // the old side's language, so none is given and the new side, which only the table
+        // knows, stays plain. gpui-kit guessing each side (#665) would highlight it.
+        assert_eq!(renamed_highlighted_as("Makefile", "build/rules.mk"), "text");
     }
 
     #[test]

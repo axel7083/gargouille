@@ -140,7 +140,7 @@ pub(super) fn stories() -> Vec<Story> {
             "ReviewDiff",
             "review-diff-c-cpp-builds",
             60.,
-            36.,
+            40.,
             review_diff_c_cpp_builds,
         ),
         story("ReviewDiff", "review-diff-html-css", 60., 20., review_diff_html_css),
@@ -361,41 +361,35 @@ fn review_diff_highlighted(window: &mut Window, cx: &mut App) -> AnyElement {
 /// A dependency bump in `Cargo.lock` and a line added to `.zshrc`: highlighted as TOML and as
 /// Bash, though neither has an extension that says so.
 fn review_diff_highlighted_by_name(window: &mut Window, cx: &mut App) -> AnyElement {
-    let state = window.use_keyed_state("rd-by-name", cx, |_, cx| {
-        ReviewDiffState::new(
-            [
-                ReviewFile::new(
-                    "Cargo.lock",
-                    FileStatus::Modified,
-                    concat!(
-                        "@@ -1,5 +1,5 @@\n",
-                        " [[package]]\n",
-                        " name = \"memchr\"\n",
-                        "-version = \"2.7.4\"\n",
-                        "+version = \"2.7.5\"\n",
-                        " source = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
-                        "-checksum = \"78ca9ab1\"\n",
-                        "+checksum = \"32a282da\"\n",
-                    ),
+    modified_files(
+        "rd-by-name",
+        &[
+            (
+                "Cargo.lock",
+                concat!(
+                    "@@ -1,5 +1,5 @@\n",
+                    " [[package]]\n",
+                    " name = \"memchr\"\n",
+                    "-version = \"2.7.4\"\n",
+                    "+version = \"2.7.5\"\n",
+                    " source = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+                    "-checksum = \"78ca9ab1\"\n",
+                    "+checksum = \"32a282da\"\n",
                 ),
-                ReviewFile::new(
-                    "home/.zshrc",
-                    FileStatus::Modified,
-                    concat!(
-                        "@@ -1,2 +1,3 @@\n",
-                        " export EDITOR=\"nvim\"\n",
-                        "+alias gs='git status --short'\n",
-                        " [ -f \"$HOME/.cargo/env\" ] && . \"$HOME/.cargo/env\"\n",
-                    ),
+            ),
+            (
+                "home/.zshrc",
+                concat!(
+                    "@@ -1,2 +1,3 @@\n",
+                    " export EDITOR=\"nvim\"\n",
+                    "+alias gs='git status --short'\n",
+                    " [ -f \"$HOME/.cargo/env\" ] && . \"$HOME/.cargo/env\"\n",
                 ),
-            ],
-            cx,
-        )
-    });
-    div()
-        .size_full()
-        .child(ReviewDiff::new("rd-by-name", &state, review_diff_labels()))
-        .into_any_element()
+            ),
+        ],
+        window,
+        cx,
+    )
 }
 
 /// A diff of `files` (path, patch), every file modified, keyed `id`.
@@ -458,10 +452,12 @@ fn review_diff_c_cpp_builds(window: &mut Window, cx: &mut App) -> AnyElement {
             (
                 "build/flags.mk",
                 concat!(
-                    "@@ -1,2 +1,3 @@\n",
+                    "@@ -1,4 +1,5 @@\n",
                     " CFLAGS += -Wall -Wextra\n",
                     "+CFLAGS += -fsanitize=address\n",
-                    " LDFLAGS += -lm\n",
+                    " \n",
+                    " ring.o: src/ring.c\n",
+                    " \t$(CC) $(CFLAGS) -c $< -o $@\n",
                 ),
             ),
         ],

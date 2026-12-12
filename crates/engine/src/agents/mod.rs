@@ -23,7 +23,9 @@
 //! once: [`SystemPromptSent`] remembers how.
 //!
 //! What a session's agent is given about items (`context`): a link to each one's page, and the
-//! item itself, as text, when the agent takes embedded context.
+//! item itself, as text, when the agent takes embedded context. What the user does on an item
+//! (`events`) is kept in the sessions about it, and told to their agents with the user's next
+//! prompt.
 //!
 //! The config options the user sets (model, effort…) are remembered per agent in the store, and
 //! set again on each new session of that agent while it offers them ([`remembered`]).
@@ -32,6 +34,7 @@
 //!   agent takes;
 //! - `config`: `agents.toml` read, over Gargouille's own agents (`defaults.toml`);
 //! - `context`: what an agent is given about items, bounded, the forge's text fenced;
+//! - `events`: what the user does on an item, told in its sessions and to their agents;
 //! - `file`: `agents.toml` changed in place;
 //! - `route`: an agent's provider of `providers.toml`, set on every start before any session;
 //! - `transcript`: what agents tell, written to the store in order, in batches.
@@ -41,6 +44,7 @@
 mod attachments;
 mod config;
 pub(crate) mod context;
+pub(crate) mod events;
 mod file;
 pub(crate) mod review;
 mod route;
@@ -951,14 +955,19 @@ fn next_choice(
 /// system prompt: set apart, so that it reads as instructions rather than the user's words. A
 /// prompt not starting with text starts with a block of its own, the instructions alone.
 fn with_system_prompt(system_prompt: &str, prompt: &[PromptContent]) -> Vec<PromptContent> {
-    let instructions = format!("Instructions for this session:\n\n{system_prompt}");
+    before_text(&format!("Instructions for this session:\n\n{system_prompt}"), prompt)
+}
+
+/// `said` before the text of `prompt`, set apart from it; a block of its own before a prompt not
+/// starting with text.
+fn before_text(said: &str, prompt: &[PromptContent]) -> Vec<PromptContent> {
     match prompt {
         [PromptContent::Text(text), rest @ ..] => {
-            std::iter::once(PromptContent::Text(format!("{instructions}\n\n---\n\n{text}")))
+            std::iter::once(PromptContent::Text(format!("{said}\n\n---\n\n{text}")))
                 .chain(rest.iter().cloned())
                 .collect()
         }
-        _ => std::iter::once(PromptContent::Text(instructions))
+        _ => std::iter::once(PromptContent::Text(said.to_owned()))
             .chain(prompt.iter().cloned())
             .collect(),
     }
@@ -973,22 +982,26 @@ pub(crate) async fn prompt_support(shared: &Shared, key: SessionKey) -> Result<P
 /// Sends `prompt` to session `key`'s agent; resolves when the turn ends. Checked first, whole,
 /// against what the agent takes ([`PromptSupport::accepts`]): a prompt refused claims no system
 /// prompt, is not stored and is not sent ([`Error::Prompt`]). The prompt is shared by the
-/// transcript and the agent: no payload is copied.
+/// transcript and the agent: no payload is copied. What the user did on items since their last
+/// prompt goes before its text ([`events::note`]); the transcript keeps the user's words, after
+/// those events, which are then told.
 pub(crate) async fn prompt(shared: &Arc<Shared>, key: SessionKey, prompt: Vec<PromptContent>) -> Result<StopReason> {
     let running = running(shared, key).await?;
     let support = running.connection.report().prompt;
     support.accepts(&prompt)?;
     // The system prompt, when it goes before this prompt's text (still to send: one query):
     // checked with it before it is claimed, once per session (whoever claims it sends it).
-    let pending = shared
-        .store(move |store| store.read(|r| r.pending_system_prompt(key)))
+    let (pending, events) = shared
+        .store(move |store| store.read(|r| Ok((r.pending_system_prompt(key)?, r.item_events_to_tell(key)?))))
         .await?;
-    let with = pending.map(|system_prompt| with_system_prompt(&system_prompt, &prompt));
+    let noted = events::note(shared, &events).map(|note| before_text(&note, &prompt));
+    let base = noted.as_deref().unwrap_or(&prompt);
+    let with = pending.map(|system_prompt| with_system_prompt(&system_prompt, base));
     if let Some(with) = &with {
         support.accepts(with)?;
     }
     let claimed = with.is_some() && written(shared, move |w| w.claim_system_prompt(key)).await?;
-    let sent = with.filter(|_| claimed);
+    let sent = with.filter(|_| claimed).or(noted);
     let prompt: Arc<[PromptContent]> = prompt.into();
     // Once the previous turn's end is done in git (its snapshot, its links).
     let turn = crate::git::turn_starts(shared, key).await;

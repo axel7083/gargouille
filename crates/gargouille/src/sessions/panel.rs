@@ -203,6 +203,7 @@ impl SessionPanel {
             bodies: HashMap::new(),
             refused: HashMap::new(),
             brief: None,
+            engine: Arc::clone(&engine),
         });
         let mut panel = Self {
             engine,
@@ -468,6 +469,7 @@ impl SessionPanel {
             bodies: self.bodies.clone(),
             refused: self.refused.clone(),
             brief: self.context.brief.clone(),
+            engine: Arc::clone(&self.engine),
         }
     }
 

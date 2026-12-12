@@ -3,16 +3,16 @@
 //!
 //! The user's messages and the agent's are [`Message`]s; what the agent did between them (its
 //! thoughts, tool calls, terminals) is one [`Trace`]; plans, permission requests, questions,
-//! notices and compactions have a row each.
+//! notices, compactions and what the user did on an item (a [`Marker`] with when) have a row each.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gargouille_model::ItemKey;
 use gargouille_model::agent::{
     CloseReason, CompactionStatus, Entry, MessageRole, NoticeSeverity, PermissionAnswer, PermissionRequest, Plan,
     PromptBlock, Question, QuestionAnswer, RequestId, ToolCall, ToolCallContent, ToolKind, TranscriptEntry,
 };
+use gargouille_model::{ItemEvent, ItemKey, Timestamp, UserAction};
 use gargouille_ui::{
     Author, Confirmation, ContextChip, IconName, ItemMark, LineStatus, Markdown, Marker, Message, QuestionForm,
     QuestionFormState, QuestionLabels, Trace, TraceLine, tool_icon,
@@ -73,6 +73,8 @@ pub(crate) enum ConvRow {
         icon: IconName,
         text: SharedString,
     },
+    /// What the user did on an item the session is about or links, and when.
+    Event { seq: i64, at: Timestamp, event: ItemEvent },
     /// The conversation was compacted.
     Compaction { seq: i64, text: SharedString },
     /// The brief of the item the conversation is about, as far as its height goes. The card is
@@ -204,44 +206,7 @@ fn row_of(entry: &TranscriptEntry, forms: &HashMap<RequestId, Entity<QuestionFor
     match &entry.entry {
         Entry::Message {
             role, text, content, ..
-        } => {
-            let mut shown = text.clone();
-            // The items given, as chips under it (an item embedded with its link is that chip);
-            // what else a prompt held besides text, named: its payload is read apart.
-            let links: Vec<(SharedString, SharedString)> = content
-                .iter()
-                .filter_map(|block| match block {
-                    PromptBlock::ResourceLink { name, uri, .. } => {
-                        Some((SharedString::from(name.clone()), SharedString::from(uri.clone())))
-                    }
-                    _ => None,
-                })
-                .collect();
-            for named in content
-                .iter()
-                .filter(|block| match block {
-                    PromptBlock::ResourceLink { .. } => false,
-                    PromptBlock::Resource { uri, .. } => !links.iter().any(|(_, link)| link.as_ref() == uri.as_str()),
-                    _ => true,
-                })
-                .filter_map(block_name)
-            {
-                shown.push_str("\n\n_");
-                shown.push_str(&named);
-                shown.push('_');
-            }
-            match role {
-                MessageRole::User => ConvRow::User {
-                    seq,
-                    text: shown.into(),
-                    links,
-                },
-                _ => ConvRow::Agent {
-                    seq,
-                    text: shown.into(),
-                },
-            }
-        }
+        } => message_row(seq, *role, text, content),
         Entry::Plan { plan, .. } => ConvRow::Plan {
             seq,
             plan: plan.clone(),
@@ -296,7 +261,53 @@ fn row_of(entry: &TranscriptEntry, forms: &HashMap<RequestId, Entity<QuestionFor
             icon: IconName::MessageCircle,
             text: text("session.between"),
         },
+        Entry::ItemEvent(event) => ConvRow::Event {
+            seq,
+            at: entry.at,
+            event: event.clone(),
+        },
         Entry::ToolCall(_) | Entry::Terminal(_) => unreachable!("a step, gathered above"),
+    }
+}
+
+/// The row of message `seq`, by `role`: its `text`, and the items its prompt's `content` gave
+/// (chips) or named.
+fn message_row(seq: i64, role: MessageRole, text: &str, content: &[PromptBlock]) -> ConvRow {
+    let mut shown = text.to_owned();
+    // The items given, as chips under it (an item embedded with its link is that chip);
+    // what else a prompt held besides text, named: its payload is read apart.
+    let links: Vec<(SharedString, SharedString)> = content
+        .iter()
+        .filter_map(|block| match block {
+            PromptBlock::ResourceLink { name, uri, .. } => {
+                Some((SharedString::from(name.clone()), SharedString::from(uri.clone())))
+            }
+            _ => None,
+        })
+        .collect();
+    for named in content
+        .iter()
+        .filter(|block| match block {
+            PromptBlock::ResourceLink { .. } => false,
+            PromptBlock::Resource { uri, .. } => !links.iter().any(|(_, link)| link.as_ref() == uri.as_str()),
+            _ => true,
+        })
+        .filter_map(block_name)
+    {
+        shown.push_str("\n\n_");
+        shown.push_str(&named);
+        shown.push('_');
+    }
+    match role {
+        MessageRole::User => ConvRow::User {
+            seq,
+            text: shown.into(),
+            links,
+        },
+        _ => ConvRow::Agent {
+            seq,
+            text: shown.into(),
+        },
     }
 }
 
@@ -391,6 +402,8 @@ pub(crate) struct Context {
     pub(crate) refused: HashMap<RequestId, SharedString>,
     /// The item panel whose brief leads the conversation, in an item's tab.
     pub(crate) brief: Option<Entity<ItemPanel>>,
+    /// How items are named: what the user did on an item other than `home` names it.
+    pub(crate) engine: std::sync::Arc<gargouille_engine::Engine>,
 }
 
 /// Draws `row`.
@@ -470,6 +483,16 @@ pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, _window: &mut Window,
         ConvRow::Note { seq, icon, text: said } => {
             Marker::new(entry_id("note", *seq), *icon, said.clone()).into_any_element()
         }
+        ConvRow::Event { seq, at, event } => {
+            let item = (context.home.as_ref() != Some(&event.item)).then(|| context.engine.reference(&event.item));
+            Marker::new(
+                entry_id("event", *seq),
+                event_icon(&event.action),
+                event_text(&event.action, item.as_deref()),
+            )
+            .time(crate::item::short_time(*at, Timestamp::now()))
+            .into_any_element()
+        }
         ConvRow::Compaction { seq, text: said } => {
             Marker::divider(entry_id("compaction", *seq), said.clone()).into_any_element()
         }
@@ -479,6 +502,55 @@ pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, _window: &mut Window,
             .and_then(|panel| ItemPanel::brief(panel, cx))
             .unwrap_or_else(|| gpui_kit::div().into_any_element()),
         ConvRow::Working => Marker::working("session-working", text("session.working")).into_any_element(),
+    }
+}
+
+/// What the user did (`action`), in their conversation: "You approved"; on `item`, named when it
+/// is not the conversation's own: "You approved acme/widget#12".
+fn event_text(action: &UserAction, item: Option<&str>) -> SharedString {
+    let key = match action {
+        UserAction::Approved => "session.event.approved",
+        UserAction::RequestedChanges => "session.event.requested_changes",
+        UserAction::Reviewed => "session.event.reviewed",
+        UserAction::Commented => "session.event.commented",
+        UserAction::Replied => "session.event.replied",
+        UserAction::Merged { into: Some(_) } => "session.event.merged_into",
+        UserAction::Merged { into: None } => "session.event.merged",
+        UserAction::ReranChecks => "session.event.reran_checks",
+        UserAction::UpdatedBranch => "session.event.updated_branch",
+        UserAction::MarkedReady => "session.event.marked_ready",
+        UserAction::Closed => "session.event.closed",
+        UserAction::Moved { .. } => "session.event.moved",
+        UserAction::MarkedDone => "session.event.marked_done",
+    };
+    let (base, to) = match action {
+        UserAction::Merged { into: Some(base) } => (base.as_str(), ""),
+        UserAction::Moved { to } => ("", to.as_str()),
+        _ => ("", ""),
+    };
+    let said = if let Some(item) = item {
+        rust_i18n::t!(&format!("{key}.item"), item = item, base = base, to = to)
+    } else {
+        rust_i18n::t!(key, base = base, to = to)
+    };
+    said.into_owned().into()
+}
+
+/// The icon of what the user did (`action`), as the item's page shows it where it can.
+fn event_icon(action: &UserAction) -> IconName {
+    match action {
+        UserAction::Approved => IconName::Check,
+        UserAction::RequestedChanges => IconName::FileDiff,
+        UserAction::Reviewed => IconName::Eye,
+        UserAction::Commented => IconName::MessageCircle,
+        UserAction::Replied => IconName::Reply,
+        UserAction::Merged { .. } => IconName::GitMerge,
+        UserAction::ReranChecks => IconName::RefreshCw,
+        UserAction::UpdatedBranch => IconName::GitBranch,
+        UserAction::MarkedReady => IconName::GitPullRequest,
+        UserAction::Closed => IconName::CircleSlash,
+        UserAction::Moved { .. } => IconName::ArrowRight,
+        UserAction::MarkedDone => IconName::CircleCheck,
     }
 }
 
@@ -739,6 +811,52 @@ mod tests {
                 content: Vec::new(),
             },
         )
+    }
+
+    /// What the user did on an item is a row of its own, between the turns: it ends the trace
+    /// before it.
+    #[test]
+    fn what_the_user_did_on_an_item_is_a_row_of_its_own() {
+        let event = gargouille_model::ItemEvent {
+            item: ItemKey::change("github", "github.com", "acme/widget", 12),
+            action: UserAction::Approved,
+        };
+        let entries = [call(1), entry(2, Entry::ItemEvent(event.clone())), call(3)];
+
+        let rows = rows(&entries, false, false, false, &HashMap::new());
+
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            rows[1],
+            ConvRow::Event {
+                seq: 2,
+                at: Timestamp(0),
+                event,
+            }
+        );
+    }
+
+    /// The item's own conversation says what the user did; another one names the item too.
+    #[test]
+    fn an_item_event_says_what_the_user_did_and_names_the_item_elsewhere() {
+        assert_eq!(event_text(&UserAction::Approved, None), "You approved");
+        assert_eq!(
+            event_text(&UserAction::Approved, Some("acme/widget#12")),
+            "You approved acme/widget#12"
+        );
+        let merged = UserAction::Merged {
+            into: Some("main".into()),
+        };
+        assert_eq!(event_text(&merged, None), "You merged into main");
+        assert_eq!(
+            event_text(&merged, Some("acme/widget#12")),
+            "You merged acme/widget#12 into main"
+        );
+        assert_eq!(event_text(&UserAction::Merged { into: None }, None), "You merged");
+        let moved = UserAction::Moved { to: "In review".into() };
+        assert_eq!(event_text(&moved, Some("ACME-1")), "You moved ACME-1 to In review");
+        assert_eq!(event_text(&UserAction::MarkedDone, None), "You marked it done");
+        assert_eq!(event_icon(&merged), IconName::GitMerge);
     }
 
     fn call(seq: i64) -> TranscriptEntry {

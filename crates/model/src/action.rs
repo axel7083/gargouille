@@ -209,9 +209,135 @@ impl Action {
     }
 }
 
+/// What the user did on an item in Gargouille (a write performed at their click, or the item
+/// marked done): told in the sessions about the item ([`ItemEvent`]). A write that changes nothing
+/// an agent works from (marked read, unsubscribed, a branch deleted) is not one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "did", rename_all = "snake_case")]
+pub enum UserAction {
+    /// Approved the change.
+    Approved,
+    /// Asked for changes.
+    RequestedChanges,
+    /// Reviewed it, neither approving nor asking for changes.
+    Reviewed,
+    /// Commented on it.
+    Commented,
+    /// Answered in one of its review threads.
+    Replied,
+    /// Merged it.
+    Merged {
+        /// The branch it went into, as its details named it when known (untrusted).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        into: Option<String>,
+    },
+    /// Ran some of its checks again.
+    ReranChecks,
+    /// Updated its branch with its base.
+    UpdatedBranch,
+    /// Marked it ready for review.
+    MarkedReady,
+    /// Closed it.
+    Closed,
+    /// Moved it along its workflow.
+    Moved {
+        /// The status it went to, as its source names it (untrusted).
+        to: String,
+    },
+    /// Marked it done.
+    MarkedDone,
+}
+
+impl UserAction {
+    /// What performing `action` did, when it is told; a merge without the branch it went into
+    /// (the action does not say).
+    #[must_use]
+    pub fn of(action: &Action) -> Option<Self> {
+        Some(match action {
+            Action::Review { verdict, .. } => match verdict {
+                Verdict::Approve => Self::Approved,
+                Verdict::RequestChanges => Self::RequestedChanges,
+                Verdict::Comment => Self::Reviewed,
+            },
+            Action::Comment { .. } => Self::Commented,
+            Action::Reply { .. } => Self::Replied,
+            Action::Merge { .. } => Self::Merged { into: None },
+            Action::Rerun { .. } | Action::RerunFailed { .. } => Self::ReranChecks,
+            Action::UpdateBranch { .. } => Self::UpdatedBranch,
+            Action::ReadyForReview => Self::MarkedReady,
+            Action::Close { .. } => Self::Closed,
+            Action::Transition { to, .. } => Self::Moved { to: to.clone() },
+            Action::MarkDone => Self::MarkedDone,
+            Action::MarkRead
+            | Action::Unsubscribe
+            | Action::AutoMerge { .. }
+            | Action::MergeQueue { .. }
+            | Action::DeleteBranch
+            | Action::AssignToMe
+            | Action::RequestReview { .. } => return None,
+        })
+    }
+}
+
+/// What the user did on an item, as the sessions about it keep it: the item's own session and
+/// those linking it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemEvent {
+    /// The item.
+    pub item: ItemKey,
+    /// What the user did.
+    pub action: UserAction,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_write_the_user_performs_is_told_as_what_they_did_and_one_that_changes_nothing_is_not() {
+        let review = |verdict| Action::Review {
+            verdict,
+            body: String::new(),
+            comments: Vec::new(),
+            head: None,
+        };
+        assert_eq!(UserAction::of(&review(Verdict::Approve)), Some(UserAction::Approved));
+        assert_eq!(
+            UserAction::of(&review(Verdict::RequestChanges)),
+            Some(UserAction::RequestedChanges)
+        );
+        assert_eq!(UserAction::of(&review(Verdict::Comment)), Some(UserAction::Reviewed));
+        assert_eq!(
+            UserAction::of(&Action::RerunFailed { run_id: "1".into() }),
+            Some(UserAction::ReranChecks)
+        );
+        assert_eq!(
+            UserAction::of(&Action::Transition {
+                id: "21".into(),
+                to: "In review".into()
+            }),
+            Some(UserAction::Moved { to: "In review".into() })
+        );
+        assert_eq!(UserAction::of(&Action::MarkDone), Some(UserAction::MarkedDone));
+        assert_eq!(UserAction::of(&Action::MarkRead), None);
+        assert_eq!(UserAction::of(&Action::DeleteBranch), None);
+    }
+
+    #[test]
+    fn an_item_event_serializes_with_what_was_done_as_its_tag() {
+        let event = ItemEvent {
+            item: "github:github.com/acme/widget#12".parse().unwrap(),
+            action: UserAction::Merged {
+                into: Some("main".into()),
+            },
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"item": "github:github.com/acme/widget#12", "action": {"did": "merged", "into": "main"}})
+        );
+        assert_eq!(serde_json::from_value::<ItemEvent>(json).unwrap(), event);
+    }
 
     #[test]
     fn a_merge_without_a_branch_choice_serializes_as_before() {

@@ -16439,6 +16439,52 @@ fn a_line_comment_is_a_draft_until_the_review_is_submitted(cx: &mut TestAppConte
     wait_until(cx, window, |window, _| window.try_find("review-draft-1").is_none());
 }
 
+/// An approval from the review tab shows in the item's session, as the user's own event.
+#[gpui_kit::test]
+fn an_approval_from_the_review_shows_in_the_items_session(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, workspace) = open_review_with(cx, &dir, &fake, |dir, _| write_agents(dir, &[]));
+    let engine = engine(cx, &workspace);
+    let options = gargouille_model::agent::StartOptions {
+        about: Some(gargouille_model::agent::SessionAbout::Item(key(1))),
+        ..Default::default()
+    };
+    let session = futures::executor::block_on(engine.start_session("fake".into(), dir.0.clone(), options)).unwrap();
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        shell.sessions().read(cx).list().read(cx).summary(session).is_some()
+    });
+
+    click(cx, window, review_part("review-finish", "trigger"));
+    let mut approve = None;
+    wait_until(cx, window, |window, _| {
+        approve = window
+            .find_all_by_role(Role::RadioButton)
+            .into_iter()
+            .find(|radio| radio.label() == Some("Approve"))
+            .and_then(|radio| radio.path().last().cloned());
+        approve.is_some()
+    });
+    click(cx, window, approve.unwrap());
+    click(cx, window, review_part("review-finish", "submit"));
+    wait_until(cx, window, |_, _| !performed(&fake).is_empty());
+
+    cx.update_window(window, |_, window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().clone();
+        shell.update(cx, |shell, cx| shell.open_session(session, window, cx));
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    // A line of its own, saying what the user did, and when.
+    wait_until(cx, window, |window, _| {
+        window
+            .find_all_by_role(Role::Group)
+            .iter()
+            .any(|marker| marker.label() == Some("You approved"))
+            && painted(window).contains("now")
+    });
+}
+
 /// Every prompt the fake agent received (`--prompts-to file`), one line of ACP JSON each.
 fn prompts_received(file: &std::path::Path) -> Vec<String> {
     std::fs::read_to_string(file)

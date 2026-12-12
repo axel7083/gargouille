@@ -4,14 +4,35 @@
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use gargouille_model::{Action, ItemKey, Timestamp};
+use gargouille_model::{Action, ItemKey, Timestamp, UserAction};
 use gargouille_source::{Receipt, Target};
 use gargouille_store::Origin;
 
 use crate::{Error, Result, Shared};
 
-/// Performs `action` on `key` through the connection that read it.
+/// Performs `action` on `key` through the connection that read it; what the user did at their
+/// click is then told in the sessions about the item ([`crate::agents::events::tell`]), once the
+/// source took it: a write that failed tells nothing.
 pub(crate) fn perform(
+    shared: Arc<Shared>,
+    key: ItemKey,
+    action: Action,
+    origin: Origin,
+    parent: Option<i64>,
+) -> BoxFuture<'static, Result<Receipt>> {
+    Box::pin(async move {
+        let did = (origin == Origin::Click).then(|| UserAction::of(&action)).flatten();
+        let receipt = send(Arc::clone(&shared), key.clone(), action, origin, parent).await?;
+        if let Some(did) = did {
+            crate::agents::events::tell(&shared, &key, did).await;
+        }
+        Ok(receipt)
+    })
+}
+
+/// Performs `action` on `key` through the connection that read it, logged, its follow-ups after
+/// it; what it did is told by the caller.
+fn send(
     shared: Arc<Shared>,
     key: ItemKey,
     action: Action,
@@ -78,7 +99,7 @@ pub(crate) fn perform(
         }
         for follow_up in receipt.follow_ups.clone() {
             // A failed follow-up is logged; it does not undo the write it follows.
-            if let Err(error) = perform(Arc::clone(&shared), key.clone(), follow_up, Origin::FollowUp, Some(id)).await {
+            if let Err(error) = send(Arc::clone(&shared), key.clone(), follow_up, Origin::FollowUp, Some(id)).await {
                 tracing::warn!(item = %key, "follow-up failed: {error}");
             }
         }
@@ -119,7 +140,8 @@ async fn read_again(shared: &Arc<Shared>, connector: &dyn gargouille_source::Con
     }
 }
 
-/// Marks `key` done here at once (the inbox updates), then at its source when it can.
+/// Marks `key` done here at once (the inbox updates; told in the sessions about it, when the user
+/// did it), then at its source when it can.
 pub(crate) async fn mark_done(shared: Arc<Shared>, key: ItemKey, origin: Origin) -> Result<()> {
     let lookup = key.clone();
     let item = shared
@@ -131,6 +153,10 @@ pub(crate) async fn mark_done(shared: Arc<Shared>, key: ItemKey, origin: Origin)
         .store(move |store| store.write(|w| w.mark_done(&local, Timestamp::now())))
         .await?;
     shared.publish(commit);
+    // Done: what the user did, told in the sessions about it whatever the source says.
+    if origin == Origin::Click {
+        crate::agents::events::tell(&shared, &key, UserAction::MarkedDone).await;
+    }
 
     crate::ready(&shared).await?;
     // Done here already; the source must hear of it too, or the caller is told why not.
@@ -146,7 +172,7 @@ pub(crate) async fn mark_done(shared: Arc<Shared>, key: ItemKey, origin: Origin)
         return Ok(());
     }
     if connector.actions(&item, &[]).contains(&Action::MarkDone) {
-        perform(shared, key, Action::MarkDone, origin, None).await?;
+        send(shared, key, Action::MarkDone, origin, None).await?;
     }
     Ok(())
 }

@@ -2421,6 +2421,7 @@ mod sessions {
 mod background;
 mod briefs;
 mod folds;
+mod item_events;
 mod llm_calls;
 mod review;
 mod subagents;

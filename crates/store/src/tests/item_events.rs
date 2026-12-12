@@ -1,0 +1,245 @@
+//! What the user did on an item, kept in the sessions about it (`sql/user/0017.sql`): an entry of
+//! their transcripts, the sessions it goes to, and those told the agent since its last prompt.
+
+use std::path::Path;
+
+use gargouille_model::agent::{
+    Entry, LinkFound, LinkState, MessageChunk, MessageRole, SessionAbout, SessionId, SessionKey, SessionStatus, Update,
+};
+use gargouille_model::{ItemEvent, ItemKey, Timestamp, UserAction};
+
+use super::{TempDir, open};
+use crate::{Change, Entity, NewSession, Store};
+
+fn change(number: u64) -> ItemKey {
+    ItemKey::change("github", "github.com", "acme/widget", number)
+}
+
+fn new_session(store: &Store, agent_session: &str, about: Option<ItemKey>) -> SessionKey {
+    let id = SessionId(agent_session.into());
+    let about = about.map(SessionAbout::Item);
+    store
+        .write(|w| {
+            w.create_session(&NewSession {
+                agent: "fake",
+                agent_session: &id,
+                folder: Path::new("/work/widget"),
+                additional_directories: &[],
+                about: about.as_ref(),
+                agent_title: None,
+                system_prompt: None,
+                system_prompt_sent: None,
+                status: SessionStatus::Open,
+                created_at: Timestamp(1),
+                updated_at: Timestamp(1),
+            })
+        })
+        .unwrap()
+        .0
+}
+
+fn event(number: u64, action: UserAction) -> ItemEvent {
+    ItemEvent {
+        item: change(number),
+        action,
+    }
+}
+
+fn said(text: &str) -> Update {
+    Update::Message(MessageChunk {
+        role: MessageRole::Agent,
+        id: None,
+        text: text.into(),
+        replaces: false,
+    })
+}
+
+#[test]
+fn an_item_event_is_an_entry_of_the_transcript_kept_across_a_reopen() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let key = new_session(&store, "s-1", Some(change(1)));
+    store
+        .write(|w| {
+            w.add_user_message(key, "look at it", Timestamp(2))?;
+            w.apply_update(key, &said("done"), Timestamp(3))
+        })
+        .unwrap();
+
+    let merged = event(
+        1,
+        UserAction::Merged {
+            into: Some("main".into()),
+        },
+    );
+    let ((), commit) = store.write(|w| w.add_item_event(key, &merged, Timestamp(4))).unwrap();
+
+    assert_eq!(
+        commit.changes,
+        [
+            Change {
+                entity: Entity::Session,
+                key: key.0.to_string(),
+                from_seq: None,
+            },
+            Change {
+                entity: Entity::Transcript,
+                key: key.0.to_string(),
+                from_seq: Some(3),
+            },
+        ]
+    );
+    drop(store);
+    let store = open(&dir.db());
+    let transcript = store.read(|r| r.transcript(key)).unwrap().unwrap();
+    let last = transcript.entries.last().unwrap();
+    assert_eq!((last.seq, last.at), (3, Timestamp(4)));
+    assert_eq!(last.entry, Entry::ItemEvent(merged));
+    // Something happened in the session: it is listed as changed then, not as said.
+    assert_eq!(transcript.summary.updated_at, Timestamp(4));
+    assert_eq!(transcript.summary.last_message_at, Some(Timestamp(3)));
+}
+
+#[test]
+fn an_item_event_for_a_session_no_longer_stored_is_dropped() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let key = new_session(&store, "s-1", Some(change(1)));
+    store.write(|w| w.delete_session(key).map(drop)).unwrap();
+
+    let ((), commit) = store
+        .write(|w| w.add_item_event(key, &event(1, UserAction::Approved), Timestamp(4)))
+        .unwrap();
+
+    assert_eq!(commit.changes, []);
+}
+
+/// The item's own sessions and those linking it hear of it; one only offered a link, or that
+/// dismissed it, does not, nor a session about something else, nor a sub-agent's.
+#[test]
+fn the_sessions_told_of_an_item_are_those_about_it_and_those_linking_it() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let about = new_session(&store, "s-1", Some(change(1)));
+    let linking = new_session(&store, "s-2", None);
+    let suggested = new_session(&store, "s-3", None);
+    let dismissed = new_session(&store, "s-4", None);
+    let elsewhere = new_session(&store, "s-5", Some(change(2)));
+    store
+        .write(|w| {
+            w.link_from_start(linking, &[change(2), change(1)], Timestamp(2))?;
+            w.suggest_links(suggested, &[(change(1), LinkFound::Pushed)], Timestamp(2))?;
+            w.suggest_links(dismissed, &[(change(1), LinkFound::Pushed)], Timestamp(2))?;
+            w.set_link(
+                dismissed,
+                &change(1),
+                LinkState::Dismissed,
+                LinkFound::Pushed,
+                Timestamp(3),
+            )?;
+            // About the item and linking it too: told once.
+            w.link_from_start(about, &[change(1)], Timestamp(2))
+        })
+        .unwrap();
+
+    assert_eq!(
+        store.read(|r| r.sessions_told_of(&change(1))).unwrap(),
+        [about, linking]
+    );
+    assert_eq!(
+        store.read(|r| r.sessions_told_of(&change(2))).unwrap(),
+        [linking, elsewhere]
+    );
+    assert_eq!(store.read(|r| r.sessions_told_of(&change(3))).unwrap(), []);
+}
+
+/// The agent hears of what the user did since their last prompt, once: what came before it was
+/// told with it.
+#[test]
+fn the_item_events_to_tell_are_those_since_the_users_last_prompt() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let key = new_session(&store, "s-1", Some(change(1)));
+    let approved = event(1, UserAction::Approved);
+    let merged = event(1, UserAction::Merged { into: None });
+    store
+        .write(|w| {
+            w.add_item_event(key, &approved, Timestamp(2))?;
+            w.add_user_message(key, "fix it", Timestamp(3))?;
+            w.apply_update(key, &said("fixed"), Timestamp(4))?;
+            w.add_item_event(key, &event(1, UserAction::Commented), Timestamp(5))?;
+            w.add_item_event(key, &merged, Timestamp(6))
+        })
+        .unwrap();
+
+    assert_eq!(
+        store.read(|r| r.item_events_to_tell(key)).unwrap(),
+        [(Timestamp(5), event(1, UserAction::Commented)), (Timestamp(6), merged)]
+    );
+    store
+        .write(|w| w.add_user_message(key, "thanks", Timestamp(7)))
+        .unwrap();
+    assert_eq!(store.read(|r| r.item_events_to_tell(key)).unwrap(), []);
+
+    // Before any prompt: all of them.
+    let fresh = new_session(&store, "s-2", Some(change(1)));
+    store
+        .write(|w| w.add_item_event(fresh, &approved, Timestamp(8)))
+        .unwrap();
+    assert_eq!(
+        store.read(|r| r.item_events_to_tell(fresh)).unwrap(),
+        [(Timestamp(8), approved)]
+    );
+}
+
+/// The queries an item event runs search an index and sort nothing.
+#[test]
+fn the_queries_of_an_item_event_search_an_index() {
+    let dir = TempDir::new();
+    drop(open(&dir.db()));
+    let uses = |sql, index| super::sessions::assert_uses(&dir.db(), sql, index);
+    uses(crate::sessions::sql::ABOUT, "sessions_about");
+    uses(crate::sessions::sql::LINKING, "session_links_item");
+    uses(crate::sessions::sql::EVENTS_TO_TELL, "session_entries_kind");
+}
+
+/// A database at the migration before keeps its transcripts, and takes item events.
+#[test]
+fn a_database_at_the_migration_before_keeps_its_entries_and_takes_item_events() {
+    let dir = TempDir::new();
+    let before = crate::MIGRATIONS.len() - 1;
+    {
+        let mut connection = rusqlite::Connection::open(dir.db()).unwrap();
+        connection.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let transaction = connection.transaction().unwrap();
+        for migration in &crate::MIGRATIONS[..before] {
+            transaction.execute_batch(migration).unwrap();
+        }
+        transaction
+            .pragma_update(None, "user_version", i64::try_from(before).unwrap())
+            .unwrap();
+        transaction
+            .execute_batch(
+                "INSERT INTO meta (name, value) VALUES ('revision', '2');
+                 INSERT INTO sessions (id, agent, agent_session, folder, created_at, updated_at, status, rev)
+                   VALUES (1, 'fake', 's-1', '/work/widget', 1, 1, 'open', 1);
+                 INSERT INTO session_entries (session, seq, kind, ref, content, at, updated_at)
+                   VALUES (1, 1, 'terminal', 't-1', '{}', 1, 1);
+                 INSERT INTO session_terminal_output (session, seq, idx, data) VALUES (1, 1, 0, x'6869');",
+            )
+            .unwrap();
+        transaction.commit().unwrap();
+    }
+
+    let store = open(&dir.db());
+    let key = SessionKey(1);
+    store
+        .write(|w| w.add_item_event(key, &event(1, UserAction::Approved), Timestamp(2)))
+        .unwrap();
+
+    assert_eq!(store.read(|r| r.terminal_output(key, 1)).unwrap(), Some(b"hi".to_vec()));
+    assert_eq!(
+        store.read(|r| r.item_events_to_tell(key)).unwrap(),
+        [(Timestamp(2), event(1, UserAction::Approved))]
+    );
+}

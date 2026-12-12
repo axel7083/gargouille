@@ -50,7 +50,7 @@ use gargouille_model::agent::{
     TerminalCapabilities, TerminalUpdate, ToolCall, ToolCallContent, ToolCapabilities, ToolContent, ToolKind,
     ToolStatus, Transcript, TranscriptEntry, Update, Usage, Window,
 };
-use gargouille_model::{ItemKey, Timestamp};
+use gargouille_model::{ItemEvent, ItemKey, Timestamp};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -161,6 +161,18 @@ pub(crate) mod sql {
     /// The session's last entry.
     pub(crate) const LAST_ENTRY: &str =
         "SELECT seq, role, ref, kind FROM session_entries WHERE session = ?1 ORDER BY seq DESC LIMIT 1";
+    /// The sessions without a parent about an item, in order.
+    pub(crate) const ABOUT: &str =
+        "SELECT id FROM sessions WHERE about = ?1 AND about_kind = 'item' AND parent IS NULL ORDER BY id";
+    /// The sessions without a parent linking an item, in order.
+    pub(crate) const LINKING: &str = "SELECT l.session FROM session_links l JOIN sessions s ON s.id = l.session
+         WHERE l.item = ?1 AND l.state = 'linked' AND s.parent IS NULL ORDER BY l.session";
+    /// What the user did on items since their last prompt in a session, in order.
+    pub(crate) const EVENTS_TO_TELL: &str = "SELECT at, content FROM session_entries
+         WHERE session = ?1 AND kind = 'item_event' AND seq > coalesce(
+           (SELECT seq FROM session_entries WHERE session = ?1 AND kind = 'message' AND role = 'user'
+            ORDER BY seq DESC LIMIT 1), 0)
+         ORDER BY seq";
     /// Requests still waiting, in every session.
     pub(crate) const WAITING: &str = "SELECT session, seq, content FROM session_entries WHERE waiting = 1";
     /// A tool call's body.
@@ -315,6 +327,7 @@ fn kind_of(entry: &Entry) -> &'static str {
         Entry::Compaction { .. } => "compaction",
         Entry::SessionMessage { .. } => "session_message",
         Entry::Terminal(_) => "terminal",
+        Entry::ItemEvent(_) => "item_event",
     }
 }
 
@@ -945,6 +958,20 @@ impl Writer<'_> {
             self.put_entry(SessionKey(session), seq, &entry, now)?;
         }
         Ok(keys)
+    }
+
+    /// Adds what the user did on an item (`event`) to session `key`'s transcript: an entry of its
+    /// own, which changes the session but says nothing in it. Nothing happens when the session is
+    /// not stored.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn add_item_event(&mut self, key: SessionKey, event: &ItemEvent, now: Timestamp) -> Result<()> {
+        if self.has_session(key)? {
+            self.insert_entry(key, None, &Entry::ItemEvent(event.clone()), now)?;
+        }
+        Ok(())
     }
 
     /// Adds the user's prompt, plain text, to session `key`'s transcript, as they wrote it.
@@ -2276,6 +2303,48 @@ impl Reader<'_> {
             .query_row([key.0], |row| row.get(0))
             .optional()?
             .flatten())
+    }
+
+    /// The sessions told what the user does on `item`: those about it and those linking it (not
+    /// those only offered it), sub-agents' left out; in the order they were created.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
+    pub fn sessions_told_of(&self, item: &ItemKey) -> Result<Vec<SessionKey>> {
+        let item = item.to_string();
+        let mut told = std::collections::BTreeSet::new();
+        for query in [sql::ABOUT, sql::LINKING] {
+            for key in self
+                .connection
+                .prepare_cached(query)?
+                .query_map([&item], |row| row.get(0))?
+            {
+                told.insert(key?);
+            }
+        }
+        Ok(told.into_iter().map(SessionKey).collect())
+    }
+
+    /// What the user did on items since their last prompt in session `key` (since it started,
+    /// before any), in order, each with when: what its agent is told with their next prompt.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails, or an entry is corrupt.
+    pub fn item_events_to_tell(&self, key: SessionKey) -> Result<Vec<(Timestamp, ItemEvent)>> {
+        let rows: Vec<(i64, String)> = self
+            .connection
+            .prepare_cached(sql::EVENTS_TO_TELL)?
+            .query_map([key.0], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.into_iter()
+            .filter_map(|(at, content)| match from_json(&content, "session_entries.content") {
+                Ok(Entry::ItemEvent(event)) => Some(Ok((Timestamp(at), event))),
+                Ok(_) => None,
+                Err(error) => Some(Err(error)),
+            })
+            .collect()
     }
 
     /// The stored session of `agent` the agent names `agent_session`, if any.

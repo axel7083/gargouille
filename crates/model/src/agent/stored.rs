@@ -365,6 +365,9 @@ pub enum Entry {
         /// What went wrong.
         error: Option<String>,
     },
+    /// What the user did on an item the session is about or links, in Gargouille: told to the
+    /// agent with the user's next prompt.
+    ItemEvent(crate::ItemEvent),
 }
 
 /// Something about a session, as the engine publishes it: Gargouille's session, and what its

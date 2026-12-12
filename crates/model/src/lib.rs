@@ -15,7 +15,7 @@ mod source;
 mod time;
 mod untrusted;
 
-pub use action::{Action, LineComment, MergeMethod, Side, Verdict, is_reviewer};
+pub use action::{Action, ItemEvent, LineComment, MergeMethod, Side, UserAction, Verdict, is_reviewer};
 pub use feed::{FeedEntry, Reason};
 pub use item::{Care, Item, ItemState, ItemType, Label};
 pub use key::{ItemKey, ItemRef, KeyError};
@@ -26,7 +26,8 @@ pub use review::{
 pub use section::{
     ApprovalRule, ApprovalRuleKind, ChangeSize, Check, CheckConclusion, CheckStatus, CheckStep, ChecksSummary, Comment,
     DetailCounts, Discussion, Fact, LATEST_COMMENTS, Link, MergeMessage, MergeRequirement, MergeRule, MergeStatus,
-    Mergeability, Relation, Review, ReviewState, Reviews, RuleState, Section, Transition, reruns, run_ended,
+    Mergeability, Relation, Review, ReviewState, Reviews, RuleState, Section, Transition, change_branches, reruns,
+    run_ended,
 };
 pub use source::{Reaction, SourceIdentity};
 pub use time::{Quota, Revision, Timestamp};

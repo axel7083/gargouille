@@ -566,6 +566,22 @@ pub fn run_ended(checks: &[Check], run: &str) -> bool {
         .all(|check| check.status == CheckStatus::Completed)
 }
 
+/// The branches a change's facts name: its head (`head`, `source`) and its base (`base`,
+/// `target`), each when known (untrusted).
+#[must_use]
+pub fn change_branches(sections: &[Section]) -> (Option<&str>, Option<&str>) {
+    let fact = |names: [&str; 2]| {
+        sections.iter().find_map(|section| match section {
+            Section::Facts(facts) => facts
+                .iter()
+                .find(|fact| names.contains(&fact.label.as_str()))
+                .map(|fact| fact.value.as_str()),
+            _ => None,
+        })
+    };
+    (fact(["head", "source"]), fact(["base", "target"]))
+}
+
 /// What a source may offer to run again among `sections`' checks, once each, nothing of a run
 /// still running: each failed run's failed jobs, then each check (its job, else its run).
 #[must_use]
@@ -722,6 +738,28 @@ mod tests {
             serde_json::json!({"section": "discussion", "data": {"comments": [], "total": 7}})
         );
         assert_eq!(serde_json::from_value::<Section>(json).unwrap(), section);
+    }
+
+    #[test]
+    fn a_changes_branches_are_its_facts_whatever_its_source_calls_them() {
+        let facts = |head: &str, base: &str| {
+            vec![Section::Facts(vec![
+                Fact {
+                    label: head.into(),
+                    value: "cache".into(),
+                },
+                Fact {
+                    label: base.into(),
+                    value: "main".into(),
+                },
+            ])]
+        };
+        assert_eq!(change_branches(&facts("head", "base")), (Some("cache"), Some("main")));
+        assert_eq!(
+            change_branches(&facts("source", "target")),
+            (Some("cache"), Some("main"))
+        );
+        assert_eq!(change_branches(&[]), (None, None));
     }
 
     #[test]

@@ -4,6 +4,7 @@ mod hover;
 mod layer;
 mod menu;
 mod suggestions;
+mod tip;
 
 pub use hover::HoverCard;
 pub use layer::{
@@ -13,3 +14,4 @@ pub use layer::{
 pub use menu::{ContextMenu, DropdownMenu, Menu, MenuItem};
 pub(crate) use menu::{MenuBuilder, menu_state, opens_menu};
 pub use suggestions::{Suggestion, SuggestionList};
+pub(crate) use tip::{Drawn, Tip};

@@ -5,10 +5,11 @@ use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, Rems, Role, SharedString, TestSupportExt as _,
-    Window, div,
+    Window, canvas, div,
 };
 
-use crate::tokens::{ControlSize, Radius, Space};
+use crate::overlays::{Drawn, Tip};
+use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Space};
 use crate::{Button, ButtonVariant, IconName, Label};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -37,6 +38,8 @@ pub struct SelectionBar {
     primary: Option<Button>,
     /// The handle its focus is tracked by, and the list's, which takes it back after the ×.
     within: Option<(FocusHandle, FocusHandle)>,
+    /// Shows the primary action's tooltip whatever the focus does: for a story.
+    show_tip: bool,
 }
 
 impl SelectionBar {
@@ -50,6 +53,7 @@ impl SelectionBar {
             actions: Vec::new(),
             primary: None,
             within: None,
+            show_tip: false,
         }
     }
 
@@ -73,10 +77,19 @@ impl SelectionBar {
     }
 
     /// Its primary action, last ("Start a session with 3 items"): it takes what is left of the
-    /// line, its label shortened (…) where the bar is narrow, the side panel's width.
+    /// line, its label shortened (…) where the bar is narrow, the side panel's width. Shortened,
+    /// it shows its whole label in a tooltip, on hover and on keyboard focus (Escape hides it);
+    /// its accessible name is its whole label anyway.
     #[must_use]
     pub fn primary(mut self, action: Button) -> Self {
         self.primary = Some(action);
+        self
+    }
+
+    /// Shows the shortened primary action's tooltip without hover or focus: for a story.
+    #[must_use]
+    pub fn show_tip(mut self, show: bool) -> Self {
+        self.show_tip = show;
         self
     }
 
@@ -103,9 +116,24 @@ impl SelectionBar {
 }
 
 impl RenderOnce for SelectionBar {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
         let id = self.id;
+        let show_tip = self.show_tip;
+        // Where the bar is drawn: its primary action's tooltip goes over it.
+        let drawn = window
+            .use_keyed_state((id.clone(), "drawn"), cx, |_, _| Drawn::default())
+            .read(cx)
+            .clone();
+        let measure = {
+            let drawn = drawn.clone();
+            canvas(move |bounds, _, _| drawn.set(Some(bounds)), |_, (), _, _| {})
+                .absolute()
+                .inset_0()
+        };
+        let primary = self
+            .primary
+            .map(|primary| shortened(primary, &id, drawn, show_tip, window, cx));
         let list = self.within.as_ref().map(|(_, list)| list.clone());
         let clear = self.clear.map(|(label, handler)| {
             Button::icon((id.clone(), "clear"), IconName::Close, label)
@@ -128,6 +156,8 @@ impl RenderOnce for SelectionBar {
                 bar.track_focus(&within)
             })
             .popover_style(cx)
+            .relative()
+            .child(measure)
             .rounded(Radius::Lg.get(cx))
             .flex()
             .flex_col()
@@ -162,10 +192,46 @@ impl RenderOnce for SelectionBar {
                     .justify_end()
                     .gap(Space::Xs)
                     .children(self.actions)
-                    .children(self.primary.map(|primary| primary.flex_shrink(1.).min_w_0())),
+                    .children(primary),
             ))
         .refine_style(&style)
     }
+}
+
+/// The primary action `primary` of the bar `id` drawn at `bar`, in what is left of its line:
+/// with its whole label in a [`Tip`] over the bar while it is drawn narrower than its label.
+fn shortened(
+    primary: Button,
+    id: &ElementId,
+    bar: Drawn,
+    show_tip: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let size = primary.size_or(cx.density().size());
+    let whole = primary.natural_width(size, window, cx);
+    let label = primary.label().clone();
+    let focus = window
+        .use_keyed_state((id.clone(), "primary-focus"), cx, |_, cx| {
+            cx.focus_handle().tab_stop(true)
+        })
+        .read(cx)
+        .clone();
+    let keyboard = focus.is_focused(window) && window.last_input_was_keyboard();
+    let tip_id = ElementId::Name(format!("{id}-primary").into());
+    let wrapper = div()
+        .id(tip_id.clone())
+        .flex_shrink(1.)
+        .min_w_0()
+        .flex()
+        .child(primary.track_focus(&focus).flex_shrink(1.).min_w_0());
+    Tip::new(tip_id, label)
+        .when_narrower_than(whole)
+        .keyboard(keyboard)
+        .shown(show_tip)
+        .over(bar)
+        .wrap(wrapper, window, cx)
+        .into_any_element()
 }
 
 impl Styled for SelectionBar {

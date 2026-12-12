@@ -181,7 +181,7 @@ fn a_chip_s_button_leaves_it_out_from_the_keyboard_too(cx: &mut TestAppContext) 
     );
 }
 
-/// A wide document (a view's list), its margin hidden: the content and its edges.
+/// A wide document (a view's list), without a margin: the content and its edges.
 struct Wide;
 
 impl Render for Wide {

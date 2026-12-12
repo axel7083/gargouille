@@ -301,7 +301,7 @@ impl RenderOnce for Document {
                 )
         });
         let wide = self.wide;
-        // A wide page's right gutter is the margin's room: none once the margin is hidden.
+        // A wide page's right gutter is the margin's room: none when there is no margin.
         let gutter = wide && margin.is_some();
         (Island::new(self.id, self.label).size_full().children(self.head).child(
             div()
@@ -484,14 +484,16 @@ impl DocumentHead {
         self
     }
 
-    /// The agent's state about it, at the end: an [`AgentStatus`](crate::AgentStatus).
+    /// The agent's state about it, at the end: an [`AgentStatus`](crate::AgentStatus). The row is
+    /// as tall as a small control ([`ControlSize::Sm`]) whatever it holds.
     #[must_use]
     pub fn status(mut self, status: impl IntoElement) -> Self {
         self.status = Some(status.into_any_element());
         self
     }
 
-    /// Something after the state: the button that shows a collapsed panel; repeat for several.
+    /// Something after the state: the tab's actions, small controls ([`ControlSize::Sm`]), as the
+    /// row is that tall whatever it holds; repeat for several.
     #[must_use]
     pub fn trailing(mut self, element: impl IntoElement) -> Self {
         self.trailing.push(element.into_any_element());

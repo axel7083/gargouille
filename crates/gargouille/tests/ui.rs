@@ -1129,6 +1129,34 @@ fn the_inbox_is_searched_with_free_text_and_qualifiers(cx: &mut TestAppContext) 
     assert_eq!(inbox_rows(cx, window), all);
 }
 
+/// The search field sits at the top of its panel's scrolling content, inset on every side as the
+/// kit's focused search lays it out: its focus ring, drawn outside its border, shows whole instead
+/// of being cut by the content's top edge (#584). Its search landmark starts where the content
+/// does.
+#[gpui_kit::test]
+fn the_inbox_search_field_has_room_for_its_focus_ring(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::Mention)];
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, "inbox-filter");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let search = window.find("inbox-search");
+        assert_eq!(search.role(), Some(Role::Search), "a search landmark");
+        assert_eq!(search.label(), Some("Search"));
+        let (search, field) = (search.bounds(), window.find("inbox-search-input").bounds());
+        let inset = gargouille_ui::tokens::Space::Xs.rems().to_pixels(window.rem_size());
+        assert!(
+            field.top() - search.top() >= inset,
+            "the field is inset at the top: at {:?}, its landmark at {:?}",
+            field.top(),
+            search.top()
+        );
+    })
+    .unwrap();
+}
+
 /// A search follows the engine, as the inbox does.
 #[gpui_kit::test]
 fn the_inbox_searched_follows_the_engine(cx: &mut TestAppContext) {

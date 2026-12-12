@@ -32,8 +32,8 @@ use gargouille_ui::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable as _, Pixels, Role, SharedString, Subscription,
-    Task, TestSupportExt as _, WeakEntity, Window, div,
+    Action, AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable as _, KeyContext, Keystroke, Pixels,
+    Role, SharedString, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div,
 };
 
 pub use self::stopped::Stopped;
@@ -71,6 +71,8 @@ pub enum Place {
 impl Place {
     /// The places at the top of the rail, in its order; the settings are at its bottom.
     pub const ALL: [Self; 3] = [Self::Inbox, Self::Agents, Self::Views];
+    /// Every place of the rail, top to bottom: [`ALL`](Self::ALL), then the settings.
+    const RAIL: [Self; 4] = [Self::ALL[0], Self::ALL[1], Self::ALL[2], Self::Settings];
 
     fn id(self) -> &'static str {
         match self {
@@ -92,6 +94,16 @@ impl Place {
 
     fn name(self) -> SharedString {
         text(&format!("place.{}", self.id()))
+    }
+
+    /// The action that shows it, its keys bound in `init`.
+    fn action(self) -> &'static dyn Action {
+        match self {
+            Self::Inbox => &crate::ShowInbox,
+            Self::Agents => &crate::ShowAgents,
+            Self::Views => &crate::ShowViews,
+            Self::Settings => &OpenSettings,
+        }
     }
 }
 
@@ -1757,21 +1769,23 @@ impl Shell {
         bar
     }
 
-    fn render_center(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_center(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let document = if let Some(tab) = self.tabs.active() {
             self.render_open(tab, cx)
         } else {
             // Nothing open: no tabs, so no head (nor its rule); what to do instead.
             let start = cx.listener(|shell, _: &ClickEvent, window, cx| shell.new_session(window, cx));
-            Document::new("document", text("center.label")).child(
-                Empty::new("center-none", IconName::Inbox, text("center.none.title"))
-                    .description(text("center.none.description"))
-                    .action(
-                        Button::new("center-none-start", text("session.new.title"))
-                            .leading_icon(IconName::Plus)
-                            .on_click(start),
-                    ),
-            )
+            let empty = Empty::new("center-none", IconName::Inbox, text("center.none.title"))
+                .description(text("center.none.description"))
+                .action(
+                    Button::new("center-none-start", text("session.new.title"))
+                        .leading_icon(IconName::Plus)
+                        .on_click(start),
+                );
+            let empty = main_shortcuts(window)
+                .into_iter()
+                .fold(empty, |empty, (label, keys)| empty.shortcut(label, keys));
+            Document::new("document", text("center.label")).child(empty)
         };
         div()
             .id("center")
@@ -2343,12 +2357,35 @@ impl Render for Shell {
         } else {
             status
         };
-        let frame = frame.center(self.render_center(cx)).status(status);
+        let frame = frame.center(self.render_center(window, cx)).status(status);
         match crate::title_bar(window, cx) {
             Some(bar) => frame.title_bar(bar),
             None => frame,
         }
     }
+}
+
+/// The main shortcuts, each a label and its keys: the rail's places, in its order and named as
+/// it names them, with the keys the keymap binds their actions to in the main window. Of an
+/// action's bindings, the one of highest precedence that is a single keystroke shows (a chord
+/// can't be shown as one); a place with none is left out.
+fn main_shortcuts(window: &Window) -> Vec<(SharedString, Keystroke)> {
+    let mut workspace = KeyContext::default();
+    workspace.add(crate::WORKSPACE);
+    Place::RAIL
+        .into_iter()
+        .filter_map(|place| {
+            let keys = window
+                .bindings_for_action_in_context(place.action(), workspace.clone())
+                .into_iter()
+                .rev()
+                .find_map(|binding| match binding.keystrokes() {
+                    [keys] => Some(keys.inner().clone()),
+                    _ => None,
+                })?;
+            Some((place.name(), keys))
+        })
+        .collect()
 }
 
 /// What a session's tab is called: its title, as stored (an item it is about as `engine`'s
@@ -2525,7 +2562,7 @@ fn rail() -> Rail {
 fn settings_entry(active: bool) -> RailItem {
     RailItem::new("place-settings", Place::Settings.icon(), Place::Settings.name())
         .active(active)
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx))
+        .on_click(|_, window, cx| window.dispatch_action(Place::Settings.action().boxed_clone(), cx))
 }
 
 /// A review's tab, named after its pull or merge request: "Review · acme/widget#12".

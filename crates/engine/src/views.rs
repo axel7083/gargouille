@@ -245,6 +245,13 @@ pub(crate) async fn list(shared: &Shared) -> Result<Vec<ViewInfo>> {
 /// What view `id` keeps, in its order: the newest first for a built-in view and a list, the
 /// board's order for a board. A list or a board that is not configured as such keeps nothing.
 pub(crate) async fn rows(shared: &Shared, id: ViewId) -> Result<Vec<ViewRow>> {
+    let mut rows = rows_kept(shared, id).await?;
+    inbox::with_pictures(shared, rows.iter_mut().map(|row| &mut row.row)).await;
+    Ok(rows)
+}
+
+/// The items view `id` keeps.
+async fn rows_kept(shared: &Shared, id: ViewId) -> Result<Vec<ViewRow>> {
     let (entries, known) = inbox::entries(shared).await?;
     let merged = merge(entries.clone(), &known);
     if let ViewId::Saved(saved_id) = &id {

@@ -177,12 +177,14 @@ fn a_ticket_has_its_description_facts_links_and_comments() {
         Section::Description(description),
         Section::Facts(facts),
         Section::Links(links),
-        Section::Discussion(comments),
+        Section::Discussion(discussion),
         Section::Transitions(transitions),
     ] = sections.as_slice()
     else {
         panic!("unexpected sections: {sections:#?}");
     };
+    assert_eq!(discussion.total, Some(12), "as Jira counts them, past those embedded");
+    let comments = &discussion.comments;
     assert!(
         read.sent()[0]
             .query
@@ -500,6 +502,27 @@ fn without_an_account_nothing_is_written() {
         Err(Error::Unauthorized(_))
     ));
     assert_eq!((read.sent(), write.sent()), (Vec::new(), Vec::new()));
+}
+
+#[test]
+fn a_ticket_whose_comments_jira_does_not_give_has_no_count() {
+    let (connector, read) = connector(Api::Cloud, true);
+    read.on(Method::Get, "/issue/OCPBUGS-7", ok(fixture!("ticket-7.json"), &[]));
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&ticket("OCPBUGS-7"), None)).unwrap()
+    else {
+        panic!("details are always read");
+    };
+
+    let discussion = sections.iter().find_map(|section| match section {
+        Section::Discussion(discussion) => Some(discussion),
+        _ => None,
+    });
+    assert_eq!(
+        discussion.map(|discussion| (discussion.comments.len(), discussion.total)),
+        Some((0, None)),
+        "no comment field: how many there are is not known"
+    );
 }
 
 // ----- one item by its key -----

@@ -218,8 +218,9 @@ pub(crate) fn parts(
             )],
             Section::Merge(merge) => vec![Part::Merge(merge_shown(merge, checks, reviews))],
             Section::Reviews(reviews) => reviews_parts(reviews, avatars).into(),
-            Section::Discussion(comments) => vec![Part::Discussion(
-                comments
+            Section::Discussion(discussion) => vec![Part::Discussion(
+                discussion
+                    .comments
                     .iter()
                     .map(|comment| comment_shown(comment, home, folds, now, avatars))
                     .collect(),

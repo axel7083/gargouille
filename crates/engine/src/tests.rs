@@ -1661,14 +1661,17 @@ fn an_opened_items_people_pictures_are_kept_and_given_to_its_view() {
             }],
             rules: Vec::new(),
         }),
-        Section::Discussion(vec![Comment {
-            id: "1".into(),
-            author: "grace".into(),
-            author_is_bot: false,
-            body: "Looks good.".into(),
-            at: Timestamp(100),
-            avatar: Some("https://avatars.example.com/u/1".into()),
-        }]),
+        Section::Discussion(gargouille_model::Discussion {
+            comments: vec![Comment {
+                id: "1".into(),
+                author: "grace".into(),
+                author_is_bot: false,
+                body: "Looks good.".into(),
+                at: Timestamp(100),
+                avatar: Some("https://avatars.example.com/u/1".into()),
+            }],
+            total: Some(1),
+        }),
     ]);
     let png = |tag: &str| gargouille_source::http::Response {
         status: 200,
@@ -1683,6 +1686,8 @@ fn an_opened_items_people_pictures_are_kept_and_given_to_its_view() {
     futures::executor::block_on(engine.sync_once()).unwrap();
     let view = futures::executor::block_on(engine.item(key(1))).unwrap().unwrap();
     assert!(view.avatars.is_empty(), "nothing read before the item is opened");
+    let rows = futures::executor::block_on(engine.inbox(InboxQuery::default())).unwrap();
+    assert_eq!(rows[0].author_picture, None, "its row: initials until it is kept");
 
     let mut changes = engine.changes();
     futures::executor::block_on(engine.refresh_details(key(1))).unwrap();
@@ -1705,6 +1710,12 @@ fn an_opened_items_people_pictures_are_kept_and_given_to_its_view() {
     assert!(author.starts_with(dir.0.join("avatars")));
     assert!(std::fs::read(author).unwrap().ends_with(b"1"));
     assert_eq!(script.pictures.sent().len(), 2, "each picture read once");
+
+    // The lists' rows draw their author's picture once it is kept.
+    let rows = futures::executor::block_on(engine.inbox(InboxQuery::default())).unwrap();
+    assert_eq!(rows[0].author_picture.as_ref(), Some(author), "the inbox's row");
+    let rows = futures::executor::block_on(engine.view(crate::ViewId::ReviewRequests)).unwrap();
+    assert_eq!(rows[0].row.author_picture.as_ref(), Some(author), "a view's row");
 }
 
 /// An opened item whose details cannot be read again (offline) still gets the pictures of the

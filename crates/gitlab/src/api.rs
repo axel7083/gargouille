@@ -49,10 +49,17 @@ pub(crate) struct Target {
     pub draft: bool,
     #[serde(default, deserialize_with = "null_as_default")]
     pub labels: Vec<String>,
-    #[serde(default, deserialize_with = "null_as_default")]
-    pub description: String,
     /// `group/project!12`: where a merge request lives, in lists across projects.
     pub references: Option<References>,
+}
+
+/// An issue's own page: what its details need.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Issue {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub description: String,
+    /// How many comments it has: notes the users wrote, not GitLab's own.
+    pub user_notes_count: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -95,6 +102,8 @@ pub(crate) struct MergeRequest {
     pub user: Option<Permissions>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub changes_count: String,
+    /// How many comments it has: notes the users wrote, not GitLab's own.
+    pub user_notes_count: u32,
     /// The project of the source branch: another one for a fork's merge request.
     pub source_project_id: Option<u64>,
     pub target_project_id: Option<u64>,

@@ -237,7 +237,7 @@ pub(crate) fn render(reference: &str, item: &Item, sections: Option<&[Section]>,
     let comments: Vec<_> = sections
         .iter()
         .filter_map(|section| match section {
-            Section::Discussion(comments) => Some(comments),
+            Section::Discussion(discussion) => Some(&discussion.comments),
             _ => None,
         })
         .flatten()
@@ -469,7 +469,7 @@ fn checks_said(checks: &[gargouille_model::Check]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use gargouille_model::{Comment, Fact, Label, Review, ReviewState, Timestamp};
+    use gargouille_model::{Comment, Discussion, Fact, Label, Review, ReviewState, Timestamp};
 
     use super::*;
 
@@ -596,7 +596,10 @@ mod tests {
             .collect();
         let sections = [
             Section::Description("d".repeat(MAX_DESCRIPTION_BYTES * 2)),
-            Section::Discussion(comments),
+            Section::Discussion(Discussion {
+                comments,
+                total: Some(3),
+            }),
         ];
         let text = render("KEY-7", &item("t"), Some(&sections), MAX_ITEM_BYTES).unwrap();
         balanced(&text);

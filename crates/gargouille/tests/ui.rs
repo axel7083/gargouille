@@ -12,7 +12,9 @@ use gargouille::state::{Interrupt, LiveQuery, Row, SessionModel};
 use gargouille::{CloseTab, NextTab, OpenSettings, Quit, Setup, Vault, Workspace};
 use gargouille_engine::{Connect, Fetch, TokenStore};
 use gargouille_model::agent::SessionKey;
-use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, ItemState, ItemType, Reason, Section, Timestamp};
+use gargouille_model::{
+    Action, Care, Discussion, FeedEntry, Item, ItemKey, ItemState, ItemType, Reason, Section, Timestamp,
+};
 use gargouille_platform::ProgramPath;
 use gargouille_platform::desktop::Desktop;
 use gargouille_platform::tray::{Tray, TrayEntry, TrayMenu};
@@ -1020,7 +1022,11 @@ fn the_inbox_groups_items_by_care_with_their_counts(cx: &mut TestAppContext) {
         let list = window.find("inbox-rows");
         assert_eq!(list.role(), Some(Role::ListBox));
         assert_eq!(list.label(), Some("Items"));
-        assert_eq!(window.find(row_id(3)).label(), Some("Change 3"));
+        assert_eq!(
+            window.find(row_id(3)).label(),
+            Some("Change 3, Open, mentioned, someone, acme/widget#3, 1970-01-01 00:00 UTC"),
+            "its state, why it is here, who wrote it, where it is and when it changed"
+        );
         assert_eq!(
             gpui_kit::base::test_support::texts(window)
                 .iter()
@@ -1317,24 +1323,28 @@ fn pull_request_details() -> Vec<Section> {
             ]
             .into(),
         ),
-        Section::Discussion(vec![
-            Comment {
-                id: "101".into(),
-                author: "grace".into(),
-                author_is_bot: false,
-                body: "Can the cache be dropped on each round?".into(),
-                at: Timestamp(1000),
-                avatar: None,
-            },
-            Comment {
-                id: "102".into(),
-                author: "ci-bot".into(),
-                author_is_bot: true,
-                body: "Coverage: 87%".into(),
-                at: Timestamp(2000),
-                avatar: None,
-            },
-        ]),
+        Section::Discussion(Discussion {
+            comments: vec![
+                Comment {
+                    id: "101".into(),
+                    author: "grace".into(),
+                    author_is_bot: false,
+                    body: "Can the cache be dropped on each round?".into(),
+                    at: Timestamp(1000),
+                    avatar: None,
+                },
+                Comment {
+                    id: "102".into(),
+                    author: "ci-bot".into(),
+                    author_is_bot: true,
+                    body: "Coverage: 87%".into(),
+                    at: Timestamp(2000),
+                    avatar: None,
+                },
+            ],
+            // Only the latest are kept: how many in all is the source's count.
+            total: Some(64),
+        }),
         Section::Links(vec![Link {
             relation: Relation::Fixes,
             key: ItemKey::issue("fake", "example.com", "acme/widget", 7),
@@ -1731,8 +1741,8 @@ fn details_with_comment(comment: &str) -> Vec<Section> {
     actionable_details()
         .into_iter()
         .map(|section| match section {
-            Section::Discussion(mut comments) => {
-                comments.push(gargouille_model::Comment {
+            Section::Discussion(mut discussion) => {
+                discussion.comments.push(gargouille_model::Comment {
                     id: "103".into(),
                     author: "alan".into(),
                     author_is_bot: false,
@@ -1740,7 +1750,8 @@ fn details_with_comment(comment: &str) -> Vec<Section> {
                     at: Timestamp(3000),
                     avatar: None,
                 });
-                Section::Discussion(comments)
+                discussion.total = discussion.total.map(|total| total + 1);
+                Section::Discussion(discussion)
             }
             other => other,
         })
@@ -1918,7 +1929,11 @@ fn a_comment_coming_as_another_goes_still_waits(cx: &mut TestAppContext) {
     let details = details_with_comment("Merged it locally, works.")
         .into_iter()
         .map(|section| match section {
-            Section::Discussion(comments) => Section::Discussion(comments.into_iter().skip(1).collect()),
+            Section::Discussion(mut discussion) => {
+                discussion.comments.remove(0);
+                discussion.total = discussion.total.map(|total| total - 1);
+                Section::Discussion(discussion)
+            }
             other => other,
         })
         .collect();
@@ -2388,13 +2403,25 @@ fn an_items_brief_stays_shown_while_its_next_one_is_written(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn without_a_model_an_item_has_no_brief_card(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    let (window, _) = open_asked(cx, &dir, &fake, false);
-    // The rules ran: the row says what they found; no card was written.
-    wait_until(cx, window, |window, _| {
-        written_by(window, (row_id(1), "brief")).as_deref() == Some("· your review is asked")
+    let (window, workspace) = open_asked(cx, &dir, &fake, false);
+    // The rules ran: the row says what they found, in a word; no card nor line was written.
+    let engine = engine(cx, &workspace);
+    wait_until(cx, window, |_, _| {
+        futures::executor::block_on(engine.inbox(gargouille_engine::InboxQuery::default()))
+            .unwrap()
+            .iter()
+            .any(|row| {
+                row.brief.as_ref().and_then(|brief| brief.rule) == Some(gargouille_engine::BriefRule::ReviewRequested)
+            })
     });
-    cx.update_window(window, |_, window, _| assert!(window.try_find("brief").is_none()))
-        .unwrap();
+    wait_until(cx, window, |window, _| {
+        written_by(window, (row_id(1), "reason")).as_deref() == Some("review requested")
+    });
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("brief").is_none());
+        assert_eq!(written_by(window, (row_id(1), "brief")), None);
+    })
+    .unwrap();
 }
 
 /// Whether `id` is drawn inside `outer`.
@@ -3178,14 +3205,17 @@ fn closing_links() -> Vec<Section> {
             relation: gargouille_model::Relation::ClosedBy,
             key: key(2),
         }]),
-        Section::Discussion(vec![gargouille_model::Comment {
-            id: "201".into(),
-            author: "grace".into(),
-            author_is_bot: false,
-            body: "It crashes on start.\nEvery time.".into(),
-            at: Timestamp(1000),
-            avatar: None,
-        }]),
+        Section::Discussion(Discussion {
+            comments: vec![gargouille_model::Comment {
+                id: "201".into(),
+                author: "grace".into(),
+                author_is_bot: false,
+                body: "It crashes on start.\nEvery time.".into(),
+                at: Timestamp(1000),
+                avatar: None,
+            }],
+            total: Some(1),
+        }),
     ]
 }
 
@@ -3500,7 +3530,7 @@ fn an_items_empty_sections_are_left_out(cx: &mut TestAppContext) {
         Section::Description(" \n\n".into()),
         Section::Checks(Vec::new()),
         Section::Reviews(gargouille_model::Reviews::default()),
-        Section::Discussion(Vec::new()),
+        Section::Discussion(Discussion::default()),
         Section::Links(Vec::new()),
     ]);
     let window = open(cx, setup(&dir, &fake, SOURCES));
@@ -3544,14 +3574,17 @@ fn a_description_and_its_comments_read_as_safe_markdown(cx: &mut TestAppContext)
              <img src=x onerror=alert(1)>"
                 .into(),
         ),
-        Section::Discussion(vec![gargouille_model::Comment {
-            id: "301".into(),
-            author: "grace".into(),
-            author_is_bot: false,
-            body: "Can it be **dropped** on each round, as in https://example.com/acme/widget/pull/2?".into(),
-            at: Timestamp(1000),
-            avatar: None,
-        }]),
+        Section::Discussion(Discussion {
+            comments: vec![gargouille_model::Comment {
+                id: "301".into(),
+                author: "grace".into(),
+                author_is_bot: false,
+                body: "Can it be **dropped** on each round, as in https://example.com/acme/widget/pull/2?".into(),
+                at: Timestamp(1000),
+                avatar: None,
+            }],
+            total: Some(1),
+        }),
     ]);
     let window = open(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
@@ -3787,8 +3820,14 @@ fn ten_thousand_rows_draw_only_those_in_view_a_page_at_a_time(cx: &mut TestAppCo
             item_type: ItemType::PullRequest,
             state: ItemState::Open,
             care: Care::NeedsMe,
-            meta: "acme/widget · review requested".into(),
+            reference: format!("acme/widget#{number}").into(),
+            reason: Some(("review requested".into(), gargouille_ui::Tone::Info)),
+            author: Some("someone".into()),
+            author_picture: None,
             brief: None,
+            checks: None,
+            comments: None,
+            time: ("2h".into(), "2026-12-11 10:00 UTC".into()),
             group: None,
             moved: false,
             done: false,
@@ -12529,16 +12568,10 @@ fn a_pull_request_is_written_as_its_kind_writes_it_in_the_inbox_and_the_composer
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find(row_id(7)).is_some());
     cx.update_window(window, |_, window, _| {
-        let said: Vec<String> = gpui_kit::base::test_support::texts(window)
-            .iter()
-            .filter(|text| text.path().contains(&row_id(7)))
-            .map(|text| text.text().to_owned())
-            .collect();
-        assert!(
-            said.iter().any(|text| text.starts_with("acme/widget#7")),
-            "the row says where it is: {said:?}"
-        );
-        assert!(!said.iter().any(|text| text.contains("acme/widget!7")), "{said:?}");
+        // Where it is: in the row's name (and its title's tooltip), why it is here drawn instead.
+        let said = window.find(row_id(7)).label().unwrap_or_default().to_owned();
+        assert!(said.contains(", acme/widget#7,"), "the row says where it is: {said}");
+        assert!(!said.contains("acme/widget!7"), "{said}");
     })
     .unwrap();
 
@@ -14112,6 +14145,45 @@ fn a_view_opens_in_its_tab_in_groups_and_the_filter_narrows_it(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn inbox_and_view_rows_say_who_wrote_it_why_it_is_here_its_checks_comments_and_when(cx: &mut TestAppContext) {
+    let fake = views_fake();
+    *fake.details.lock().unwrap() = Some(pull_request_details());
+    let dir = TempDir::new();
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES_WITH_BOARD));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    // What its details say, once read (the item opened once): no row reads them.
+    futures::executor::block_on(engine(cx, &workspace).refresh_details(key(1))).unwrap();
+    // Its state; why it is here, now its reviews say the review asked was given; its author; one
+    // check failed (another runs), its comments as its source counts them; when it changed.
+    let said = "Change 1, Open, reviewed, someone, acme/widget#1, 1 check failing, 64 comments, 1970-01-01 00:00 UTC";
+    wait_until(cx, window, |window, _| window.find(row_id(1)).label() == Some(said));
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(said_label(window, (row_id(1), "reason")).as_deref(), Some("reviewed"));
+        // Details never read: who and why, no checks nor comments.
+        assert_eq!(
+            window.find(row_id(4)).label(),
+            Some("Change 4, Open, mentioned, someone, acme/widget#4, 1970-01-01 00:00 UTC")
+        );
+    })
+    .unwrap();
+
+    click(cx, window, "place-views");
+    click(cx, window, view_entry("review_requests"));
+    wait_until(cx, window, |window, _| window.try_find(view_row(1)).is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find(view_row(1)).label(), Some(said), "as in the inbox");
+        assert!(
+            window
+                .find(view_row(3))
+                .label()
+                .is_some_and(|label| label.starts_with("Change 3, Draft, ")),
+            "a draft says so"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn a_selected_item_is_previewed_and_start_a_session_opens_its_tab_ready(cx: &mut TestAppContext) {
     let (_dir, window, _) = open_views(cx);
     click(cx, window, view_entry("review_requests"));
@@ -15261,6 +15333,37 @@ fn an_items_head_shows_its_authors_picture_once_kept(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| {
         !paints_initials(window, child_of("item-header", "author-avatar"))
     });
+}
+
+/// An item's row in the inbox and in a view shows its author's picture once kept (read when the
+/// item was opened), their initials until then (#521).
+#[gpui_kit::test]
+fn an_items_rows_show_its_authors_picture_once_kept(cx: &mut TestAppContext) {
+    let fake = views_fake();
+    let mut entries = fake.entries.lock().unwrap().clone();
+    entries[0].item.author_avatar = Some("https://avatars.example.com/u/1".into());
+    *fake.entries.lock().unwrap() = entries;
+    fake.pictures
+        .lock()
+        .unwrap()
+        .insert("https://avatars.example.com/u/1".into(), PICTURE.to_vec());
+    let dir = TempDir::new();
+    let window = open(cx, setup(&dir, &fake, SOURCES_WITH_BOARD));
+    let avatar = || gpui_kit::ElementId::from((row_id(1), "author"));
+    wait_until(cx, window, |window, _| window.try_find(avatar()).is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(paints_initials(window, avatar()), "not kept yet: initials");
+    })
+    .unwrap();
+
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| !paints_initials(window, avatar()));
+
+    click(cx, window, "place-views");
+    click(cx, window, view_entry("review_requests"));
+    let in_view = || gpui_kit::ElementId::from((view_row(1), "author"));
+    wait_until(cx, window, |window, _| window.try_find(in_view()).is_some());
+    wait_until(cx, window, |window, _| !paints_initials(window, in_view()));
 }
 
 /// A review thread's comments show their authors' pictures once kept (#521).

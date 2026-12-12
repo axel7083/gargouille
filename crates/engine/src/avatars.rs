@@ -537,7 +537,7 @@ pub(crate) fn of(item: &Item, sections: &[Section]) -> Vec<String> {
     for section in sections {
         match section {
             Section::Reviews(reviews) => reviews.reviewers.iter().for_each(|review| add(&review.avatar)),
-            Section::Discussion(comments) => comments.iter().for_each(|comment| add(&comment.avatar)),
+            Section::Discussion(discussion) => discussion.comments.iter().for_each(|comment| add(&comment.avatar)),
             _ => {}
         }
     }

@@ -14,7 +14,7 @@ pub enum Section {
     /// Reviews, latest per reviewer, and the approval rules to meet.
     Reviews(Reviews),
     /// The conversation.
-    Discussion(Vec<Comment>),
+    Discussion(Discussion),
     /// Related items.
     Links(Vec<Link>),
     /// Short facts: branches, priority, fix version…
@@ -374,6 +374,16 @@ pub enum ReviewState {
     Dismissed,
 }
 
+/// An item's conversation: its latest comments, and how many there are in all.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Discussion {
+    /// The latest comments, oldest first: [`LATEST_COMMENTS`] at most.
+    pub comments: Vec<Comment>,
+    /// How many comments it has in all, as its source counts them; `None` when the source did not
+    /// say.
+    pub total: Option<u32>,
+}
+
 /// One comment of the conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comment {
@@ -480,6 +490,73 @@ impl Check {
     }
 }
 
+/// How many comments a source's details keep at most: the latest. A [`Discussion`]'s total says
+/// how many it has.
+pub const LATEST_COMMENTS: usize = 50;
+
+/// How a change's checks stand, counted: what a list's row says of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChecksSummary {
+    /// Ended failing ([`Check::failed`]).
+    pub failed: u32,
+    /// Queued or running.
+    pub running: u32,
+    /// Ended otherwise: passed, skipped, neutral.
+    pub passed: u32,
+}
+
+impl ChecksSummary {
+    /// `checks` counted; `None` without any.
+    #[must_use]
+    pub fn of(checks: &[Check]) -> Option<Self> {
+        if checks.is_empty() {
+            return None;
+        }
+        let mut summary = Self {
+            failed: 0,
+            running: 0,
+            passed: 0,
+        };
+        for check in checks {
+            let count = if check.failed() {
+                &mut summary.failed
+            } else if check.status == CheckStatus::Completed {
+                &mut summary.passed
+            } else {
+                &mut summary.running
+            };
+            *count = count.saturating_add(1);
+        }
+        Some(summary)
+    }
+}
+
+/// What an item's details say at a glance, for a list's row: how its checks stand and how many
+/// comments it has, each when known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DetailCounts {
+    /// Its checks, when it has some.
+    pub checks: Option<ChecksSummary>,
+    /// How many comments it has, when its source said ([`Discussion::total`]).
+    pub comments: Option<u32>,
+}
+
+impl DetailCounts {
+    /// What `sections` say.
+    #[must_use]
+    pub fn of(sections: &[Section]) -> Self {
+        let mut counts = Self::default();
+        for section in sections {
+            match section {
+                Section::Checks(checks) => counts.checks = ChecksSummary::of(checks),
+                Section::Discussion(discussion) => counts.comments = discussion.total,
+                _ => {}
+            }
+        }
+        counts
+    }
+}
+
 /// Whether every check of `checks` in run `run` has ended: a run's jobs run again once it has.
 #[must_use]
 pub fn run_ended(checks: &[Check], run: &str) -> bool {
@@ -570,6 +647,81 @@ mod tests {
             ],
             "run 1 still runs; a commit status has no run"
         );
+    }
+
+    #[test]
+    fn checks_are_counted_failed_running_and_passed_and_comments_as_the_source_counts_them() {
+        let check = |status, conclusion| Check {
+            name: "c".into(),
+            status,
+            conclusion,
+            url: None,
+            run_id: None,
+            job_id: None,
+            started_at: None,
+            completed_at: None,
+            steps: Vec::new(),
+        };
+        let done = CheckStatus::Completed;
+        let checks = [
+            check(done, Some(CheckConclusion::Failure)),
+            check(done, Some(CheckConclusion::TimedOut)),
+            check(CheckStatus::InProgress, None),
+            check(CheckStatus::Queued, None),
+            check(done, Some(CheckConclusion::Success)),
+            check(done, Some(CheckConclusion::Skipped)),
+        ];
+        assert_eq!(
+            ChecksSummary::of(&checks),
+            Some(ChecksSummary {
+                failed: 2,
+                running: 2,
+                passed: 2
+            })
+        );
+        assert_eq!(ChecksSummary::of(&[]), None, "no checks, nothing to say");
+
+        let comment = Comment {
+            id: "1".into(),
+            author: "ada".into(),
+            author_is_bot: false,
+            body: String::new(),
+            at: crate::Timestamp(0),
+            avatar: None,
+        };
+        // The source's total, not the latest comments it kept.
+        let counts = DetailCounts::of(&[
+            Section::Checks(checks.to_vec()),
+            Section::Discussion(Discussion {
+                comments: vec![comment.clone(); 3],
+                total: Some(160),
+            }),
+        ]);
+        assert_eq!(counts.checks.map(|checks| checks.failed), Some(2));
+        assert_eq!(counts.comments, Some(160));
+        let unsaid = DetailCounts::of(&[Section::Discussion(Discussion {
+            comments: vec![comment; 3],
+            total: None,
+        })]);
+        assert_eq!(
+            (unsaid.checks, unsaid.comments),
+            (None, None),
+            "a source that does not count them: not known"
+        );
+    }
+
+    #[test]
+    fn a_discussion_serializes_its_latest_comments_and_its_total() {
+        let section = Section::Discussion(Discussion {
+            comments: Vec::new(),
+            total: Some(7),
+        });
+        let json = serde_json::to_value(&section).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"section": "discussion", "data": {"comments": [], "total": 7}})
+        );
+        assert_eq!(serde_json::from_value::<Section>(json).unwrap(), section);
     }
 
     #[test]

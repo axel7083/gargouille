@@ -416,6 +416,9 @@ mod tests {
             by_me: false,
             moved: false,
             brief: None,
+            checks: None,
+            comments: None,
+            author_picture: None,
         }
     }
 

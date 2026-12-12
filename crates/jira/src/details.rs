@@ -1,13 +1,13 @@
 //! A ticket's details, as sections.
 
-use gargouille_model::{Comment, Fact, ItemKey, Link, Relation, Section, Timestamp, Transition};
+use gargouille_model::{Comment, Discussion, Fact, ItemKey, Link, Relation, Section, Timestamp, Transition};
 use gargouille_source::Result;
 use gargouille_source::http::Request;
 
 use crate::{JiraConnector, KIND, api, text, time};
 
-/// The latest comments shown.
-const COMMENTS: usize = 50;
+/// The latest comments kept: the rows count them from the source's total.
+const COMMENTS: usize = gargouille_model::LATEST_COMMENTS;
 /// The fields the panel reads.
 const FIELDS: &str =
     "summary,status,issuetype,priority,assignee,reporter,fixVersions,parent,issuelinks,description,comment";
@@ -89,9 +89,11 @@ pub(crate) async fn ticket(connector: &JiraConnector, key: &str) -> Result<Vec<S
         }
     }));
 
-    let mut comments: Vec<Comment> = fields
+    // Without the field, how many there are is not known.
+    let (comments, total) = fields
         .comment
-        .map_or_default(|comments| comments.comments)
+        .map_or((Vec::new(), None), |comments| (comments.comments, Some(comments.total)));
+    let mut comments: Vec<Comment> = comments
         .into_iter()
         .map(|comment| Comment {
             id: comment.id,
@@ -109,7 +111,7 @@ pub(crate) async fn ticket(connector: &JiraConnector, key: &str) -> Result<Vec<S
         Section::Description(text::plain(&fields.description)),
         Section::Facts(facts),
         Section::Links(links),
-        Section::Discussion(comments),
+        Section::Discussion(Discussion { comments, total }),
         Section::Transitions(transitions),
     ])
 }

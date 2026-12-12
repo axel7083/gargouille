@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use gargouille_model::{
-    ChangeSize, Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, ItemKey, Link, MergeMessage,
+    ChangeSize, Check, CheckConclusion, CheckStatus, CheckStep, Comment, Discussion, Fact, ItemKey, Link, MergeMessage,
     MergeMethod, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, ReviewState, RuleState,
     Section, Timestamp,
 };
@@ -13,8 +13,8 @@ use gargouille_source::{Error, Fetched, Result, Validator};
 use crate::me::Me;
 use crate::{GitHubConnector, KIND, api};
 
-/// The latest comments shown.
-const COMMENTS: usize = 50;
+/// The latest comments kept: the rows count them from the source's total.
+const COMMENTS: usize = gargouille_model::LATEST_COMMENTS;
 /// Pages read at most for one list (reviews, check runs): 1 000 entries.
 const MAX_PAGES: usize = 10;
 
@@ -131,7 +131,10 @@ pub(crate) async fn pull_request(
     }
     sections.push(Section::Reviews(reviews.into()));
     sections.push(Section::Checks(checks));
-    sections.push(Section::Discussion(comments));
+    sections.push(Section::Discussion(Discussion {
+        comments,
+        total: Some(pull.comments.saturating_add(pull.review_comments)),
+    }));
     let validator = match (pull_etag, runs_etag, status_etag) {
         (Some(pull_etag), Some(runs), Some(status)) => Some(
             PullVersion {
@@ -186,7 +189,10 @@ pub(crate) async fn issue(
     if !closing.is_empty() {
         sections.push(Section::Links(closing));
     }
-    sections.push(Section::Discussion(comments));
+    sections.push(Section::Discussion(Discussion {
+        comments,
+        total: Some(issue.comments),
+    }));
     Ok(Fetched::Fresh {
         value: sections,
         validator: response.etag().map(|etag| Validator(etag.to_owned())),

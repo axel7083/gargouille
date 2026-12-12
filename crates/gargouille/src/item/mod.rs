@@ -67,7 +67,7 @@ pub fn suggestions(view: &ItemView) -> Vec<&'static str> {
     });
     let discussed = sections
         .iter()
-        .any(|section| matches!(section, Section::Discussion(comments) if !comments.is_empty()));
+        .any(|section| matches!(section, Section::Discussion(discussion) if !discussion.comments.is_empty()));
     [
         (failed, "start.suggest.checks"),
         (change, "start.suggest.review"),
@@ -408,7 +408,8 @@ fn participants(author: Option<&str>, sections: &[Section]) -> Vec<String> {
     }
     for section in sections {
         match section {
-            Section::Discussion(comments) => comments
+            Section::Discussion(discussion) => discussion
+                .comments
                 .iter()
                 .filter(|comment| !comment.author_is_bot)
                 .for_each(|comment| add(&comment.author)),

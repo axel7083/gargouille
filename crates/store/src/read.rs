@@ -2,7 +2,8 @@ use std::collections::HashMap;
 
 use gargouille_model::agent::ConfigValue;
 use gargouille_model::{
-    Care, Item, ItemKey, ItemState, ItemType, Label, Quota, Reason, Reviews, Revision, Section, Timestamp,
+    Care, ChecksSummary, DetailCounts, Item, ItemKey, ItemState, ItemType, Label, Quota, Reason, Reviews, Revision,
+    Section, Timestamp,
 };
 use rusqlite::{Connection, OptionalExtension as _, Row};
 
@@ -271,6 +272,50 @@ impl<'a> Reader<'a> {
             reviews.insert(key, (Timestamp(version), data));
         }
         Ok(reviews)
+    }
+
+    /// What the details of every item with checks or a comment count say of them, at a glance
+    /// (counted when they were written), with the item's update time they were read at (details
+    /// read before that was stored are left out).
+    ///
+    /// # Errors
+    ///
+    /// When the query fails or a stored key is corrupt.
+    pub fn detail_counts(&self) -> Result<HashMap<ItemKey, (Timestamp, DetailCounts)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT key, version, checks_failed, checks_running, checks_passed, comments FROM details
+             WHERE version IS NOT NULL AND (checks_failed IS NOT NULL OR comments IS NOT NULL)",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let checks = match (row.get(2)?, row.get(3)?, row.get(4)?) {
+                (Some(failed), Some(running), Some(passed)) => Some(ChecksSummary {
+                    failed,
+                    running,
+                    passed,
+                }),
+                _ => None,
+            };
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                DetailCounts {
+                    checks,
+                    comments: row.get(5)?,
+                },
+            ))
+        })?;
+        let mut counts = HashMap::new();
+        for row in rows {
+            let (key, version, said) = row?;
+            let key: ItemKey = key
+                .parse()
+                .map_err(|error: gargouille_model::KeyError| Error::Corrupt {
+                    column: "details.key",
+                    reason: error.to_string(),
+                })?;
+            counts.insert(key, (Timestamp(version), said));
+        }
+        Ok(counts)
     }
 
     /// What the user decided about `key` (default when nothing).

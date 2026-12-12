@@ -13,7 +13,7 @@ use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Radius, Space, Width};
 use gargouille_ui::{
     Button, ButtonVariant, Card, Empty, GroupedList, IconName, Input, InputEvent, InputState, Item, ItemIcon, ItemMark,
-    ItemRow, ItemVariant, Label, LabelTag, ListBox, ListGroup, RelativeTime,
+    ItemRow, ItemVariant, Label, LabelTag, ListBox, ListGroup,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -21,7 +21,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, div,
 };
 
-use crate::inbox::item_menu;
+use crate::inbox::{item_menu, with_facts};
 use crate::item::ItemPanel;
 use crate::state::{Bridge, ViewItem, ViewModel};
 use crate::text;
@@ -234,7 +234,7 @@ impl ViewPage {
     /// Whether `item` shows through the filter: it matches the search typed (free text in its
     /// title, reference or labels; qualifiers such as `author:` or `is:draft`).
     fn passes(&self, item: &ViewItem) -> bool {
-        self.search.is_empty() || self.search.matches(&item.facts, &item.reference)
+        self.search.is_empty() || self.search.matches(&item.facts, &item.row.reference)
     }
 
     /// Puts the items that show through the filter in their groups, or their columns.
@@ -384,19 +384,17 @@ impl ViewPage {
         let (engine, done, menu_key) = (Arc::clone(&self.engine), item.row.done, key.clone());
         let live = Rc::clone(self.bridge.read(cx).live());
         let on_open = Rc::clone(&self.on_open);
-        ItemRow::new(
-            ElementId::Name(id.clone().into()),
-            item.row.item_type,
-            item.row.state,
-            item.row.title.clone(),
+        with_facts(
+            ItemRow::new(
+                ElementId::Name(id.clone().into()),
+                item.row.item_type,
+                item.row.state,
+                item.row.title.clone(),
+            ),
+            &item.row,
+            &id,
         )
         .when_some(source, ItemRow::source)
-        .meta(item.row.meta.clone())
-        .time(RelativeTime::new(
-            ElementId::Name(format!("{id}-time").into()),
-            item.time.0.clone(),
-            item.time.1.clone(),
-        ))
         .selected(selected)
         .highlighted(selected && keyboard)
         .muted(muted || item.row.done)
@@ -558,21 +556,19 @@ impl ViewPage {
             .max_w_full()
             .overflow_hidden()
         });
-        let card = Card::new(ElementId::Name(format!("{id}-card").into()))
-            .label(item.row.title.clone())
-            .p(Space::Md)
-            .gap(Space::Xs)
-            .when(selected, |card| card.border_color(primary))
-            .child(
-                row()
-                    .gap(Space::Xs)
-                    .child(self.mark(item))
-                    .child(Label::secondary(item.reference.clone()).id(ElementId::Name(format!("{id}-ref").into()))),
-            )
-            .child(Label::new(item.row.title.clone()).id(ElementId::Name(format!("{id}-title").into())))
-            .when(!item.labels.is_empty(), |card| {
-                card.child(row().flex_wrap().gap(Space::Xs).children(labels))
-            });
+        let card =
+            Card::new(ElementId::Name(format!("{id}-card").into()))
+                .label(item.row.title.clone())
+                .p(Space::Md)
+                .gap(Space::Xs)
+                .when(selected, |card| card.border_color(primary))
+                .child(row().gap(Space::Xs).child(self.mark(item)).child(
+                    Label::secondary(item.row.reference.clone()).id(ElementId::Name(format!("{id}-ref").into())),
+                ))
+                .child(Label::new(item.row.title.clone()).id(ElementId::Name(format!("{id}-title").into())))
+                .when(!item.labels.is_empty(), |card| {
+                    card.child(row().flex_wrap().gap(Space::Xs).children(labels))
+                });
         div()
             .id(ElementId::Name(id.into()))
             .test_support()

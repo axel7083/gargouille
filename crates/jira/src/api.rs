@@ -142,6 +142,8 @@ pub(crate) struct IssueLink {
 pub(crate) struct Comments {
     #[serde(default, deserialize_with = "null_as_default")]
     pub comments: Vec<Comment>,
+    /// How many comments the ticket has, those not embedded too.
+    pub total: u32,
 }
 
 #[derive(Debug, Deserialize)]

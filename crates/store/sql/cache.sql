@@ -57,7 +57,14 @@ CREATE TABLE details (
   validator  TEXT,                            -- ETag or updated_at the sections were read at
   version    INTEGER,                         -- the item's updated_at they were read at (or confirmed)
   fetched_at INTEGER NOT NULL,
-  rev        INTEGER NOT NULL
+  rev        INTEGER NOT NULL,
+  -- What a list's row says of them, counted as they are written: the checks failed, running and
+  -- passed (NULL without any), and the comments as the source counts them (NULL when unknown).
+  checks_failed  INTEGER,
+  checks_running INTEGER,
+  checks_passed  INTEGER,
+  comments       INTEGER,
+  CHECK ((checks_failed IS NULL) = (checks_running IS NULL) AND (checks_failed IS NULL) = (checks_passed IS NULL))
 ) STRICT;
 
 -- Links the sources state (native) or that we parse from text: fixes, blocks, sub-issue…

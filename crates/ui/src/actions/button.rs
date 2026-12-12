@@ -68,8 +68,23 @@ pub struct Button {
     style: StyleRefinement,
 }
 
-/// The action a [`Button`]'s keys run, and the key context they are bound in.
-type Shortcut = (Rc<dyn gpui_kit::Action>, Option<SharedString>);
+/// The action a [`Button`]'s keys run, and the key context they are bound in: the keys its
+/// tooltip shows.
+#[derive(Clone)]
+pub(crate) struct Shortcut {
+    action: Rc<dyn gpui_kit::Action>,
+    context: Option<SharedString>,
+}
+
+impl Shortcut {
+    /// The keys bound to `action` in `context`.
+    pub(crate) fn new(action: &dyn gpui_kit::Action, context: Option<&str>) -> Self {
+        Self {
+            action: Rc::from(action.boxed_clone()),
+            context: context.map(|context| context.to_owned().into()),
+        }
+    }
+}
 
 /// Whether Tab stops on a [`Button`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,10 +176,14 @@ impl Button {
     /// tooltip, then the keys.
     #[must_use]
     pub fn shortcut(mut self, action: &dyn gpui_kit::Action, context: Option<&str>) -> Self {
-        self.shortcut = Some((
-            Rc::from(action.boxed_clone()),
-            context.map(|context| context.to_owned().into()),
-        ));
+        self.shortcut = Some(Shortcut::new(action, context));
+        self
+    }
+
+    /// [`Button::shortcut`], from a [`Shortcut`] its owner keeps.
+    #[must_use]
+    pub(crate) fn with_shortcut(mut self, shortcut: Option<Shortcut>) -> Self {
+        self.shortcut = shortcut;
         self
     }
 
@@ -258,7 +277,7 @@ impl Button {
             Icon::Alone(icon) => button = button.icon(icon),
         }
         match (tooltip, &self.shortcut) {
-            (Some(tooltip), Some((action, context))) => {
+            (Some(tooltip), Some(Shortcut { action, context })) => {
                 button = button.tooltip_with_action(tooltip, action.as_ref(), context.as_deref());
             }
             (Some(tooltip), None) => button = button.tooltip(tooltip),

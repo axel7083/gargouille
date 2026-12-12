@@ -54,6 +54,7 @@ fn main() {
         .with_assets(gargouille_ui::Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            gargouille_ui::stories::bind_keys(cx);
             gargouille_ui::theme::register_fonts(cx).expect("the bundled fonts load");
             gargouille_ui::theme::set_mode(mode, cx);
             #[allow(

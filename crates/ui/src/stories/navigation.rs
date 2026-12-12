@@ -695,24 +695,25 @@ fn panel_header_status(_: &mut Window, _: &mut App) -> AnyElement {
 gpui_kit::actions!(
     stories,
     [
-        /// Hides the story's panel: bound to Ctrl+B for the story, as the app binds its own.
+        /// Hides the story's panel: bound to Ctrl+B for the stories ([`super::bind_keys`]), as the
+        /// app binds its own.
         HidePanel
     ]
 );
 
+/// The key context the stories' keys are bound in.
+pub(super) const STORY_KEYS: &str = "Story";
+
 /// The collapse button, the pointer resting on it: its tooltip names it, then the keys that do
 /// the same.
-fn panel_header_collapse_shortcut(window: &mut Window, cx: &mut App) -> AnyElement {
-    if window.highest_precedence_binding_for_action(&HidePanel).is_none() {
-        cx.bind_keys([gpui_kit::KeyBinding::new("ctrl-b", HidePanel, None)]);
-    }
+fn panel_header_collapse_shortcut(_: &mut Window, _: &mut App) -> AnyElement {
     div()
         .w(crate::tokens::Width::Side)
         .child(
             PanelHeader::new("collapse-keys", "Inbox")
                 .count(5)
                 .on_collapse("Hide the inbox", |_, _, _| {})
-                .collapse_shortcut(&HidePanel, None)
+                .collapse_shortcut(&HidePanel, Some(STORY_KEYS))
                 .show_actions(true),
         )
         .into_any_element()

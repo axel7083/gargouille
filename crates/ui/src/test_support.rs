@@ -33,14 +33,15 @@ pub fn headless_app() -> HeadlessAppContext {
     cx.update(|cx| {
         crate::theme::register_fonts(cx).expect("the bundled fonts load");
         gpui_kit::init(cx);
+        crate::stories::bind_keys(cx);
         cx.set_reduce_motion(true);
     });
     cx
 }
 
 /// Draws `story` in `mode` at its size, the pointer on the element it names
-/// ([`pointer`](crate::stories::pointer)) or resting on a part past the tooltip delay
-/// ([`rest`](crate::stories::rest)), and returns the pixels.
+/// ([`pointer`](crate::stories::pointer)), past the tooltip delay if it says so, and returns the
+/// pixels.
 ///
 /// # Errors
 ///
@@ -59,9 +60,9 @@ pub fn render_story(cx: &mut HeadlessAppContext, story: &Story, mode: ThemeMode)
         })?
         .into();
     cx.run_until_parked();
-    if let Some(element) = crate::stories::pointer(story.name) {
+    if let Some(pointer) = crate::stories::pointer(story.name) {
         cx.update_window(handle, |_, window, cx| {
-            let position = window.find(element).bounds().center();
+            let position = window.find(pointer.element()).bounds().center();
             window.dispatch_event(
                 gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
                     position,
@@ -71,26 +72,11 @@ pub fn render_story(cx: &mut HeadlessAppContext, story: &Story, mode: ThemeMode)
                 cx,
             );
         })?;
-        cx.run_until_parked();
-    }
-    if let Some((element, part)) = crate::stories::rest(story.name) {
-        cx.update_window(handle, |_, window, cx| {
-            let position = window
-                .find((gpui_kit::ElementId::from(element), part))
-                .bounds()
-                .center();
-            window.dispatch_event(
-                gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
-                    position,
-                    pressed_button: None,
-                    modifiers: gpui_kit::Modifiers::default(),
-                }),
-                cx,
-            );
-        })?;
-        // Past the delay a tooltip waits before it shows.
-        let delay = cx.update(|cx| gpui_kit::base::TooltipDefaults::global(cx).show_delay());
-        cx.advance_clock(delay * 2);
+        if pointer.rest == crate::stories::Rest::PastTooltipDelay {
+            // The fake clock reaches the delay: the tooltip's timer fires.
+            let delay = cx.update(|cx| gpui_kit::base::TooltipDefaults::global(cx).show_delay());
+            cx.advance_clock(delay);
+        }
         cx.run_until_parked();
     }
     let image = cx.capture_screenshot(handle);

@@ -8,6 +8,7 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
 };
 
+use crate::actions::Shortcut;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{Button, ButtonVariant, ISLAND_GROUP, Label};
 
@@ -32,7 +33,7 @@ pub struct PanelHeader {
     status: Option<AnyElement>,
     actions: Vec<AnyElement>,
     collapse: Option<(SharedString, ClickHandler)>,
-    collapse_keys: Option<(Rc<dyn gpui_kit::Action>, Option<SharedString>)>,
+    collapse_keys: Option<Shortcut>,
     show_actions: bool,
 }
 
@@ -88,13 +89,11 @@ impl PanelHeader {
     }
 
     /// The keys that collapse the panel too, shown in the collapse button's tooltip: those bound
-    /// to `action` in `context` ([`Button::shortcut`]).
+    /// to `action` in `context` ([`Button::shortcut`]). Without [`PanelHeader::on_collapse`]
+    /// there is no button to show them.
     #[must_use]
     pub fn collapse_shortcut(mut self, action: &dyn gpui_kit::Action, context: Option<&str>) -> Self {
-        self.collapse_keys = Some((
-            Rc::from(action.boxed_clone()),
-            context.map(|context| context.to_owned().into()),
-        ));
+        self.collapse_keys = Some(Shortcut::new(action, context));
         self
     }
 
@@ -119,9 +118,7 @@ impl RenderOnce for PanelHeader {
             Button::icon((self.id.clone(), "collapse"), IconName::Minus, label)
                 .variant(ButtonVariant::Ghost)
                 .size(ControlSize::Sm)
-                .when_some(keys, |button, (action, context)| {
-                    button.shortcut(action.as_ref(), context.as_deref())
-                })
+                .with_shortcut(keys)
                 .on_click(move |event, window, cx| handler(event, window, cx))
         });
         let show = self.show_actions || within.contains_focused(window, cx);

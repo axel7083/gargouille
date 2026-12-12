@@ -10,7 +10,7 @@
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, FontWeight, Rems, Size, Window, div, rems, size};
+use gpui_kit::{AnyElement, App, ElementId, FontWeight, Rems, Size, Window, div, rems, size};
 
 use crate::Label;
 use crate::tokens::{Radius, Space, Typography, TypographyExt as _};
@@ -51,30 +51,82 @@ pub struct Story {
     pub render: fn(&mut Window, &mut App) -> AnyElement,
 }
 
-/// The stories drawn with the pointer resting on an element, by its id, at its centre: over what
-/// shows on hover. Every other story has the pointer outside.
-const POINTERS: &[(&str, &str)] = &[
-    ("linked-items-hover", "hover-20063"),
-    ("linked-items-long", "long-1633"),
-];
-
-/// The stories drawn with the pointer resting on a part of an element (its id, the part's name)
-/// past the tooltip delay: the tooltip it shows.
-const RESTS: &[(&str, (&str, &str))] = &[("panel-header-collapse-shortcut", ("collapse-keys", "collapse"))];
-
-/// The part of an element the pointer rests on, past the tooltip delay, while the story `name`
-/// is captured, if any.
-#[must_use]
-pub fn rest(name: &str) -> Option<(&'static str, &'static str)> {
-    RESTS.iter().find_map(|(story, part)| (*story == name).then_some(*part))
+/// Where the pointer rests while a story is captured: on an element, at its centre.
+#[derive(Debug, Clone, Copy)]
+pub struct Pointer {
+    /// The element's id.
+    pub id: &'static str,
+    /// A part of it, its id `(id, part)`: a button a component draws.
+    pub part: Option<&'static str>,
+    /// How long it rests there.
+    pub rest: Rest,
 }
 
-/// The id of the element the pointer rests on while the story `name` is captured, if any.
+impl Pointer {
+    /// The id of the element it rests on.
+    #[must_use]
+    pub fn element(&self) -> ElementId {
+        match self.part {
+            Some(part) => (ElementId::from(self.id), part).into(),
+            None => self.id.into(),
+        }
+    }
+}
+
+/// How long the pointer rests before a story is captured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rest {
+    /// Until what shows on hover is drawn.
+    Hover,
+    /// Past the tooltip delay: the tooltip shows.
+    PastTooltipDelay,
+}
+
+/// The stories drawn with the pointer resting on an element, over what shows on hover or past
+/// the tooltip delay. Every other story has the pointer outside.
+const POINTERS: &[(&str, Pointer)] = &[
+    (
+        "linked-items-hover",
+        Pointer {
+            id: "hover-20063",
+            part: None,
+            rest: Rest::Hover,
+        },
+    ),
+    (
+        "linked-items-long",
+        Pointer {
+            id: "long-1633",
+            part: None,
+            rest: Rest::Hover,
+        },
+    ),
+    (
+        "panel-header-collapse-shortcut",
+        Pointer {
+            id: "collapse-keys",
+            part: Some("collapse"),
+            rest: Rest::PastTooltipDelay,
+        },
+    ),
+];
+
+/// Where the pointer rests while the story `name` is captured, if anywhere.
 #[must_use]
-pub fn pointer(name: &str) -> Option<&'static str> {
+pub fn pointer(name: &str) -> Option<Pointer> {
     POINTERS
         .iter()
-        .find_map(|(story, element)| (*story == name).then_some(*element))
+        .find_map(|(story, pointer)| (*story == name).then_some(*pointer))
+}
+
+/// Binds the keys the stories show, once for the app that draws them (the visual tests, the
+/// gallery): a story's render changes nothing in the app.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([gpui_kit::KeyBinding::new(
+        "ctrl-b",
+        navigation::HidePanel,
+        Some(navigation::STORY_KEYS),
+    )]);
 }
 
 /// All stories, in the order the gallery shows them.

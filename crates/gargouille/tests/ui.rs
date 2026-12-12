@@ -3603,8 +3603,9 @@ fn the_more_menu_holds_the_less_frequent_actions(cx: &mut TestAppContext) {
     })
     .unwrap();
     let items = menu_items(cx, window, "item-more");
-    assert_eq!(labels(&items), ["Close", "Open in the browser", "Copy link"]);
-    let close = items[0].1.clone();
+    // What reads it first, so opening the page is the menu's first entry; what writes after.
+    assert_eq!(labels(&items), ["Open in the browser", "Copy link", "Close"]);
+    let close = items[2].1.clone();
     cx.update_window(window, |_, window, cx| window.click(close, cx))
         .unwrap();
     confirm(cx, window);
@@ -6095,8 +6096,11 @@ fn an_item_opens_in_one_tab_and_its_tab_closes(cx: &mut TestAppContext) {
     );
     cx.update_window(window, |_, window, _| {
         assert_eq!(window.find("tabs-close-0").label(), Some("Close acme/widget#1"));
-        let linked = window.find(child("linked", "header"));
-        assert_eq!(linked.expanded(), Some(true), "the margin starts with the linked items");
+        assert_eq!(window.find(margin()).label(), Some("Linked to acme/widget#1"));
+        assert!(
+            window.try_find(child("linked", "header")).is_none(),
+            "it links nothing: the margin starts with the item"
+        );
     })
     .unwrap();
 
@@ -13600,11 +13604,11 @@ fn a_linked_rows_hover_action_opens_its_item_in_the_browser(cx: &mut TestAppCont
     .unwrap();
 }
 
-/// An item linking nothing keeps its own row on top (the margin can't leave its top out yet,
-/// [#576](https://github.com/axel7083/gargouille/issues/576)): the row opens it in the browser,
-/// and so does its head's menu.
+/// An item linking nothing: its margin has no top part, neither a list repeating the item nor
+/// the rule under it; the item starts at the margin's top, and its head's menu opens it in the
+/// browser (#441).
 #[gpui_kit::test]
-fn an_item_linking_nothing_opens_in_the_browser_from_its_row_or_its_menu(cx: &mut TestAppContext) {
+fn an_item_linking_nothing_has_no_list_on_top_and_opens_in_the_browser_from_its_menu(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
     *fake.details.lock().unwrap() = Some(vec![Section::Description("Alone.".into())]);
@@ -13617,13 +13621,34 @@ fn an_item_linking_nothing_opens_in_the_browser_from_its_row_or_its_menu(cx: &mu
             .iter()
             .any(|text| text.text() == "Alone.")
     });
-    cx.update_window(window, |_, window, _| {
-        assert!(window.try_find(link_of(1)).is_some(), "its own row, as before");
-        assert_eq!(
-            window.find(child_of(&link_row(1), "browse")).label(),
-            Some("Open acme/widget#1 in the browser")
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find(child("linked", "header")).is_none(),
+            "no list of linked items"
         );
-        assert!(window.try_find("item-open").is_none(), "not in the head: on its row");
+        assert!(window.try_find(link_of(1)).is_none(), "the item isn't repeated on top");
+        let margin = window.find(margin());
+        assert_eq!(margin.role(), Some(Role::Complementary), "still a landmark");
+        assert_eq!(margin.label(), Some("Linked to acme/widget#1"));
+        let header = window.find("item-header").bounds();
+        let path = margin.path().to_vec();
+        let above: Vec<String> = window
+            .elements()
+            .iter()
+            .filter(|element| element.path().starts_with(&path) && element.path().len() > path.len())
+            .filter(|element| element.bounds().bottom() <= header.top())
+            .map(|element| format!("{:?}", element.path().last()))
+            .collect();
+        assert_eq!(above, Vec::<String>::new(), "nothing in the margin above the item");
+        let padding = gargouille_ui::tokens::Space::Md.rems().to_pixels(window.rem_size());
+        let gap = header.top() - margin.bounds().top();
+        // Only the margin's own padding above the item, to the pixel's rounding.
+        assert!(
+            (f32::from(gap) - f32::from(padding)).abs() < 1.,
+            "the item from the margin's top: {gap:?} for {padding:?}"
+        );
+        assert!(window.try_find("item-open").is_none(), "no open icon in the head");
     })
     .unwrap();
     let items = menu_items(cx, window, "item-more");
@@ -13635,6 +13660,108 @@ fn an_item_linking_nothing_opens_in_the_browser_from_its_row_or_its_menu(cx: &mu
         cx.opened_url().as_deref(),
         Some("https://example.com/acme/widget/pull/1")
     );
+}
+
+/// An item linking nothing gets its list back, its own row first, once its session's agent
+/// offers another item; dismissed, the list goes again (#441).
+#[gpui_kit::test]
+fn an_item_linking_nothing_lists_what_its_agent_offers_and_drops_the_list_once_dismissed(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Author)];
+    *fake.details.lock().unwrap() = Some(vec![Section::Description("Alone.".into())]);
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        window.try_find("item-header").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window.try_find(child("linked", "header")).is_none(),
+            "nothing listed yet"
+        );
+    })
+    .unwrap();
+    write_first_message(cx, window, "tool opened https://example.com/acme/widget/pull/2");
+    start_in_form(cx, window, &dir.0);
+    let dismiss = child_of(&link_row(2), "dismiss");
+    wait_until(cx, window, |window, _| window.try_find(dismiss.clone()).is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find(child("linked-offered", "header")).is_some(),
+            "the offer, on top"
+        );
+        let own = window.find(link_of(1)).bounds();
+        assert!(
+            own.bottom() <= window.find("item-header").bounds().top(),
+            "its own row first, above the item"
+        );
+    })
+    .unwrap();
+
+    click(cx, window, dismiss);
+    wait_until(cx, window, |window, _| {
+        window.try_find(child("linked-offered", "header")).is_none()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find(child("linked", "header")).is_none(),
+            "nothing but the item again: no list"
+        );
+        assert!(window.try_find(link_of(1)).is_none());
+    })
+    .unwrap();
+}
+
+/// A linked item chosen, then no longer linked: the list stays, so the tab's own item can be
+/// chosen again; once it is, the list goes (#441).
+#[gpui_kit::test]
+fn a_chosen_item_no_longer_linked_keeps_the_list_until_the_tabs_item_is_chosen_again(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Author)];
+    *fake.details.lock().unwrap() = Some(linked_details());
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| window.try_find(link_of(2)).is_some());
+    click(cx, window, link_of(2));
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find("item-header")
+            .and_then(|header| header.label().map(str::to_owned))
+            == Some("Change 2".into())
+    });
+
+    // The item, read again, links nothing any more.
+    *fake.details.lock().unwrap() = Some(vec![Section::Description("Alone.".into())]);
+    let engine = engine(cx, &workspace);
+    futures::executor::block_on(engine.refresh_details(key(1))).unwrap();
+    wait_until(cx, window, |window, _| window.try_find(link_of(2)).is_none());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find("item-header").label(),
+            Some("Change 2"),
+            "what was chosen is still shown"
+        );
+        assert!(
+            window.try_find(link_of(1)).is_some(),
+            "with the way back to the tab's item"
+        );
+    })
+    .unwrap();
+
+    click(cx, window, link_of(1));
+    wait_until(cx, window, |window, _| {
+        window.try_find(child("linked", "header")).is_none()
+    });
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("item-header").label(), Some("Change 1"));
+    })
+    .unwrap();
 }
 
 /// The labels of the menu `open` opens; closes it.

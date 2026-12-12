@@ -15797,6 +15797,40 @@ fn review_code_opens_the_changes_in_a_tab_with_their_files_and_threads(cx: &mut 
     assert_eq!(performed(&fake), [], "reading writes nothing");
 }
 
+/// A view's, an item's and a review's tab heads are the same height, so the page under them
+/// starts at the same place whichever tab is shown (#580).
+#[gpui_kit::test]
+fn a_views_an_items_and_a_reviews_heads_are_the_same_height(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_review(cx, &dir, &fake);
+    click(cx, window, "place-views");
+    wait_until(cx, window, |window, _| {
+        window.try_find(view_entry("review_requests")).is_some()
+    });
+    click(cx, window, view_entry("review_requests"));
+    wait_until(cx, window, |window, _| window.try_find(view_row(1)).is_some());
+    let mut heads = Vec::new();
+    for (tab, kind) in [("tabs-tab-0", "item"), ("tabs-tab-1", "review"), ("tabs-tab-2", "view")] {
+        click(cx, window, tab);
+        wait_until(cx, window, |window, _| window.find(tab).selected() == Some(true));
+        let bounds = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.find("head").bounds()
+            })
+            .unwrap();
+        heads.push((kind, bounds));
+    }
+    let (_, first) = heads[0];
+    for (kind, bounds) in &heads[1..] {
+        assert_eq!(
+            (bounds.top(), bounds.size.height),
+            (first.top(), first.size.height),
+            "the {kind}'s head: as tall as the item's, from the same top"
+        );
+    }
+}
+
 #[gpui_kit::test]
 fn a_line_comment_is_a_draft_until_the_review_is_submitted(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));

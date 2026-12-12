@@ -1322,6 +1322,49 @@ fn a_rows_failed_marker_is_named_and_replaces_the_spinner(cx: &mut TestAppContex
     });
 }
 
+struct RetriedRow;
+
+impl Render for RetriedRow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().child(
+            gargouille_ui::ItemRow::new(
+                "row",
+                gargouille_model::ItemType::Issue,
+                gargouille_model::ItemState::Open,
+                "Crash on start",
+            )
+            .state_label("open")
+            .failed("The brief failed")
+            .pending("Writing the brief"),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_row_written_again_after_failing_shows_the_spinner(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| RetriedRow);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find((gpui_kit::ElementId::from("row"), "pending")).label(),
+            Some("Writing the brief")
+        );
+        assert!(
+            window.try_find((gpui_kit::ElementId::from("row"), "failed")).is_none(),
+            "the last one given wins"
+        );
+        assert_eq!(
+            window.find("row").label(),
+            Some("Crash on start, open, Writing the brief")
+        );
+    });
+}
+
 struct Failed {
     retried: std::rc::Rc<std::cell::Cell<usize>>,
 }

@@ -1,4 +1,5 @@
 //! The language a diff highlights a file as, from its path, where gpui-kit's own guess misses it.
+//! Upstream, gpui-kit's guess could know these and guess each side of a rename on its own (#665).
 
 /// Whole names (lower-cased) of files whose language their extension does not say.
 const NAMES: &[(&str, &str)] = &[
@@ -120,6 +121,28 @@ mod tests {
         assert_eq!(highlighted_as("Cargo.lock"), "toml");
         assert_eq!(highlighted_as("home/.zshrc"), "bash");
         assert_eq!(highlighted_as("notes.unknown"), "text");
+    }
+
+    /// The language a diff of `old` renamed to `new` highlights it as.
+    fn renamed_highlighted_as(old: &str, new: &str) -> String {
+        let patch = format!(
+            "diff --git a/{old} b/{new}\nsimilarity index 50%\nrename from {old}\nrename to {new}\n--- a/{old}\n+++ b/{new}\n@@ -1 +1 @@\n-a\n+b\n"
+        );
+        crate::display::parse_patch(&patch)
+            .first()
+            .map_or_default(|parsed| parsed.language().to_string())
+    }
+
+    #[test]
+    fn a_file_renamed_between_formats_is_left_to_gpui_kit() {
+        // Same language both sides: the name says it.
+        assert_eq!(renamed_highlighted_as(".bashrc", ".zshrc"), "bash");
+        // JSON renamed to a YAML name: one language would be wrong on a side, so none is given
+        // and gpui-kit guesses each side from its own path.
+        assert_eq!(
+            renamed_highlighted_as("tooling/clang-format.json", ".clang-format"),
+            "text"
+        );
     }
 
     #[test]

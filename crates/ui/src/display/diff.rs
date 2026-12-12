@@ -78,11 +78,22 @@ pub(crate) fn parse(patch: &str) -> Vec<DiffFile> {
         .or_else(|_| DiffFile::parse(&recounted(patch)))
         .unwrap_or_default()
         .into_iter()
-        .map(|file| match super::language::language(file.path()) {
+        .map(|file| match guessed(&file) {
             Some(language) => file.with_language(language),
             None => file,
         })
         .collect()
+}
+
+/// The language `file` is highlighted as on both sides, when its path says one gpui-kit misses
+/// and its old path, renamed, says the same: the language given is one for both sides, while
+/// gpui-kit guesses each side from its own path, so a file renamed between formats is left to
+/// it (#665).
+fn guessed(file: &DiffFile) -> Option<&'static str> {
+    let new = super::language::language(file.path())?;
+    let old = file.original_path().filter(|old| *old != file.path());
+    old.is_none_or(|old| super::language::language(old) == Some(new))
+        .then_some(new)
 }
 
 /// `patch` with each hunk's header counting the lines the hunk has: a hunk is its header's

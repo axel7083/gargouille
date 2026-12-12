@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use gargouille_model::{
-    Action, Care, CheckStatus, Discussion, ItemKey, ItemState, LineComment, Link, MergeMethod, MergeStatus, Reason,
-    Relation, ReviewState, Section, Side, Verdict,
+    Action, Branch, Care, CheckStatus, Discussion, ItemKey, ItemState, LineComment, Link, MergeMethod, MergeStatus,
+    Reason, Relation, ReviewState, Section, Side, Verdict,
 };
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
@@ -866,8 +866,12 @@ fn a_pull_request_has_facts_merge_box_reviews_checks_and_comments() {
         "all of them as GitHub counts them: 101 comments and 7 on the code"
     );
     assert_eq!(description, "", "a null body is an empty description");
-    let facts: Vec<_> = facts.iter().map(|fact| fact.label.as_str()).collect();
-    assert_eq!(facts, ["base", "head"], "the changes are counted, not written");
+    let facts: Vec<_> = facts.iter().map(|fact| (fact.label.as_str(), fact.branch)).collect();
+    assert_eq!(
+        facts,
+        [("base", Some(Branch::Base)), ("head", Some(Branch::Head))],
+        "the changes are counted, not written; each branch said as such"
+    );
     assert_eq!((changes.added, changes.removed, changes.files), (120, 4, 3));
     assert!(matches!(merge.status, MergeStatus::Blocked(_)));
     assert!(!merge.can_merge);

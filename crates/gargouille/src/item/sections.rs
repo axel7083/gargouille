@@ -1534,6 +1534,7 @@ mod tests {
         let fact = Fact {
             label: "fix version".into(),
             value: "1.3".into(),
+            branch: None,
         };
         assert_eq!(fact_shown(&fact), ("Fix version".into(), FactValue::Text("1.3".into())));
     }

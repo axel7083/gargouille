@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use gargouille_model::{
-    Action, ApprovalRule, ApprovalRuleKind, Care, CheckStatus, Discussion, ItemKey, ItemState, ItemType, LineComment,
-    Link, MergeMethod, MergeStatus, Reason, Relation, ReviewState, Section, Side, Verdict,
+    Action, ApprovalRule, ApprovalRuleKind, Branch, Care, CheckStatus, Discussion, ItemKey, ItemState, ItemType,
+    LineComment, Link, MergeMethod, MergeStatus, Reason, Relation, ReviewState, Section, Side, Verdict,
 };
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
@@ -415,6 +415,11 @@ fn a_merge_request_has_its_merge_box_reviewers_pipeline_and_comments() {
     let comments = &discussion.comments;
     assert_eq!(description, "Retries twice.");
     assert_eq!(facts[0].value, "main");
+    assert_eq!(
+        (facts[0].branch, facts[1].branch),
+        (Some(Branch::Base), Some(Branch::Head)),
+        "each branch said as such, whatever its label"
+    );
     assert_eq!(
         (facts[2].label.as_str(), facts[2].value.as_str()),
         ("files", "3"),

@@ -1705,7 +1705,7 @@ session.event.merged:
 session.event.merged.item:
   en: "You merged %{item}"
 session.event.reran_checks:
-  en: "You ran checks again"
+  en: "You ran the checks again"
 session.event.reran_checks.item:
   en: "You ran checks of %{item} again"
 session.event.updated_branch:
@@ -1713,19 +1713,19 @@ session.event.updated_branch:
 session.event.updated_branch.item:
   en: "You updated the branch of %{item}"
 session.event.marked_ready:
-  en: "You marked it ready for review"
+  en: "You marked ready for review"
 session.event.marked_ready.item:
   en: "You marked %{item} ready for review"
 session.event.closed:
-  en: "You closed it"
+  en: "You closed"
 session.event.closed.item:
   en: "You closed %{item}"
 session.event.moved:
-  en: "You moved it to %{to}"
+  en: "You moved to %{to}"
 session.event.moved.item:
   en: "You moved %{item} to %{to}"
 session.event.marked_done:
-  en: "You marked it done"
+  en: "You marked done"
 session.event.marked_done.item:
   en: "You marked %{item} done"
 session.block.image:

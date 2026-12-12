@@ -455,10 +455,24 @@ pub struct ChangeSize {
 /// A short fact about an item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fact {
-    /// What it is about: `base`, `priority`, `fix version`.
+    /// What it is about, in its source's words: `base`, `priority`, `fix version`.
     pub label: String,
     /// Its value.
     pub value: String,
+    /// The branch of a change it names, whatever its label: what Gargouille reads it for
+    /// ([`change_branches`]). Left out when it names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<Branch>,
+}
+
+/// A branch of a change a [`Fact`] names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Branch {
+    /// The branch the change comes from.
+    Head,
+    /// The branch it goes into.
+    Base,
 }
 
 impl Check {
@@ -566,20 +580,20 @@ pub fn run_ended(checks: &[Check], run: &str) -> bool {
         .all(|check| check.status == CheckStatus::Completed)
 }
 
-/// The branches a change's facts name: its head (`head`, `source`) and its base (`base`,
-/// `target`), each when known (untrusted).
+/// The branches a change's facts name ([`Fact::branch`]): its head and its base, each when known
+/// (untrusted). Their labels are the source's words, never read.
 #[must_use]
 pub fn change_branches(sections: &[Section]) -> (Option<&str>, Option<&str>) {
-    let fact = |names: [&str; 2]| {
+    let fact = |branch: Branch| {
         sections.iter().find_map(|section| match section {
             Section::Facts(facts) => facts
                 .iter()
-                .find(|fact| names.contains(&fact.label.as_str()))
+                .find(|fact| fact.branch == Some(branch))
                 .map(|fact| fact.value.as_str()),
             _ => None,
         })
     };
-    (fact(["head", "source"]), fact(["base", "target"]))
+    (fact(Branch::Head), fact(Branch::Base))
 }
 
 /// What a source may offer to run again among `sections`' checks, once each, nothing of a run
@@ -741,25 +755,24 @@ mod tests {
     }
 
     #[test]
-    fn a_changes_branches_are_its_facts_whatever_its_source_calls_them() {
-        let facts = |head: &str, base: &str| {
-            vec![Section::Facts(vec![
-                Fact {
-                    label: head.into(),
-                    value: "cache".into(),
-                },
-                Fact {
-                    label: base.into(),
-                    value: "main".into(),
-                },
-            ])]
+    fn a_changes_branches_are_the_facts_naming_them_whatever_their_labels() {
+        let fact = |label: &str, value: &str, branch| Fact {
+            label: label.into(),
+            value: value.into(),
+            branch,
         };
-        assert_eq!(change_branches(&facts("head", "base")), (Some("cache"), Some("main")));
-        assert_eq!(
-            change_branches(&facts("source", "target")),
-            (Some("cache"), Some("main"))
-        );
+        let sections = [Section::Facts(vec![
+            // A label alone names no branch.
+            fact("base", "release", None),
+            fact("Source branch", "cache", Some(Branch::Head)),
+            fact("Target branch", "main", Some(Branch::Base)),
+        ])];
+        assert_eq!(change_branches(&sections), (Some("cache"), Some("main")));
         assert_eq!(change_branches(&[]), (None, None));
+        // Cached before branches were said: none, the label not read.
+        let old: Fact = serde_json::from_str(r#"{"label":"base","value":"main"}"#).unwrap();
+        assert_eq!(old.branch, None);
+        assert!(serde_json::to_value(&old).unwrap().get("branch").is_none());
     }
 
     #[test]
@@ -767,6 +780,7 @@ mod tests {
         let section = Section::Facts(vec![Fact {
             label: "base".into(),
             value: "main".into(),
+            branch: None,
         }]);
         let json = serde_json::to_value(&section).unwrap();
         assert_eq!(json["section"], "facts");

@@ -243,6 +243,7 @@ impl Connector for FakeConnector {
             vec![Section::Facts(vec![gargouille_model::Fact {
                 label: "base".into(),
                 value: "main".into(),
+                branch: Some(gargouille_model::Branch::Base),
             }])]
         });
         Box::pin(async move {
@@ -1327,6 +1328,7 @@ fn pull_request_details() -> Vec<Section> {
         Section::Facts(vec![Fact {
             label: "base".into(),
             value: "main".into(),
+            branch: Some(gargouille_model::Branch::Base),
         }]),
         Section::Changes(gargouille_model::ChangeSize {
             added: 145,
@@ -3634,6 +3636,7 @@ fn a_ticket_moves_to_a_status_its_workflow_offers_and_has_no_done(cx: &mut TestA
         Section::Facts(vec![gargouille_model::Fact {
             label: "status".into(),
             value: "In Progress".into(),
+            branch: None,
         }]),
         Section::Transitions(vec![
             gargouille_model::Transition {
@@ -3841,6 +3844,7 @@ fn an_items_empty_sections_are_left_out(cx: &mut TestAppContext) {
         Section::Facts(vec![gargouille_model::Fact {
             label: "base".into(),
             value: "main".into(),
+            branch: Some(gargouille_model::Branch::Base),
         }]),
         Section::Description(" \n\n".into()),
         Section::Checks(Vec::new()),
@@ -13423,6 +13427,7 @@ fn linked_details() -> Vec<Section> {
         Section::Facts(vec![gargouille_model::Fact {
             label: "base".into(),
             value: "main".into(),
+            branch: Some(gargouille_model::Branch::Base),
         }]),
         Section::Links(vec![gargouille_model::Link {
             relation: gargouille_model::Relation::Fixes,
@@ -15209,10 +15214,12 @@ fn a_previews_head_stays_in_the_margin_in_a_narrow_window_with_many_tabs(cx: &mu
         gargouille_model::Fact {
             label: "head".into(),
             value: "dependabot/npm_and_yarn/packages/renderer/containers-engine-bindings-12.3.4".into(),
+            branch: Some(gargouille_model::Branch::Head),
         },
         gargouille_model::Fact {
             label: "base".into(),
             value: "main".into(),
+            branch: Some(gargouille_model::Branch::Base),
         },
     ])]);
     let (_dir, window, _, _) = open_views_of(cx, fake);

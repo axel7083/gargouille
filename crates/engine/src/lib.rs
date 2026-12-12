@@ -409,6 +409,8 @@ pub(crate) struct Shared {
     sessions: agents::Sessions,
     /// What agents tell about stored sessions, written in order.
     transcripts: agents::Queue,
+    /// What the user did on items, queued for their sessions apart from a prompt's start.
+    telling: agents::Telling,
     /// Sessions working in git: Gargouille's git, the tokens it uses, a lock per session.
     git: git::Worktrees,
     status: watch::Sender<Status>,
@@ -648,6 +650,7 @@ impl Engine {
             agent_events: agents::channel(),
             sessions: agents::Sessions::default(),
             transcripts,
+            telling: agents::Telling::default(),
             git: git::Worktrees::new(options.git),
             status: watch::channel(Status::default()).0,
             wake: watch::channel(0).0,

@@ -24,10 +24,10 @@ pub use review::{
     ReviewComment, ReviewDraft, ReviewThread, bound_patches, count_lines, is_commit_id, line_in_patch, patch_excerpt,
 };
 pub use section::{
-    ApprovalRule, ApprovalRuleKind, ChangeSize, Check, CheckConclusion, CheckStatus, CheckStep, ChecksSummary, Comment,
-    DetailCounts, Discussion, Fact, LATEST_COMMENTS, Link, MergeMessage, MergeRequirement, MergeRule, MergeStatus,
-    Mergeability, Relation, Review, ReviewState, Reviews, RuleState, Section, Transition, change_branches, reruns,
-    run_ended,
+    ApprovalRule, ApprovalRuleKind, Branch, ChangeSize, Check, CheckConclusion, CheckStatus, CheckStep, ChecksSummary,
+    Comment, DetailCounts, Discussion, Fact, LATEST_COMMENTS, Link, MergeMessage, MergeRequirement, MergeRule,
+    MergeStatus, Mergeability, Relation, Review, ReviewState, Reviews, RuleState, Section, Transition, change_branches,
+    reruns, run_ended,
 };
 pub use source::{Reaction, SourceIdentity};
 pub use time::{Quota, Revision, Timestamp};

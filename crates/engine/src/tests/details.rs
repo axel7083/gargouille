@@ -54,6 +54,7 @@ fn facts(value: &str) -> Vec<Section> {
     vec![Section::Facts(vec![Fact {
         label: "checks".into(),
         value: value.into(),
+        branch: None,
     }])]
 }
 

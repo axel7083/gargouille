@@ -335,6 +335,7 @@ impl Connector for FakeConnector {
                         vec![Section::Facts(vec![gargouille_model::Fact {
                             label: "base".into(),
                             value: "main".into(),
+                            branch: Some(gargouille_model::Branch::Base),
                         }])]
                     }),
                     validator: None,

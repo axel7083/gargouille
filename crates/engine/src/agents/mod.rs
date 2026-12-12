@@ -69,6 +69,7 @@ pub(crate) use attachments::send;
 pub use config::{AGENTS_VERSION, AgentConfig, AgentsConfig, EnvValue, secret_account, valid_variable_name};
 pub use context::{DETAILS_WAIT, MAX_CONTEXT_BYTES, MAX_ITEMS_EMBEDDED};
 pub(crate) use context::{item_context, items_prompt};
+pub(crate) use events::Telling;
 pub use file::{AgentsFile, NewAgent};
 pub use review::MAX_REVIEW_COMMENTS_BYTES;
 pub use route::agent_route;
@@ -983,12 +984,19 @@ pub(crate) async fn prompt_support(shared: &Shared, key: SessionKey) -> Result<P
 /// against what the agent takes ([`PromptSupport::accepts`]): a prompt refused claims no system
 /// prompt, is not stored and is not sent ([`Error::Prompt`]). The prompt is shared by the
 /// transcript and the agent: no payload is copied. What the user did on items since their last
-/// prompt goes before its text ([`events::note`]); the transcript keeps the user's words, after
-/// those events, which are then told.
+/// prompt goes before its text ([`events::note`]): read and the user's words queued at once,
+/// while no event is queued ([`events::Telling`]), so that each event is either in this note and
+/// before the user's words, or after them and in the next one.
 pub(crate) async fn prompt(shared: &Arc<Shared>, key: SessionKey, prompt: Vec<PromptContent>) -> Result<StopReason> {
     let running = running(shared, key).await?;
     let support = running.connection.report().prompt;
     support.accepts(&prompt)?;
+    // Once the previous turn's end is done in git (its snapshot, its links, which read the
+    // user's last message: this one is queued after).
+    let turn = crate::git::turn_starts(shared, key).await;
+    let telling = shared.telling.hold().await;
+    // The events queued so far, written: read with what goes before the prompt.
+    shared.transcripts.flush().await;
     // The system prompt, when it goes before this prompt's text (still to send: one query):
     // checked with it before it is claimed, once per session (whoever claims it sends it).
     let (pending, events) = shared
@@ -997,16 +1005,13 @@ pub(crate) async fn prompt(shared: &Arc<Shared>, key: SessionKey, prompt: Vec<Pr
     let noted = events::note(shared, &events).map(|note| before_text(&note, &prompt));
     let base = noted.as_deref().unwrap_or(&prompt);
     let with = pending.map(|system_prompt| with_system_prompt(&system_prompt, base));
-    if let Some(with) = &with {
-        support.accepts(with)?;
-    }
+    support.accepts(with.as_deref().unwrap_or(base))?;
     let claimed = with.is_some() && written(shared, move |w| w.claim_system_prompt(key)).await?;
     let sent = with.filter(|_| claimed).or(noted);
     let prompt: Arc<[PromptContent]> = prompt.into();
-    // Once the previous turn's end is done in git (its snapshot, its links).
-    let turn = crate::git::turn_starts(shared, key).await;
-    // Before the turn's updates: in order in the transcript.
+    // Before the turn's updates and the events told from now on: in order in the transcript.
     shared.transcripts.user_message(key, Arc::clone(&prompt));
+    drop(telling);
     let stop = running
         .connection
         .prompt(&running.agent_session, sent.as_deref().unwrap_or(&prompt))

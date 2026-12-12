@@ -67,6 +67,7 @@ fn details() -> Vec<Section> {
         Section::Facts(vec![Fact {
             label: "base".into(),
             value: "main".into(),
+            branch: None,
         }]),
         Section::Changes(ChangeSize {
             added: 10,

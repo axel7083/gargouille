@@ -123,7 +123,7 @@ impl Worktrees {
         }
     }
 
-    fn lock(&self, session: SessionKey) -> Arc<tokio::sync::Mutex<()>> {
+    pub(crate) fn lock(&self, session: SessionKey) -> Arc<tokio::sync::Mutex<()>> {
         Arc::clone(
             self.locks
                 .lock()

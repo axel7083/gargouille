@@ -203,7 +203,6 @@ impl SessionPanel {
             bodies: HashMap::new(),
             refused: HashMap::new(),
             brief: None,
-            engine: Arc::clone(&engine),
         });
         let mut panel = Self {
             engine,
@@ -469,7 +468,6 @@ impl SessionPanel {
             bodies: self.bodies.clone(),
             refused: self.refused.clone(),
             brief: self.context.brief.clone(),
-            engine: Arc::clone(&self.engine),
         }
     }
 
@@ -497,12 +495,16 @@ impl SessionPanel {
     fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
         let running = self.running(cx);
         let model = self.model.read(cx);
+        // What the user did on another item than the conversation's names it.
+        let (engine, home) = (&self.engine, self.context.home.as_ref());
+        let named = |key: &ItemKey| (Some(key) != home).then(|| engine.reference(key).into());
         let rows = conversation::rows(
             model.entries(),
             model.more_before(),
             model.paging(),
             running,
             &self.forms,
+            &named,
         );
         let drawn = self
             .context

@@ -24,6 +24,8 @@ type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 ///
 /// Its reference is a [`TextLink`]: a click opens the item, a right click its menu. The tools
 /// at the end of the first line (open in the browser, more) are the caller's ghost buttons.
+/// Under a list that shows the item already, it can leave its reference out
+/// ([`ItemHeader::without_reference`]): its title comes first.
 #[derive(IntoElement)]
 pub struct ItemHeader {
     style: StyleRefinement,
@@ -39,6 +41,7 @@ pub struct ItemHeader {
     actions: Vec<AnyElement>,
     on_reference: Option<ClickHandler>,
     menu: Option<MenuBuilder>,
+    reference_shown: bool,
 }
 
 impl ItemHeader {
@@ -63,6 +66,7 @@ impl ItemHeader {
             actions: Vec::new(),
             on_reference: None,
             menu: None,
+            reference_shown: true,
         }
     }
 
@@ -115,7 +119,17 @@ impl ItemHeader {
         self
     }
 
-    /// What a click on its reference does: open the item.
+    /// Leaves its mark and reference line out, where a list right above shows the item chosen:
+    /// its title comes first, its state and tools at the end of the title's first line. Its
+    /// accessible name still says the reference, after the title.
+    #[must_use]
+    pub fn without_reference(mut self) -> Self {
+        self.reference_shown = false;
+        self
+    }
+
+    /// What a click on its reference does: open the item. No effect
+    /// [`without_reference`](Self::without_reference): there is no reference to click.
     #[must_use]
     pub fn on_reference(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_reference = Some(Rc::new(handler));
@@ -135,79 +149,76 @@ impl RenderOnce for ItemHeader {
         let style = std::mem::take(&mut self.style);
 
         let id = self.id.clone();
-        let mut reference = TextLink::new((id.clone(), "reference"), self.reference);
-        if let Some(handler) = self.on_reference {
-            reference = reference.on_click(move |event, window, cx| handler(event, window, cx));
-        }
         let title = Label::new(self.title.clone())
             .id((id.clone(), "title"))
             .typography(Typography::Lg)
             .font_weight(FontWeight::SEMIBOLD)
             .line_clamp(3);
         let title = match self.menu.clone() {
-            Some(menu) => {
-                reference = reference.context_menu({
-                    let menu = menu.clone();
-                    move |window, cx| menu(window, cx)
-                });
-                crate::ContextMenu::new(
-                    (id.clone(), "title-menu"),
-                    self.title.clone(),
-                    title,
-                    move |window, cx| menu(window, cx),
-                )
-                .into_any_element()
-            }
+            Some(menu) => crate::ContextMenu::new(
+                (id.clone(), "title-menu"),
+                self.title.clone(),
+                title,
+                move |window, cx| menu(window, cx),
+            )
+            .into_any_element(),
             None => title.into_any_element(),
+        };
+        let tools = div().flex().items_center().gap(Space::Xxs).children(self.tools);
+        let (name, head): (SharedString, _) = if self.reference_shown {
+            // Built only where it shows: its click and its menu, the item's.
+            let mut reference = TextLink::new((id.clone(), "reference"), self.reference.clone());
+            if let Some(handler) = self.on_reference {
+                reference = reference.on_click(move |event, window, cx| handler(event, window, cx));
+            }
+            if let Some(menu) = self.menu {
+                reference = reference.context_menu(move |window, cx| menu(window, cx));
+            }
+            let line = div()
+                .flex()
+                .items_center()
+                .gap(Space::Sm)
+                .min_h(ControlSize::Sm.height())
+                .child(self.mark)
+                .child(reference)
+                .children(self.state)
+                .child(div().flex_1())
+                .child(tools);
+            (
+                self.title,
+                div().flex().flex_col().gap(Space::Xs).child(line).child(title),
+            )
+        } else {
+            // The title first; its state and the tools at the end of its first line, centred on it.
+            let kept = div()
+                .flex_shrink_0()
+                .h(Typography::Lg.line_height())
+                .flex()
+                .items_center()
+                .gap(Space::Sm)
+                .children(self.state)
+                .child(tools);
+            (
+                // As every item of the kit says itself: its reference first, then its title.
+                format!("{}, {}", self.reference, self.title).into(),
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(Space::Sm)
+                    .child(div().flex_1().min_w_0().child(title))
+                    .child(kept),
+            )
         };
         (div()
             .id(id.clone())
             .test_support()
             .role(Role::Group)
-            .aria_label(self.title)
+            .aria_label(name)
             .flex()
             .flex_col()
             .gap(Space::Xs)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(Space::Sm)
-                    .min_h(ControlSize::Sm.height())
-                    .child(self.mark)
-                    .child(reference)
-                    .children(self.state)
-                    .child(div().flex_1())
-                    .child(div().flex().items_center().gap(Space::Xxs).children(self.tools)),
-            )
-            .child(title)
-            .children(self.byline.map(|byline| {
-                // The author's avatar, as small as a reviewer's, before what they did.
-                let avatar = self.author.map(|(name, picture)| {
-                    let avatar = Avatar::new((id.clone(), "author-avatar"), name)
-                        .size(ControlSize::Sm)
-                        .decorative();
-                    match picture {
-                        Some(file) => avatar.src(file),
-                        None => avatar,
-                    }
-                });
-                // On the byline's first line, when it wraps.
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(Space::Sm)
-                    .typography(Typography::Sm)
-                    .children(avatar.map(|avatar| {
-                        div()
-                            .flex_shrink_0()
-                            .h(Typography::Sm.line_height())
-                            .flex()
-                            .items_center()
-                            .child(avatar)
-                    }))
-                    .child(div().flex_1().min_w_0().child(byline))
-            }))
+            .child(head)
+            .children(self.byline.map(|byline| byline_row(&id, self.author, byline)))
             .when(!self.labels.is_empty(), |header| {
                 header.child(
                     div()
@@ -230,6 +241,38 @@ impl RenderOnce for ItemHeader {
             }))
         .refine_style(&style)
     }
+}
+
+/// The byline of the header `id`, after its `author`'s small avatar (as small as a reviewer's),
+/// on the byline's first line when it wraps.
+fn byline_row(
+    id: &ElementId,
+    author: Option<(SharedString, Option<std::sync::Arc<std::path::Path>>)>,
+    byline: AnyElement,
+) -> gpui_kit::Div {
+    let avatar = author.map(|(name, picture)| {
+        let avatar = Avatar::new((id.clone(), "author-avatar"), name)
+            .size(ControlSize::Sm)
+            .decorative();
+        match picture {
+            Some(file) => avatar.src(file),
+            None => avatar,
+        }
+    });
+    div()
+        .flex()
+        .items_start()
+        .gap(Space::Sm)
+        .typography(Typography::Sm)
+        .children(avatar.map(|avatar| {
+            div()
+                .flex_shrink_0()
+                .h(Typography::Sm.line_height())
+                .flex()
+                .items_center()
+                .child(avatar)
+        }))
+        .child(div().flex_1().min_w_0().child(byline))
 }
 
 impl Styled for ItemHeader {

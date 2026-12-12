@@ -28,7 +28,7 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             component: "InfoTip",
             name: "info-tip",
-            size: size(rems(24.), rems(7.)),
+            size: size(rems(24.), rems(9.)),
             render: info_tip,
         },
         Story {
@@ -318,7 +318,7 @@ fn info_tip(_: &mut Window, _: &mut App) -> AnyElement {
         .p(Space::Md)
         .flex()
         .flex_col()
-        .gap(Space::Xxl)
+        .gap(Space::Lg)
         .child(line("info-rest", false))
         .child(line("info-shown", true))
         .into_any_element()

@@ -1,29 +1,32 @@
 //! The language a changed file's lines are highlighted as, from its path: its extension, or its
 //! whole name for the files known by name (`Cargo.lock`, `.bashrc`, `PKGBUILD`). Named as
-//! gpui-kit's highlighter names them, only for the languages this build has a grammar for; any
-//! other file is drawn plain.
+//! gpui-kit's highlighter names them, only for the languages this build has a grammar for. A
+//! file it doesn't know gets no language from the app: gpui-kit's own guess from the path applies
+//! (plain when it has none).
 
-/// The language `path`'s lines are highlighted as ("rust", "toml"), when this build can
-/// highlight it; `None` draws them plain. `path` is `/`-separated, as a forge gives it.
+/// The language `path`'s lines are highlighted as ("rust", "toml"), when the app knows it; `None`
+/// leaves it to gpui-kit's guess from the path. The name is matched whatever its case, after the
+/// last `/` or `\`.
 pub(crate) fn language(path: &str) -> Option<&'static str> {
-    let name = path.rsplit('/').next().unwrap_or_default();
-    by_name(name).or_else(|| {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+    by_name(&name).or_else(|| {
         // A name starting with its only dot (`.ts`) has no extension.
         let (stem, extension) = name.rsplit_once('.')?;
         if stem.is_empty() {
             return None;
         }
-        by_extension(&extension.to_ascii_lowercase())
+        by_extension(extension)
     })
 }
 
-/// The language of the files known by their whole name, whatever (or without) their extension.
+/// The language of the files known by their whole name (in lower case), whatever (or without)
+/// their extension. A name whose format varies (`.eslintrc`: JSON or YAML) is left out.
 fn by_name(name: &str) -> Option<&'static str> {
     Some(match name {
-        ".bashrc" | ".bash_profile" | ".bash_logout" | ".bash_aliases" | ".profile" | ".zshrc" | ".zprofile"
-        | ".zshenv" | ".zlogin" | ".envrc" | "PKGBUILD" | "APKBUILD" => "bash",
-        "Cargo.lock" | "uv.lock" | "poetry.lock" | "pdm.lock" | "Gopkg.lock" | "Pipfile" => "toml",
-        "flake.lock" | "composer.lock" | "Pipfile.lock" | ".babelrc" | ".eslintrc" | ".jshintrc" | ".swcrc" => "json",
+        ".bashrc" | ".bash_profile" | ".bash_logout" | ".bash_aliases" | ".profile" | ".zshenv" | ".zprofile"
+        | ".zshrc" | ".zlogin" | ".zlogout" | ".envrc" | "pkgbuild" | "apkbuild" => "bash",
+        "cargo.lock" | "uv.lock" | "poetry.lock" | "pdm.lock" | "gopkg.lock" | "pipfile" => "toml",
+        "flake.lock" | "composer.lock" | "pipfile.lock" | ".babelrc" | ".jshintrc" | ".swcrc" => "json",
         ".clang-format" | ".clang-tidy" | ".clangd" | ".yamllint" => "yaml",
         _ => return None,
     })
@@ -105,7 +108,29 @@ mod tests {
     }
 
     #[test]
-    fn a_file_this_build_cannot_highlight_is_plain() {
+    fn a_name_is_matched_whatever_its_case_and_separator() {
+        assert_eq!(language("packaging/pkgbuild"), Some("bash"));
+        assert_eq!(language("CARGO.LOCK"), Some("toml"));
+        assert_eq!(language(r"windows\path\Cargo.lock"), Some("toml"));
+        assert_eq!(language(r"src\lib.rs"), Some("rust"));
+    }
+
+    #[test]
+    fn every_zsh_startup_file_is_shell() {
+        for name in [".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout"] {
+            assert_eq!(language(name), Some("bash"), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_may_be_json_or_yaml_is_left_to_the_kit() {
+        // ESLint's extension-less `.eslintrc` is JSON or YAML: either grammar would be wrong for
+        // the other.
+        assert_eq!(language(".eslintrc"), None);
+    }
+
+    #[test]
+    fn a_file_the_app_does_not_know_is_left_to_the_kits_guess() {
         for path in [
             "Dockerfile",
             "LICENSE",
@@ -117,7 +142,7 @@ mod tests {
             "archive.tar.gz",
             "src/",
             "",
-            // A dot alone is no extension: the name is what is left.
+            // A dot alone is no extension: the app names none, gpui-kit's guess decides.
             "web/.ts",
         ] {
             assert_eq!(language(path), None, "{path:?}");

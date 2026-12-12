@@ -94,7 +94,7 @@ fn an_outcome_is_recorded_with_its_detail_and_needs_a_brief() {
     let dir = TempDir::new();
     let store = open(&dir.db());
     let id = put(&store, &brief(1, "a", true, 1));
-    let ((), commit) = store
+    let (_, commit) = store
         .write(|w| w.record_outcome(id, "accepted", Some("rerun_failed"), Timestamp(2)))
         .unwrap();
     assert_eq!(commit.changes[0].key, key(1).to_string());
@@ -105,6 +105,51 @@ fn an_outcome_is_recorded_with_its_detail_and_needs_a_brief() {
         store
             .write(|w| w.record_outcome(id + 1, "up", None, Timestamp(3)))
             .is_err()
+    );
+}
+
+#[test]
+fn what_was_wrong_is_kept_with_the_down_it_answers() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let id = put(&store, &brief(1, "a", true, 1));
+    let (first, _) = store
+        .write(|w| w.record_outcome(id, "down", None, Timestamp(2)))
+        .unwrap();
+    let (up, _) = store.write(|w| w.record_outcome(id, "up", None, Timestamp(3))).unwrap();
+    store
+        .write(|w| w.record_outcome(id, "down", None, Timestamp(4)))
+        .unwrap();
+    // The 👎 it answers, even with a newer one.
+    let ((), commit) = store
+        .write(|w| w.explain_down(first, "It missed the failed checks"))
+        .unwrap();
+    assert_eq!(commit.changes[0].key, key(1).to_string());
+    let outcomes: Vec<(String, Option<String>)> = store
+        .read(|r| r.outcomes(id))
+        .unwrap()
+        .into_iter()
+        .map(|outcome| (outcome.kind, outcome.detail))
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            ("down".to_owned(), Some("It missed the failed checks".to_owned())),
+            ("up".to_owned(), None),
+            ("down".to_owned(), None),
+        ],
+        "the 👎 answered says what was wrong; no outcome is added"
+    );
+    // Only a 👎 is answered.
+    assert!(store.write(|w| w.explain_down(up, "x")).is_err(), "not a 👎");
+    assert!(
+        store.write(|w| w.explain_down(up + 100, "x")).is_err(),
+        "no such outcome"
+    );
+    assert_eq!(
+        store.read(|r| r.outcomes(id)).unwrap()[1].detail,
+        None,
+        "nothing stored"
     );
 }
 

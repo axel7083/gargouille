@@ -1964,6 +1964,20 @@ brief.down:
   en: Bad brief
 brief.rated:
   en: Rating kept.
+brief.wrong.title:
+  en: What was wrong?
+brief.wrong.field:
+  en: What was wrong
+brief.wrong.send:
+  en: Send
+brief.wrong.skip:
+  en: Skip
+brief.wrong.kept:
+  en: Answer kept.
+brief.wrong.failed:
+  en: "Cannot keep the answer: {}"
+brief.wrong.no_down:
+  en: the 👎 was not recorded
 brief.pending:
   en: Writing the brief…
 brief.pending_row:

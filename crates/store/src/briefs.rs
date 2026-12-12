@@ -258,12 +258,13 @@ impl Writer<'_> {
         Ok(removed)
     }
 
-    /// Records what the user did with brief `brief`; its item is touched.
+    /// Records what the user did with brief `brief`; its item is touched. Returns the outcome's
+    /// id.
     ///
     /// # Errors
     ///
     /// When there is no such brief, or a statement fails.
-    pub fn record_outcome(&mut self, brief: i64, kind: &str, detail: Option<&str>, at: Timestamp) -> Result<()> {
+    pub fn record_outcome(&mut self, brief: i64, kind: &str, detail: Option<&str>, at: Timestamp) -> Result<i64> {
         let item: Option<String> = self
             .transaction
             .query_row("SELECT item FROM briefs WHERE id = ?1", [brief], |row| row.get(0))
@@ -278,6 +279,35 @@ impl Writer<'_> {
             "INSERT INTO outcomes (brief, kind, detail, at) VALUES (?1, ?2, ?3, ?4)",
             params![brief, kind, detail, at.0],
         )?;
+        let id = self.transaction.last_insert_rowid();
+        self.touch(Entity::ItemState, item);
+        Ok(id)
+    }
+
+    /// Keeps what the user said was wrong, `what`, as the detail of the 👎 `outcome` (a `down`
+    /// outcome, as [`Writer::record_outcome`] returned it); its item is touched.
+    ///
+    /// # Errors
+    ///
+    /// When `outcome` is not a 👎 (no such outcome, or of another kind), or a statement fails.
+    pub fn explain_down(&mut self, outcome: i64, what: &str) -> Result<()> {
+        let item: Option<String> = self
+            .transaction
+            .query_row(
+                "SELECT briefs.item FROM outcomes JOIN briefs ON briefs.id = outcomes.brief
+                 WHERE outcomes.id = ?1 AND outcomes.kind = 'down'",
+                [outcome],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(item) = item else {
+            return Err(Error::Unstorable {
+                column: "outcomes.detail",
+                reason: format!("outcome {outcome} is not a 👎"),
+            });
+        };
+        self.transaction
+            .execute("UPDATE outcomes SET detail = ?2 WHERE id = ?1", params![outcome, what])?;
         self.touch(Entity::ItemState, item);
         Ok(())
     }

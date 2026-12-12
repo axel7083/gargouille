@@ -613,13 +613,22 @@ fn with_text(brief: &mut NewBrief, written: Written, provider: &str, model: &str
     });
 }
 
-/// Records what the user did with brief `brief`.
-pub(crate) async fn record_outcome(shared: &Shared, brief: i64, outcome: Outcome) -> Result<()> {
+/// Keeps what the user said was wrong as the detail of the 👎 `outcome`.
+pub(crate) async fn explain_down(shared: &Shared, outcome: i64, what: String) -> Result<()> {
     let ((), commit) = shared
+        .store(move |store| store.write(|w| w.explain_down(outcome, &what)))
+        .await?;
+    shared.publish(commit);
+    Ok(())
+}
+
+/// Records what the user did with brief `brief`; returns the outcome's id.
+pub(crate) async fn record_outcome(shared: &Shared, brief: i64, outcome: Outcome) -> Result<i64> {
+    let (id, commit) = shared
         .store(move |store| {
             store.write(|w| w.record_outcome(brief, outcome.kind(), outcome.detail(), Timestamp::now()))
         })
         .await?;
     shared.publish(commit);
-    Ok(())
+    Ok(id)
 }

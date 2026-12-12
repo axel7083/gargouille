@@ -691,6 +691,23 @@ fn what_the_user_does_with_a_brief_is_recorded() {
         [("up", None), ("accepted", Some("rerun_failed"))]
     );
     assert!(block_on(engine.record_outcome(brief.id + 100, BriefOutcome::Down)).is_err());
+
+    // A 👎's answer to what was wrong goes to that 👎, whatever came after it.
+    let down = block_on(engine.record_outcome(brief.id, BriefOutcome::Down)).unwrap();
+    block_on(engine.record_outcome(brief.id, BriefOutcome::Down)).unwrap();
+    block_on(engine.explain_down(down, "Wrong reason".into())).unwrap();
+    let details: Vec<_> = engine
+        .shared
+        .store
+        .read(|r| r.outcomes(brief.id))
+        .unwrap()
+        .into_iter()
+        .map(|outcome| outcome.detail)
+        .collect();
+    assert_eq!(
+        details,
+        [None, Some("rerun_failed".into()), Some("Wrong reason".into()), None]
+    );
 }
 
 /// Checks failed, and a merge box whose merge is for head commit `head`.

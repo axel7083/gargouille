@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
@@ -223,57 +222,22 @@ impl KeyValueList {
     }
 }
 
-/// The colours of what is said under a row.
-struct Tones {
-    muted: Hsla,
-    warning: Hsla,
-    danger: Hsla,
-}
-
-/// The rows a list shows the secret of, by key: kept with the list.
-type Shown = Entity<BTreeSet<EntityId>>;
-
 impl KeyValueList {
-    /// The value's field of a row; a secret masked unless shown, with its button.
-    fn value_field(&self, row: &KeyValueRow, shown: &Shown, window: &mut Window, cx: &mut App) -> Input {
-        let key = row.key();
+    /// The value's field of a row; a secret masked unless shown, with its button
+    /// ([`Input::secret`]).
+    fn value_field(&self, row: &KeyValueRow) -> Input {
         let field = Input::new(
-            row_id(&self.id, key, Some("value")),
+            row_id(&self.id, row.key(), Some("value")),
             &row.value,
             self.value_head.clone(),
         )
         .typography(Typography::Mono)
         .invalid(row.value_error.is_some())
         .flex_1();
-        let Some(labels) = &row.secret else {
-            return field;
-        };
-        let visible = shown.read(cx).contains(&key);
-        // The list owns the mask: a secret row never draws its value unless shown.
-        if row.value.read(cx).presentation().is_masked() == visible {
-            row.value.update(cx, |state, cx| state.set_masked(!visible, window, cx));
+        match &row.secret {
+            Some(labels) => field.secret(labels.clone()),
+            None => field,
         }
-        let (shown, state) = (shown.clone(), row.value.clone());
-        field.trailing(
-            tool(
-                row_id(&self.id, key, Some("reveal")),
-                if visible { IconName::EyeOff } else { IconName::Eye },
-                if visible {
-                    labels.hide.clone()
-                } else {
-                    labels.show.clone()
-                },
-            )
-            .on_click(move |_, window, cx| {
-                shown.update(cx, |shown, cx| {
-                    if !shown.remove(&key) {
-                        shown.insert(key);
-                    }
-                    cx.notify();
-                });
-                state.update(cx, |state, cx| state.set_masked(visible, window, cx));
-            }),
-        )
     }
 
     /// The button at the end of the row `index`: reset once it was modified (the focus then on
@@ -304,7 +268,7 @@ impl KeyValueList {
     }
 
     /// What is said under a row: what is wrong with each field, or its note and origin.
-    fn under(&self, row: &KeyValueRow, tones: &Tones) -> Option<gpui_kit::Div> {
+    fn under(&self, row: &KeyValueRow, danger: Hsla) -> Option<gpui_kit::Div> {
         let key = row.key();
         let part = |name: &str| row_id(&self.id, key, Some(name));
         if row.name_error.is_some() || row.value_error.is_some() {
@@ -315,41 +279,78 @@ impl KeyValueList {
                     .children(
                         row.name_error
                             .clone()
-                            .map(|error| error_text(part("name-error"), error, tones.danger)),
+                            .map(|error| error_text(part("name-error"), error, danger)),
                     )
                     .children(
                         row.value_error
                             .clone()
-                            .map(|error| error_text(part("value-error"), error, tones.danger)),
+                            .map(|error| error_text(part("value-error"), error, danger)),
                     ),
             );
         }
-        if row.note.is_none() && row.origin.is_none() {
-            return None;
-        }
-        let both = row.note.is_some() && row.origin.is_some();
-        Some(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(Space::Xs)
-                .children(row.note.clone().map(|note| {
-                    Label::new(note)
-                        .id(part("note"))
-                        .typography(Typography::Sm)
-                        .text_color(tones.muted)
-                }))
-                .when(both, |line| {
-                    line.child(Label::new("\u{b7}").typography(Typography::Sm).text_color(tones.muted))
-                })
-                .children(row.origin.clone().map(|origin| {
-                    Label::new(origin)
-                        .id(part("origin"))
-                        .typography(Typography::Sm)
-                        .text_color(if row.modified { tones.warning } else { tones.muted })
-                })),
+        NoteLine::new(
+            row_id(&self.id, key, None),
+            row.note.clone(),
+            row.origin.clone(),
+            row.modified,
         )
+        .map(|line| div().child(line))
+    }
+}
+
+/// A row's second line: its note, a dot, and where it comes from (`origin`), in the warning
+/// colour once `modified`; its parts `{id}-note` and `{id}-origin`. Nothing without either.
+#[derive(IntoElement)]
+pub(crate) struct NoteLine {
+    id: ElementId,
+    note: Option<SharedString>,
+    origin: Option<SharedString>,
+    modified: bool,
+}
+
+impl NoteLine {
+    /// The line of `note` and `origin`, or none without either.
+    pub(crate) fn new(
+        id: ElementId,
+        note: Option<SharedString>,
+        origin: Option<SharedString>,
+        modified: bool,
+    ) -> Option<Self> {
+        (note.is_some() || origin.is_some()).then_some(Self {
+            id,
+            note,
+            origin,
+            modified,
+        })
+    }
+}
+
+impl RenderOnce for NoteLine {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (muted, warning) = (cx.theme().muted_foreground, cx.theme().warning);
+        let id = self.id;
+        let part = |name: &str| ElementId::Name(format!("{id}-{name}").into());
+        let both = self.note.is_some() && self.origin.is_some();
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(Space::Xs)
+            .children(self.note.map(|note| {
+                Label::new(note)
+                    .id(part("note"))
+                    .typography(Typography::Sm)
+                    .text_color(muted)
+            }))
+            .when(both, |line| {
+                line.child(Label::new("\u{b7}").typography(Typography::Sm).text_color(muted))
+            })
+            .children(self.origin.map(|origin| {
+                Label::new(origin)
+                    .id(part("origin"))
+                    .typography(Typography::Sm)
+                    .text_color(if self.modified { warning } else { muted })
+            }))
     }
 }
 
@@ -386,14 +387,8 @@ impl Focus {
 impl RenderOnce for KeyValueList {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
-        let theme = cx.theme();
-        let tones = Tones {
-            muted: theme.muted_foreground,
-            warning: theme.warning,
-            danger: theme.danger,
-        };
+        let danger = cx.theme().danger;
         let id = self.id.clone();
-        let shown: Shown = window.use_keyed_state((id.clone(), "shown"), cx, |_, _| BTreeSet::new());
         let add_focus = self.add.as_ref().map(|_| add_focus(&id, window, cx));
         let head = |text: SharedString| {
             Label::new(text)
@@ -421,10 +416,10 @@ impl RenderOnce for KeyValueList {
         for (index, row) in rows.iter().enumerate() {
             let key = row.key();
             let name = row.name.read(cx).value();
-            let value_field = self.value_field(row, &shown, window, cx);
+            let value_field = self.value_field(row);
             let button = self.button(index, row, Focus::after_removing(index, &fields, add_focus.as_ref()));
             let errors: Vec<SharedString> = row.name_error.iter().chain(&row.value_error).cloned().collect();
-            let under = self.under(row, &tones);
+            let under = self.under(row, danger);
             list = list.child(
                 div()
                     .id(row_id(&id, key, None))

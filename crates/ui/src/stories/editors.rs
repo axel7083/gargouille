@@ -14,8 +14,8 @@ use super::Story;
 use super::fake::{column, tool};
 use crate::tokens::{Radius, Space, Width};
 use crate::{
-    ArgumentList, ArgumentRow, Field, IconName, Input, InputState, Item, ItemGroup, ItemSize, KeyValueList,
-    KeyValueRow, Label, SecretLabels, SecretValue,
+    ArgumentList, ArgumentRow, Field, IconName, Input, InputState, Item, ItemGroup, ItemSize, KeyValueItem,
+    KeyValueList, KeyValueRow, Label, Menu, MenuItem, SecretLabels, SecretValue,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -43,6 +43,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "secret-values",
             size: size(rems(28.), rems(6.)),
             render: secret_values,
+        },
+        Story {
+            component: "KeyValueItem",
+            name: "key-value-items",
+            size: size(rems(52.), rems(14.)),
+            render: key_value_items,
         },
         Story {
             component: "Item",
@@ -221,6 +227,57 @@ fn item_values(_: &mut Window, cx: &mut App) -> AnyElement {
         );
     div()
         .w(Width::Sheet)
+        .rounded(Radius::Lg.get(cx))
+        .bg(muted)
+        .p(Space::Xxs)
+        .child(rows)
+        .into_any_element()
+}
+
+fn variable_menu(_: &mut Window, _: &mut App) -> Menu {
+    Menu::new()
+        .item(MenuItem::new("Edit…"))
+        .item(MenuItem::new("Reset to the built-in"))
+}
+
+/// Variables read on rows: given, changed from what was given (reset in sight), added, a secret.
+fn key_value_items(_: &mut Window, cx: &mut App) -> AnyElement {
+    let muted = cx.theme().muted;
+    let rows = ItemGroup::new("variables", "Environment variables")
+        .item(
+            KeyValueItem::new("kv-todo", "CLAUDE_CODE_ENABLE_TODO_TOOLS")
+                .value("0")
+                .note("Turns on the task-tracking tools on every model")
+                .origin("Changed from the built-in")
+                .modified(true)
+                .on_reset("Reset", |_, _, _| {})
+                .menu("More", variable_menu),
+        )
+        .item(
+            KeyValueItem::new("kv-tasks", "CLAUDE_CODE_ENABLE_TASKS")
+                .value("1")
+                .note("The Task tools, not TodoWrite")
+                .origin("Built in")
+                .menu("More", variable_menu),
+        )
+        .item(
+            KeyValueItem::new("kv-dir", "CLAUDE_CONFIG_DIR")
+                .value("/home/ada/.claude-work")
+                .origin("Added by you")
+                .menu("More", variable_menu),
+        )
+        .item(
+            KeyValueItem::new("kv-key", "ANTHROPIC_API_KEY")
+                .secret(
+                    SecretValue::new("kv-key-secret", labels())
+                        .label("ANTHROPIC_API_KEY")
+                        .on_toggle(|_, _, _| {}),
+                )
+                .origin("Added by you, kept in the system keychain")
+                .menu("More", variable_menu),
+        );
+    div()
+        .w(Width::Reading)
         .rounded(Radius::Lg.get(cx))
         .bg(muted)
         .p(Space::Xxs)

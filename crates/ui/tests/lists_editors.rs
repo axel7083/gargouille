@@ -1,9 +1,13 @@
 //! The list editors (`KeyValueList`, `ArgumentList`), a masked value (`SecretValue`), a row's
 //! value (`Item::value`) and an invalid `Input`, as assistive technology and the keys use them.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gargouille_ui::tokens::Width;
 use gargouille_ui::{
-    ArgumentList, ArgumentRow, InputState, Item, ItemSize, KeyValueList, KeyValueRow, SecretLabels, SecretValue,
+    ArgumentList, ArgumentRow, Input, InputState, Item, ItemGroup, ItemSize, KeyValueItem, KeyValueList, KeyValueRow,
+    Menu, MenuItem, SecretLabels, SecretValue,
 };
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
@@ -234,17 +238,20 @@ fn a_secret_row_is_masked_by_the_list_until_shown(cx: &mut TestAppContext) {
     let masked = |cx: &mut VisualTestContext| key.read_with(cx, |state, _| state.presentation().is_masked());
     assert!(masked(cx), "masked, though its owner did not mask it");
     cx.update(|window, cx| {
-        let eye = window.find(part("env", &key, "reveal"));
+        let eye = window.find((part("env", &key, "value"), "reveal"));
         assert_eq!(eye.role(), Some(Role::Button));
         assert_eq!(eye.label(), Some("Show the value"));
-        window.click(part("env", &key, "reveal"), cx);
+        window.click((part("env", &key, "value"), "reveal"), cx);
     });
     cx.run_until_parked();
     cx.update(|window, cx| window.render_frame(cx));
     assert!(!masked(cx), "shown");
     cx.update(|window, cx| {
-        assert_eq!(window.find(part("env", &key, "reveal")).label(), Some("Hide the value"));
-        window.click(part("env", &key, "reveal"), cx);
+        assert_eq!(
+            window.find((part("env", &key, "value"), "reveal")).label(),
+            Some("Hide the value")
+        );
+        window.click((part("env", &key, "value"), "reveal"), cx);
     });
     cx.run_until_parked();
     cx.update(|window, cx| window.render_frame(cx));
@@ -548,4 +555,101 @@ fn a_row_value_sits_before_its_actions_and_gives_way(cx: &mut TestAppContext) {
             "assistive technology reads it whole"
         );
     });
+}
+
+/// A secret field, its state not masked by its owner.
+struct SecretField {
+    state: Entity<InputState>,
+}
+
+impl Render for SecretField {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(Width::Dialog)
+            .child(Input::new("value", &self.state, "Value").secret(labels()))
+    }
+}
+
+#[gpui_kit::test]
+fn a_secret_input_masks_its_value_until_shown(cx: &mut TestAppContext) {
+    init(cx);
+    let (view, cx) = cx.add_window_view(|window, cx| SecretField {
+        state: cx.new(|cx| InputState::new(window, cx).default_value("FAKE-KEY")),
+    });
+    let state = view.read_with(cx, |view, _| view.state.clone());
+    let masked = |cx: &mut VisualTestContext| state.read_with(cx, |state, _| state.presentation().is_masked());
+    cx.update(|window, cx| window.render_frame(cx));
+    assert!(masked(cx), "masked, though its owner did not mask it");
+    cx.update(|window, cx| {
+        let eye = window.find((ElementId::from("value"), "reveal"));
+        assert_eq!(eye.label(), Some("Show the value"));
+        window.click((ElementId::from("value"), "reveal"), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.render_frame(cx));
+    assert!(!masked(cx), "shown");
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find((ElementId::from("value"), "reveal")).label(),
+            Some("Hide the value")
+        );
+    });
+}
+
+/// Variables read on rows: one given and changed, one added.
+struct ReadRows {
+    reset: Rc<Cell<usize>>,
+}
+
+impl Render for ReadRows {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let reset = self.reset.clone();
+        let menu = |_: &mut Window, _: &mut gpui_kit::App| Menu::new().item(MenuItem::new("Edit…"));
+        div().w(Width::Reading).child(
+            ItemGroup::new("rows", "Environment variables")
+                .item(
+                    KeyValueItem::new("todo", "TODO_TOOLS")
+                        .value("0")
+                        .note("Turns on the todo tools")
+                        .origin("Changed from the built-in")
+                        .modified(true)
+                        .on_reset("Reset", move |_, _, _| reset.set(reset.get() + 1))
+                        .menu("More", menu),
+                )
+                .item(
+                    KeyValueItem::new("dir", "CONFIG_DIR")
+                        .value("/home/ada/.config")
+                        .origin("Added by you")
+                        .on_reset("Reset", |_, _, _| {})
+                        .menu("More", menu),
+                ),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_key_value_item_says_its_name_note_origin_and_value(cx: &mut TestAppContext) {
+    init(cx);
+    let reset = Rc::new(Cell::new(0));
+    let count = reset.clone();
+    let (_, cx) = cx.add_window_view(move |_, _| ReadRows { reset: count });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("todo").label(), Some("TODO_TOOLS"), "named by its name");
+        assert_eq!(text_of(window, "todo-name").as_deref(), Some("TODO_TOOLS"));
+        assert_eq!(text_of(window, "todo-note").as_deref(), Some("Turns on the todo tools"));
+        assert_eq!(
+            text_of(window, "todo-origin").as_deref(),
+            Some("Changed from the built-in")
+        );
+        assert_eq!(
+            text_of(window, (ElementId::from("todo"), "value-label")).as_deref(),
+            Some("0")
+        );
+        assert_eq!(window.find("todo-more").label(), Some("More"));
+        assert!(window.try_find("dir-reset").is_none(), "no reset while it is as given");
+        window.click("todo-reset", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(reset.get(), 1, "reset while modified");
 }

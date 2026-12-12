@@ -12,6 +12,7 @@ pub mod typeahead;
 pub use arguments::{ArgumentList, ArgumentRow};
 pub use choice::{Checkbox, ChoiceCard, RadioGroup, Switch};
 pub use field::{Field, FieldRow, Form, FormSection};
+pub(crate) use key_value::NoteLine;
 pub use key_value::{KeyValueList, KeyValueRow};
 pub use select::{Combobox, Select};
 pub use text::{Input, Textarea};

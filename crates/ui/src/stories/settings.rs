@@ -22,10 +22,10 @@ use super::frame::{frame, panel};
 use crate::samples;
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
 use crate::{
-    Button, ButtonVariant, ChoiceCard, Collapsible, DescriptionList, Dialog, DocumentHead, DropdownMenu, Field,
-    FieldRow, FormSection, IconName, IndexPath, Input, InputState, Item, ItemGroup, ItemMark, ItemSize, Label, Menu,
-    MenuItem, RadioGroup, SearchableVec, Select, SelectState, SidePanel, SidebarItem, SourceMark, Switch, Tab, TabBar,
-    TabVariant, Toggle, ToggleGroup,
+    ArgumentList, ArgumentRow, Button, ButtonVariant, Checkbox, ChoiceCard, Collapsible, DescriptionList, Dialog,
+    DocumentHead, DropdownMenu, Field, FieldRow, FormSection, IconName, IndexPath, Input, InputState, Item, ItemGroup,
+    ItemMark, ItemSize, KeyValueItem, Label, Menu, MenuItem, RadioGroup, SearchableVec, SecretLabels, SecretValue,
+    Select, SelectState, SidePanel, SidebarItem, SourceMark, Switch, Tab, TabBar, TabVariant, Toggle, ToggleGroup,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -49,6 +49,13 @@ pub(super) fn stories() -> Vec<Story> {
         story("settings-agent-claude", agent_claude),
         story("settings-agent-opencode", agent_opencode),
         story("settings-agent-sign-in", agent_sign_in),
+        story("settings-agent-not-found", agent_not_found),
+        story("settings-agent-command", agent_command),
+        story("settings-agent-arguments", agent_arguments),
+        story("settings-agent-variable-add", agent_variable_add),
+        story("settings-agent-variable-invalid", agent_variable_invalid),
+        story("settings-agent-variable-secret", agent_variable_secret),
+        story("settings-agent-variable-public", agent_variable_public),
         story("settings-notifications", notifications),
         story("settings-appearance", appearance),
     ]
@@ -917,8 +924,13 @@ fn agent_head_actions(id: &'static str, is_default: bool) -> Div {
         })
 }
 
-/// Claude: through the provider, or its own sign-in (not signed in).
-fn claude_page(own: bool) -> Div {
+/// Claude: through the provider, or its own sign-in (not signed in); how it starts.
+fn claude_page(own: bool, cx: &App) -> Div {
+    claude_page_with(own, start_section(claude_start(Command::Found, false), cx))
+}
+
+/// Claude's page with `start` as its "How it starts".
+fn claude_page_with(own: bool, start: FormSection) -> Div {
     page([
         section(
             "access-section",
@@ -931,7 +943,11 @@ fn claude_page(own: bool) -> Div {
                         !own,
                     ),
                     (
-                        "Not signed in. Claude signs in with a Claude subscription or an Anthropic Console account.",
+                        if own {
+                            "Not signed in. The agent signs in with an account of its own."
+                        } else {
+                            "The agent's own account, set up in the agent."
+                        },
                         own,
                     ),
                 ))
@@ -943,6 +959,7 @@ fn claude_page(own: bool) -> Div {
                     )
                 }),
         ),
+        start,
         section(
             "about-section",
             "About",
@@ -959,14 +976,20 @@ fn claude_page(own: bool) -> Div {
     ])
 }
 
-fn agent_claude(_: &mut Window, _: &mut App) -> AnyElement {
-    frame_b(agent_tab("Claude"), true, "agents", claude_page(false))
+fn agent_claude(_: &mut Window, cx: &mut App) -> AnyElement {
+    frame_b(agent_tab("Claude"), true, "agents", claude_page(false, cx))
 }
 
 /// The agent of `opencode`: it takes no provider and reports no sign-in state; it speaks ACP 1.
 fn agent_opencode(_: &mut Window, cx: &mut App) -> AnyElement {
+    let page = opencode_page(start_section(opencode_start(Editing::Nothing, true), cx), cx);
+    frame_b(agent_tab("OpenCode"), true, "agents", page)
+}
+
+/// `OpenCode`'s page with `start` as its "How it starts".
+fn opencode_page(start: FormSection, cx: &App) -> Div {
     let warning = cx.theme().warning;
-    let page = page([
+    page([
         section(
             "access-section",
             "Model access",
@@ -984,6 +1007,7 @@ fn agent_opencode(_: &mut Window, cx: &mut App) -> AnyElement {
                 ))
                 .child(Label::secondary("OpenCode cannot use a provider of Gargouille's.").id("opencode-no-provider")),
         ),
+        start,
         section(
             "about-section",
             "About",
@@ -1007,13 +1031,12 @@ fn agent_opencode(_: &mut Window, cx: &mut App) -> AnyElement {
                 ))
                 .child(agent_head_actions("opencode", false)),
         ),
-    ]);
-    frame_b(agent_tab("OpenCode"), true, "agents", page)
+    ])
 }
 
 /// Signing in to Claude: its methods, the one chosen run in a terminal (#258).
 fn agent_sign_in(window: &mut Window, cx: &mut App) -> AnyElement {
-    let frame = frame_b(agent_tab("Claude"), true, "agents", claude_page(true));
+    let frame = frame_b(agent_tab("Claude"), true, "agents", claude_page(true, cx));
     let dialog = Dialog::new("Sign in to Claude")
         .description("Claude signs in by running its own login in a terminal; Gargouille connects again after.")
         .body(|_, cx| {
@@ -1044,6 +1067,487 @@ fn agent_sign_in(window: &mut Window, cx: &mut App) -> AnyElement {
         .action("Open a terminal", true, |_, _, _| {})
         .preview(window, cx);
     with_dialog(frame, dialog, cx)
+}
+
+// How an agent starts (#588): its command, found in the login shell's PATH or not, and its
+// arguments, edited in place one row at a time; its environment variables one row each
+// (`KeyValueItem`). Adding or editing a variable is a dialog, with Secret to keep its value in
+// the system keychain, written and never read back. What each agent needs is data of its
+// built-in definition; no row changes with the model access.
+
+/// Whether the command was found in the login shell's PATH.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Command {
+    Found,
+    NotFound,
+}
+
+/// Where a variable's value comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    BuiltIn,
+    Changed,
+    Yours,
+}
+
+/// One environment variable, as its row shows it.
+struct Variable {
+    name: &'static str,
+    value: &'static str,
+    note: &'static str,
+    origin: Origin,
+    secret: bool,
+}
+
+/// The row of "How it starts" being edited in place, if one is: the others offer no edit.
+enum Editing {
+    Nothing,
+    Command(AnyElement),
+    Arguments(AnyElement),
+}
+
+/// How an agent starts, as its section shows it.
+struct Start {
+    command: &'static str,
+    found: Command,
+    found_at: &'static str,
+    install: &'static str,
+    arguments: Option<&'static str>,
+    editing: Editing,
+    variables: Vec<Variable>,
+}
+
+/// Claude's: its command found or not; its built-in variable changed from the built-in or not.
+fn claude_start(found: Command, changed: bool) -> Start {
+    Start {
+        command: "claude-agent-acp",
+        found,
+        found_at: "/usr/local/bin/claude-agent-acp",
+        install: "npm install -g @agentclientprotocol/claude-agent-acp",
+        arguments: None,
+        editing: Editing::Nothing,
+        variables: vec![
+            Variable {
+                name: "CLAUDE_CODE_ENABLE_TODO_TOOLS",
+                value: if changed { "0" } else { "1" },
+                note: "Turns on Claude Code's todo tools, shown as the session's plan",
+                origin: if changed { Origin::Changed } else { Origin::BuiltIn },
+                secret: false,
+            },
+            Variable {
+                name: "CLAUDE_CONFIG_DIR",
+                value: "/home/ada/.claude-work",
+                note: "Where Claude Code keeps its settings and sign-in",
+                origin: Origin::Yours,
+                secret: false,
+            },
+        ],
+    }
+}
+
+fn opencode_start(editing: Editing, with_key: bool) -> Start {
+    let mut variables = vec![Variable {
+        name: "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT",
+        value: "1",
+        note: "Skips every CLAUDE.md",
+        origin: Origin::Yours,
+        secret: false,
+    }];
+    if with_key {
+        variables.push(Variable {
+            name: "OPENCODE_API_KEY",
+            value: "",
+            note: "Restores the paid models of OpenCode's own provider",
+            origin: Origin::Yours,
+            secret: true,
+        });
+    }
+    Start {
+        command: "opencode",
+        found: Command::Found,
+        found_at: "/home/ada/.opencode/bin/opencode",
+        install: "",
+        arguments: Some("acp"),
+        editing,
+        variables,
+    }
+}
+
+/// What a secret's controls say.
+fn secret_labels() -> SecretLabels {
+    SecretLabels::new("Show the value", "Hide the value", "Hidden")
+}
+
+/// An icon and a short line after it, in a tone.
+fn status_line(icon: IconName, color: gpui_kit::Hsla, text: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(Space::Xs)
+        .child(Icon::new(icon).size(Space::Md).text_color(color))
+        .child(text)
+}
+
+/// Cancel and Save under a row edited in place.
+fn edit_actions(id: &'static str) -> Div {
+    div()
+        .flex()
+        .gap(Space::Sm)
+        .child(Button::new(eid(id, "cancel"), "Cancel").size(ControlSize::Sm))
+        .child(
+            Button::new(eid(id, "save"), "Save")
+                .variant(ButtonVariant::Primary)
+                .size(ControlSize::Sm),
+        )
+}
+
+fn command_row(start: &mut Start, cx: &App) -> Item {
+    let theme = cx.theme();
+    let (success, danger, muted) = (theme.success, theme.danger, theme.muted_foreground);
+    let row = Item::new("start-command").size(ItemSize::Sm).title("Command");
+    if let Editing::Command(editor) = std::mem::replace(&mut start.editing, Editing::Nothing) {
+        return row.description_element(div().pt(Space::Sm).child(editor));
+    }
+    let editing_other = matches!(start.editing, Editing::Arguments(_));
+    let row = row.value(start.command);
+    match start.found {
+        Command::Found => row
+            .description_element(status_line(
+                IconName::CircleCheck,
+                success,
+                Label::secondary(format!("Found at {}", start.found_at)).id("start-command-found"),
+            ))
+            .when(!editing_other, |row| {
+                row.action(tool("start-command-edit", IconName::Pencil, "Edit the command"))
+            }),
+        Command::NotFound => row
+            .description_element(
+                column()
+                    .gap(Space::Xxs)
+                    .child(status_line(
+                        IconName::CircleAlert,
+                        danger,
+                        Label::new("Not found in your login shell's PATH")
+                            .id("start-command-missing")
+                            .typography(Typography::Sm)
+                            .text_color(danger),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(Space::Xs)
+                            .child(Label::secondary("Install it with").id("start-install-words"))
+                            .child(
+                                Label::new(start.install)
+                                    .id("start-install")
+                                    .typography(Typography::Mono)
+                                    .text_color(muted),
+                            )
+                            .child(tool("start-install-copy", IconName::Copy, "Copy the install command")),
+                    ),
+            )
+            .action(Button::new("start-command-choose", "Choose a file…").size(ControlSize::Sm))
+            .action(Button::new("start-command-check", "Check again").size(ControlSize::Sm)),
+    }
+}
+
+fn arguments_row(start: &mut Start) -> Item {
+    let row = Item::new("start-arguments").size(ItemSize::Sm).title("Arguments");
+    if let Editing::Arguments(editor) = std::mem::replace(&mut start.editing, Editing::Nothing) {
+        return row.description_element(div().pt(Space::Sm).child(editor));
+    }
+    let row = row.description("After the command, in order");
+    let row = match start.arguments {
+        Some(line) => row.value(line),
+        None => row.value_element(Label::secondary("None").id("start-arguments-none")),
+    };
+    row.action(tool("start-arguments-edit", IconName::Pencil, "Edit the arguments"))
+}
+
+fn variable_menu(origin: Origin) -> impl Fn(&mut Window, &mut App) -> Menu + 'static {
+    move |_, _| {
+        let menu = Menu::new().item(MenuItem::new("Edit…"));
+        match origin {
+            Origin::Changed => menu.item(MenuItem::new("Reset to the built-in")),
+            Origin::BuiltIn => menu,
+            Origin::Yours => menu.separator().item(MenuItem::new("Remove")),
+        }
+    }
+}
+
+/// A variable's row: a secret hidden, its value read from the keychain only once asked for.
+fn variable_row(variable: &Variable) -> KeyValueItem {
+    let id = variable.name;
+    let origin = match (variable.origin, variable.secret) {
+        (Origin::BuiltIn, _) => "Built in",
+        (Origin::Changed, _) => "Changed from the built-in",
+        (Origin::Yours, true) => "Added by you, kept in the system keychain",
+        (Origin::Yours, false) => "Added by you",
+    };
+    let row = KeyValueItem::new(eid("variable", id), id)
+        .note(variable.note)
+        .origin(origin)
+        .modified(variable.origin == Origin::Changed)
+        .on_reset("Reset", |_, _, _| {})
+        .menu("More", variable_menu(variable.origin));
+    if variable.secret {
+        row.secret(
+            SecretValue::new(eid(id, "secret"), secret_labels())
+                .label(id)
+                .on_toggle(|_, _, _| {}),
+        )
+    } else {
+        row.value(variable.value)
+    }
+}
+
+/// A quiet title over one of the section's surfaces.
+fn surface_title(id: &'static str, title: &'static str) -> Label {
+    Label::secondary(title).id(id)
+}
+
+/// "How it starts": where it is kept, the program, then the variables and an add.
+fn start_section(mut start: Start, cx: &App) -> FormSection {
+    let command = command_row(&mut start, cx);
+    let arguments = arguments_row(&mut start);
+    let program = ItemGroup::new("start-program", "Program").item(command).item(arguments);
+    let variables = start.variables.iter().fold(
+        ItemGroup::new("start-variables", "Environment variables"),
+        |group, variable| group.item(variable_row(variable)),
+    );
+    section(
+        "start-section",
+        "How it starts",
+        column()
+            .gap(Space::Md)
+            .child(
+                Label::secondary("Kept in agents.toml. A change applies to the agent's next session.")
+                    .id("start-applies"),
+            )
+            .child(
+                column()
+                    .gap(Space::Xs)
+                    .child(surface_title("start-program-title", "Program"))
+                    .child(surface(program, cx)),
+            )
+            .child(
+                column()
+                    .gap(Space::Xs)
+                    .child(surface_title("start-variables-title", "Environment variables"))
+                    .child(surface(variables, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .child(Button::new("start-add-variable", "Add a variable…").leading_icon(IconName::Plus)),
+            ),
+    )
+}
+
+/// Claude's command not found: what to do in its row.
+fn agent_not_found(_: &mut Window, cx: &mut App) -> AnyElement {
+    let page = claude_page_with(false, start_section(claude_start(Command::NotFound, false), cx));
+    frame_b(agent_tab("Claude"), true, "agents", page)
+}
+
+/// Claude's command edited in place, the other row offering no edit meanwhile; its built-in
+/// variable changed, Reset in sight.
+fn agent_command(window: &mut Window, cx: &mut App) -> AnyElement {
+    let command = window.use_keyed_state("start-command-state", cx, |window, cx| {
+        InputState::new(window, cx).default_value("/opt/claude/bin/claude-agent-acp")
+    });
+    let editor = column()
+        .gap(Space::Sm)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(Space::Sm)
+                .child(
+                    Input::new("start-command-input", &command, "Command")
+                        .typography(Typography::Mono)
+                        .w(Width::Margin),
+                )
+                .child(Button::new("start-command-choose", "Choose a file…").size(ControlSize::Sm)),
+        )
+        .child(Label::secondary("A name looked up in your login shell's PATH, or a path.").id("start-command-about"))
+        .child(edit_actions("start-command"))
+        .into_any_element();
+    let mut start = claude_start(Command::Found, true);
+    start.editing = Editing::Command(editor);
+    let page = claude_page_with(false, start_section(start, cx));
+    frame_b(agent_tab("Claude"), true, "agents", page)
+}
+
+/// `OpenCode`'s arguments edited in place: `--print-logs` added before the built-in `acp`.
+fn agent_arguments(window: &mut Window, cx: &mut App) -> AnyElement {
+    let logs = window.use_keyed_state("arg-logs", cx, |window, cx| {
+        InputState::new(window, cx).default_value("--print-logs")
+    });
+    let acp = window.use_keyed_state("arg-acp", cx, |window, cx| {
+        InputState::new(window, cx).default_value("acp")
+    });
+    let editor = column()
+        .gap(Space::Sm)
+        .child(
+            ArgumentList::new("start-argument-list", "Arguments")
+                .argument(ArgumentRow::new(&logs).note("Added by you: its logs go to stderr"))
+                .argument(ArgumentRow::new(&acp).note("Built in").removable(false))
+                .preview("opencode --print-logs acp")
+                .on_add("Add an argument", |_, _, _| {})
+                .on_move("Move up", "Move down", |_, _, _, _| {})
+                .on_remove("Remove", |_, _, _| {}),
+        )
+        .child(edit_actions("start-arguments"))
+        .into_any_element();
+    let page = opencode_page(start_section(opencode_start(Editing::Arguments(editor), true), cx), cx);
+    frame_b(agent_tab("OpenCode"), true, "agents", page)
+}
+
+/// What a variable's dialog shows.
+#[derive(Clone, Copy)]
+struct VariableForm {
+    name: &'static str,
+    /// Editing a variable that is kept, not adding one.
+    editing: bool,
+    /// Secret ticked.
+    secret: bool,
+    /// Secret was ticked for the variable kept: unticked, its value would go to agents.toml.
+    was_secret: bool,
+    /// What is wrong with the name.
+    name_error: Option<&'static str>,
+}
+
+/// Whether `name` looks like it holds a secret.
+fn looks_secret(name: &str) -> bool {
+    ["_KEY", "_TOKEN", "_SECRET"].iter().any(|end| name.ends_with(end))
+}
+
+/// The fields of a variable's dialog: its name (a hint when it looks like a key, Secret never
+/// ticked for the user), its value (a secret masked, and when kept, written and never read back),
+/// Secret.
+fn variable_fields(window: &mut Window, cx: &mut App, form: VariableForm) -> AnyElement {
+    let key = format!("{}-{}-{}", form.name, form.editing, form.secret);
+    let name = window.use_keyed_state(eid("variable-name", &key), cx, move |window, cx| {
+        InputState::new(window, cx).default_value(form.name)
+    });
+    let value = window.use_keyed_state(eid("variable-value", &key), cx, move |window, cx| {
+        InputState::new(window, cx).placeholder(match (form.editing && form.was_secret, form.secret) {
+            (true, true) => "Kept in the system keychain. Type to replace it.",
+            (true, false) => "Type it again: it is not read back from the keychain.",
+            (false, _) => "Value",
+        })
+    });
+    let value_input = Input::new("variable-value-input", &value, "Value").typography(Typography::Mono);
+    let value_input = if form.secret {
+        value_input.secret(secret_labels())
+    } else {
+        value_input
+    };
+    let name_field = Field::new("variable-name-field", "Name")
+        .error(form.name_error.map(Into::into))
+        .control(
+            Input::new("variable-name-input", &name, "Name")
+                .typography(Typography::Mono)
+                .invalid(form.name_error.is_some()),
+        );
+    let name_field = if looks_secret(form.name) && form.name_error.is_none() {
+        name_field.description("A name ending in _KEY, _TOKEN or _SECRET usually holds a secret: check Secret below.")
+    } else {
+        name_field
+    };
+    let warning = cx.theme().warning;
+    let secret_about = if form.was_secret && !form.secret {
+        Label::new("Its value will be written to agents.toml, in clear, and removed from the keychain.")
+            .id("variable-secret-about")
+            .typography(Typography::Sm)
+            .text_color(warning)
+    } else {
+        Label::secondary("Kept in the system keychain; agents.toml keeps only a reference to it.")
+            .id("variable-secret-about")
+    };
+    column()
+        .gap(Space::Lg)
+        .child(name_field)
+        .child(Field::new("variable-value-field", "Value").control(value_input))
+        .child(
+            column()
+                .gap(Space::Xs)
+                .child(Checkbox::new("variable-secret", "Secret").checked(form.secret))
+                .child(secret_about),
+        )
+        .into_any_element()
+}
+
+/// A variable's dialog over `OpenCode`'s page.
+fn variable_dialog(window: &mut Window, cx: &mut App, form: VariableForm, with_key: bool) -> AnyElement {
+    let page = opencode_page(start_section(opencode_start(Editing::Nothing, with_key), cx), cx);
+    let frame = frame_b(agent_tab("OpenCode"), true, "agents", page);
+    let (title, description, action) = if form.editing {
+        (
+            "Edit a variable",
+            "For OpenCode's next session. A running session keeps the old value until it restarts.",
+            "Save",
+        )
+    } else {
+        ("Add a variable", "For OpenCode's next session.", "Add")
+    };
+    let dialog = Dialog::new(title)
+        .description(description)
+        .body(move |window, cx| variable_fields(window, cx, form))
+        .action("Cancel", false, |_, _, _| {})
+        .action(action, true, |_, _, _| {})
+        .preview(window, cx);
+    with_dialog(frame, dialog, cx)
+}
+
+/// Adding a variable whose name looks like a key: the hint, Secret left for the user to tick.
+fn agent_variable_add(window: &mut Window, cx: &mut App) -> AnyElement {
+    let form = VariableForm {
+        name: "OPENCODE_API_KEY",
+        editing: false,
+        secret: false,
+        was_secret: false,
+        name_error: None,
+    };
+    variable_dialog(window, cx, form, false)
+}
+
+/// A name that is not one.
+fn agent_variable_invalid(window: &mut Window, cx: &mut App) -> AnyElement {
+    let form = VariableForm {
+        name: "2FA TOKEN",
+        editing: false,
+        secret: false,
+        was_secret: false,
+        name_error: Some("Letters, digits and _ only, not starting with a digit: TWO_FA_TOKEN, for example."),
+    };
+    variable_dialog(window, cx, form, false)
+}
+
+/// Editing a secret: its value written, never read back; typed, it is masked until shown.
+fn agent_variable_secret(window: &mut Window, cx: &mut App) -> AnyElement {
+    let form = VariableForm {
+        name: "OPENCODE_API_KEY",
+        editing: true,
+        secret: true,
+        was_secret: true,
+        name_error: None,
+    };
+    variable_dialog(window, cx, form, true)
+}
+
+/// Secret unticked on a secret: where its value would go, said.
+fn agent_variable_public(window: &mut Window, cx: &mut App) -> AnyElement {
+    let form = VariableForm {
+        name: "OPENCODE_API_KEY",
+        editing: true,
+        secret: false,
+        was_secret: true,
+        name_error: None,
+    };
+    variable_dialog(window, cx, form, true)
 }
 
 // Round 9 (#289 section D): Notifications (with background mode, #270) and Appearance.

@@ -11,6 +11,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Entity, SharedString, Window, div};
 
+use crate::SecretLabels;
 use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
 
 /// One line of text the user types: a name, a URL, a search.
@@ -35,6 +36,7 @@ pub struct Input {
     bare: bool,
     invalid: bool,
     readonly: bool,
+    secret: Option<SecretLabels>,
     size: Option<ControlSize>,
 }
 
@@ -54,6 +56,7 @@ impl Input {
             bare: false,
             invalid: false,
             readonly: false,
+            secret: None,
             size: None,
         }
     }
@@ -108,6 +111,15 @@ impl Input {
         self
     }
 
+    /// Its value is a secret: masked until the user shows it with its button, which says
+    /// `labels` (`{id}` then `reveal`), and masked again when hidden, whatever its state said
+    /// before. It owns the mask, so a secret field never draws its value unasked.
+    #[must_use]
+    pub fn secret(mut self, labels: SecretLabels) -> Self {
+        self.secret = Some(labels);
+        self
+    }
+
     /// Whether its value is wrong: its border in the danger colour (the focus ring still shows
     /// over it). What is wrong is said beside it, by its [`Field`](crate::Field)'s error.
     #[must_use]
@@ -118,10 +130,14 @@ impl Input {
 }
 
 impl RenderOnce for Input {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
         let size = self.size.unwrap_or_else(|| cx.density().size());
+        let reveal = self
+            .secret
+            .take()
+            .map(|labels| secret_button(&self.id, &self.state, &labels, window, cx));
         let mut input = KitInput::new(&self.state)
             .id(self.id)
             .aria_label(self.label)
@@ -135,14 +151,54 @@ impl RenderOnce for Input {
         if let Some(icon) = self.leading_icon {
             input = input.prefix(Icon::new(icon));
         }
-        if let Some(trailing) = self.trailing {
-            input = input.suffix(trailing);
+        match (self.trailing, reveal) {
+            (Some(trailing), Some(reveal)) => {
+                input = input.suffix(div().flex().items_center().child(trailing).child(reveal));
+            }
+            (Some(trailing), None) => input = input.suffix(trailing),
+            (None, Some(reveal)) => input = input.suffix(reveal),
+            (None, None) => {}
         }
         if self.invalid && !self.bare {
             input = input.border_color(cx.theme().danger);
         }
         (input).refine_style(&style)
     }
+}
+
+/// The show and hide button of the secret field `id`, which keeps whether it shows and masks
+/// `state` accordingly.
+fn secret_button(
+    id: &ElementId,
+    state: &Entity<InputState>,
+    labels: &SecretLabels,
+    window: &mut Window,
+    cx: &mut App,
+) -> crate::Button {
+    let shown = window.use_keyed_state((id.clone(), "shown"), cx, |_, _| false);
+    let visible = *shown.read(cx);
+    if state.read(cx).presentation().is_masked() == visible {
+        state.update(cx, |state, cx| state.set_masked(!visible, window, cx));
+    }
+    let state = state.clone();
+    crate::Button::icon(
+        (id.clone(), "reveal"),
+        if visible { IconName::EyeOff } else { IconName::Eye },
+        if visible {
+            labels.hide.clone()
+        } else {
+            labels.show.clone()
+        },
+    )
+    .variant(crate::ButtonVariant::Ghost)
+    .size(ControlSize::Sm)
+    .on_click(move |_, window, cx| {
+        shown.update(cx, |shown, cx| {
+            *shown = !*shown;
+            cx.notify();
+        });
+        state.update(cx, |state, cx| state.set_masked(visible, window, cx));
+    })
 }
 
 impl Styled for Input {

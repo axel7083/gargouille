@@ -2771,6 +2771,7 @@ fn cancelling_a_turn_through_the_engine_publishes_its_unfinished_tool_calls_canc
     futures::executor::block_on(engine.close_session(session)).unwrap();
 }
 
+mod attachments;
 mod background;
 mod briefs;
 mod context;

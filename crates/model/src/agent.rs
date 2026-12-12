@@ -6,7 +6,8 @@
 //! What an agent asks the user (a permission, a question) is in `requests`: never answered for
 //! them. A session's config options are in `config`; its commands, usage, notices and
 //! compactions in `info`. A session as Gargouille stores it, with its transcript, is in `stored`.
-//! What a prompt holds (text, resource links, images, audio, embedded resources) is in `prompt`.
+//! What a prompt holds (text, resource links, images, audio, embedded resources) is in `prompt`;
+//! what the user attaches to one (an image pasted, a file), and how each goes, in `attachment`.
 //! Sub-agents (child sessions an agent announces) and messages between sessions are in
 //! `subagent`. Background work (ACP v2 only: the list of what runs independently of a session's
 //! foreground work, tool calls that outlive their turn, the agent's terminals) is in `background`.
@@ -14,6 +15,7 @@
 //! `worktree`. Whether an agent is signed in and its accounts (ACP `auth/status`) are in
 //! `sign_in`; the LLM providers it lets the client configure (ACP `providers/*`) in `provider`.
 
+mod attachment;
 mod background;
 mod config;
 mod info;
@@ -27,6 +29,7 @@ mod worktree;
 
 use std::path::PathBuf;
 
+pub use attachment::{Attachment, AttachmentError, Delivery, MAX_ATTACHMENT_BYTES, file_mime_type};
 pub use background::{
     BackgroundWork, ExitStatus, MAX_BACKGROUND, Terminal, TerminalCapabilities, TerminalSize, TerminalUpdate,
     ToolCapabilities,

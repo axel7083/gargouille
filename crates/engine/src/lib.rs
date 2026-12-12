@@ -63,9 +63,10 @@ use std::time::Duration;
 
 use gargouille_model::SourceIdentity;
 use gargouille_model::agent::{
-    AgentDeletion, AgentSession, AnswerError, CheckedAgent, ConfigError, ConfigOption, ConfigValue, ConfiguredAgent,
-    PermissionAnswer, PromptContent, PromptError, PromptSupport, QuestionAnswer, RequestId, SessionEvent, SessionKey,
-    SessionSummary, StartOptions, StopReason, ToolCallContent, Transcript, TranscriptEntry, Window, Workplace,
+    AgentDeletion, AgentSession, AnswerError, Attachment, AttachmentError, CheckedAgent, ConfigError, ConfigOption,
+    ConfigValue, ConfiguredAgent, PermissionAnswer, PromptContent, PromptError, PromptSupport, QuestionAnswer,
+    RequestId, SessionEvent, SessionKey, SessionSummary, StartOptions, StopReason, ToolCallContent, Transcript,
+    TranscriptEntry, Window, Workplace,
 };
 use gargouille_model::{
     Action, Care, ChangeRange, Changes, Item, ItemKey, NewReviewDraft, ReviewDraft, Timestamp, Verdict,
@@ -254,6 +255,10 @@ pub enum Error {
     /// stored.
     #[error(transparent)]
     Prompt(#[from] PromptError),
+    /// A prompt's attachment is refused: the agent takes nothing it could go as, the file cannot
+    /// be read, or it holds more than an attachment may. Nothing was sent, nor stored.
+    #[error(transparent)]
+    Attachment(#[from] AttachmentError),
     /// Gargouille's git failed (what it said, any token redacted), or is not installed.
     #[error("git: {0}")]
     Git(String),
@@ -1380,6 +1385,22 @@ impl Engine {
     /// Sends `text`, one text block (a slash command too), to `session`: as [`Engine::prompt`].
     pub fn prompt_text(&self, session: SessionKey, text: String) -> Handle<StopReason> {
         self.prompt(session, vec![PromptContent::Text(text)])
+    }
+
+    /// Sends `text` and `attachments` to `session`, as the composer does: the text (left out when
+    /// blank) then each attachment, in order, as the block the agent takes
+    /// ([`Attachment::delivery`]): an image as an `image` block, a file embedded whole (a
+    /// `resource`, its text or its bytes) or as a `resource_link` to it. Files are read here,
+    /// each within [`MAX_ATTACHMENT_BYTES`] when sent whole. Then as [`Engine::prompt`]: stored
+    /// with the transcript, payloads apart ([`Engine::prompt_content`] reads them back).
+    ///
+    /// [`Error::Attachment`] when an attachment cannot go (an image pasted to an agent not taking
+    /// images), cannot be read, or is too large: nothing is sent, nor stored.
+    /// [`Error::NotRunning`] for a session without an agent.
+    ///
+    /// [`MAX_ATTACHMENT_BYTES`]: gargouille_model::agent::MAX_ATTACHMENT_BYTES
+    pub fn send(&self, session: SessionKey, text: String, attachments: Vec<Attachment>) -> Handle<StopReason> {
+        self.spawn(move |shared| Box::pin(async move { agents::send(&shared, session, text, attachments).await }))
     }
 
     /// What `session`'s agent is given about `items`, in a prompt: for each item read (in order;

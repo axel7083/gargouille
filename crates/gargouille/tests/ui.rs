@@ -12636,17 +12636,81 @@ fn a_link_the_agent_suggests_is_linked_or_dismissed_from_the_details(cx: &mut Te
             (key(13), gargouille_model::agent::LinkState::Dismissed),
         ]
     );
-    // A linked item shows under the list; its reference opens it in its tab.
+    // A linked item shows under the list; its row's Open opens it in its tab.
     cx.update_window(window, |_, window, cx| window.click(twelve.clone(), cx))
         .unwrap();
     wait_until(cx, window, |window, _| {
         window.find(twelve.clone()).selected() == Some(true) && window.try_find("item-header").is_some()
     });
+    open_from_its_row(cx, window, &twelve);
+    assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#12".to_owned(), true)));
+}
+
+/// An item chosen in a session's Linked list is said once: its row names it, its details under
+/// the list start with its title (their name still says its reference first).
+#[gpui_kit::test]
+fn the_item_chosen_in_a_sessions_linked_list_is_not_named_again_above_its_title(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    // In the inbox: read as soon as it is chosen.
+    *fake.entries.lock().unwrap() = vec![entry(12, Reason::Mention)];
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(12)).is_some());
+    let session = start_from_the_form(cx, window, &workspace, &dir.0);
+    send(
+        cx,
+        window,
+        &workspace,
+        session,
+        "tool opened https://example.com/acme/widget/pull/12",
+    );
+    let twelve = link_row(12);
+    wait_until(cx, window, |window, _| {
+        window.try_find(child_of(&twelve, "link")).is_some()
+    });
+    click(cx, window, child_of(&twelve, "link"));
+    wait_until(cx, window, |window, _| {
+        window.try_find(child_of(&twelve, "link")).is_none() && window.try_find(twelve.clone()).is_some()
+    });
+
+    click(cx, window, twelve.clone());
+    wait_until(cx, window, |window, _| {
+        window.find(twelve.clone()).selected() == Some(true)
+            && window
+                .try_find("item-header")
+                .and_then(|header| header.label().map(str::to_owned))
+                .is_some_and(|name| name.ends_with("Change 12"))
+    });
     cx.update_window(window, |_, window, cx| {
-        window.click(child("item-header", "reference"), cx);
+        window.render_frame(cx);
+        let margin = margin();
+        let painted = texts_in(window, &margin)
+            .iter()
+            .filter(|text| text.contains("acme/widget#12"))
+            .count();
+        // A link paints no text of its own: it is found by its name.
+        let links = window
+            .elements()
+            .iter()
+            .filter(|element| element.path().contains(&margin) && element.label() == Some("acme/widget#12"))
+            .count();
+        assert_eq!((painted, links), (1, 0), "its reference once, in its row");
+        assert!(
+            window.try_find(child("item-header", "reference")).is_none(),
+            "no reference above its title"
+        );
+        let (header, title) = (
+            window.find("item-header").bounds(),
+            window.find(child("item-header", "title")).bounds(),
+        );
+        assert_eq!(title.top(), header.top(), "its title comes first");
+        assert_eq!(
+            window.find("item-header").label(),
+            Some("acme/widget#12, Change 12"),
+            "its name still says its reference"
+        );
     })
     .unwrap();
-    assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#12".to_owned(), true)));
 }
 
 /// The form about pull request 1 on `forge`, with the agents `open` wrote, opened from its row:
@@ -13788,6 +13852,25 @@ fn shown_menu(
     shown
 }
 
+/// Opens the item of the margin's row `row` in its tab, from the row's menu.
+fn open_from_its_row(cx: &mut TestAppContext, window: AnyWindowHandle, row: &str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(row.to_owned(), cx);
+    })
+    .unwrap();
+    let mut open = None;
+    wait_until(cx, window, |window, _| {
+        open = window
+            .find_all_by_role(Role::MenuItem)
+            .into_iter()
+            .find(|item| item.label() == Some("Open"))
+            .and_then(|item| item.path().last().cloned());
+        open.is_some()
+    });
+    click(cx, window, open.unwrap());
+}
+
 /// A linked row's ⋯ opens the same menu as a right click on it.
 #[gpui_kit::test]
 fn a_linked_rows_more_opens_its_menu(cx: &mut TestAppContext) {
@@ -13857,7 +13940,7 @@ fn an_items_head_never_starts_a_session(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| {
         window
             .try_find("item-header")
-            .is_some_and(|header| header.label() == Some("Change 2"))
+            .is_some_and(|header| header.label() == Some("acme/widget#2, Change 2"))
             && head_drawn(window)
     });
     cx.update_window(window, |_, window, _| {
@@ -14035,20 +14118,19 @@ fn a_linked_item_never_synced_gets_its_title(cx: &mut TestAppContext) {
         "not in the inbox"
     );
 
-    // Chosen, it shows under the list; its reference opens it in its tab, which shows it.
+    // Chosen, it shows under the list; its row's Open opens it in its tab, which shows it.
     cx.update_window(window, |_, window, cx| window.click(link_of(2), cx))
         .unwrap();
-    let shown = |window: &mut Window, _: &mut App| {
-        window
-            .try_find("item-header")
-            .is_some_and(|header| header.label() == Some("Read by its key"))
+    let shown = |name: &'static str| {
+        move |window: &mut Window, _: &mut App| {
+            window
+                .try_find("item-header")
+                .is_some_and(|header| header.label() == Some(name))
+        }
     };
-    wait_until(cx, window, shown);
-    cx.update_window(window, |_, window, cx| {
-        window.click(child("item-header", "reference"), cx);
-    })
-    .unwrap();
-    wait_until(cx, window, shown);
+    wait_until(cx, window, shown("acme/widget#2, Read by its key"));
+    open_from_its_row(cx, window, &link_row(2));
+    wait_until(cx, window, shown("Read by its key"));
     assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#2".to_owned(), true)));
 }
 
@@ -14496,7 +14578,7 @@ fn choosing_a_linked_item_shows_it_without_moving_the_list(cx: &mut TestAppConte
         window
             .try_find("item-header")
             .and_then(|header| header.label().map(str::to_owned))
-            == Some("Change 2".to_owned())
+            == Some("acme/widget#2, Change 2".to_owned())
     });
     cx.update_window(window, |_, window, _| {
         assert_eq!(window.find(link_of(2)).selected(), Some(true));
@@ -14510,11 +14592,8 @@ fn choosing_a_linked_item_shows_it_without_moving_the_list(cx: &mut TestAppConte
     })
     .unwrap();
     assert_eq!(tabs(cx, window), [("acme/widget#1".to_owned(), true)], "no tab opened");
-    // Its reference opens it in a tab of its own.
-    cx.update_window(window, |_, window, cx| {
-        window.click(child("item-header", "reference"), cx);
-    })
-    .unwrap();
+    // Its row's Open opens it in a tab of its own.
+    open_from_its_row(cx, window, &link_row(2));
     assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#2".to_owned(), true)));
     // Back on the first: the item itself, chosen again.
     cx.update_window(window, |_, window, cx| window.click("tabs-tab-0", cx))

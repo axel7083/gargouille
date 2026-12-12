@@ -39,7 +39,7 @@ use gpui_kit::{
 pub use self::stopped::Stopped;
 use self::tabs::{TabId, Tabs};
 use crate::inbox::{AddConnection, InboxView, OpenItem, StartWith};
-use crate::item::ItemPanel;
+use crate::item::{ItemPanel, Placement};
 use crate::review::{ReviewPage, SendToAgent};
 use crate::sessions::{
     About, Listed, Margin, OpenHandler, OpenSession, Reads, SessionDetails, SessionPanel, SessionsView, StartSession,
@@ -790,16 +790,21 @@ impl Shell {
         }
     }
 
-    /// An item's panel, for the margin: its links listed above it (`links_on_top`, for the
-    /// tab's own item); a click on its reference opens it in its tab.
+    /// An item's panel, for the margin, placed as `placement` says: an item tab's own under its
+    /// links, or under the list that names it (only an item of a configured source has a row
+    /// there: one of none keeps its reference). A click on its reference opens it in its tab.
     fn item_panel(
         &self,
         model: Entity<ItemModel>,
-        links_on_top: bool,
+        placement: Placement,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ItemPanel> {
         let source = self.source(model.read(cx).key());
+        let placement = match placement {
+            Placement::Listed if source.is_none() => Placement::Alone,
+            placement => placement,
+        };
         let bridge = self.bridge.clone();
         let (open, review, settings) = (
             cx.entity().downgrade(),
@@ -808,7 +813,7 @@ impl Shell {
         );
         cx.new(|cx| {
             ItemPanel::new(bridge, model, source, window, cx)
-                .links_on_top(links_on_top)
+                .placed(placement)
                 .on_brief_settings(move |window, cx| {
                     let _ = settings.update(cx, |shell, cx| {
                         shell.show_settings_section(Section::Providers, window, cx);
@@ -904,7 +909,7 @@ impl Shell {
             return;
         }
         let model = self.bridge.update(cx, |bridge, cx| bridge.open(key.clone(), cx));
-        let panel = self.item_panel(model.clone(), true, window, cx);
+        let panel = self.item_panel(model.clone(), Placement::Own, window, cx);
         let known = {
             let inbox = self.inbox.read(cx).live_query().read(cx);
             inbox
@@ -1361,7 +1366,7 @@ impl Shell {
         });
         let home = about.map(|about| {
             let model = self.bridge.update(cx, |bridge, cx| bridge.open(about.clone(), cx));
-            (about, self.item_panel(model, false, window, cx))
+            (about, self.item_panel(model, Placement::Listed, window, cx))
         });
         let item = home.as_ref().map(|(about, _)| about.clone());
         self.tabs.push(OpenTab::Session(Box::new(SessionTab {
@@ -1469,7 +1474,7 @@ impl Shell {
             None
         } else {
             let model = self.bridge.update(cx, |bridge, cx| bridge.open(key.clone(), cx));
-            let panel = self.item_panel(model, false, window, cx);
+            let panel = self.item_panel(model, Placement::Listed, window, cx);
             Some(Chosen {
                 key: key.clone(),
                 panel,

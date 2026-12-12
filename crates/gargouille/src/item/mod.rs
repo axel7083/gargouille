@@ -142,6 +142,19 @@ const NO_COLOR: Hsla = Hsla {
     a: 1.,
 };
 
+/// Where a panel shows its item: what a list above it says already is not said again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// On its own: its links as a section, its reference in its header.
+    Alone,
+    /// An item tab's own item, in its margin: its links listed above it, not again as a
+    /// section; its reference in its header.
+    Own,
+    /// Under the margin's list that names it (a session's item, an item chosen in the list): its
+    /// header starts with its title, its reference said in its name only.
+    Listed,
+}
+
 /// What a panel shows of its item.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Shows {
@@ -182,8 +195,8 @@ pub struct ItemPanel {
     on_reference: Option<WorkHandler>,
     /// Opens the item's review, offered when its source reviews it.
     on_review: Option<WorkHandler>,
-    /// Its links are listed above it, in the margin: not again as a section.
-    links_on_top: bool,
+    /// Where it shows its item: what a list above it says already is not said again.
+    placement: Placement,
     /// What it shows of the item.
     shows: Shows,
     /// What closes it, as a view's preview.
@@ -610,7 +623,7 @@ impl ItemPanel {
             on_start: None,
             on_review: None,
             on_reference: None,
-            links_on_top: false,
+            placement: Placement::Alone,
             shows: Shows::Whole,
             on_close: None,
             on_brief_settings: None,
@@ -726,10 +739,10 @@ impl ItemPanel {
         self
     }
 
-    /// Leaves its links out: the margin lists them above it.
+    /// Where it shows its item ([`Placement::Alone`] at first).
     #[must_use]
-    pub fn links_on_top(mut self, on_top: bool) -> Self {
-        self.links_on_top = on_top;
+    pub fn placed(mut self, placement: Placement) -> Self {
+        self.placement = placement;
         self
     }
 
@@ -1576,6 +1589,9 @@ impl ItemPanel {
             shown.reference.clone(),
             shown.title.clone(),
         );
+        if self.placement == Placement::Listed {
+            header = header.without_reference();
+        }
         // A preview says its state in its byline, as a list row does.
         if !preview {
             header = header.state(StateTag::new("item-state", shown.state, shown.state_word.clone()));
@@ -1726,12 +1742,15 @@ impl Render for ItemPanel {
                 let key = self.model.read(cx).key().clone();
                 let mark = ItemMark::new(sections::item_type_of(&key), ItemState::Unknown, self.source);
                 let reference = self.bridge.read(cx).engine().reference(&key);
-                let header = ItemHeader::new(
+                let mut header = ItemHeader::new(
                     "item-header",
                     mark,
                     reference,
                     load_error.unwrap_or_else(|| text("item.loading")),
                 );
+                if self.placement == Placement::Listed {
+                    header = header.without_reference();
+                }
                 match self.on_reference.clone() {
                     Some(handler) => header.on_reference(move |_, window, cx| handler(&key, window, cx)),
                     None => header,
@@ -1750,7 +1769,7 @@ impl Render for ItemPanel {
                     .parts
                     .iter()
                     .enumerate()
-                    .filter(|(_, part)| !(self.links_on_top && matches!(part, Part::Links(_))))
+                    .filter(|(_, part)| !(self.placement == Placement::Own && matches!(part, Part::Links(_))))
                     .map(|(index, part)| sections::render(index, part, &mut extras, cx))
                     .collect();
                 // Nobody said anything yet: the discussion is its editor.

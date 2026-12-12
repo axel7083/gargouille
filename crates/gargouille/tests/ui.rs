@@ -941,6 +941,23 @@ fn group(name: &str) -> gpui_kit::ElementId {
     gpui_kit::ElementId::Name(format!("inbox-group-{name}").into())
 }
 
+/// The inbox's groups `names` (as [`groups_named`]) once `check` holds of them (5 s at most).
+fn groups_when(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    names: &[&str],
+    check: impl Fn(&[(String, bool, String, Vec<u64>)]) -> bool,
+) -> Vec<(String, bool, String, Vec<u64>)> {
+    for _ in 0..500 {
+        let groups = groups_named(cx, window, names);
+        if check(&groups) {
+            return groups;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the groups never got there: {:?}", groups_named(cx, window, names));
+}
+
 /// The inbox's groups as drawn: each one's title, whether it is open, its count, and the items
 /// drawn under it.
 fn groups(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<(String, bool, String, Vec<u64>)> {
@@ -2903,7 +2920,9 @@ fn an_open_item_moves_where_its_next_brief_puts_it(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| {
         window.find("brief").label() == Some("Waits on the 1.3 pipeline; nothing for you yet")
     });
-    let groups = groups_named(cx, window, &["needs-me", "dismissed"]);
+    // The bridge reads the inbox and the open items one after the other: a brief written between
+    // the two shows in the item first, and moves its row in the round its own change starts.
+    let groups = groups_when(cx, window, &["needs-me", "dismissed"], |groups| groups[1].2 == "1");
     assert_eq!(
         (groups[0].2.as_str(), groups[1].2.as_str(), groups[1].1),
         ("0", "1", false),

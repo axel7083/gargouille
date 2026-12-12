@@ -1,8 +1,16 @@
 //! Finding a program the way a shell would: a path as given, a name on `PATH` (on Windows, with
-//! the extensions of `PATHEXT`).
+//! the extensions of `PATHEXT`), the user's login shell's `PATH` first.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
+use std::time::Duration;
+
+/// How long the login shell may take to say its `PATH`.
+const LOGIN_SHELL_WAIT: Duration = Duration::from_secs(3);
+
+/// Around the `PATH` the login shell prints: what its start-up files print besides is left out.
+const MARK: &str = "__GARGOUILLE_PATH__";
 
 /// Where programs are looked up: the directories of a `PATH` value, and on Windows the extensions
 /// of a `PATHEXT` value.
@@ -53,6 +61,12 @@ impl ProgramPath {
         }
     }
 
+    /// The `PATH` value it looks in.
+    #[must_use]
+    pub fn path(&self) -> &OsStr {
+        &self.path
+    }
+
     /// Where `program` is: `program` itself when it is a path (made absolute), else the first
     /// match in the directories. `None` when it is not there, or not executable.
     #[must_use]
@@ -80,6 +94,171 @@ impl ProgramPath {
             let with = PathBuf::from(with);
             is_program(&with).then_some(with)
         })
+    }
+}
+
+/// Where programs are, for the whole app: the user's login shell's `PATH`, resolved once off the
+/// UI thread and kept, read again when asked ([`Programs::refresh`]). Programs are looked up in it
+/// and agents start with it, so what Settings finds is what a session starts. Cloned, it is the
+/// same: every holder sees a refresh.
+#[derive(Clone)]
+pub struct Programs {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    current: RwLock<ProgramPath>,
+    /// `None`: fixed (tests); else the login shell to ask.
+    shell: Option<OsString>,
+    /// Set once the first resolution is in.
+    resolved: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl std::fmt::Debug for Programs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Programs")
+            .field("current", &self.current())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Programs {
+    /// The user's login shell's (`$SHELL`), resolved on a thread of its own from now on: until it
+    /// is in, this process's `PATH`. Without a shell (Windows), this process's for good.
+    #[must_use]
+    pub fn login_shell() -> Self {
+        #[cfg(unix)]
+        #[expect(clippy::disallowed_methods, reason = "the platform crate reads the environment")]
+        let shell = std::env::var_os("SHELL").filter(|shell| !shell.is_empty());
+        #[cfg(not(unix))]
+        let shell: Option<OsString> = None;
+        let programs = Self::with(ProgramPath::from_env(), shell.clone(), shell.is_none());
+        if shell.is_some() {
+            let resolving = programs.clone();
+            // Named, detached: it ends with the shell, bounded by its wait.
+            let _ = std::thread::Builder::new()
+                .name("login-shell-path".to_owned())
+                .spawn(move || resolving.refresh());
+        }
+        programs
+    }
+
+    /// Always `path`, which [`Programs::refresh`] keeps: tests give theirs, never the user's.
+    #[must_use]
+    pub fn fixed(path: ProgramPath) -> Self {
+        Self::with(path, None, true)
+    }
+
+    fn with(path: ProgramPath, shell: Option<OsString>, resolved: bool) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                current: RwLock::new(path),
+                shell,
+                resolved: Mutex::new(resolved),
+                changed: Condvar::new(),
+            }),
+        }
+    }
+
+    /// The `PATH` now: never waits.
+    #[must_use]
+    pub fn current(&self) -> ProgramPath {
+        self.shared
+            .current
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Where `program` is, on [`Programs::current`].
+    #[must_use]
+    pub fn find(&self, program: &str) -> Option<PathBuf> {
+        self.current().find(program)
+    }
+
+    /// Waits until the login shell's `PATH` is in (a few seconds at most): off the UI thread
+    /// only.
+    pub fn wait_resolved(&self) {
+        let mut resolved = self.shared.resolved.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*resolved {
+            resolved = self
+                .shared
+                .changed
+                .wait(resolved)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Asks the login shell again (an install added a directory to it), and keeps what it says;
+    /// what it was when it fails. Blocks for the shell, a few seconds at most: off the UI thread
+    /// only. A fixed one stays as it is.
+    pub fn refresh(&self) {
+        #[cfg(unix)]
+        if let Some(shell) = &self.shared.shell
+            && let Some(path) = login_shell_path(shell, LOGIN_SHELL_WAIT)
+        {
+            *self.shared.current.write().unwrap_or_else(PoisonError::into_inner) = ProgramPath::new(path, None);
+        }
+        *self.shared.resolved.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.shared.changed.notify_all();
+    }
+}
+
+/// The `PATH` login shell `shell` sets, said within `wait`; `None` when it fails, says nothing or
+/// takes longer (its whole process group is stopped then: what it started too).
+///
+/// Interactive and login (`-i -l`), as VS Code and Zed ask: version managers (nvm, fnm) set their
+/// `PATH` in `.bashrc`/`.zshrc`, which a non-interactive shell skips, and every npm-installed
+/// agent needs their `node`. What the start-up files print is left out: the value is between
+/// marks. In a process group of its own, without a terminal, so it cannot take one over.
+#[cfg(unix)]
+fn login_shell_path(shell: &OsStr, wait: Duration) -> Option<OsString> {
+    use std::io::Read as _;
+    use std::os::unix::ffi::OsStringExt as _;
+    use std::os::unix::process::CommandExt as _;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new(shell)
+        .args(["-i", "-l", "-c", &format!("printf '%s%s%s' {MARK} \"$PATH\" {MARK}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (send, receive) = std::sync::mpsc::channel();
+    // A thread of its own reads: the wait is bounded. Once the group is stopped, nothing holds
+    // the pipe and it ends.
+    std::thread::spawn(move || {
+        let mut said = Vec::new();
+        let read = stdout.read_to_end(&mut said).map(|_| said);
+        let _ = send.send(read);
+    });
+    let said = receive.recv_timeout(wait);
+    if said.is_err() {
+        stop_group(&child);
+    }
+    let status = child.wait().ok()?;
+    let said = said.ok()?.ok()?;
+    if !status.success() {
+        return None;
+    }
+    let text = OsString::from_vec(said).into_string().ok()?;
+    let start = text.find(MARK)? + MARK.len();
+    let end = start + text[start..].find(MARK)?;
+    let path = &text[start..end];
+    (!path.is_empty()).then(|| OsString::from(path))
+}
+
+/// Stops `child`'s process group: the shell and whatever it started.
+#[cfg(unix)]
+fn stop_group(child: &std::process::Child) {
+    use rustix::process::{Pid, Signal, kill_process_group};
+
+    if let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
+        let _ = kill_process_group(pid, Signal::KILL);
     }
 }
 
@@ -218,5 +397,81 @@ mod tests {
     /// `name` as a program file here: `.exe` on Windows.
     fn program_name(name: &str) -> String {
         format!("{name}{}", std::env::consts::EXE_SUFFIX)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_login_shell_says_its_path_between_marks() {
+        let dir = TempDir::new();
+        let shell = dir.program("bin", "shell");
+        std::fs::write(
+            &shell,
+            format!("#!/bin/sh\necho 'Welcome!'\nprintf '%s/home/ada/.local/bin:/usr/bin%s' {MARK} {MARK}\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            login_shell_path(shell.as_os_str(), LOGIN_SHELL_WAIT),
+            Some(OsString::from("/home/ada/.local/bin:/usr/bin"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_login_shell_that_fails_or_hangs_says_nothing() {
+        let dir = TempDir::new();
+        let failing = dir.program("bin", "failing");
+        std::fs::write(&failing, format!("#!/bin/sh\nprintf '%s/x%s' {MARK} {MARK}\nexit 1\n")).unwrap();
+        assert_eq!(login_shell_path(failing.as_os_str(), LOGIN_SHELL_WAIT), None);
+        let hanging = dir.program("bin", "hanging");
+        // A child holding the output after the shell: the whole group is stopped.
+        std::fs::write(&hanging, "#!/bin/sh\nsleep 30 &\nsleep 30\n").unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(login_shell_path(hanging.as_os_str(), Duration::from_millis(200)), None);
+        assert!(started.elapsed() < Duration::from_secs(10), "stopped, not waited for");
+        assert_eq!(login_shell_path(dir.0.join("none").as_os_str(), LOGIN_SHELL_WAIT), None);
+    }
+
+    #[test]
+    fn fixed_programs_stay_as_given_and_never_wait() {
+        let dir = TempDir::new();
+        let program = dir.program("bin", &program_name("agent"));
+        let programs = Programs::fixed(ProgramPath::new(dir.0.join("bin").into_os_string(), None));
+        programs.wait_resolved();
+        programs.refresh();
+        assert!(same(programs.find("agent"), &program));
+        assert_eq!(programs.current().path(), dir.0.join("bin").as_os_str());
+        let shared = programs.clone();
+        assert!(same(shared.find("agent"), &program), "a clone is the same");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refresh_takes_what_the_login_shell_says_now() {
+        let dir = TempDir::new();
+        let shell = dir.program("bin", "shell");
+        std::fs::write(&shell, format!("#!/bin/sh\nprintf '%s/first%s' {MARK} {MARK}\n")).unwrap();
+        let programs = Programs::with(
+            ProgramPath::new("/before", None),
+            Some(shell.clone().into_os_string()),
+            false,
+        );
+        let waiting = programs.clone();
+        programs.refresh();
+        waiting.wait_resolved();
+        assert_eq!(waiting.current().path(), OsStr::new("/first"));
+        std::fs::write(&shell, format!("#!/bin/sh\nprintf '%s/second%s' {MARK} {MARK}\n")).unwrap();
+        programs.refresh();
+        assert_eq!(
+            waiting.current().path(),
+            OsStr::new("/second"),
+            "an install added a directory"
+        );
+        std::fs::write(&shell, "#!/bin/sh\nexit 1\n").unwrap();
+        programs.refresh();
+        assert_eq!(
+            waiting.current().path(),
+            OsStr::new("/second"),
+            "a failure keeps what it was"
+        );
     }
 }

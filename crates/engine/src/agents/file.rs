@@ -3,9 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
-use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, value};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value, value};
 
-use super::config::{AGENTS_VERSION, AgentsConfig};
+use super::config::{AGENTS_VERSION, AgentsConfig, EnvValue, valid_variable_name};
 use crate::{Error, Result};
 
 /// An agent to add, or to replace the one with its id (a built-in one included).
@@ -137,9 +137,9 @@ impl AgentsFile {
     }
 
     /// Agent `id` reaches its model through provider `provider` (of `providers.toml`); `None`:
-    /// through its own sign-in. A built-in agent the file does not have is written to it whole,
-    /// with the provider; one back to its own sign-in that is then the same as the built-in one is
-    /// taken out of the file, so that the built-in one comes back.
+    /// through its own sign-in. A built-in agent the file does not have gets an entry with only
+    /// its id and provider; back to its own sign-in, an entry left with only its id goes, so that
+    /// the built-in one comes back as it is.
     ///
     /// # Errors
     ///
@@ -152,68 +152,165 @@ impl AgentsFile {
                 "agents.toml: provider {provider:?} is not a provider's id (letters, digits, `-`, `_` and `.`)"
             )));
         }
-        // On a copy, taken whole once every step succeeded: a refusal changes nothing.
-        let mut changed = self.clone();
-        changed.provider_in_place(id, provider)?;
-        *self = changed;
-        Ok(())
+        self.change_entry(id, |table| {
+            match provider {
+                Some(provider) => {
+                    table.insert("provider", value(provider));
+                }
+                None => {
+                    table.remove("provider");
+                }
+            }
+            Ok(())
+        })
     }
 
-    /// [`AgentsFile::set_provider`], step by step: a step refused may leave earlier ones done.
-    fn provider_in_place(&mut self, id: &str, provider: Option<&str>) -> Result<()> {
+    /// Agent `id`'s command: `None` takes the file's off, so that a built-in agent's comes back
+    /// (Reset to the built-in).
+    ///
+    /// # Errors
+    ///
+    /// When there is no such agent, the command is blank, or `None` for an agent of the user's
+    /// (it has no built-in command).
+    pub fn set_command(&mut self, id: &str, command: Option<&str>) -> Result<()> {
+        self.change_entry(id, |table| {
+            match command {
+                Some(command) => {
+                    table.insert("command", value(command));
+                }
+                None => {
+                    table.remove("command");
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Agent `id`'s arguments, in order: `None` takes the file's off, so that a built-in agent's
+    /// come back (Reset to the built-in). An empty list is no arguments.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such agent.
+    pub fn set_args(&mut self, id: &str, args: Option<&[String]>) -> Result<()> {
+        self.change_entry(id, |table| {
+            match args {
+                Some(args) => {
+                    table.insert("args", value(args.iter().collect::<Array>()));
+                }
+                None => {
+                    table.remove("args");
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Agent `id`'s variable `name` is `variable`, added or changed where it is written. A
+    /// [`EnvValue::Keychain`] one is written as its reference only: the caller keeps the value
+    /// in the keychain.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such agent, or `name` cannot be a variable's
+    /// ([`valid_variable_name`]).
+    pub fn set_variable(&mut self, id: &str, name: &str, variable: &EnvValue) -> Result<()> {
+        if !valid_variable_name(name) {
+            return Err(Error::Config(format!(
+                "{name:?} is not a variable's name: letters, digits and _ only, not starting with a digit"
+            )));
+        }
+        let written = match variable {
+            EnvValue::Plain(text) => Value::from(text.as_str()),
+            EnvValue::Keychain(account) => {
+                let mut reference = InlineTable::new();
+                reference.insert("keychain", account.as_str().into());
+                Value::InlineTable(reference)
+            }
+        };
+        self.change_entry(id, |table| {
+            if !table.contains_key("env") {
+                table.insert("env", value(InlineTable::new()));
+            }
+            let env = table
+                .get_mut("env")
+                .and_then(Item::as_table_like_mut)
+                .ok_or_else(|| Error::Config(format!("agents.toml: agent {id:?}: `env` is not a table")))?;
+            match env.get_mut(name) {
+                // In place: its comments stay.
+                Some(Item::Value(existing)) => {
+                    let decor = existing.decor().clone();
+                    *existing = written;
+                    *existing.decor_mut() = decor;
+                }
+                _ => {
+                    env.insert(name, Item::Value(written));
+                }
+            }
+            if let Some(Item::Value(Value::InlineTable(inline))) = table.get_mut("env") {
+                inline.fmt();
+            }
+            Ok(())
+        })
+    }
+
+    /// Takes agent `id`'s variable `name` off the file: a built-in one comes back as it is (Reset
+    /// to the built-in: one is never removed), one of the user's is gone. Nothing written is
+    /// fine.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such agent.
+    pub fn remove_variable(&mut self, id: &str, name: &str) -> Result<()> {
+        self.change_entry(id, |table| {
+            let empty = match table.get_mut("env").and_then(Item::as_table_like_mut) {
+                Some(env) => {
+                    env.remove(name);
+                    env.is_empty()
+                }
+                None => false,
+            };
+            if empty {
+                table.remove("env");
+            }
+            Ok(())
+        })
+    }
+
+    /// Changes agent `id`'s entry with `change`, on a copy taken once it still loads. A built-in
+    /// agent the file does not have gets an entry with its id only; an entry of a built-in agent
+    /// left with its id only goes.
+    fn change_entry(&mut self, id: &str, change: impl FnOnce(&mut Table) -> Result<()>) -> Result<()> {
         let config = self.config()?;
         let agent = config
             .agent(id)
             .ok_or_else(|| Error::Config(format!("agents.toml has no agent {id:?}")))?;
-        let builtin = AgentsConfig::default();
-        let builtin = builtin.agent(id);
+        let built_in = agent.built_in;
         let mut changed = self.document.clone();
-        let index = match changed.get("agent") {
-            Some(Item::ArrayOfTables(tables)) => tables
-                .iter()
-                .position(|table| table.get("id").and_then(Item::as_str) == Some(id)),
-            Some(_) => return Err(Error::Config("`agent` is not a list of tables".to_owned())),
-            None => None,
-        };
-        let Some(index) = index else {
-            if provider.is_none() {
-                return Ok(());
-            }
-            // A built-in one: written whole, as it is.
-            self.set_agent(&NewAgent {
-                id: agent.id.clone(),
-                name: agent.name.clone(),
-                command: agent.command.clone(),
-                args: agent.args.clone(),
-                env: agent
-                    .env
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect(),
-            })?;
-            return self.provider_in_place(id, provider);
-        };
-        let Some(Item::ArrayOfTables(tables)) = changed.get_mut("agent") else {
-            unreachable!("found above");
-        };
-        let table = tables.get_mut(index).unwrap_or_else(|| unreachable!("found above"));
-        if let Some(provider) = provider {
-            table.insert("provider", value(provider));
-            return self.replace(changed);
+        if changed.get("agent").is_none() {
+            changed.insert("agent", Item::ArrayOfTables(ArrayOfTables::new()));
         }
-        table.remove("provider");
-        let same = builtin.is_some_and(|builtin| {
-            builtin.name == agent.name
-                && builtin.command == agent.command
-                && builtin.args == agent.args
-                && builtin.env == agent.env
-                && builtin.system_prompt == agent.system_prompt
+        let Some(Item::ArrayOfTables(tables)) = changed.get_mut("agent") else {
+            return Err(Error::Config("`agent` is not a list of tables".to_owned()));
+        };
+        let found = tables
+            .iter()
+            .position(|table| table.get("id").and_then(Item::as_str) == Some(id));
+        let index = found.unwrap_or_else(|| {
+            let mut table = Table::new();
+            table.insert("id", value(id));
+            tables.push(table);
+            tables.len() - 1
         });
-        if same {
+        let table = tables
+            .get_mut(index)
+            .unwrap_or_else(|| unreachable!("found or added above"));
+        change(table)?;
+        if built_in && table.iter().all(|(key, _)| key == "id") {
             tables.remove(index);
-            if tables.is_empty() {
-                changed.remove("agent");
-            }
+        }
+        if tables.is_empty() {
+            changed.remove("agent");
         }
         self.replace(changed)
     }
@@ -251,8 +348,11 @@ impl AgentsFile {
         std::fs::rename(&temporary, &self.path).map_err(write)
     }
 
-    /// Takes `changed` if it still loads.
-    fn replace(&mut self, changed: DocumentMut) -> Result<()> {
+    /// Takes `changed` if it still loads, written as this build's version: a version 1 file is
+    /// version 2 once changed (an entry with a built-in id then changes it field by field, so
+    /// what the built-in has that the entry left out comes back).
+    fn replace(&mut self, mut changed: DocumentMut) -> Result<()> {
+        changed["version"] = value(i64::from(AGENTS_VERSION));
         AgentsConfig::parse(&changed.to_string())?;
         self.document = changed;
         Ok(())
@@ -263,6 +363,7 @@ impl AgentsFile {
 mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    use super::super::config::secret_account;
     use super::*;
 
     struct TempDir(PathBuf);
@@ -306,13 +407,13 @@ mod tests {
         file.save().unwrap();
 
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with("version = 1\n"), "{text}");
+        assert!(text.starts_with("version = 2\n"), "{text}");
         let config = AgentsConfig::load(&path).unwrap();
         assert_eq!(config.default.as_deref(), Some("mine"));
         let agent = config.agent("mine").unwrap();
         assert_eq!(
-            (agent.args.as_slice(), agent.env["MINE"].as_str()),
-            (&["--acp".to_owned()][..], "yes")
+            (agent.args.as_slice(), &agent.env["MINE"]),
+            (&["--acp".to_owned()][..], &EnvValue::Plain("yes".into()))
         );
 
         file.set_default(None).unwrap();
@@ -323,7 +424,7 @@ mod tests {
     fn what_the_user_wrote_stays() {
         let dir = TempDir::new();
         let path = dir.0.join("agents.toml");
-        let written = "# My agents.\nversion = 1\n\n# The one I use.\n[[agent]]\nid = \"mine\"   # short\nname = \"Old\"\ncommand = \"old\"\n";
+        let written = "# My agents.\nversion = 2\n\n# The one I use.\n[[agent]]\nid = \"mine\"   # short\nname = \"Old\"\ncommand = \"old\"\n";
         std::fs::write(&path, written).unwrap();
 
         let mut file = AgentsFile::open(&path).unwrap();
@@ -343,7 +444,7 @@ mod tests {
         file.save().unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(
-            text.starts_with("# My agents.\nversion = 1\n\n# The one I use.\n[[agent]]\nid = \"mine\""),
+            text.starts_with("# My agents.\nversion = 2\n\n# The one I use.\n[[agent]]\nid = \"mine\""),
             "{text}"
         );
         assert!(!text.contains("Old"), "{text}");
@@ -396,7 +497,7 @@ mod tests {
         let path = dir.0.join("agents.toml");
         std::fs::write(
             &path,
-            "version = 1\n[[agent]]\nid = \"mine\"\nname = \"Mine\"\ncommand = \"/opt/mine/agent\"\nsystem_prompt = \"Be brief.\"\n\n[[agent]]\nid = \"claude\"\nname = \"Claude\"\ncommand = \"claude-agent-acp\"\nenv = { CLAUDE_CODE_ENABLE_TODO_TOOLS = \"1\" }\nsystem_prompt = \"Answer in French.\"\nprovider = \"company\"\n",
+            "version = 2\n[[agent]]\nid = \"mine\"\nname = \"Mine\"\ncommand = \"/opt/mine/agent\"\nsystem_prompt = \"Be brief.\"\n\n[[agent]]\nid = \"claude\"\nname = \"Claude\"\ncommand = \"claude-agent-acp\"\nenv = { CLAUDE_CODE_ENABLE_TODO_TOOLS = \"1\" }\nsystem_prompt = \"Answer in French.\"\nprovider = \"company\"\n",
         )
         .unwrap();
         let mut file = AgentsFile::open(&path).unwrap();
@@ -450,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn a_built_in_agents_provider_writes_it_whole_and_its_own_sign_in_brings_it_back() {
+    fn a_built_in_agents_provider_is_written_alone_and_its_own_sign_in_brings_it_back() {
         let dir = TempDir::new();
         let path = dir.0.join("agents.toml");
         let mut file = AgentsFile::open(&path).unwrap();
@@ -458,11 +559,13 @@ mod tests {
         file.save().unwrap();
 
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with("version = 1\n"), "{text}");
+        assert_eq!(
+            text,
+            "version = 2\n\n[[agent]]\nid = \"claude\"\nprovider = \"company\"\n"
+        );
         let config = AgentsConfig::load(&path).unwrap();
         let claude = config.agent("claude").unwrap();
-        let builtin = AgentsConfig::default();
-        let builtin = builtin.agent("claude").unwrap();
+        let builtin = AgentsConfig::builtin_agent("claude").unwrap();
         assert_eq!(claude.provider.as_deref(), Some("company"));
         assert_eq!(
             (&claude.command, &claude.env, claude.built_in),
@@ -471,10 +574,139 @@ mod tests {
 
         file.set_provider("claude", None).unwrap();
         file.save().unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "version = 1\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "version = 2\n");
         assert_eq!(AgentsConfig::load(&path).unwrap(), AgentsConfig::default());
         file.set_provider("codex", None).unwrap();
         assert_eq!(file.config().unwrap(), AgentsConfig::default(), "nothing to take off");
+    }
+
+    #[test]
+    fn a_built_in_agent_keeps_only_what_changes_and_each_field_is_reset() {
+        let dir = TempDir::new();
+        let path = dir.0.join("agents.toml");
+        let mut file = AgentsFile::open(&path).unwrap();
+        file.set_variable("claude", "CLAUDE_CODE_ENABLE_TODO_TOOLS", &EnvValue::Plain("0".into()))
+            .unwrap();
+        file.set_variable(
+            "claude",
+            "CLAUDE_CONFIG_DIR",
+            &EnvValue::Plain("/home/ada/.claude-work".into()),
+        )
+        .unwrap();
+        file.set_command("claude", Some("/opt/claude/bin/claude-agent-acp"))
+            .unwrap();
+        file.set_args("claude", Some(&["--verbose".to_owned()])).unwrap();
+        file.save().unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("name ="), "the built-in name is not copied: {text}");
+        let config = AgentsConfig::load(&path).unwrap();
+        let claude = config.agent("claude").unwrap();
+        assert_eq!(claude.command, "/opt/claude/bin/claude-agent-acp");
+        assert_eq!(claude.args, ["--verbose"]);
+        assert_eq!(claude.env["CLAUDE_CODE_ENABLE_TODO_TOOLS"], EnvValue::Plain("0".into()));
+        assert_eq!(
+            claude.env["CLAUDE_CONFIG_DIR"],
+            EnvValue::Plain("/home/ada/.claude-work".into())
+        );
+
+        // Reset, one field at a time.
+        file.remove_variable("claude", "CLAUDE_CODE_ENABLE_TODO_TOOLS").unwrap();
+        let config = file.config().unwrap();
+        assert_eq!(
+            config.agent("claude").unwrap().env["CLAUDE_CODE_ENABLE_TODO_TOOLS"],
+            EnvValue::Plain("1".into()),
+            "the built-in value comes back: it is never removed"
+        );
+        file.set_command("claude", None).unwrap();
+        assert_eq!(
+            file.config().unwrap().agent("claude").unwrap().command,
+            "claude-agent-acp"
+        );
+        file.set_args("claude", None).unwrap();
+        file.remove_variable("claude", "CLAUDE_CONFIG_DIR").unwrap();
+        assert!(
+            !file
+                .config()
+                .unwrap()
+                .agent("claude")
+                .unwrap()
+                .env
+                .contains_key("CLAUDE_CONFIG_DIR"),
+            "the user's own is removed"
+        );
+        file.remove_variable("claude", "CLAUDE_CONFIG_DIR").unwrap();
+        file.save().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "version = 2\n",
+            "nothing changed is left"
+        );
+    }
+
+    #[test]
+    fn a_users_agent_takes_variables_and_a_secret_is_only_a_reference() {
+        let dir = TempDir::new();
+        let path = dir.0.join("agents.toml");
+        let mut file = AgentsFile::open(&path).unwrap();
+        file.set_agent(&mine()).unwrap();
+        file.set_variable(
+            "mine",
+            "MINE_API_KEY",
+            &EnvValue::Keychain(secret_account("mine", "MINE_API_KEY")),
+        )
+        .unwrap();
+        file.set_variable("mine", "MINE", &EnvValue::Plain("no".into()))
+            .unwrap();
+        file.save().unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("MINE_API_KEY = { keychain = \"agent/mine/MINE_API_KEY\" }"),
+            "{text}"
+        );
+        let config = AgentsConfig::load(&path).unwrap();
+        let agent = config.agent("mine").unwrap();
+        assert_eq!(agent.env["MINE"], EnvValue::Plain("no".into()));
+        assert_eq!(
+            agent.env["MINE_API_KEY"],
+            EnvValue::Keychain("agent/mine/MINE_API_KEY".into())
+        );
+
+        file.remove_variable("mine", "MINE").unwrap();
+        file.remove_variable("mine", "MINE_API_KEY").unwrap();
+        assert!(file.config().unwrap().agent("mine").unwrap().env.is_empty());
+        assert!(
+            file.set_command("mine", None).is_err(),
+            "the user's own has no built-in command"
+        );
+        assert!(
+            file.set_variable("mine", "2FA TOKEN", &EnvValue::Plain("x".into()))
+                .is_err(),
+            "not a variable's name"
+        );
+        assert!(file.set_variable("nobody", "A", &EnvValue::Plain("x".into())).is_err());
+    }
+
+    #[test]
+    fn a_variable_changes_in_place_in_what_the_user_wrote() {
+        let dir = TempDir::new();
+        let path = dir.0.join("agents.toml");
+        let written = "version = 2\n\n# Mine.\n[[agent]]\nid = \"mine\"\nname = \"Mine\"\ncommand = \"mine\"\n\n[agent.env]\n# Loud.\nMINE_LOG = \"debug\"\n";
+        std::fs::write(&path, written).unwrap();
+        let mut file = AgentsFile::open(&path).unwrap();
+        file.set_variable("mine", "MINE_LOG", &EnvValue::Plain("info".into()))
+            .unwrap();
+        file.set_variable("mine", "OTHER", &EnvValue::Plain("1".into()))
+            .unwrap();
+        file.save().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# Mine.\n[[agent]]"), "{text}");
+        assert!(text.contains("[agent.env]"), "{text}");
+        let config = AgentsConfig::load(&path).unwrap();
+        let agent = config.agent("mine").unwrap();
+        assert_eq!(agent.env["MINE_LOG"], EnvValue::Plain("info".into()));
+        assert_eq!(agent.env["OTHER"], EnvValue::Plain("1".into()));
     }
 
     #[test]
@@ -487,6 +719,21 @@ mod tests {
 
         assert_eq!(file.document.to_string(), before, "the built-in agent is not written");
         assert_eq!(file.config().unwrap(), AgentsConfig::default());
+    }
+
+    #[test]
+    fn a_version_1_file_is_written_as_version_2_once_changed() {
+        let dir = TempDir::new();
+        let path = dir.0.join("agents.toml");
+        std::fs::write(&path, "# Mine.\nversion = 1\ndefault = \"codex\"\n").unwrap();
+        let mut file = AgentsFile::open(&path).unwrap();
+        file.set_variable("claude", "CLAUDE_CONFIG_DIR", &EnvValue::Plain("/x".into()))
+            .unwrap();
+        file.save().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# Mine.\nversion = 2\n"), "{text}");
+        let config = AgentsConfig::load(&path).unwrap();
+        assert_eq!(config.agent("claude").unwrap().env.len(), 2, "merged over the built-in");
     }
 
     #[test]

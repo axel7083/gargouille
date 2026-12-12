@@ -691,10 +691,24 @@ fn touches_views_any(touched: &[Change]) -> bool {
     touched.iter().any(|change| touches_views(change.entity))
 }
 
+/// The agents, read again when `agents.toml` changed (a session starts with what it says), or
+/// when `always`.
+async fn read_agents(
+    engine: &Engine,
+    always: bool,
+    touched: &[Change],
+) -> Option<gargouille_engine::Result<Vec<gargouille_model::agent::ConfiguredAgent>>> {
+    if always || touched.iter().any(|change| change.entity == Changed::Agents) {
+        Some(engine.agents().await)
+    } else {
+        None
+    }
+}
+
 /// The entities a change of `entity` touches in the inbox's list.
 fn touches_inbox(entity: Changed) -> bool {
     // Details touch it too: the rules read an item's reviews; pictures, as its rows show their
-    // authors'. Sessions have their own list; how
+    // authors'. Sessions and agents have their own lists; how
     // the user left an item's comments bears on no list.
     !matches!(
         entity,
@@ -704,6 +718,7 @@ fn touches_inbox(entity: Changed) -> bool {
             | Changed::Review
             | Changed::Discussion
             | Changed::View
+            | Changed::Agents
     )
 }
 
@@ -884,7 +899,7 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
             } else {
                 None
             };
-            let agents = if first_round { Some(engine.agents().await) } else { None };
+            let agents = read_agents(&engine, first_round || everything, &touched).await;
             let windows = read_windows(&engine, session_reads(&open_sessions, &touched, everything)).await;
             let top: Option<HashSet<String>> = match &summaries {
                 Some(Ok(summaries)) => Some(summaries.iter().map(|summary| summary.key.0.to_string()).collect()),

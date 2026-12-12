@@ -172,8 +172,8 @@ impl SettingsPageView {
         )
     }
 
-    /// One agent: how it signs in, as it said; what it is and supports; checking it again,
-    /// making it the default, removing it.
+    /// One agent: how it signs in, as it said; how it starts; what it is and supports; checking
+    /// it again, making it the default, removing it.
     pub(super) fn agent(&self, settings: &Settings, id: &str, cx: &App) -> AnyElement {
         let Some(agent) = settings.agent(id) else {
             return Empty::new("agent-gone", IconName::Bot, text("settings.agent.gone")).into_any_element();
@@ -192,8 +192,11 @@ impl SettingsPageView {
                 self.model_access(settings, agent, checked, cx),
             ));
         }
+        sections.push(self.start_section(settings, agent, cx));
+        // Not found: "How it starts" says so, with what to do.
+        let installed = settings.installed(id);
         let state = match check {
-            _ if !settings.installed(id) => Some(problem_line("agent-problem".into(), not_found(agent), cx)),
+            _ if !installed => None,
             Some(AgentCheck::Failed(error)) => Some(problem_line("agent-problem".into(), error.clone(), cx)),
             Some(AgentCheck::Checking) => Some(Label::secondary(text("settings.agent.checking")).id("agent-checking")),
             _ => None,
@@ -205,7 +208,7 @@ impl SettingsPageView {
                 .gap(Space::Md)
                 .children(report.map(|report| Self::facts(report, cx)))
                 .children(state)
-                .child(self.agent_actions(settings, agent, matches!(check, Some(AgentCheck::Checking)))),
+                .child(self.agent_actions(settings, agent, installed, matches!(check, Some(AgentCheck::Checking)))),
         ));
         page("agent-page", agent.name.clone(), sections).into_any_element()
     }
@@ -406,15 +409,22 @@ impl SettingsPageView {
 
     /// Checking `agent` again (`checking` while it is), making it the default, removing it when
     /// the user added it.
-    fn agent_actions(&self, settings: &Settings, agent: &AgentConfig, checking: bool) -> impl IntoElement {
+    fn agent_actions(
+        &self,
+        settings: &Settings,
+        agent: &AgentConfig,
+        installed: bool,
+        checking: bool,
+    ) -> impl IntoElement {
         let id = agent.id.clone();
-        let check = {
+        // Not found, the command's row has its own Check again.
+        let check = installed.then(|| {
             let (entity, id) = (self.settings.clone(), id.clone());
             Button::new("agent-check", text("settings.agent.check"))
                 .size(ControlSize::Sm)
                 .loading(checking)
                 .on_click(move |_, _, cx| entity.update(cx, |settings, cx| settings.check_agent(&id, cx)))
-        };
+        });
         let make_default = (!settings.is_default_agent(&id)).then(|| {
             let (entity, id) = (self.settings.clone(), id.clone());
             Button::new("agent-make-default", text("settings.agent.make_default"))
@@ -432,7 +442,7 @@ impl SettingsPageView {
         div()
             .flex()
             .gap(Space::Sm)
-            .child(check)
+            .children(check)
             .children(make_default)
             .children(remove)
     }

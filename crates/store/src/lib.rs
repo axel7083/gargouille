@@ -151,6 +151,10 @@ pub enum Entity {
     /// by the store (they are files of the cache directory): published by the engine once they
     /// are written, so that what shows the item reads its view again.
     Avatars,
+    /// The coding agents (`agents.toml`) changed. Never recorded by the store (it is a file):
+    /// published by the engine once it took the new file, so that what lists the agents reads
+    /// them again.
+    Agents,
 }
 
 impl Entity {
@@ -169,6 +173,7 @@ impl Entity {
             Self::Models => "models",
             Self::View => "view",
             Self::Avatars => "avatars",
+            Self::Agents => "agents",
         }
     }
 
@@ -187,6 +192,7 @@ impl Entity {
             Self::Models,
             Self::View,
             Self::Avatars,
+            Self::Agents,
         ]
         .into_iter()
         .find(|entity| entity.as_str() == text)

@@ -116,8 +116,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 pub use connection::Connection;
 use gargouille_model::agent::{AgentFailure, AnswerError, ConfigError, PromptError, RequestId};
 
-/// How to start an agent: a program speaking ACP on its standard input and output.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// How to start an agent: a program speaking ACP on its standard input and output. Its `Debug`
+/// names its variables, never their values: one may be a secret read from the keychain.
+#[derive(Clone, PartialEq, Eq)]
 pub struct AgentCommand {
     /// The program, a path or a name looked up on `PATH`.
     pub program: PathBuf,
@@ -125,6 +126,16 @@ pub struct AgentCommand {
     pub args: Vec<String>,
     /// Environment variables added to the app's.
     pub env: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for AgentCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentCommand")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("env", &self.env.iter().map(|(name, _)| name).collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 /// What a session is opened or resumed with besides its folder. Only what the agent takes may be

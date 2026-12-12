@@ -6,8 +6,10 @@
 //! what the running engine says of each connection and who its token belongs to; `agents.toml`,
 //! and what each agent says of itself. A change (a connection added in its dialog, a feed removed,
 //! a default agent) is written through `SourcesFile`, `AgentsFile` and the vault, then the engine
-//! starts again on it; the settings and their tabs stay.
+//! starts again on it (`agents.toml` is given to the running engine instead: running sessions
+//! keep going); the settings and their tabs stay.
 
+mod agent_start;
 mod agents;
 mod agents_page;
 mod connection;
@@ -172,12 +174,21 @@ pub struct Settings {
     status_changes: Option<Subscription>,
     /// What `agents.toml` says, with Gargouille's own agents, or why it cannot be read.
     agents: Result<AgentsConfig, SharedString>,
-    /// The agents whose program was found.
-    installed: HashSet<String>,
+    /// Where each agent's program was found, on the login shell's `PATH`.
+    found: HashMap<String, std::path::PathBuf>,
+    /// Waiting for the login shell's `PATH`, or asking it again.
+    resolving: Option<Task<()>>,
     /// What each agent said about itself, asked to the running engine.
     agent_checks: HashMap<String, AgentCheck>,
     /// The agent checks in flight, by agent; a new one replaces (cancels) the last.
     agent_checking: HashMap<String, Task<()>>,
+    /// Giving the running engine `agents.toml` as written.
+    applying_agents: Option<Task<()>>,
+    /// Reading an agent's secret the user asked to see, or removing one, by keychain account.
+    agent_secrets: HashMap<String, Task<()>>,
+    /// The agents' secrets the user asked to see, by keychain account: read then, dropped once
+    /// hidden, or once written again.
+    shown_secrets: HashMap<String, SharedString>,
     /// The AI providers, as the running engine read them, or why it could not; `None` until it
     /// answered.
     providers: Option<Result<Vec<ConfiguredProvider>, SharedString>>,
@@ -225,9 +236,13 @@ impl Settings {
             removing: HashMap::new(),
             status_changes: None,
             agents: Err(SharedString::default()),
-            installed: HashSet::new(),
+            found: HashMap::new(),
+            resolving: None,
             agent_checks: HashMap::new(),
             agent_checking: HashMap::new(),
+            applying_agents: None,
+            agent_secrets: HashMap::new(),
+            shown_secrets: HashMap::new(),
             providers: None,
             listing_providers: None,
             provider_checks: HashMap::new(),
@@ -239,6 +254,7 @@ impl Settings {
             app,
         };
         settings.reload(cx);
+        settings.follow_programs(cx);
         settings
     }
 
@@ -252,6 +268,7 @@ impl Settings {
         self.checking.clear();
         self.agent_checks.clear();
         self.agent_checking.clear();
+        self.applying_agents = None;
         self.providers = None;
         self.listing_providers = None;
         self.provider_checks.clear();

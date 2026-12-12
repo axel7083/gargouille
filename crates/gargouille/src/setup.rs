@@ -11,7 +11,7 @@ use gargouille_engine::{
     AgentsConfig, Connect, Engine, EngineOptions, Fetch, GitOptions, HttpConnect, HttpFetch, SourcesConfig, TokenStore,
 };
 use gargouille_platform::desktop::{Desktop, SystemDesktop};
-use gargouille_platform::{AppIdentity, Keychain, Paths, ProgramPath};
+use gargouille_platform::{AppIdentity, Keychain, Paths, Programs};
 use gargouille_source::SourceKind;
 
 /// Where tokens are kept: read by the engine, written and removed by the settings.
@@ -22,6 +22,9 @@ pub trait Vault: TokenStore {
     fn delete(&self, account: String) -> BoxFuture<'static, Result<(), String>>;
     /// Whether something is stored under `account`.
     fn has(&self, account: String) -> BoxFuture<'static, Result<bool, String>>;
+    /// What is stored under `account`: only when the user asked to see it (an agent's secret
+    /// variable shown), dropped once hidden again.
+    fn read(&self, account: String) -> BoxFuture<'static, Result<Option<String>, String>>;
 }
 
 impl Vault for Keychain {
@@ -44,6 +47,11 @@ impl Vault for Keychain {
                 .map(|token| token.is_some())
                 .map_err(|error| error.to_string())
         })
+    }
+
+    fn read(&self, account: String) -> BoxFuture<'static, Result<Option<String>, String>> {
+        let keychain = *self;
+        Box::pin(async move { keychain.get(&account).await.map_err(|error| error.to_string()) })
     }
 }
 
@@ -109,9 +117,10 @@ pub struct Setup {
     /// Added to the environment of every git process Gargouille runs (never a token): empty for
     /// the user, the tests' scratch git configuration in tests.
     pub git_environment: Vec<(String, String)>,
-    /// Where programs are looked up (a forge's login tool): this process's `PATH` for the user,
-    /// the tests' own directory in tests.
-    pub programs: ProgramPath,
+    /// Where programs are looked up (a forge's login tool, an agent's command), and the `PATH`
+    /// agents start with: the user's login shell's, resolved off the UI thread as the app starts;
+    /// fixed in tests, never the user's.
+    pub programs: Programs,
     /// The desktop: its tray. The system's for the user, a fake in tests.
     pub desktop: Arc<dyn Desktop>,
 }
@@ -157,7 +166,7 @@ impl Setup {
             pictures: Arc::new(HttpFetch::default()),
             poll_interval: Duration::from_secs(60),
             git_environment: Vec::new(),
-            programs: ProgramPath::from_env(),
+            programs: Programs::login_shell(),
             desktop: Arc::new(SystemDesktop),
         })
     }
@@ -188,6 +197,7 @@ impl Setup {
             },
             avatars: self.avatars.clone(),
             pictures: Arc::clone(&self.pictures),
+            programs: self.programs.clone(),
         })?;
         Ok(Arc::new(engine))
     }

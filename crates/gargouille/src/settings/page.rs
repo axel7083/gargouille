@@ -33,6 +33,9 @@ pub struct SettingsPageView {
     _background: Option<Subscription>,
     /// The AI providers' page: the select of the briefs' model.
     pub(super) model_select: Option<super::providers_page::ModelSelect>,
+    /// An agent's page: its "How it starts", edited.
+    pub(super) start: Option<Entity<super::agent_start::StartEditor>>,
+    _start: Option<Subscription>,
 }
 
 impl std::fmt::Debug for SettingsPageView {
@@ -59,6 +62,14 @@ impl SettingsPageView {
             .map(|background| cx.observe(&background, |_, _, cx| cx.notify()));
         let model_select = (page == SettingsPage::Section(Section::Providers))
             .then(|| super::providers_page::ModelSelect::new(&settings, window, cx));
+        let start = match &page {
+            SettingsPage::Agent(id) => {
+                let (settings, id) = (settings.clone(), id.clone());
+                Some(cx.new(|_| super::agent_start::StartEditor::new(settings, id)))
+            }
+            _ => None,
+        };
+        let start_changes = start.as_ref().map(|start| cx.observe(start, |_, _, cx| cx.notify()));
         Self {
             settings,
             page,
@@ -66,6 +77,8 @@ impl SettingsPageView {
             _settings: observe,
             _background: background,
             model_select,
+            start,
+            _start: start_changes,
         }
     }
 }

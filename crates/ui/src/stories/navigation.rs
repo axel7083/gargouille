@@ -7,7 +7,7 @@
 
 use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Window, div, rems, size};
+use gpui_kit::{AnyElement, App, ElementId, Window, div, rems, size};
 
 use gargouille_model::{ItemState, ItemType};
 
@@ -17,7 +17,7 @@ use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{
     AppFrame, Breadcrumb, Button, ButtonVariant, Collapsible, DocumentHead, GroupedList, IconName, Island, ItemRow,
     Label, ListBox, ListGroup, PanelHeader, Rail, RailItem, Resizable, SidePanel, Sidebar, SidebarGroup, SidebarItem,
-    StatusBar, Tab, TabBar, TabVariant, TitleBar, Toolbar, ViewSwitch, WindowControlLabels,
+    Spinner, StatusBar, Tab, TabBar, TabVariant, TitleBar, Toolbar, ViewSwitch, WindowControlLabels,
 };
 
 #[expect(clippy::too_many_lines, reason = "one entry per story, read top to bottom")]
@@ -130,6 +130,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "panel-headers",
             size: size(rems(30.), rems(7.)),
             render: panel_headers,
+        },
+        Story {
+            component: "PanelHeader",
+            name: "panel-header-status",
+            size: size(rems(30.), rems(7.)),
+            render: panel_header_status,
         },
         Story {
             component: "Rail",
@@ -653,6 +659,29 @@ fn panel_headers(_: &mut Window, _: &mut App) -> AnyElement {
         // At rest, then as the pointer over the panel shows it.
         .child(Island::new("at-rest", "At rest").child(header("rest", false)))
         .child(Island::new("hovered", "Hovered").child(header("hover", true)))
+        .into_any_element()
+}
+
+/// Briefs being written: the spinner after the count shows at rest, when the actions do not.
+fn panel_header_status(_: &mut Window, _: &mut App) -> AnyElement {
+    let header = |id: &'static str, show: bool| {
+        PanelHeader::new(id, "Inbox")
+            .count(34)
+            .status(Spinner::new((ElementId::from(id), "writing"), "Writing briefs · 12 of 34").size(ControlSize::Sm))
+            .action(
+                Button::icon((id, 1usize), IconName::Search, "Search")
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm),
+            )
+            .on_collapse("Hide the inbox", |_, _, _| {})
+            .show_actions(show)
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::Sm)
+        .child(Island::new("status-at-rest", "At rest").child(header("status-rest", false)))
+        .child(Island::new("status-hovered", "Hovered").child(header("status-hover", true)))
         .into_any_element()
 }
 

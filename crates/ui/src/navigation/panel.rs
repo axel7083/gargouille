@@ -17,16 +17,19 @@ pub(crate) const INSET: Space = Space::Md;
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// The head of a panel: its title and count, then its actions and a button to collapse it.
-/// The actions show only while the pointer is over the panel or the focus is in it, as in the
-/// tool windows of an IDE: a panel at rest is its title and its content, nothing else. Hidden,
-/// they are still tab stops: Tab reaches them, and they show as it does.
+/// The head of a panel: its title and count, its status, then its actions and a button to
+/// collapse it. The status always shows: work running in the panel (a [`Spinner`](crate::Spinner)
+/// while briefs are written) is seen without hovering it. The actions show only while the pointer
+/// is over the panel or the focus is in it, as in the tool windows of an IDE: a panel at rest is
+/// its title, its count, its status and its content, nothing else. Hidden, they are still tab
+/// stops: Tab reaches them, and they show as it does.
 #[derive(IntoElement)]
 pub struct PanelHeader {
     style: StyleRefinement,
     id: ElementId,
     title: SharedString,
     count: Option<usize>,
+    status: Option<AnyElement>,
     actions: Vec<AnyElement>,
     collapse: Option<(SharedString, ClickHandler)>,
     show_actions: bool,
@@ -40,6 +43,7 @@ impl PanelHeader {
             id: id.into(),
             title: title.into(),
             count: None,
+            status: None,
             actions: Vec::new(),
             collapse: None,
             show_actions: false,
@@ -50,6 +54,16 @@ impl PanelHeader {
     #[must_use]
     pub fn count(mut self, count: usize) -> Self {
         self.count = Some(count);
+        self
+    }
+
+    /// Something right after the count, always shown, unlike the actions, at its own width: a
+    /// [`Spinner`](crate::Spinner) named for the work that runs ("Writing briefs · 12 of 34").
+    /// Its name is read by assistive technology only: the owner says the same where it can be
+    /// read (the status bar).
+    #[must_use]
+    pub fn status(mut self, status: impl IntoElement) -> Self {
+        self.status = Some(status.into_any_element());
         self
     }
 
@@ -116,10 +130,20 @@ impl RenderOnce for PanelHeader {
                     .typography(Typography::Sm)
                     .muted(true)
             }))
+            .children(self.status.map(|status| {
+                div()
+                    .id((self.id.clone(), "status"))
+                    .test_support()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .child(status)
+            }))
             .child(div().flex_1())
             .child(
                 div()
                     .id((self.id.clone(), "actions"))
+                    .test_support()
                     .track_focus(&within)
                     .flex()
                     .items_center()

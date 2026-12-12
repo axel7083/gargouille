@@ -8,7 +8,7 @@ use gpui_kit::{
     Window, canvas, div,
 };
 
-use crate::overlays::{Drawn, Tip};
+use crate::overlays::{Drawn, Escape, Tip};
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Space};
 use crate::{Button, ButtonVariant, IconName, Label};
 
@@ -219,13 +219,21 @@ fn shortened(
         .clone();
     let keyboard = focus.is_focused(window) && window.last_input_was_keyboard();
     let tip_id = ElementId::Name(format!("{id}-primary").into());
+    // The button holds the keys: its Escape hides the tooltip.
+    let escape = window
+        .use_keyed_state((id.clone(), "primary-escape"), cx, |_, _| Escape::default())
+        .read(cx)
+        .clone();
+    escape.frame();
+    let keys = escape.clone();
     let wrapper = div()
         .id(tip_id.clone())
+        .on_key_down(move |event, window, cx| keys.on_key(event, window, cx))
         .flex_shrink(1.)
         .min_w_0()
         .flex()
         .child(primary.track_focus(&focus).flex_shrink(1.).min_w_0());
-    Tip::new(tip_id, label)
+    Tip::new(tip_id, label, escape)
         .when_narrower_than(whole)
         .keyboard(keyboard)
         .shown(show_tip)

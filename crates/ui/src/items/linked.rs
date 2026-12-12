@@ -2,11 +2,8 @@ use gargouille_model::{ItemState, ItemType};
 use gpui_kit::StyleRefinement;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Icon;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, SharedString, TestSupportExt as _, Window, div,
-};
+use gpui_kit::{AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, SharedString, Window, div};
 
 use gargouille_model::SourceIdentity;
 
@@ -120,6 +117,7 @@ pub struct LinkedItem {
     actions: Vec<AnyElement>,
     hover_actions: Vec<crate::HoverAction>,
     selected: bool,
+    show_tip: bool,
     on_click: Option<ClickHandler>,
     menu: Option<MenuBuilder>,
 }
@@ -158,6 +156,7 @@ impl LinkedItem {
             actions: Vec::new(),
             hover_actions: Vec::new(),
             selected: false,
+            show_tip: false,
             on_click: None,
             menu: None,
         }
@@ -216,6 +215,15 @@ impl LinkedItem {
         self
     }
 
+    /// Shows its tooltip (what it says whole, while it is cut) as the keyboard on it does: for
+    /// a story.
+    #[must_use]
+    #[cfg(feature = "stories")]
+    pub(crate) fn show_tip(mut self, show: bool) -> Self {
+        self.show_tip = show;
+        self
+    }
+
     /// Whether it is the one shown beside or under the list.
     #[must_use]
     pub fn selected(mut self, selected: bool) -> Self {
@@ -268,80 +276,33 @@ impl From<LinkedItem> for Item {
             }
             Title::None => None,
         };
-        let name: SharedString = [Some(linked.reference.clone()), linked.relation.clone(), said]
+        let name: SharedString = [Some(linked.reference.clone()), linked.relation.clone(), said.clone()]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
             .join(", ")
             .into();
-        let title_part = match linked.title {
-            Title::Known(title) => Some(
-                Label::secondary(title)
-                    .id((id.clone(), "title"))
-                    .flex_1()
-                    .truncate()
-                    .into_any_element(),
-            ),
-            Title::None => None,
-            // Said in words beside a spinner: a blank bar read as an empty card.
-            Title::Loading(label) => Some(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(Space::Xs)
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .child(Spinner::new((id.clone(), "spinner"), label.clone()).size(ControlSize::Sm)),
-                    )
-                    .child(
-                        Label::secondary(label)
-                            .id((id.clone(), "title"))
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .into_any_element(),
-            ),
-            Title::Missing(reason) => Some(
-                Label::secondary(reason)
-                    .id((id.clone(), "title"))
-                    .flex_1()
-                    .truncate()
-                    .italic()
-                    .into_any_element(),
-            ),
+        let title = title_row(&id, &linked.reference, linked.relation.as_ref(), &linked.title, true);
+        // The same row, not cut and under another id: what its tooltip measures it against.
+        let natural = {
+            let (id, reference, relation, said) = (
+                ElementId::from((id.clone(), "natural")),
+                linked.reference.clone(),
+                linked.relation.clone(),
+                linked.title.clone(),
+            );
+            move |_: &mut Window, _: &mut App| {
+                title_row(&id, &reference, relation.as_ref(), &said, false).into_any_element()
+            }
         };
-        // A long reference is cut, the title first gone: what the row says whole in its tooltip.
-        let tooltip = name.clone();
-        let title = div()
-            .id((id.clone(), "title-row"))
-            .test_support()
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(Space::Sm)
-            .child(super::reference::cut_reference(
-                Label::new(linked.reference.clone())
-                    .id((id.clone(), "reference"))
-                    .typography(Typography::Sm)
-                    .font_weight(FontWeight::MEDIUM),
-            ))
-            .children(
-                linked
-                    .relation
-                    .map(|relation| Label::secondary(relation).id((id.clone(), "relation")).flex_shrink_0()),
-            )
-            .children(title_part);
         let mut item = Item::new(id)
             .size(ItemSize::Xs)
-            .label(name)
+            .label(name.clone())
             .media(linked.mark)
             .title_element(title)
+            // A long reference is cut, the title first gone: what the row says whole in its
+            // tooltip, on hover and while the keyboard is on it.
+            .title_tip(name.clone(), natural, linked.show_tip)
             .selected(linked.selected)
             .link(true);
         for action in linked.actions {
@@ -359,6 +320,69 @@ impl From<LinkedItem> for Item {
         *item.style() = style;
         item
     }
+}
+
+/// The title row of the linked item `id`: its reference, relation and title. `cut`, as it is
+/// drawn: the reference cut in its middle and the title at its end when the row is too narrow;
+/// not cut, on one line at its natural width, as its tooltip measures it.
+fn title_row(
+    id: &ElementId,
+    reference: &SharedString,
+    relation: Option<&SharedString>,
+    title: &Title,
+    cut: bool,
+) -> Div {
+    let fit = |label: Label| {
+        if cut {
+            label.flex_1().min_w_0().truncate()
+        } else {
+            label.whitespace_nowrap()
+        }
+    };
+    let title_part = match title {
+        Title::Known(title) => Some(fit(Label::secondary(title.clone()).id((id.clone(), "title"))).into_any_element()),
+        Title::None => None,
+        // Said in words beside a spinner: a blank bar read as an empty card.
+        Title::Loading(label) => Some(
+            div()
+                .when(cut, |part| part.flex_1().min_w_0())
+                .flex()
+                .items_center()
+                .gap(Space::Xs)
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .child(Spinner::new((id.clone(), "spinner"), label.clone()).size(ControlSize::Sm)),
+                )
+                .child(fit(Label::secondary(label.clone()).id((id.clone(), "title"))))
+                .into_any_element(),
+        ),
+        Title::Missing(reason) => Some(
+            fit(Label::secondary(reason.clone()).id((id.clone(), "title")))
+                .italic()
+                .into_any_element(),
+        ),
+    };
+    let reference = Label::new(reference.clone())
+        .id((id.clone(), "reference"))
+        .typography(Typography::Sm)
+        .font_weight(FontWeight::MEDIUM);
+    div()
+        .when(cut, |row| row.flex_1().min_w_0())
+        .flex()
+        .items_center()
+        .gap(Space::Sm)
+        .child(if cut {
+            super::reference::cut_reference(reference)
+        } else {
+            reference.whitespace_nowrap()
+        })
+        .children(relation.map(|relation| {
+            Label::secondary(relation.clone())
+                .id((id.clone(), "relation"))
+                .flex_shrink_0()
+        }))
+        .children(title_part)
 }
 
 impl RenderOnce for LinkedItem {

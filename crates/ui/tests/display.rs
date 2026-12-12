@@ -1408,8 +1408,12 @@ fn a_failed_brief_says_so_once_and_retries(cx: &mut TestAppContext) {
 }
 
 /// A linked item whose reference is longer than its row, with "Open in the browser" and ⋯ shown
-/// on hover and focus, after a button.
-struct LongReference;
+/// on hover and focus, after a button; another cut row after it. `escapes` counts the Escapes
+/// that reach the window's root.
+#[derive(Default)]
+struct LongReference {
+    escapes: std::rc::Rc<std::cell::Cell<usize>>,
+}
 
 /// The reference of [`LongReference`]: real and public, too long for the row.
 const LONG_REFERENCE: &str = "podman-desktop/extension-kubernetes-dashboard#1633";
@@ -1421,10 +1425,19 @@ impl Render for LongReference {
             gargouille_model::ItemState::Merged,
             gargouille_ui::samples::GITHUB,
         );
+        let escapes = self.escapes.clone();
         div()
             .size_full()
-            // Away from the window's corner, where the pointer rests: not hovered.
-            .pt(gargouille_ui::tokens::Space::Xxl)
+            .on_key_down(move |event: &gpui_kit::KeyDownEvent, _, _| {
+                if event.keystroke.key == "escape" {
+                    escapes.set(escapes.get() + 1);
+                }
+            })
+            // At the window's foot, away from its corner where the pointer rests (not hovered),
+            // with room above for a tooltip.
+            .flex()
+            .flex_col()
+            .justify_end()
             .child(gargouille_ui::Button::new("before", "Before"))
             .child(
                 gargouille_ui::ItemGroup::new("linked", "Linked items")
@@ -1447,6 +1460,19 @@ impl Render for LongReference {
                             IconName::Ellipsis,
                             "More",
                         )),
+                    )
+                    .item(
+                        gargouille_ui::LinkedItem::new(
+                            "next",
+                            gargouille_ui::ItemMark::new(
+                                gargouille_model::ItemType::PullRequest,
+                                gargouille_model::ItemState::Merged,
+                                gargouille_ui::samples::GITHUB,
+                            ),
+                            "podman-desktop/extension-kubernetes-dashboard#1634",
+                            "chore(eslint): remove prefer-promise-reject-errors, now in the shared config",
+                        )
+                        .on_click(|_, _, _| {}),
                     ),
             )
     }
@@ -1475,7 +1501,7 @@ fn a_long_reference_is_cut_before_the_rows_actions(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
     });
-    let (_, cx) = cx.add_window_view(|_, _| LongReference);
+    let (_, cx) = cx.add_window_view(|_, _| LongReference::default());
     let (reference, actions) = reference_and_actions(cx);
     assert!(
         reference <= actions,
@@ -1627,6 +1653,143 @@ fn a_long_text_value_wraps_inside_its_column(cx: &mut TestAppContext) {
         assert!(
             f32::from(name_middle - first_middle).abs() <= 1.,
             "{name:?} beside {first:?}"
+        );
+    });
+}
+
+/// Whether the tooltip `tip` is drawn, once the frames asked for are.
+fn tip_shows(cx: &mut gpui_kit::VisualTestContext, tip: &'static str) -> bool {
+    cx.run_until_parked();
+    cx.update(|window, _| window.try_find(tip).is_some())
+}
+
+#[gpui_kit::test]
+fn a_cut_linked_row_shows_what_it_says_to_the_keyboard_over_it_until_escape(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let fixture = LongReference::default();
+    let escapes = fixture.escapes.clone();
+    let (_, cx) = cx.add_window_view(move |_, _| fixture);
+    assert!(!tip_shows(cx, "long-title-tip"), "no tooltip at rest");
+    tab(cx);
+    tab(cx);
+    assert!(focused(cx, "linked"), "Tab reaches the list, its keys on the row");
+    // Home: a key, the keys stay on the first row.
+    gargouille_ui::test_support::press(cx, "home");
+    assert!(
+        tip_shows(cx, "long-title-tip"),
+        "the keyboard on the cut row shows its tooltip"
+    );
+    cx.update(|window, _| {
+        let (tip, row, next) = (
+            window.find("long-title-tip").bounds(),
+            window.find("long").bounds(),
+            window.find("next").bounds(),
+        );
+        // Within the half pixel the window snaps a tooltip to, pushed in from its edge.
+        assert!(
+            tip.bottom() <= row.top() + gpui_kit::Pixels::from(1.),
+            "over the row: {tip:?} {row:?}"
+        );
+        assert!(tip.bottom() <= next.top(), "covering none of the rows after it");
+        assert!(
+            painted(window)
+                .iter()
+                .any(|text| text.starts_with(LONG_REFERENCE) && text.contains("Bump cronstrue")),
+            "it says the reference and the title whole"
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    assert!(!tip_shows(cx, "long-title-tip"), "Escape hides it");
+    assert!(focused(cx, "linked"), "the focus stays");
+    assert_eq!(escapes.get(), 0, "and goes no further");
+    // No tooltip shows: Escape is no longer the tooltip's.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(escapes.get(), 1, "with none shown, Escape goes on");
+    // The keys move: the next cut row shows its own.
+    gargouille_ui::test_support::press(cx, "down");
+    assert!(tip_shows(cx, "next-title-tip"), "the next cut row shows its tooltip");
+    assert!(!tip_shows(cx, "long-title-tip"), "one at a time");
+    cx.update(|window, cx| window.blur(cx));
+    assert!(!tip_shows(cx, "next-title-tip"), "none once the keyboard leaves");
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_cut_linked_row_shows_no_tooltip(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| LongReference::default());
+    cx.run_until_parked();
+    let at = cx.update(|window, _| window.find("next").bounds().center());
+    cx.simulate_click(at, gpui_kit::Modifiers::default());
+    assert!(focused(cx, "linked"), "the click gives the list the focus");
+    assert!(
+        !tip_shows(cx, "next-title-tip"),
+        "the pointer's tooltip is the hover one, not this"
+    );
+}
+
+#[gpui_kit::test]
+fn a_linked_row_that_fits_has_no_tooltip(cx: &mut TestAppContext) {
+    let (cx, _, _) = hovered(cx);
+    tab(cx);
+    tab(cx);
+    gargouille_ui::test_support::press(cx, "down");
+    assert!(shown(cx, "second"), "the keyboard is on the second row");
+    assert!(!tip_shows(cx, "second-title-tip"), "it fits: no tooltip");
+}
+
+/// A setting whose value is longer than its half of a narrow row, clickable in a list, at the
+/// window's foot.
+struct LongValue;
+
+/// The value of [`LongValue`].
+const LONG_VALUE: &str = "~/.local/share/gargouille/clones/podman-desktop";
+
+impl Render for LongValue {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().flex().flex_col().justify_end().child(
+            gargouille_ui::ItemGroup::new("settings", "Settings")
+                .w(gargouille_ui::tokens::Width::Sidebar)
+                .item(
+                    gargouille_ui::Item::new("path")
+                        .size(gargouille_ui::ItemSize::Xs)
+                        .title("Clones")
+                        .value(LONG_VALUE)
+                        .on_click(|_, _, _| {}),
+                ),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_cut_value_shows_whole_to_the_keyboard(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| LongValue);
+    assert!(!tip_shows(cx, "path-value-tip"), "no tooltip at rest");
+    tab(cx);
+    gargouille_ui::test_support::press(cx, "down");
+    assert!(
+        tip_shows(cx, "path-value-tip"),
+        "the keyboard on its row shows the whole value"
+    );
+    cx.update(|window, _| {
+        let (tip, row) = (window.find("path-value-tip").bounds(), window.find("path").bounds());
+        assert!(
+            tip.bottom() <= row.top() + gpui_kit::Pixels::from(1.),
+            "over the row: {tip:?} {row:?}"
+        );
+        assert!(
+            painted(window).iter().any(|text| text == LONG_VALUE),
+            "it says the value whole"
         );
     });
 }

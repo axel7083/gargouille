@@ -21,19 +21,71 @@ use crate::tokens::Width;
 /// Where an element was drawn last frame, in the window: kept across frames by its owner.
 pub(crate) type Drawn = Rc<Cell<Option<Bounds<Pixels>>>>;
 
-/// What a [`Tip`] keeps across frames: whether Escape hid it (until the keyboard leaves), the
-/// tooltip drawn for the text it last showed, and where its trigger was drawn last.
+/// Escape for [`Tip`]s, owned by what holds the keys: the control focused (a button), the item
+/// that is a tab stop, the list whose keys are on a row (an [`ItemGroup`](crate::ItemGroup)).
+/// That owner calls [`Escape::frame`] as it draws and [`Escape::hides`] from its own key
+/// handler; its tips say whether they show. One dismissal, whoever has the keys.
+#[derive(Clone, Default)]
+pub(crate) struct Escape(Rc<Cell<Escaped>>);
+
+/// Whether a tooltip shows to the keyboard (last frame), and whether Escape hid it.
+#[derive(Clone, Copy, Default)]
+struct Escaped {
+    open: bool,
+    dismissed: bool,
+}
+
+impl Escape {
+    /// On Escape: hides the tooltip the keyboard sees, if one shows; whether one did (the key is
+    /// then the tooltip's, going no further).
+    pub(crate) fn hides(&self) -> bool {
+        let escaped = self.0.get();
+        let hides = escaped.open && !escaped.dismissed;
+        if hides {
+            self.0.set(Escaped {
+                open: false,
+                dismissed: true,
+            });
+        }
+        hides
+    }
+
+    /// From its owner's key handler: Escape hides the tooltip the keyboard sees, if one shows,
+    /// and goes no further then; any other key, or Escape with none shown, goes on.
+    pub(crate) fn on_key(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+        if keyboard::cancels(event) && self.hides() {
+            cx.stop_propagation();
+            window.refresh();
+        }
+    }
+
+    /// The keys moved (another row) or left: its tooltip shows again.
+    pub(crate) fn reset(&self) {
+        self.0.set(Escaped::default());
+    }
+
+    /// Its owner draws: no tooltip shows yet.
+    pub(crate) fn frame(&self) {
+        self.0.set(Escaped {
+            open: false,
+            ..self.0.get()
+        });
+    }
+}
+
+/// What a [`Tip`] keeps across frames: the tooltip drawn for the text it last showed, and where
+/// its trigger was drawn last.
 #[derive(Default)]
 struct TipState {
-    dismissed: bool,
     drawn: Option<(SharedString, AnyView)>,
     trigger: Drawn,
 }
 
 /// A tooltip saying `text` over a trigger: while the pointer rests on it, as gpui-kit's do, and
-/// while the keyboard is on it (the WAI-ARIA tooltip pattern). Escape hides it until the
-/// keyboard leaves, and goes no further then. Built with [`Tip::new`], put on its trigger with
-/// [`Tip::wrap`]; the tooltip is `{id}-tip`.
+/// while the keyboard is on it (the WAI-ARIA tooltip pattern). Escape, handled by the owner of
+/// the keys through its [`Escape`], hides it until the keys move or leave, and goes no further
+/// then. Built with [`Tip::new`], put on its trigger with [`Tip::wrap`]; the tooltip is
+/// `{id}-tip`.
 ///
 /// It only shows what the trigger is already named: its owner names it with `text`, or with a
 /// name holding it.
@@ -44,11 +96,12 @@ pub(crate) struct Tip {
     keyboard: bool,
     shown: bool,
     over: Option<Drawn>,
+    escape: Escape,
 }
 
 impl Tip {
-    /// A tooltip `id` saying `text`.
-    pub(crate) fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
+    /// A tooltip `id` saying `text`, hidden by the `escape` of what holds the keys.
+    pub(crate) fn new(id: impl Into<ElementId>, text: impl Into<SharedString>, escape: Escape) -> Self {
         Self {
             id: id.into(),
             text: text.into(),
@@ -56,6 +109,7 @@ impl Tip {
             keyboard: false,
             shown: false,
             over: None,
+            escape,
         }
     }
 
@@ -98,11 +152,14 @@ impl Tip {
             keyboard,
             shown,
             over,
+            escape,
         } = self;
         let state = window.use_keyed_state((id.clone(), "tip"), cx, |_, _| TipState::default());
-        if !keyboard && state.read(cx).dismissed {
-            state.update(cx, |state, _| state.dismissed = false);
+        // The keys left: hidden no more.
+        if !keyboard {
+            escape.reset();
         }
+        let dismissed = escape.0.get().dismissed;
         let at = state.read(cx).trigger.clone();
         // Cut last frame: narrower than its whole width.
         let narrower = move |bounds: Option<Bounds<Pixels>>| match whole {
@@ -110,7 +167,13 @@ impl Tip {
             Some(whole) => bounds.is_some_and(|bounds| bounds.size.width.round() < whole.round()),
         };
         let cut = narrower(at.get());
-        let by_keyboard = cut && keyboard && !state.read(cx).dismissed;
+        let by_keyboard = cut && keyboard && !dismissed;
+        if by_keyboard {
+            escape.0.set(Escaped {
+                open: true,
+                dismissed: false,
+            });
+        }
         let open = cut && (shown || by_keyboard);
         let view = open.then(|| drawn(&state, &text, window, cx));
         let placed = match &over {
@@ -136,15 +199,6 @@ impl Tip {
             .when(cut && !open, |trigger| {
                 let text = text.clone();
                 trigger.tooltip(move |window, cx| tooltip(&text).build(window, cx))
-            })
-            .when(by_keyboard, |trigger| {
-                trigger.on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if keyboard::cancels(event) {
-                        state.update(cx, |state, _| state.dismissed = true);
-                        cx.stop_propagation();
-                        window.refresh();
-                    }
-                })
             })
             .children(view.zip(placed).map(|(view, (bounds, anchor, corner))| {
                 // Over everything, on the other side if the window has no room on this one.

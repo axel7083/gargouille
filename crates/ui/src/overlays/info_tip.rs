@@ -6,7 +6,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
 use crate::keyboard;
-use crate::overlays::Tip;
+use crate::overlays::{Escape, Tip};
 use crate::tokens::{Radius, Tone};
 use crate::{Icon, IconSize};
 
@@ -63,12 +63,20 @@ impl RenderOnce for InfoTip {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (focus, ring) = keyboard::tab_stop(&self.id, window, cx);
         let focused = focus.is_focused(window);
+        // It holds the keys: its Escape hides its tooltip.
+        let escape = window
+            .use_keyed_state((self.id.clone(), "escape"), cx, |_, _| Escape::default())
+            .read(cx)
+            .clone();
+        escape.frame();
+        let keys = escape.clone();
         let trigger = div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Button)
             .aria_label(self.text.clone())
             .track_focus(&focus)
+            .on_key_down(move |event, window, cx| keys.on_key(event, window, cx))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -77,7 +85,7 @@ impl RenderOnce for InfoTip {
             .on_click(|_, _, cx| cx.stop_propagation())
             .when(ring || self.show_focus, |trigger| trigger.focus_ring_style(window, cx))
             .child(Icon::new(IconName::Info).size(self.size).tone(Tone::Muted));
-        Tip::new(self.id, self.text)
+        Tip::new(self.id, self.text, escape)
             .keyboard(focused || self.show_focus)
             .shown(self.show_tip)
             .wrap(trigger, window, cx)

@@ -50,7 +50,7 @@ pub enum ButtonVariant {
 /// Button::new("save", text("settings.save")).variant(ButtonVariant::Primary).on_click(|_, _, _| {})
 /// Button::icon("refresh", IconName::Redo, text("inbox.refresh")).variant(ButtonVariant::Ghost)
 /// ```
-#[derive(IntoElement)]
+#[derive(Clone, IntoElement)]
 pub struct Button {
     id: ElementId,
     label: SharedString,
@@ -183,9 +183,11 @@ impl Button {
     /// How wide it is drawn at `size` with room for all of its label: whether a narrower one
     /// shortens it.
     pub(crate) fn natural_width(&self, size: ControlSize, window: &mut Window, cx: &mut App) -> gpui_kit::Pixels {
-        // Its look without its handlers, measured on its own.
-        let mut twin = Self::new((self.id.clone(), "natural"), self.label.clone()).variant(self.variant);
-        twin.icon = self.icon;
+        // Its look, every part of it, without its handlers and focus, measured on its own.
+        let mut twin = self.clone();
+        twin.id = (self.id.clone(), "natural").into();
+        twin.on_click = None;
+        twin.focus = None;
         twin.into_kit(size)
             .into_any_element()
             .layout_as_root(

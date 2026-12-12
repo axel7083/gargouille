@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
@@ -9,6 +8,7 @@ use gpui_kit::{
     Window, canvas, div,
 };
 
+use crate::overlays::{Drawn, Tip};
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Space};
 use crate::{Button, ButtonVariant, IconName, Label};
 
@@ -120,9 +120,20 @@ impl RenderOnce for SelectionBar {
         let style = std::mem::take(&mut self.style);
         let id = self.id;
         let show_tip = self.show_tip;
+        // Where the bar is drawn: its primary action's tooltip goes over it.
+        let drawn = window
+            .use_keyed_state((id.clone(), "drawn"), cx, |_, _| Drawn::default())
+            .read(cx)
+            .clone();
+        let measure = {
+            let drawn = drawn.clone();
+            canvas(move |bounds, _, _| drawn.set(Some(bounds)), |_, (), _, _| {})
+                .absolute()
+                .inset_0()
+        };
         let primary = self
             .primary
-            .map(|primary| shortened(primary, &id, show_tip, window, cx));
+            .map(|primary| shortened(primary, &id, drawn, show_tip, window, cx));
         let list = self.within.as_ref().map(|(_, list)| list.clone());
         let clear = self.clear.map(|(label, handler)| {
             Button::icon((id.clone(), "clear"), IconName::Close, label)
@@ -145,6 +156,8 @@ impl RenderOnce for SelectionBar {
                 bar.track_focus(&within)
             })
             .popover_style(cx)
+            .relative()
+            .child(measure)
             .rounded(Radius::Lg.get(cx))
             .flex()
             .flex_col()
@@ -185,48 +198,40 @@ impl RenderOnce for SelectionBar {
     }
 }
 
-/// The primary action `primary` of the bar `id`, in what is left of its line: measured as it is
-/// drawn, and with its whole label in a [`tip`](crate::overlays::tip) once it is narrower than it.
-fn shortened(primary: Button, id: &ElementId, show_tip: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+/// The primary action `primary` of the bar `id` drawn at `bar`, in what is left of its line:
+/// with its whole label in a [`Tip`] over the bar while it is drawn narrower than its label.
+fn shortened(
+    primary: Button,
+    id: &ElementId,
+    bar: Drawn,
+    show_tip: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let size = primary.size_or(cx.density().size());
-    let natural = primary.natural_width(size, window, cx);
+    let whole = primary.natural_width(size, window, cx);
     let label = primary.label().clone();
-    // Whether it was drawn narrower than its label last frame; a change draws once more.
-    let cut = window
-        .use_keyed_state((id.clone(), "primary-cut"), cx, |_, _| Rc::new(Cell::new(false)))
-        .read(cx)
-        .clone();
     let focus = window
         .use_keyed_state((id.clone(), "primary-focus"), cx, |_, cx| {
             cx.focus_handle().tab_stop(true)
         })
         .read(cx)
         .clone();
-    let measure = {
-        let cut = cut.clone();
-        canvas(
-            move |bounds, window, _| {
-                // Whole pixels: layout and the measure may differ by a fraction.
-                let now = bounds.size.width.round() < natural.round();
-                if now != cut.replace(now) {
-                    window.request_animation_frame();
-                }
-            },
-            |_, (), _, _| {},
-        )
-        .absolute()
-        .inset_0()
-    };
+    let keyboard = focus.is_focused(window) && window.last_input_was_keyboard();
     let tip_id = ElementId::Name(format!("{id}-primary").into());
     let wrapper = div()
         .id(tip_id.clone())
         .flex_shrink(1.)
         .min_w_0()
         .flex()
-        .child(primary.track_focus(&focus).flex_shrink(1.).min_w_0())
-        .child(measure);
-    let text = cut.get().then_some(label);
-    crate::overlays::tip(wrapper, &tip_id, text, &focus, show_tip, window, cx).into_any_element()
+        .child(primary.track_focus(&focus).flex_shrink(1.).min_w_0());
+    Tip::new(tip_id, label)
+        .when_narrower_than(whole)
+        .keyboard(keyboard)
+        .shown(show_tip)
+        .over(bar)
+        .wrap(wrapper, window, cx)
+        .into_any_element()
 }
 
 impl Styled for SelectionBar {

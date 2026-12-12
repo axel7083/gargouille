@@ -516,15 +516,14 @@ fn the_last_row_scrolls_above_the_bar(cx: &mut TestAppContext) {
     });
 }
 
-/// Three rows chosen in `inbox`, `width` wide, the bar drawn twice: it measures its primary
-/// action as it draws it.
+/// Three rows chosen in `inbox`, `width` wide.
 fn three_chosen(inbox: &Entity<Inbox>, cx: &mut VisualTestContext, width: gargouille_ui::tokens::Width) {
     cx.update(|_, cx| inbox.update(cx, |inbox, _| inbox.width = width));
     click(cx, "a", Modifiers::none());
     let toggle = secondary(cx);
     click(cx, "b", toggle);
     click(cx, "c", toggle);
-    cx.run_until_parked();
+    // Drawn twice: it measures its primary action as it draws it.
     cx.update(|window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
@@ -567,18 +566,16 @@ fn a_shortened_primary_shows_its_whole_label_to_the_keyboard_until_escape(cx: &m
     });
     tab_to_start(cx);
     cx.update(|window, _| {
-        let (tip, start) = (
-            window.find("bar-primary-tip").bounds(),
-            window.find("bar-start").bounds(),
-        );
-        // At the window's foot here: over it, not on it.
+        let (tip, bar) = (window.find("bar-primary-tip").bounds(), window.find("bar").bounds());
         assert!(
-            tip.bottom() <= start.top() || tip.top() >= start.bottom(),
-            "beside it, not over its label: {tip:?} {start:?}"
+            tip.bottom() <= bar.top(),
+            "over the bar, covering none of it: {tip:?} {bar:?}"
         );
         assert!(
-            tip.size.width > start.size.width,
-            "the whole label is wider than the shortened one"
+            painted(window)
+                .iter()
+                .any(|text| text == "Start a session with 3 items"),
+            "it says the whole label"
         );
     });
     // Escape hides the tooltip, and only that: the rows stay chosen.
@@ -590,6 +587,33 @@ fn a_shortened_primary_shows_its_whole_label_to_the_keyboard_until_escape(cx: &m
         assert_eq!(window.find("bar-start").focused(), Some(true), "the focus stays");
     });
     assert_eq!(chosen(&inbox, cx), ["a", "b", "c"], "Escape went no further");
+}
+
+/// The text the window drew.
+fn painted(window: &Window) -> Vec<String> {
+    gpui_kit::base::test_support::texts(window)
+        .iter()
+        .map(|text| text.text().to_owned())
+        .collect()
+}
+
+#[gpui_kit::test]
+fn the_tooltip_follows_the_width_while_the_keyboard_is_on_it(cx: &mut TestAppContext) {
+    let (inbox, cx) = open(cx);
+    three_chosen(&inbox, cx, gargouille_ui::tokens::Width::Sheet);
+    tab_to_start(cx);
+    cx.update(|window, _| assert!(window.try_find("bar-primary-tip").is_none(), "whole: none"));
+    // Narrower while the keyboard is on it: the frame the bar asks for shows the tooltip.
+    cx.update(|_, cx| {
+        inbox.update(cx, |inbox, cx| {
+            inbox.width = gargouille_ui::tokens::Width::Sidebar;
+            cx.notify();
+        });
+    });
+    // The notify draws it narrower and measures it; the next frame shows it. (The test window
+    // does not draw a frame asked for with `request_animation_frame`: it is drawn here by hand.)
+    cx.update(|window, cx| window.render_frame(cx));
+    cx.update(|window, _| assert!(window.try_find("bar-primary-tip").is_some(), "cut: shown"));
 }
 
 #[gpui_kit::test]

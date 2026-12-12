@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use gargouille_model::agent::{PromptContent, ResourceBody, SessionKey, StartOptions, SystemPromptSent};
-use gargouille_model::{ChangeSize, Comment, Discussion, Fact, Reason, Section, Timestamp};
+use gargouille_model::{ChangeSize, Comment, Discussion, Fact, ItemKey, Reason, Section, Timestamp};
 use serde_json::Value;
 
 use super::{Script, TempDir, entry, key, poll, start_with_fake_agent_for};
@@ -414,6 +414,20 @@ fn review_comments_reach_the_agent_cited_fenced_with_links_to_their_files() {
 /// An engine whose source has items `numbers`, each with a long description and discussion,
 /// and the fake agent taking embedded context, recording its prompts in the returned file.
 fn engine_of_long_items(dir: &TempDir, numbers: &[u64]) -> (Engine, Arc<Script>, std::path::PathBuf) {
+    let long = "a long line of the description. ".repeat(4_000);
+    let details = vec![
+        Section::Description(long.clone()),
+        Section::Discussion(Discussion {
+            comments: (1..=30).map(|n| comment(n, &long)).collect(),
+            total: Some(30),
+        }),
+    ];
+    engine_of_items(dir, numbers, details)
+}
+
+/// An engine whose source has items `numbers`, each with `details`, and the fake agent taking
+/// embedded context, recording its prompts in the returned file.
+fn engine_of_items(dir: &TempDir, numbers: &[u64], details: Vec<Section>) -> (Engine, Arc<Script>, std::path::PathBuf) {
     let script = Arc::new(Script::default());
     script.polls.lock().unwrap().push_back(Ok(poll(
         numbers
@@ -422,14 +436,7 @@ fn engine_of_long_items(dir: &TempDir, numbers: &[u64]) -> (Engine, Arc<Script>,
             .collect(),
         "e1",
     )));
-    let long = "a long line of the description. ".repeat(4_000);
-    *script.details_always.lock().unwrap() = Some(vec![
-        Section::Description(long.clone()),
-        Section::Discussion(Discussion {
-            comments: (1..=30).map(|n| comment(n, &long)).collect(),
-            total: Some(30),
-        }),
-    ]);
+    *script.details_always.lock().unwrap() = Some(details);
     let recorded = dir.0.join("prompts.jsonl");
     let recording = recorded.display().to_string();
     let engine = start_with_fake_agent_for(dir, &["--embedded-context", "--prompts-to", &recording], &script, None);
@@ -548,7 +555,9 @@ fn a_session_about_several_items_is_linked_to_them_and_its_first_prompt_gives_ea
 fn more_items_than_the_context_holds_read_only_the_details_given() {
     let dir = TempDir::new();
     let numbers: Vec<u64> = (1..=60).collect();
-    let (engine, script, recorded) = engine_of_long_items(&dir, &numbers);
+    // Short details: what bounds the texts here is their count, not their size, and the source
+    // answers well within `DETAILS_WAIT`.
+    let (engine, script, recorded) = engine_of_items(&dir, &numbers, details());
     let session = start(&engine, &dir);
 
     let items: Vec<_> = numbers.iter().copied().map(key).collect();
@@ -561,8 +570,20 @@ fn more_items_than_the_context_holds_read_only_the_details_given() {
         first.iter().filter(|block| block["type"] == "resource_link").count(),
         60
     );
-    let read = script.details_read.lock().unwrap().len();
-    assert_eq!(read, given, "only the details given are read");
+    // Only the details of the items given are read, each once.
+    let read: Vec<ItemKey> = script
+        .details_read
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(key, _)| key.clone())
+        .collect();
+    let embedded: Vec<ItemKey> = numbers[..given].iter().copied().map(key).collect();
+    assert!(
+        read.iter().all(|key| embedded.contains(key)),
+        "only the details given are read: {read:?}"
+    );
+    assert_eq!(read.len(), given, "each read once");
     let note = first.last().unwrap()["text"].as_str().unwrap();
     assert!(note.contains("acme/widget#60") && note.contains("left out"), "{note}");
     assert!(!note.contains("acme/widget#1,"), "{note}");

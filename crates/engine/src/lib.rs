@@ -89,7 +89,9 @@ pub use gargouille_llm::{
 pub use gargouille_model::agent::AgentFailure;
 /// Finding the items a text names.
 pub use gargouille_source::{Container, Found, ReferenceContext, SourceHost};
-pub use gargouille_store::{Change, Commit, Entity as Changed, LlmCallRow, NewPrice, Origin, OutcomeRow, SpendRow};
+pub use gargouille_store::{
+    Change, CommentFold, Commit, Entity as Changed, LlmCallRow, NewPrice, Origin, OutcomeRow, SpendRow,
+};
 pub use git::{GitOptions, REPOSITORIES_FRESH};
 pub use handle::Handle;
 pub use inbox::{InboxQuery, InboxRow, ItemView};
@@ -1002,6 +1004,21 @@ impl Engine {
                     w.set_file_viewed(&key, &path, version.as_deref(), Timestamp::now())
                 })
                 .await
+            })
+        })
+    }
+
+    /// Keeps that the user folded or opened one of `key`'s comments ([`ItemView::folds`]). The
+    /// change is published as the item's discussion ([`Changed::Discussion`]): only what shows
+    /// it reads it again, not the inbox, the views or searches.
+    pub fn set_comment_folded(&self, key: ItemKey, fold: CommentFold) -> Handle<()> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                let ((), commit) = shared
+                    .store(move |store| store.write(|w| w.set_comment_folded(&key, &fold)))
+                    .await?;
+                shared.publish(commit);
+                Ok(())
             })
         })
     }

@@ -373,6 +373,10 @@ pub enum ReviewState {
 /// One comment of the conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comment {
+    /// Its source's id for it, unique within its item (opaque): what names it, whoever wrote it
+    /// and whenever.
+    #[serde(default)]
+    pub id: String,
     /// Who wrote it.
     pub author: String,
     /// Whether that is a bot.

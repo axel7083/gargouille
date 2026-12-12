@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use gargouille_model::{Action, Care, Item, ItemKey, Reason, Reviews, Section, Timestamp};
-use gargouille_store::{BriefRow, EntryRow, Store};
+use gargouille_store::{BriefRow, CommentFold, EntryRow, Store};
 
 use crate::attention::{self, Facts, ReviewFacts, Why};
 use crate::briefs::ItemBrief;
@@ -139,15 +139,18 @@ pub struct ItemView {
     pub fetched_at: Option<Timestamp>,
     /// What a click may do on it at its source.
     pub actions: Vec<Action>,
+    /// The comments the user folded or opened, by id.
+    pub folds: Vec<CommentFold>,
 }
 
 pub(crate) async fn item(shared: &Shared, key: ItemKey) -> Result<Option<ItemView>> {
     let lookup = key.clone();
     let logins = shared.logins.all();
-    let ((entries, known), details, lone) = shared
+    let ((entries, known), details, folds, lone) = shared
         .store(move |store| {
             let entries = Known::read(store, logins)?;
             let details = store.read(|r| r.details(&lookup))?;
+            let folds = store.read(|r| r.comment_folds(&lookup))?;
             let lone = if entries.0.iter().any(|entry| entry.row.item.key == lookup) {
                 None
             } else {
@@ -156,7 +159,7 @@ pub(crate) async fn item(shared: &Shared, key: ItemKey) -> Result<Option<ItemVie
                     None => Ok(None),
                 })?
             };
-            Ok((entries, details, lone))
+            Ok((entries, details, folds, lone))
         })
         .await?;
     let entries = entries.into_iter().filter(|entry| entry.row.item.key == key).collect();
@@ -175,6 +178,7 @@ pub(crate) async fn item(shared: &Shared, key: ItemKey) -> Result<Option<ItemVie
         sections,
         fetched_at: details.map(|details| details.fetched_at),
         actions,
+        folds,
     }))
 }
 

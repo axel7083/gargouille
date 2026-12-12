@@ -439,6 +439,7 @@ struct Discussion {
 
 #[derive(Debug, Deserialize)]
 struct Note {
+    id: u64,
     #[serde(rename = "type")]
     kind: Option<String>,
     #[serde(default, deserialize_with = "null_as_default")]
@@ -519,6 +520,7 @@ impl Discussion {
                 .into_iter()
                 .filter(|note| !note.system)
                 .map(|note| Comment {
+                    id: note.id.to_string(),
                     author_is_bot: note.author.as_ref().is_some_and(|author| author.bot),
                     author: note.author.map_or_else(String::new, |author| author.username),
                     body: note.body,

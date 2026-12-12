@@ -2297,6 +2297,7 @@ mod sessions {
 
 mod background;
 mod briefs;
+mod folds;
 mod llm_calls;
 mod review;
 mod subagents;

@@ -26,7 +26,7 @@ const THREADS: &str = "query($owner: String!, $name: String!, $number: Int!, $af
         pageInfo { hasNextPage endCursor }
         nodes {
           id isResolved isOutdated path line startLine diffSide
-          comments(first: 100) { nodes { author { login __typename } body createdAt } }
+          comments(first: 100) { nodes { id author { login __typename } body createdAt } }
         }
       }
     }
@@ -329,6 +329,7 @@ struct ThreadComments {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ThreadComment {
+    id: String,
     author: Option<Author>,
     #[serde(default)]
     body: String,
@@ -361,6 +362,7 @@ impl Thread {
                 .nodes
                 .into_iter()
                 .map(|comment| Comment {
+                    id: comment.id,
                     // A deleted account: GitHub's own name for it.
                     author: comment
                         .author

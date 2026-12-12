@@ -626,8 +626,9 @@ fn touches_references(entity: Changed) -> bool {
     matches!(entity, Changed::Item | Changed::Feed | Changed::Connection)
 }
 
-/// Whether `change` may change what open item `name` shows: anything keyed by it but its review
-/// (a draft, a file viewed), which the review reads itself.
+/// Whether `change` may change what open item `name` shows: anything keyed by it (its
+/// discussion's folds among them) but its review (a draft, a file viewed), which the review reads
+/// itself.
 fn touches_item(change: &Change, name: &str) -> bool {
     change.key == name && change.entity != Changed::Review
 }
@@ -644,10 +645,16 @@ fn touches_views_any(touched: &[Change]) -> bool {
 
 /// The entities a change of `entity` touches in the inbox's list.
 fn touches_inbox(entity: Changed) -> bool {
-    // Details touch it too: the rules read an item's reviews. Sessions have their own list.
+    // Details touch it too: the rules read an item's reviews. Sessions have their own list; how
+    // the user left an item's comments bears on no list.
     !matches!(
         entity,
-        Changed::Session | Changed::Transcript | Changed::Snapshot | Changed::Review | Changed::View
+        Changed::Session
+            | Changed::Transcript
+            | Changed::Snapshot
+            | Changed::Review
+            | Changed::Discussion
+            | Changed::View
     )
 }
 
@@ -1699,6 +1706,10 @@ mod tests {
         assert!(touches_item(&change(Changed::Details), key));
         assert!(touches_item(&change(Changed::ItemState), key));
         assert!(!touches_item(&change(Changed::Review), key), "a draft or a file viewed");
+        assert!(
+            touches_item(&change(Changed::Discussion), key),
+            "a comment folded or opened"
+        );
         assert!(!touches_item(
             &change(Changed::Details),
             "github:github.com/acme/widget!13"
@@ -1711,6 +1722,15 @@ mod tests {
         assert!(touches_views(Changed::View));
         assert!(touches_views(Changed::Feed), "the views read what the inbox does");
         assert!(!touches_views(Changed::Session));
+    }
+
+    #[test]
+    fn a_comment_folded_or_opened_reads_neither_the_inbox_nor_the_views() {
+        assert!(
+            !touches_inbox(Changed::Discussion),
+            "no bearing on attention or sorting"
+        );
+        assert!(!touches_views(Changed::Discussion), "nor on what a view lists");
     }
 
     #[test]

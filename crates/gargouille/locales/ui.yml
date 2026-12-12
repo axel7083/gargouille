@@ -708,6 +708,10 @@ item.byline.opened:
   en: "opened by %{author}"
 comment.bot:
   en: Bot
+comment.show:
+  en: "Show %{author}'s comment"
+comment.fold:
+  en: "Fold %{author}'s comment"
 checks.failed:
   en: "%{count} failed"
 checks.running:

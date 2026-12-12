@@ -53,6 +53,7 @@ fn received(file: &std::path::Path) -> Vec<Vec<Value>> {
 
 fn comment(n: usize, body: &str) -> Comment {
     Comment {
+        id: n.to_string(),
         author: format!("person{n}"),
         author_is_bot: false,
         body: body.to_owned(),

@@ -246,7 +246,7 @@ impl<'a> Writer<'a> {
         now: Timestamp,
     ) -> Result<()> {
         let key = key.to_string();
-        let sections = serde_json::to_string(sections).map_err(|error| crate::Error::Corrupt {
+        let json = serde_json::to_string(sections).map_err(|error| crate::Error::Corrupt {
             column: "details.sections",
             reason: error.to_string(),
         })?;
@@ -254,9 +254,10 @@ impl<'a> Writer<'a> {
             "INSERT INTO details (key, sections, validator, version, fetched_at, rev) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT (key) DO UPDATE SET sections = ?2, validator = ?3, version = ?4, fetched_at = ?5, rev = ?6
              WHERE details.sections IS NOT ?2 OR details.version IS NOT ?4",
-            params![key, sections, validator, version.0, now.0, self.revision.0],
+            params![key, json, validator, version.0, now.0, self.revision.0],
         )?;
         if changed > 0 {
+            self.prune_comment_folds(&key, sections)?;
             self.touch(Entity::Details, key);
         } else {
             // Same sections: only remember when they were last confirmed.

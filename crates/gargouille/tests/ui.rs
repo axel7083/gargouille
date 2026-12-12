@@ -1270,12 +1270,14 @@ fn pull_request_details() -> Vec<Section> {
         ),
         Section::Discussion(vec![
             Comment {
+                id: "101".into(),
                 author: "grace".into(),
                 author_is_bot: false,
                 body: "Can the cache be dropped on each round?".into(),
                 at: Timestamp(1000),
             },
             Comment {
+                id: "102".into(),
                 author: "ci-bot".into(),
                 author_is_bot: true,
                 body: "Coverage: 87%".into(),
@@ -1613,6 +1615,66 @@ fn a_comment_from_the_editor_is_posted_and_the_editor_empties(cx: &mut TestAppCo
     wait_until(cx, window, |window, _| comment_written(window).as_deref() == Some(""));
 }
 
+#[gpui_kit::test]
+fn a_bots_comment_starts_folded_and_what_the_user_folds_or_opens_is_kept(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(pull_request_details());
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("comment-1").is_some());
+    let shown = |cx: &mut TestAppContext, comment: &str| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let toggle = window.find(child_of(comment, "toggle"));
+            (
+                toggle.label().map(str::to_owned),
+                toggle.expanded(),
+                window.try_find(format!("{comment}-body")).is_some(),
+            )
+        })
+        .unwrap()
+    };
+    // ci-bot's comment is one line, its first words; grace's reads whole.
+    assert_eq!(
+        shown(cx, "comment-1"),
+        (Some("Show ci-bot's comment".to_owned()), Some(false), false)
+    );
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            written_by(window, child_of("comment-1", "excerpt")).as_deref(),
+            Some("Coverage: 87%")
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        shown(cx, "comment-0"),
+        (Some("Fold grace's comment".to_owned()), Some(true), true)
+    );
+
+    // The user opens the bot's and folds grace's: kept as the item's discussion, and read back.
+    cx.update_window(window, |_, window, cx| {
+        window.click(child_of("comment-1", "toggle"), cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("comment-1-body").is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.click(child_of("comment-0", "toggle"), cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("comment-0-body").is_none());
+    assert_eq!(
+        shown(cx, "comment-1"),
+        (Some("Fold ci-bot's comment".to_owned()), Some(true), true)
+    );
+    assert_eq!(
+        shown(cx, "comment-0"),
+        (Some("Show grace's comment".to_owned()), Some(false), false)
+    );
+}
+
 /// [`actionable_details`], `comment` said last.
 fn details_with_comment(comment: &str) -> Vec<Section> {
     actionable_details()
@@ -1620,6 +1682,7 @@ fn details_with_comment(comment: &str) -> Vec<Section> {
         .map(|section| match section {
             Section::Discussion(mut comments) => {
                 comments.push(gargouille_model::Comment {
+                    id: "103".into(),
                     author: "alan".into(),
                     author_is_bot: false,
                     body: comment.into(),
@@ -2925,6 +2988,7 @@ fn closing_links() -> Vec<Section> {
             key: key(2),
         }]),
         Section::Discussion(vec![gargouille_model::Comment {
+            id: "201".into(),
             author: "grace".into(),
             author_is_bot: false,
             body: "It crashes on start.\nEvery time.".into(),
@@ -3289,6 +3353,7 @@ fn a_description_and_its_comments_read_as_safe_markdown(cx: &mut TestAppContext)
                 .into(),
         ),
         Section::Discussion(vec![gargouille_model::Comment {
+            id: "301".into(),
             author: "grace".into(),
             author_is_bot: false,
             body: "Can it be **dropped** on each round, as in https://example.com/acme/widget/pull/2?".into(),
@@ -14682,6 +14747,7 @@ fn review_changes() -> gargouille_model::Changes {
             outdated: false,
             resolved: false,
             comments: vec![Comment {
+                id: "401".into(),
                 author: "ada".into(),
                 author_is_bot: false,
                 body: "Why `u8`?".into(),
@@ -15384,6 +15450,7 @@ fn a_viewed_file_opened_from_the_tree_unfolds(cx: &mut TestAppContext) {
         outdated: false,
         resolved: false,
         comments: vec![gargouille_model::Comment {
+            id: "501".into(),
             author: "ada".into(),
             author_is_bot: false,
             body: "Why?".into(),

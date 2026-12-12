@@ -207,6 +207,7 @@ pub(crate) struct ApprovalRule {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Note {
+    pub id: u64,
     pub author: User,
     #[serde(default, deserialize_with = "null_as_default")]
     pub body: String,

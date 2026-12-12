@@ -6,7 +6,7 @@
 //! is never fetched, HTML is the text written, an item it names is a live chip. Nothing in it is
 //! followed or run.
 
-use gargouille_engine::Engine;
+use gargouille_engine::{CommentFold, Engine};
 use gargouille_model::{
     ApprovalRule, ApprovalRuleKind, ChangeSize, Check, CheckConclusion, CheckStatus, Comment, Fact, ItemKey, ItemRef,
     ItemState, ItemType, Link, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, Reviews,
@@ -130,8 +130,14 @@ pub(crate) struct ReviewShown {
 /// A comment, as a [`gargouille_ui::Comment`] takes it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CommentShown {
+    /// Its source's id: what folding or opening it names.
+    pub(crate) id: String,
     pub(crate) author: SharedString,
     pub(crate) bot: bool,
+    /// Drawn folded to one line: as the user left it, else a bot's.
+    pub(crate) folded: bool,
+    /// Its first line, as plain text: what it shows folded.
+    pub(crate) excerpt: SharedString,
     pub(crate) time: TimeShown,
     /// Its words, in Markdown as written.
     pub(crate) body: SharedString,
@@ -170,9 +176,15 @@ impl TimeShown {
     }
 }
 
-/// `sections` of the item `home` in the words their components take, seen at `now`; the empty
-/// ones left out.
-pub(crate) fn parts(sections: &[Section], home: &ItemKey, engine: &Engine, now: Timestamp) -> Vec<Part> {
+/// `sections` of the item `home` in the words their components take, seen at `now`, its
+/// comments folded or open as `folds` says; the empty ones left out.
+pub(crate) fn parts(
+    sections: &[Section],
+    home: &ItemKey,
+    folds: &[CommentFold],
+    engine: &Engine,
+    now: Timestamp,
+) -> Vec<Part> {
     let checks = sections.iter().find_map(|section| match section {
         Section::Checks(checks) => Some(checks.as_slice()),
         _ => None,
@@ -192,7 +204,7 @@ pub(crate) fn parts(sections: &[Section], home: &ItemKey, engine: &Engine, now: 
             Section::Discussion(comments) => vec![Part::Discussion(
                 comments
                     .iter()
-                    .map(|comment| comment_shown(comment, home, now))
+                    .map(|comment| comment_shown(comment, home, folds, now))
                     .collect(),
             )],
             Section::Links(links) => vec![Part::Links(links.iter().map(|link| link_shown(link, engine)).collect())],
@@ -569,10 +581,18 @@ pub(crate) fn web_url(url: &str) -> Option<SharedString> {
     gargouille_model::is_web_url(url).then(|| SharedString::from(url.to_owned()))
 }
 
-fn comment_shown(comment: &Comment, home: &ItemKey, now: Timestamp) -> CommentShown {
+/// `comment` as drawn: folded or open as the user left it (`folds`), a bot's folded otherwise.
+fn comment_shown(comment: &Comment, home: &ItemKey, folds: &[CommentFold], now: Timestamp) -> CommentShown {
+    let folded = folds
+        .iter()
+        .find(|fold| fold.comment == comment.id)
+        .map_or(comment.author_is_bot, |fold| fold.folded);
     CommentShown {
+        id: comment.id.clone(),
         author: comment.author.clone().into(),
         bot: comment.author_is_bot,
+        folded,
+        excerpt: gargouille_ui::Markdown::excerpt(&comment.body),
         time: TimeShown::new(comment.at, now),
         body: cut(&comment.body, COMMENT_LINES).into(),
         home: home.clone(),
@@ -683,6 +703,9 @@ pub(crate) fn full_time(at: Timestamp) -> SharedString {
 /// What a comment's Reply does, given its author and its words.
 pub(crate) type ReplyHandler = std::rc::Rc<dyn Fn(&str, &str, &mut gpui_kit::Window, &mut gpui_kit::App)>;
 
+/// What folding or opening a comment does, given which and how it is now.
+pub(crate) type FoldHandler = std::rc::Rc<dyn Fn(CommentFold, &mut gpui_kit::Window, &mut gpui_kit::App)>;
+
 /// What the item's actions add to its sections, each taken by the first section of its kind.
 #[derive(Default)]
 pub(crate) struct Extras {
@@ -701,6 +724,8 @@ pub(crate) struct Extras {
     pub(crate) show_held: Option<AnyElement>,
     /// What each comment's Reply does, where a comment can be posted.
     pub(crate) reply: Option<ReplyHandler>,
+    /// What folding or opening a comment does.
+    pub(crate) fold: Option<FoldHandler>,
     /// Opens the change's review, where it can be reviewed: its files count is a link to it.
     pub(crate) review: Option<ReviewHandler>,
     /// What choosing an entry of a check's menu does, where the item can be acted on.
@@ -727,6 +752,7 @@ pub(crate) fn render(index: usize, part: &Part, extras: &mut Extras, cx: &App) -
             extras.seen,
             extras.editor.take(),
             extras.reply.as_ref(),
+            extras.fold.as_ref(),
             extras.show_held.take(),
         ),
         Part::Links(links) => render_links(index, links),
@@ -910,12 +936,14 @@ fn reviewer_group(id: &'static str, label: &str, prefix: &str, rows: &[ReviewSho
 /// oldest first) newest first, each replied to with `reply`; the ones said after `seen` are not
 /// drawn, `show_held` at the end of its title draws them. Its title counts them all. A comment's
 /// id is its place from the oldest, so one that comes later moves no other's (one taken away
-/// does). Drawn for the editor alone when nobody said anything yet.
+/// does). Each folds and opens with `fold`, a folded one drawn on one line. Drawn for the editor
+/// alone when nobody said anything yet.
 pub(crate) fn render_discussion(
     comments: &[CommentShown],
     seen: Option<Timestamp>,
     editor: Option<AnyElement>,
     reply: Option<&ReplyHandler>,
+    fold: Option<&FoldHandler>,
     show_held: Option<AnyElement>,
 ) -> AnyElement {
     let count = comments.len();
@@ -927,7 +955,23 @@ pub(crate) fn render_discussion(
     let comments = drawn.map(|(index, comment)| {
         let id = format!("comment-{index}");
         let mut view = gargouille_ui::Comment::new(ElementId::Name(id.clone().into()), comment.author.clone())
-            .size(ControlSize::Sm);
+            .size(ControlSize::Sm)
+            .folded(comment.folded)
+            .excerpt(comment.excerpt.clone());
+        if let Some(fold) = fold.cloned() {
+            let (author, id) = (comment.author.to_string(), comment.id.clone());
+            view = view.on_fold(
+                rust_i18n::t!("comment.show", author = author.as_str()).into_owned(),
+                rust_i18n::t!("comment.fold", author = author.as_str()).into_owned(),
+                move |folded, window, cx| {
+                    let fold_now = CommentFold {
+                        comment: id.clone(),
+                        folded: *folded,
+                    };
+                    fold(fold_now, window, cx);
+                },
+            );
+        }
         if let Some(reply) = reply.cloned() {
             let (author, body) = (comment.author.clone(), comment.body.clone());
             view = view.action(
@@ -1290,17 +1334,63 @@ mod tests {
     }
 
     #[test]
+    fn a_bots_comment_starts_folded_until_the_user_says_otherwise() {
+        let home = ItemKey::issue("fake", "example.com", "acme/widget", 1);
+        // Two of the same bot in the same second (two workflows after one push): told apart by
+        // their ids.
+        let said = |id: &str, author: &str, bot: bool| Comment {
+            id: id.into(),
+            author: author.into(),
+            author_is_bot: bot,
+            body: "**Coverage**: 87%\n\nMore below.".into(),
+            at: Timestamp(1),
+        };
+        let fold = |comment: &str, folded: bool| CommentFold {
+            comment: comment.into(),
+            folded,
+        };
+        let folded =
+            |comment: &Comment, folds: &[CommentFold]| comment_shown(comment, &home, folds, Timestamp(9)).folded;
+        let (bot, other_bot, person) = (
+            said("11", "codecov[bot]", true),
+            said("12", "codecov[bot]", true),
+            said("13", "ada", false),
+        );
+        assert!(folded(&bot, &[]), "a bot's starts folded");
+        assert!(!folded(&person, &[]), "a person's starts open");
+        let folds = [fold("11", false), fold("13", true)];
+        assert!(!folded(&bot, &folds), "opened by the user");
+        assert!(folded(&person, &folds), "folded by the user");
+        assert!(
+            folded(&other_bot, &folds),
+            "the same author's at the same time is another comment"
+        );
+        assert_eq!(
+            comment_shown(&bot, &home, &[], Timestamp(9)).id,
+            "11",
+            "what a fold names"
+        );
+        assert_eq!(
+            comment_shown(&bot, &home, &[], Timestamp(9)).excerpt,
+            "Coverage: 87%",
+            "folded, its first line as plain text"
+        );
+    }
+
+    #[test]
     fn comments_and_descriptions_stay_as_written_and_are_cut() {
         let long = (0..60).fold(String::new(), |long, line| long + &format!("line {line}\n\n"));
         let home = ItemKey::issue("fake", "example.com", "acme/widget", 1);
         let comment = comment_shown(
             &Comment {
+                id: "1".into(),
                 author: "ci-bot".into(),
                 author_is_bot: true,
                 body: format!("\n \n**bold** [link](https://example.com)\n{long}"),
                 at: Timestamp(0),
             },
             &home,
+            &[],
             Timestamp(2 * 3_600_000),
         );
         assert!(comment.bot);

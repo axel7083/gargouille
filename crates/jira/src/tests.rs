@@ -229,6 +229,15 @@ fn a_ticket_has_its_description_facts_links_and_comments() {
         (comments[0].author.as_str(), comments[0].body.as_str()),
         ("Rae", "Seen on 4.18.")
     );
+    let comments: Vec<_> = comments
+        .iter()
+        .map(|comment| (comment.id.as_str(), comment.author_is_bot))
+        .collect();
+    assert_eq!(
+        comments,
+        [("10001", false), ("10002", true)],
+        "each known by Jira's id; an app's account is a bot's"
+    );
 }
 
 #[test]

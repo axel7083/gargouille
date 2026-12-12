@@ -350,8 +350,8 @@ fn approval_rules_are_rules_not_people() {
 fn a_request_for_changes_is_found_whatever_the_case_of_its_author() {
     let (connector, read, _) = connector();
     let notes = serde_json::json!([
-        {"author": {"username": "octo"}, "body": "added 1 commit", "created_at": "2026-11-30T10:30:00Z", "system": true},
-        {"author": {"username": "Carol"}, "body": "requested changes", "created_at": "2026-11-30T09:00:00Z", "system": true}
+        {"id": 2, "author": {"username": "octo"}, "body": "added 1 commit", "created_at": "2026-11-30T10:30:00Z", "system": true},
+        {"id": 1, "author": {"username": "Carol"}, "body": "requested changes", "created_at": "2026-11-30T09:00:00Z", "system": true}
     ]);
     // Recorded before the usual routes: it answers first.
     read.on(
@@ -435,6 +435,8 @@ fn a_merge_request_has_its_merge_box_reviewers_pipeline_and_comments() {
         (checks[0].status, checks[0].run_id.as_deref()),
         (CheckStatus::InProgress, Some("900"))
     );
+    let ids: Vec<_> = comments.iter().map(|comment| comment.id.as_str()).collect();
+    assert_eq!(ids, ["38", "40"], "each known by GitLab's note id");
     let comments: Vec<_> = comments
         .iter()
         .map(|comment| (comment.author.as_str(), comment.body.as_str()))
@@ -2664,6 +2666,8 @@ mod review {
             .map(|comment| (comment.author.as_str(), comment.author_is_bot))
             .collect();
         assert_eq!(authors, [("ada", false), ("renovate-bot", true)]);
+        let ids: Vec<_> = open.comments.iter().map(|comment| comment.id.as_str()).collect();
+        assert_eq!(ids, ["2", "3"], "each known by GitLab's note id");
         // Given on an earlier head: outdated.
         assert_eq!((gone.side, gone.line), (Side::Old, Some(2)));
         assert!(gone.outdated && gone.resolved);

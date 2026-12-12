@@ -294,6 +294,7 @@ async fn comments(transport: &dyn Transport, base: &str, number: u64) -> Result<
     Ok(page
         .into_iter()
         .map(|comment| Comment {
+            id: comment.id.to_string(),
             author: comment
                 .user
                 .as_ref()

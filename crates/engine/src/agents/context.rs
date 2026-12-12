@@ -584,6 +584,7 @@ mod tests {
     fn a_long_comment_is_cut_and_parts_over_the_bound_are_left_out_and_said() {
         let comments = (0..3)
             .map(|n| Comment {
+                id: n.to_string(),
                 author: format!("p{n}"),
                 author_is_bot: n == 0,
                 body: "é".repeat(MAX_COMMENT_BYTES),

@@ -9,7 +9,7 @@
 mod actions;
 mod sections;
 
-use gargouille_engine::{BriefOutcome, Engine, ItemView, Origin};
+use gargouille_engine::{BriefOutcome, CommentFold, Engine, ItemView, Origin};
 use gargouille_model::{Action, ItemState, ItemType, Section, SourceIdentity, Timestamp};
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
@@ -310,7 +310,7 @@ impl Shown {
             name: &name,
         };
         let actions = actions::shown(&view.actions, sections, &context);
-        let mut parts = sections::parts(sections, &item.key, engine, now);
+        let mut parts = sections::parts(sections, &item.key, &view.folds, engine, now);
         menus(&mut parts, &view.actions, sections, &reference);
         Self {
             brief: BriefShown::new(view, &actions, now),
@@ -1177,6 +1177,7 @@ impl ItemPanel {
                 },
             )),
             writing: self.writing.is_some(),
+            fold: Some(Self::fold_handler(cx)),
             ..Extras::default()
         };
         for action in &shown.actions {
@@ -1283,6 +1284,27 @@ impl ItemPanel {
                 }
             },
         )
+    }
+
+    /// Keeps a comment folded or opened through the engine: the item, read again, draws it so.
+    fn fold_handler(cx: &mut Context<Self>) -> sections::FoldHandler {
+        let panel = cx.entity().downgrade();
+        std::rc::Rc::new(move |fold: CommentFold, _: &mut Window, cx: &mut gpui_kit::App| {
+            let _ = panel.update(cx, |panel, cx| {
+                let key = panel.model.read(cx).key().clone();
+                let call = panel.bridge.read(cx).engine().set_comment_folded(key, fold);
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "one-shot engine call; a failure is logged, the comment stays as it was"
+                )]
+                cx.spawn(async move |_, _| {
+                    if let Err(error) = call.await {
+                        tracing::warn!("cannot keep a comment folded or opened: {error}");
+                    }
+                })
+                .detach();
+            });
+        })
     }
 
     /// What a comment's Reply does: its words quoted in the editor, its author mentioned.
@@ -1488,7 +1510,7 @@ impl Render for ItemPanel {
                 let editor = extras
                     .editor
                     .take()
-                    .map(|editor| sections::render_discussion(&[], None, Some(editor), None, None));
+                    .map(|editor| sections::render_discussion(&[], None, Some(editor), None, None, None));
                 div()
                     .flex()
                     .flex_col()

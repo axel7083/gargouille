@@ -14,6 +14,7 @@
 //! thread.
 
 mod briefs;
+mod folds;
 mod llm_calls;
 mod read;
 mod repositories;
@@ -30,6 +31,7 @@ use gargouille_model::Revision;
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior};
 
 pub use briefs::{BriefRow, NewBrief, OutcomeRow, WrittenRow};
+pub use folds::CommentFold;
 pub use llm_calls::{LlmCallRow, NewLlmCall, NewPrice, SpendRow};
 pub use read::{ConnectionRow, Details, EntryRow, FeedRow, Reader, Tier, UserState, WriteRow};
 pub use sessions::{NewSession, TERMINAL_OUTPUT_KEPT};
@@ -38,7 +40,7 @@ pub use write::{FeedCursor, Origin, StillFailing, Writer};
 
 /// The cache's schema version: bump it with any change to `sql/cache.sql`, or to what a
 /// cached value means (a source's details read differently).
-pub const CACHE_VERSION: i64 = 5;
+pub const CACHE_VERSION: i64 = 6;
 
 const CACHE: &str = include_str!("../sql/cache.sql");
 const CACHE_TABLES: &[&str] = &[
@@ -67,6 +69,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../sql/user/0011.sql"),
     include_str!("../sql/user/0012.sql"),
     include_str!("../sql/user/0013.sql"),
+    include_str!("../sql/user/0014.sql"),
 ];
 const READERS: usize = 3;
 
@@ -133,6 +136,9 @@ pub enum Entity {
     /// A pull or merge request's review: the line comments the user is writing on it, the files
     /// they marked viewed (key: its item key).
     Review,
+    /// How the user left an item's comments: folded or open (key: its item key). Only what
+    /// shows its discussion follows it: it bears on no list.
+    Discussion,
     /// The models of Gargouille's own calls (`providers.toml`'s `[models]`): whether items are
     /// briefed by a model. Never recorded by the store (it is a file): published by the engine
     /// once the file is written, so that what follows it (the inbox's sorting) reads it again.
@@ -153,6 +159,7 @@ impl Entity {
             Self::Transcript => "transcript",
             Self::Snapshot => "snapshot",
             Self::Review => "review",
+            Self::Discussion => "discussion",
             Self::Models => "models",
             Self::View => "view",
         }
@@ -169,6 +176,7 @@ impl Entity {
             Self::Transcript,
             Self::Snapshot,
             Self::Review,
+            Self::Discussion,
             Self::Models,
             Self::View,
         ]

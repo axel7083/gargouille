@@ -9,7 +9,7 @@ use gargouille_model::{Care, Fact, ItemState, Reason, Review, ReviewState, Secti
 use gargouille_source::{Error as SourceError, Fetched, Quota};
 
 use super::{Script, TempDir, entry, key, poll, start_idle};
-use crate::{Engine, InboxQuery, Origin, Why};
+use crate::{Changed, CommentFold, Engine, InboxQuery, Origin, Why};
 
 const CHECKS_EVERY: Duration = Duration::from_mins(10);
 
@@ -592,4 +592,36 @@ fn reviews_read_before_the_item_changed_do_not_decide() {
         .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(200))], "e2")));
     sync(&engine);
     assert_eq!(attention(&engine, 1), (Care::NeedsMe, None));
+}
+
+#[test]
+fn the_comments_folded_or_opened_are_read_with_their_item_and_told_as_its_discussion_only() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(100))], "e1")));
+    sync(&engine);
+    let folds = |engine: &Engine| block_on(engine.item(key(1))).unwrap().unwrap().folds;
+    assert_eq!(folds(&engine), [], "none chosen: each as it starts");
+
+    let mut changes = engine.changes();
+    let opened = CommentFold {
+        comment: "2048".into(),
+        folded: false,
+    };
+    block_on(engine.set_comment_folded(key(1), opened.clone())).unwrap();
+    let commit = block_on(changes.recv()).unwrap();
+    assert_eq!(
+        commit
+            .changes
+            .iter()
+            .map(|change| (change.entity, change.key.clone()))
+            .collect::<Vec<_>>(),
+        [(Changed::Discussion, key(1).to_string())],
+        "only what shows its discussion reads it again: not the inbox, the views or searches"
+    );
+    assert_eq!(folds(&engine), [opened]);
 }

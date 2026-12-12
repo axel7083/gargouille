@@ -36,7 +36,7 @@ use gargouille_engine::{
     Search, SessionWindow, Status, TryRecvError, ViewId, ViewInfo, ViewRow,
 };
 use gargouille_model::agent::{RequestId, SessionKey, SessionState, Update, Window};
-use gargouille_model::{Care, ItemKey, ItemState, ItemType, Timestamp};
+use gargouille_model::{Care, ItemKey, ItemState, ItemType, Revision, Timestamp};
 use gargouille_ui::{CheckState, Tone};
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity};
 
@@ -145,6 +145,25 @@ impl Row {
     }
 }
 
+/// The store's revision what a model shows was read at. An answer read at an earlier one is
+/// older than what it shows, and dropped: a model's first read, made on its own, may end after a
+/// round that read more recently (#675). One read at the same revision is taken: what the store
+/// does not hold (the pictures kept, `providers.toml`) changes without a new revision.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ReadAt(Revision);
+
+impl ReadAt {
+    /// Whether an answer read `at` is to be shown: as new as what is shown, or newer. When it is,
+    /// what is shown is of `at` from then on.
+    fn take(&mut self, at: Revision) -> bool {
+        if at < self.0 {
+            return false;
+        }
+        self.0 = at;
+        true
+    }
+}
+
 /// A list kept current: the inbox, and the inbox searched. Views observe it.
 #[derive(Debug)]
 pub struct LiveQuery {
@@ -155,6 +174,7 @@ pub struct LiveQuery {
     agent_sorted: bool,
     /// How many items it does not list yet: the agent is sorting them (#583).
     sorting: usize,
+    read_at: ReadAt,
 }
 
 impl LiveQuery {
@@ -232,6 +252,7 @@ pub struct ItemModel {
     /// Its details were read from its source since it was opened, and what they changed applied
     /// (or the read failed): what it shows from then on is what the user saw.
     fresh: bool,
+    read_at: ReadAt,
 }
 
 impl ItemModel {
@@ -258,6 +279,17 @@ impl ItemModel {
     #[must_use]
     pub fn fresh(&self) -> bool {
         self.fresh
+    }
+
+    /// Shows what a read `at` answered, unless what it shows was read more recently.
+    fn apply(&mut self, at: Revision, read: gargouille_engine::Result<Option<ItemView>>, cx: &mut Context<Self>) {
+        if !self.read_at.take(at) {
+            return;
+        }
+        match read {
+            Ok(view) => self.set(view, cx),
+            Err(error) => self.set_error(Some(error.to_string().into()), cx),
+        }
     }
 
     fn set(&mut self, view: Option<ItemView>, cx: &mut Context<Self>) {
@@ -384,6 +416,7 @@ impl Bridge {
                 loaded: false,
                 agent_sorted: false,
                 sorting: 0,
+                read_at: ReadAt::default(),
             });
             let status = cx.new(|_| SyncStatus::default());
             let views = cx.new(|_| ViewList::default());
@@ -461,8 +494,19 @@ impl Bridge {
         // One-shot: it ends with its answer, and does nothing once the model is gone.
         #[allow(clippy::disallowed_methods, reason = "one-shot read; the model holds no task")]
         cx.spawn(async move |_, cx| {
-            let rows = engine.view(id).await;
-            let _ = weak.update(cx, |model, cx| apply_view(&engine, model, rows, cx));
+            let asked = RoundQuery {
+                view_rows: vec![id],
+                ..RoundQuery::default()
+            };
+            let read = engine.round(asked).await;
+            let _ = weak.update(cx, |model, cx| match read {
+                Ok(round) => {
+                    if let Some((_, rows)) = round.view_rows.into_iter().next() {
+                        apply_view(&engine, model, round.revision, rows, cx);
+                    }
+                }
+                Err(error) => model.set_error(error.to_string().into(), cx),
+            });
         })
         .detach();
         model
@@ -484,6 +528,7 @@ impl Bridge {
             loaded: false,
             agent_sorted,
             sorting: 0,
+            read_at: ReadAt::default(),
         });
         self.searches.retain(|search| search.upgrade().is_some());
         self.searches.push(model.downgrade());
@@ -492,8 +537,20 @@ impl Bridge {
         // One-shot: it ends with its answer, and does nothing once the search is gone.
         #[allow(clippy::disallowed_methods, reason = "one-shot read; the search holds no task")]
         cx.spawn(async move |_, cx| {
-            let read = engine.inbox(query).await;
-            let _ = weak.update(cx, |search, cx| apply_search(&engine, search, read, cx));
+            let asked = RoundQuery {
+                searches: vec![query],
+                ..RoundQuery::default()
+            };
+            match engine.round(asked).await {
+                Ok(round) => {
+                    if let Some(list) = round.searches.into_iter().next() {
+                        let _ = weak.update(cx, |search, cx| {
+                            apply_search(&engine, search, round.revision, &list, cx);
+                        });
+                    }
+                }
+                Err(error) => tracing::warn!("cannot search the inbox: {error}"),
+            }
         })
         .detach();
         model
@@ -621,6 +678,7 @@ impl Bridge {
             view: None,
             error: None,
             fresh: false,
+            read_at: ReadAt::default(),
         });
         let released = key.clone();
         cx.observe_release(&model, move |bridge, _, _| {
@@ -634,9 +692,17 @@ impl Bridge {
         // One-shot: it ends with its answers, and does nothing once the model is gone.
         #[allow(clippy::disallowed_methods, reason = "one-shot read; the model holds no task")]
         cx.spawn(async move |bridge, cx| {
-            let view = engine.item(key.clone()).await;
-            let _ = weak.update(cx, |model, cx| match view {
-                Ok(view) => model.set(view, cx),
+            let asked = RoundQuery {
+                items: vec![key.clone()],
+                ..RoundQuery::default()
+            };
+            let read = engine.round(asked).await;
+            let _ = weak.update(cx, |model, cx| match read {
+                Ok(round) => {
+                    if let Some((_, view)) = round.items.into_iter().next() {
+                        model.apply(round.revision, view, cx);
+                    }
+                }
                 Err(error) => model.set_error(Some(error.to_string().into()), cx),
             });
             // The fresh details arrive as a change, through the bridge: fresh once it is applied.
@@ -914,7 +980,9 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
             let round = engine.round(asked.clone()).await;
             let agents = read_agents(&engine, first_round || everything, &touched).await;
             let missed = everything;
-            everything = false;
+            // A round that could not read the store applied nothing of the changes it took: the
+            // next one reads everything again.
+            everything = round.is_err();
             first_round = false;
             let applied = bridge.update(cx, |bridge, cx| {
                 bridge.apply_agents(agents, cx);
@@ -1010,7 +1078,7 @@ impl Bridge {
         cx: &mut Context<Self>,
     ) {
         let Round {
-            revision: _,
+            revision,
             inbox,
             searches: found,
             views,
@@ -1022,33 +1090,33 @@ impl Bridge {
             subagents,
             windows: read,
         } = round;
-        let fetched = items_outside(stored_items, inbox.as_ref());
-        self.apply_inbox(inbox.map(Ok), &fetched, reference_context.map(Ok), cx);
-        self.apply_views(
-            views.map(Ok),
-            view_rows.into_iter().map(|(id, rows)| (id, Ok(rows))).collect(),
-            cx,
-        );
-        self.apply_searches(
-            searches
-                .into_iter()
-                .zip(found)
-                .map(|((search, _), list)| (search, Ok(list)))
-                .collect(),
-            cx,
-        );
+        let fetched = match stored_items {
+            Ok(stored) => items_outside(stored, inbox.as_ref()),
+            Err(error) => {
+                tracing::warn!("cannot read the items read by their key: {error}");
+                Vec::new()
+            }
+        };
+        self.apply_inbox(revision, inbox, &fetched, reference_context, cx);
+        self.apply_views(revision, views, view_rows, cx);
+        for ((search, _), list) in searches.into_iter().zip(found) {
+            let _ = search.update(cx, |search, cx| apply_search(&self.engine, search, revision, &list, cx));
+        }
         for (key, view) in items {
             if let Some(model) = self.items.get(&key).and_then(WeakEntity::upgrade) {
-                model.update(cx, |model, cx| model.set(view, cx));
+                model.update(cx, |model, cx| model.apply(revision, view, cx));
             }
         }
         let (parents, touched, missed) = changes;
-        let top: Option<HashSet<String>> = sessions
-            .as_ref()
-            .map(|summaries| summaries.iter().map(|summary| summary.key.0.to_string()).collect());
+        let top: Option<HashSet<String>> = match &sessions {
+            Some(Ok(summaries)) => Some(summaries.iter().map(|summary| summary.key.0.to_string()).collect()),
+            _ => None,
+        };
         let applied = subagent_reads(parents, touched, top.as_ref(), missed);
-        if let Some(summaries) = sessions {
-            self.apply_session_list(summaries, cx);
+        match sessions {
+            Some(Ok(summaries)) => self.apply_session_list(summaries, cx),
+            Some(Err(error)) => tracing::warn!("cannot read the sessions: {error}"),
+            None => {}
         }
         self.apply_windows(windows.into_iter().map(|(_, how)| how).zip(read).collect(), cx);
         self.apply_subagents(
@@ -1060,8 +1128,11 @@ impl Bridge {
         );
     }
 
-    /// A round's read failed (`error`): what it read for says so, an item, a view, a session's
-    /// window; the lists keep what they show until the next round.
+    /// A round could not read the store at all (`error`): what it read for says so, an item, a
+    /// view, a session's window; the lists keep what they show until the next round, which reads
+    /// everything again. A part that fails alone is applied to its own model ([`apply_round`]).
+    ///
+    /// [`apply_round`]: Self::apply_round
     fn apply_failed_round(&mut self, asked: &RoundQuery, error: &str, cx: &mut Context<Self>) {
         tracing::warn!("cannot read what changed: {error}");
         let error = SharedString::from(error.to_owned());
@@ -1089,13 +1160,16 @@ impl Bridge {
     /// changed.
     fn apply_inbox(
         &mut self,
-        rows: Option<gargouille_engine::Result<InboxList>>,
+        at: Revision,
+        rows: Option<InboxList>,
         fetched: &[gargouille_model::Item],
-        context: Option<gargouille_engine::Result<gargouille_engine::ReferenceContext>>,
+        context: Option<gargouille_engine::ReferenceContext>,
         cx: &mut Context<Self>,
     ) {
         let mut references = false;
-        if let Some(Ok(list)) = rows {
+        if let Some(list) = rows
+            && self.inbox.update(cx, |inbox, _| inbox.read_at.take(at))
+        {
             self.inbox
                 .update(cx, |inbox, cx| inbox.set_agent_sorted(list.briefs_on, cx));
             let now = Timestamp::now();
@@ -1114,10 +1188,8 @@ impl Bridge {
         }
         // Items read by their key, after the rows: an item the inbox holds shows its row.
         references |= self.live.set_fetched(fetched, cx);
-        match context {
-            Some(Ok(context)) => references |= self.live.set_context(context),
-            Some(Err(error)) => tracing::warn!("cannot read what texts are read against: {error}"),
-            None => {}
+        if let Some(context) = context {
+            references |= self.live.set_context(context);
         }
         if references {
             self.live.bump();
@@ -1132,6 +1204,7 @@ impl Bridge {
     /// rows change in.
     fn apply_views(
         &mut self,
+        at: Revision,
         views: Option<gargouille_engine::Result<Vec<ViewInfo>>>,
         rows: Vec<(ViewId, gargouille_engine::Result<Vec<ViewRow>>)>,
         cx: &mut Context<Self>,
@@ -1146,23 +1219,12 @@ impl Bridge {
                 continue;
             };
             let engine = Arc::clone(&self.engine);
-            model.update(cx, |model, cx| apply_view(&engine, model, read, cx));
+            model.update(cx, |model, cx| apply_view(&engine, model, at, read, cx));
         }
     }
 }
 
 impl Bridge {
-    /// Applies what each search found, in the update the inbox's rows change in.
-    fn apply_searches(
-        &self,
-        found: Vec<(WeakEntity<LiveQuery>, gargouille_engine::Result<InboxList>)>,
-        cx: &mut Context<Self>,
-    ) {
-        for (search, read) in found {
-            let _ = search.update(cx, |search, cx| apply_search(&self.engine, search, read, cx));
-        }
-    }
-
     /// The searches still held, with what each keeps.
     fn open_searches(&self, cx: &App) -> Vec<(WeakEntity<LiveQuery>, InboxQuery)> {
         self.searches
@@ -1172,32 +1234,29 @@ impl Bridge {
     }
 }
 
-/// Sets what `search` keeps, as `read` says; a search that could not be read keeps its rows.
-fn apply_search(
-    engine: &Engine,
-    search: &mut LiveQuery,
-    read: gargouille_engine::Result<InboxList>,
-    cx: &mut Context<LiveQuery>,
-) {
-    match read {
-        Ok(list) => {
-            let now = Timestamp::now();
-            search.set(
-                list.rows.iter().map(|row| Row::from_inbox(engine, row, now)).collect(),
-                cx,
-            );
-        }
-        Err(error) => tracing::warn!("cannot search the inbox: {error}"),
+/// Sets what `search` keeps to `list`, read `at`, unless what it shows was read more recently.
+fn apply_search(engine: &Engine, search: &mut LiveQuery, at: Revision, list: &InboxList, cx: &mut Context<LiveQuery>) {
+    if search.read_at.take(at) {
+        let now = Timestamp::now();
+        search.set(
+            list.rows.iter().map(|row| Row::from_inbox(engine, row, now)).collect(),
+            cx,
+        );
     }
 }
 
-/// Sets what `model`'s view keeps, as `read` says, or why it could not be read.
+/// Sets what `model`'s view keeps, as `read` (read `at`) says, or why it could not be read;
+/// nothing when what it shows was read more recently.
 fn apply_view(
     engine: &Engine,
     model: &mut ViewModel,
+    at: Revision,
     read: gargouille_engine::Result<Vec<ViewRow>>,
     cx: &mut Context<ViewModel>,
 ) {
+    if !model.read_at.take(at) {
+        return;
+    }
     match read {
         Ok(rows) => {
             let now = Timestamp::now();
@@ -1280,7 +1339,11 @@ impl Bridge {
                     SessionRead::From(seq) => model.apply_from(seq, transcript, cx),
                     SessionRead::Head => model.apply_head(transcript, cx),
                 }
-                model.set_background(background, cx);
+                match background {
+                    Some(Ok(entries)) => model.set_background(entries, cx),
+                    Some(Err(error)) => tracing::warn!("cannot read {key}'s background work: {error}"),
+                    None => {}
+                }
                 model.loaded()
             });
             // Its git state is read with its first read.
@@ -1294,10 +1357,20 @@ impl Bridge {
     /// what its parent says of it (gone from its parent's: deleted).
     fn apply_subagents(
         &mut self,
-        reads: Vec<(SessionKey, Vec<gargouille_model::agent::SessionSummary>)>,
+        reads: Vec<(
+            SessionKey,
+            gargouille_engine::Result<Vec<gargouille_model::agent::SessionSummary>>,
+        )>,
         cx: &mut Context<Self>,
     ) {
-        for (parent, children) in reads {
+        for (parent, read) in reads {
+            let children = match read {
+                Ok(children) => children,
+                Err(error) => {
+                    tracing::warn!("cannot read the sub-agents of {parent}: {error}");
+                    continue;
+                }
+            };
             for (key, model) in &self.open_sessions {
                 let Some(model) = model.upgrade() else { continue };
                 let of_parent = model.read(cx).summary().and_then(|summary| summary.parent) == Some(parent);
@@ -1640,6 +1713,21 @@ fn follow_status(engine: &Engine, cx: &mut Context<Bridge>) -> Task<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An answer read at an earlier revision than what a model shows is dropped: a first read
+    /// made on its own that ends after a round never replaces what the round applied (#675).
+    #[test]
+    fn an_answer_older_than_what_is_shown_is_dropped() {
+        let mut shown = ReadAt::default();
+        assert!(shown.take(Revision(5)), "a round at 5");
+        assert!(!shown.take(Revision(4)), "a first read at 4, ending after it");
+        assert_eq!(shown, ReadAt(Revision(5)));
+        assert!(
+            shown.take(Revision(5)),
+            "the same revision: what the store does not hold changed"
+        );
+        assert!(shown.take(Revision(6)));
+    }
 
     fn transcript(key: i64, from_seq: Option<i64>) -> Change {
         Change {

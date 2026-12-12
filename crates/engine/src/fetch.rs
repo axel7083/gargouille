@@ -225,20 +225,3 @@ fn limited(status: &crate::Status, connection: &str) -> bool {
         .is_some_and(|quota| quota.remaining == 0 && quota.reset_at.is_none_or(|reset_at| reset_at > Timestamp::now()));
     spent || state.offline_since.is_some()
 }
-
-/// The stored items among `keys`, in their order: feeds' or fetched.
-pub(crate) async fn stored(shared: &Shared, keys: Vec<ItemKey>) -> Result<Vec<Item>> {
-    shared
-        .store(move |store| {
-            store.read(|r| {
-                let mut items = Vec::with_capacity(keys.len());
-                for key in &keys {
-                    if let Some(item) = r.item(key)? {
-                        items.push(item);
-                    }
-                }
-                Ok(items)
-            })
-        })
-        .await
-}

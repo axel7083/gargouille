@@ -56,7 +56,11 @@ engine.agent_events() ──▶ what each agent says it is doing (running, needs
   `Store::read`, which is one SQLite read transaction: a write landing meanwhile is in the next
   round, never in an item's tab before its row (#675). The rules, the briefs and the pictures
   kept are applied after it, off the blocking pool; the feeds' entries are read once for every
-  list and item of the round. `agents.toml` is no store state: read beside it.
+  list and item of the round. It is the engine's one path: `Engine::inbox`, `item`, `view`…
+  are rounds asking for one part. Each part has its own result (a transcript that does not read
+  fails its window alone). Each model keeps the revision what it shows was read at, and drops an
+  answer read earlier: a tab's, a view's or a search's first read, made on its own, never
+  replaces what a later round applied. `agents.toml` is no store state: read beside it.
 - **Lists hold plain rows** (`state::Row`, strings converted once). A list view observes its
   `LiveQuery` and groups its rows when it changes, never while rendering. The inbox's
   `LiveQuery` holds every item, done or not (`InboxQuery { include_done: true }`): its view

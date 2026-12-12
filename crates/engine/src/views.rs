@@ -195,15 +195,6 @@ fn cards(feed: &str, entries: &[EntryRow], rows: &HashMap<ItemKey, InboxRow>) ->
 }
 
 /// The views with their counts: the built-in ones, then each list feed's (a board's too).
-pub(crate) async fn list(shared: &Shared) -> Result<Vec<ViewInfo>> {
-    let logins = shared.logins.all();
-    let ((entries, known), stored) = shared
-        .store(move |store| store.read(|r| Ok((inbox::Known::read_in(r, logins)?, r.views()?))))
-        .await?;
-    let rows = merge(entries.clone(), &known);
-    Ok(list_of(shared, &entries, &rows, &definitions(stored)))
-}
-
 /// The views with their counts, of the feeds' `entries`, `rows` (those entries merged per item)
 /// and the views the user made (`saved`), all read together.
 pub(crate) fn list_of(
@@ -258,23 +249,7 @@ pub(crate) fn list_of(
 
 /// What view `id` keeps, in its order: the newest first for a built-in view and a list, the
 /// board's order for a board. A list or a board that is not configured as such keeps nothing.
-pub(crate) async fn rows(shared: &Shared, id: ViewId) -> Result<Vec<ViewRow>> {
-    let mut rows = rows_kept(shared, id).await?;
-    inbox::with_pictures(shared, rows.iter_mut().map(|row| &mut row.row)).await;
-    Ok(rows)
-}
-
-/// The items view `id` keeps.
-async fn rows_kept(shared: &Shared, id: ViewId) -> Result<Vec<ViewRow>> {
-    let logins = shared.logins.all();
-    let ((entries, known), stored) = shared
-        .store(move |store| store.read(|r| Ok((inbox::Known::read_in(r, logins)?, r.views()?))))
-        .await?;
-    let merged = merge(entries.clone(), &known);
-    Ok(rows_of(shared, &id, &entries, merged, &definitions(stored)))
-}
-
-/// The items view `id` keeps, of the feeds' `entries`, `merged` (those entries merged per item)
+/// Of the feeds' `entries`, `merged` (those entries merged per item)
 /// and the views the user made (`saved`), all read together; their pictures still to be found
 /// ([`inbox::with_pictures`]).
 pub(crate) fn rows_of(

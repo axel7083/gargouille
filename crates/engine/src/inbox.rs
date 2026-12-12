@@ -150,14 +150,6 @@ pub(crate) fn events_only(entries: Vec<EntryRow>, events: &HashSet<String>) -> V
         .collect()
 }
 
-pub(crate) async fn query(shared: &Shared, query: InboxQuery) -> Result<InboxList> {
-    let sorting = briefs::Sorting::read(shared).await;
-    let (entries, known) = event_entries(shared).await?;
-    let mut list = list(shared, &query, &sorting, entries, &known);
-    with_pictures(shared, list.rows.iter_mut()).await;
-    Ok(list)
-}
-
 /// What the inbox lists of `query`, of the event feeds' `entries` and what is `known` with them,
 /// as `sorting` holds them back; their pictures still to be found ([`with_pictures`]).
 pub(crate) fn list(
@@ -231,21 +223,6 @@ pub struct ItemView {
     /// opened ([`crate::Engine::refresh_details`]), its author's once a list shows its row. A person
     /// without one shows their initials.
     pub avatars: HashMap<String, PathBuf>,
-}
-
-pub(crate) async fn item(shared: &Shared, key: ItemKey) -> Result<Option<ItemView>> {
-    let lookup = key.clone();
-    let logins = shared.logins.all();
-    let ((entries, known), stored) = shared
-        .store(move |store| {
-            store.read(|r| {
-                let (entries, known) = Known::read_in(r, logins)?;
-                let stored = StoredItem::read_in(r, &lookup, &entries)?;
-                Ok(((entries, known), stored))
-            })
-        })
-        .await?;
-    Ok(item_view(shared, &key, &entries, &known, stored).await)
 }
 
 /// What the store holds of an item besides the feeds' entries, for its panel.

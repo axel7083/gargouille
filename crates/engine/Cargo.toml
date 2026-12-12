@@ -37,6 +37,8 @@ rustix = { workspace = true, features = ["fs"] }
 [dev-dependencies]
 # Recorded answers of LLM providers.
 gargouille-source = { workspace = true, features = ["test-support"] }
+# Storing what the store would refuse (a transcript entry that does not read), to test a read of it.
+rusqlite.workspace = true
 # A paused clock: the writer's window tested without waiting for it.
 tokio = { workspace = true, features = ["test-util"] }
 

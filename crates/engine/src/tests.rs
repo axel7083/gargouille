@@ -2972,6 +2972,7 @@ mod models;
 mod prompt;
 mod providers;
 mod review;
+mod round;
 mod routed;
 mod sessions;
 mod subagents;

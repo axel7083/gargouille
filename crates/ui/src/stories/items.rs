@@ -12,7 +12,6 @@ use gargouille_model::agent::{
 };
 use gargouille_model::{ItemState, ItemType};
 use gpui_kit::base::input::Position;
-use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, Hsla, Window, div, rems, size};
 
@@ -20,12 +19,12 @@ use super::Story;
 use crate::samples;
 use crate::tokens::{ControlSize, Space, Tone, Width};
 use crate::{
-    AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, Card, CheckRow, CheckState, ChecksStatus,
-    ChoiceCard, Comment, Composer, ComposerState, ComposerStatus, ConfigMenu, ConfigPicker, Confirmation, ContextChip,
-    ContextUsage, Conversation, DropdownMenu, IconName, InputState, ItemCard, ItemChip, ItemIcon, ItemMark, ItemRow,
-    Label, LabelTag, LineStatus, LinkedItem, Markdown, Marker, Menu, MenuItem, Message, MessageScrollerState, Plan,
-    QuestionForm, QuestionFormState, QuestionLabels, Questionnaire, RelativeTime, Segment, SessionRow, SourceMark,
-    StateTag, TimelineEvent, Trace, TraceLine,
+    AgentState, AgentStatus, AttachmentChip, Author, Brief, Button, ButtonVariant, Card, CheckRow, CheckState,
+    ChecksStatus, ChoiceCard, Comment, Composer, ComposerState, ComposerStatus, ConfigMenu, ConfigPicker, Confirmation,
+    ContextChip, ContextUsage, Conversation, DropdownMenu, IconName, InputState, ItemCard, ItemChip, ItemIcon,
+    ItemMark, ItemRow, Label, LabelTag, LineStatus, LinkedItem, Markdown, Marker, Menu, MenuItem, Message,
+    MessageScrollerState, Plan, QuestionForm, QuestionFormState, QuestionLabels, Questionnaire, RelativeTime, Segment,
+    SessionRow, SourceMark, StateTag, TimelineEvent, Trace, TraceLine,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -183,6 +182,12 @@ fn agent_stories() -> Vec<Story> {
             name: "messages",
             size: size(rems(40.), rems(16.)),
             render: messages,
+        },
+        Story {
+            component: "AttachmentChip",
+            name: "attachment-chips",
+            size: size(rems(48.), rems(9.)),
+            render: attachment_chips,
         },
         Story {
             component: "ContextChip",
@@ -881,14 +886,55 @@ fn composer(window: &mut Window, cx: &mut App) -> AnyElement {
     );
     Composer::new("composer", &state, "Message to Claude", "Send", "Stop")
         .attachment(
-            ContextChip::new("file", "release.yaml")
-                .leading(Icon::new(IconName::File))
+            AttachmentChip::file("file", "release.yaml")
+                .detail("YAML · 2 KB")
                 .on_remove("Remove release.yaml", |_, _, _| {}),
         )
         .agent(agent_menu())
         .setting(model_picker())
         .setting(session_settings())
         .usage(ContextUsage::new("usage", 124_000, 200_000, "62% of the context used").cost("$0.42"))
+        .into_any_element()
+}
+
+/// What is attached before sending: a pasted screenshot, a dropped file, an image the agent
+/// doesn't take (said, not dropped), and the button that attaches files.
+fn composer_attachments(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = composer_with(
+        "composer-attachments-state",
+        "Why does the button overflow here?",
+        window,
+        cx,
+    );
+    let screenshot = || {
+        gpui_kit::ImageSource::Image(std::sync::Arc::new(gpui_kit::Image::from_bytes(
+            gpui_kit::ImageFormat::Png,
+            include_bytes!("../../assets/samples/screenshot.png").to_vec(),
+        )))
+    };
+    Composer::new("composer-attachments", &state, "Message to Claude", "Send", "Stop")
+        .takes_attachments(true)
+        .attachment(
+            AttachmentChip::image("attached-shot", "screenshot.png", screenshot())
+                .detail("PNG · 240 KB")
+                .on_remove("Remove screenshot.png", |_, _, _| {}),
+        )
+        .attachment(
+            AttachmentChip::file("attached-file", "release.yaml")
+                .detail("YAML · 2 KB")
+                .on_remove("Remove release.yaml", |_, _, _| {}),
+        )
+        .attachment(
+            AttachmentChip::image("attached-refused", "before-the-fix.png", screenshot())
+                .problem("This agent doesn't take images")
+                .on_remove("Remove before-the-fix.png", |_, _, _| {}),
+        )
+        .attach_button(
+            Button::icon("attach", IconName::Plus, "Attach files")
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm),
+        )
+        .agent(agent_menu())
         .into_any_element()
 }
 
@@ -1181,6 +1227,39 @@ fn composer_states(window: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// What can be attached to a message: an image, a file, a long name cut short, and an image the
+/// agent doesn't take, its reason wrapped rather than cut.
+fn attachment_chips(_: &mut Window, _: &mut App) -> AnyElement {
+    let screenshot = || {
+        gpui_kit::ImageSource::Image(std::sync::Arc::new(gpui_kit::Image::from_bytes(
+            gpui_kit::ImageFormat::Png,
+            include_bytes!("../../assets/samples/screenshot.png").to_vec(),
+        )))
+    };
+    div()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap(Space::Xs)
+        .child(
+            AttachmentChip::image("chip-shot", "screenshot.png", screenshot())
+                .detail("PNG · 240 KB")
+                .on_remove("Remove screenshot.png", |_, _, _| {}),
+        )
+        .child(AttachmentChip::file("chip-file", "release.yaml").detail("YAML · 2 KB"))
+        .child(
+            AttachmentChip::file("chip-long", "notifications-reader-cache-benchmark-results.csv")
+                .detail("CSV · 1.2 MB")
+                .on_remove("Remove notifications-reader-cache-benchmark-results.csv", |_, _, _| {}),
+        )
+        .child(
+            AttachmentChip::file("chip-large", "trace.json")
+                .problem("Too large to send: 25 MB, this agent takes up to 5 MB")
+                .on_remove("Remove trace.json", |_, _, _| {}),
+        )
+        .into_any_element()
+}
+
 fn context_chips(_: &mut Window, _: &mut App) -> AnyElement {
     div()
         .flex()
@@ -1375,8 +1454,14 @@ fn composer_stories() -> Vec<Story> {
         Story {
             component: "Composer",
             name: "composer",
-            size: size(rems(48.), rems(10.)),
+            size: size(rems(48.), rems(12.)),
             render: composer,
+        },
+        Story {
+            component: "Composer",
+            name: "composer-attachments",
+            size: size(rems(48.), rems(12.)),
+            render: composer_attachments,
         },
         Story {
             component: "Composer",

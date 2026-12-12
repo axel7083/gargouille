@@ -1,6 +1,9 @@
 //! Where the user writes to an agent: several lines, items mentioned inline, what is attached,
 //! the agent, send or stop.
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use gargouille_model::ItemKey;
 use gargouille_model::agent::Command;
 use gpui_kit::Focusable as _;
@@ -12,8 +15,8 @@ use gpui_kit::component::input::{Enter, Escape, InlineTokenContext, InputEvent, 
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Hsla, Pixels, Role, SharedString,
-    Subscription, TestSupportExt as _, Window, div,
+    AnyElement, App, ClipboardEntry, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, Hsla, Image, Pixels, Role, SharedString, Subscription, TestSupportExt as _, Window, div,
 };
 
 use super::ItemChip;
@@ -45,6 +48,30 @@ pub struct Prompt {
     pub items: Vec<ItemKey>,
 }
 
+/// Something the user gave the composer to attach: its owner decides what it takes, and shows it
+/// as an [`AttachmentChip`](crate::AttachmentChip).
+#[derive(Clone, PartialEq, Eq)]
+pub enum Attached {
+    /// An image pasted from the clipboard.
+    Image(Arc<Image>),
+    /// A file dropped on the composer, or copied and pasted.
+    File(PathBuf),
+}
+
+impl std::fmt::Debug for Attached {
+    /// An image as its format and size, never its bytes.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Image(image) => f
+                .debug_struct("Image")
+                .field("format", &image.format)
+                .field("bytes", &image.bytes.len())
+                .finish(),
+            Self::File(path) => f.debug_tuple("File").field(path).finish(),
+        }
+    }
+}
+
 /// What a composer asks of its owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComposerEvent {
@@ -52,6 +79,8 @@ pub enum ComposerEvent {
     Send(Prompt),
     /// Stop the running turn.
     Stop,
+    /// Attach these: pasted or dropped, in order.
+    Attach(Vec<Attached>),
 }
 
 /// What the list above the field offers.
@@ -133,6 +162,26 @@ impl ComposerState {
     pub fn set_commands(&mut self, commands: Vec<Command>, cx: &mut Context<Self>) {
         self.commands = commands;
         cx.notify();
+    }
+
+    /// Shows `placeholder` while nothing is written, in place of the one before ("Ask Claude",
+    /// once the session's agent is known).
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let placeholder = placeholder.into();
+        self.input
+            .update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
+    }
+
+    /// Asks its owner to attach what was pasted or dropped; nothing when there is nothing.
+    fn attach(attached: Vec<Attached>, cx: &mut Context<Self>) {
+        if !attached.is_empty() {
+            cx.emit(ComposerEvent::Attach(attached));
+        }
     }
 
     /// Its text field.
@@ -358,6 +407,8 @@ pub struct Composer {
     stop: SharedString,
     status: ComposerStatus,
     attachments: Vec<AnyElement>,
+    attach: Option<AnyElement>,
+    takes_attachments: bool,
     agent: Option<AnyElement>,
     settings: Vec<AnyElement>,
     usage: Option<AnyElement>,
@@ -384,6 +435,8 @@ impl Composer {
             stop: stop.into(),
             status: ComposerStatus::Ready,
             attachments: Vec::new(),
+            attach: None,
+            takes_attachments: false,
             agent: None,
             settings: Vec::new(),
             usage: None,
@@ -413,11 +466,31 @@ impl Composer {
         self
     }
 
-    /// Adds what is attached: a [`ContextChip`](crate::ContextChip) with a remove button (an
-    /// image, a file).
+    /// Adds what is attached to the message, above the text: an
+    /// [`AttachmentChip`](crate::AttachmentChip) (an image, a file), with its remove button.
     #[must_use]
     pub fn attachment(mut self, attachment: impl IntoElement) -> Self {
         self.attachments.push(attachment.into_any_element());
+        self
+    }
+
+    /// Whether its owner takes attachments: a pasted image or copied files, and files dropped on
+    /// it (its edge shows where while they are dragged over it), go to the owner as
+    /// [`ComposerEvent::Attach`]. Off by default: a paste is written as text and nothing can be
+    /// dropped, so nothing is taken that would then be lost.
+    #[must_use]
+    pub fn takes_attachments(mut self, takes: bool) -> Self {
+        self.takes_attachments = takes;
+        self
+    }
+
+    /// The button that attaches files, first under the text: a ghost icon [`Button`] opening the
+    /// system's file picker. What it picks goes back through [`Composer::attachment`], as what is
+    /// pasted or dropped does through [`ComposerEvent::Attach`]
+    /// ([`Composer::takes_attachments`]).
+    #[must_use]
+    pub fn attach_button(mut self, button: impl IntoElement) -> Self {
+        self.attach = Some(button.into_any_element());
         self
     }
 
@@ -494,6 +567,12 @@ impl RenderOnce for Composer {
             .size(ControlSize::Md)
             .disabled(unavailable)
             .token(move |token, _, _| token_chip(token, font, line));
+        let field = if self.takes_attachments {
+            field.on_paste(paste(&self.state))
+        } else {
+            field
+        };
+        let takes_drops = self.takes_attachments && !unavailable;
 
         let button = action_button(
             &id,
@@ -519,6 +598,7 @@ impl RenderOnce for Composer {
             .border_1()
             .border_color(border)
             .map(|composer| keyboard(composer, &self.state, working))
+            .when(takes_drops, |composer| file_drop(composer, &self.state, cx))
             .when(!self.attachments.is_empty(), |composer| {
                 composer.child(div().flex().flex_wrap().gap(Space::Xs).children(self.attachments))
             })
@@ -540,6 +620,7 @@ impl RenderOnce for Composer {
                             .flex()
                             .items_center()
                             .gap(Space::Xs)
+                            .children(self.attach)
                             .children(self.agent)
                             .children(self.settings)
                             .child(div().flex_1())
@@ -609,6 +690,60 @@ fn field_area(field: Textarea, list: Option<Div>, min_lines: Option<u16>, focus:
         })
         .child(field)
         .children(list)
+}
+
+/// What a paste brings: copied files and images are attached, not written; text is written as
+/// always.
+fn paste(state: &Entity<ComposerState>) -> impl Fn(&ClipboardItem, &mut Window, &mut App) -> bool + 'static {
+    let state = state.clone();
+    move |clipboard, _, cx| {
+        let attached = attachments_in(clipboard);
+        let taken = !attached.is_empty();
+        state.update(cx, |_, cx| ComposerState::attach(attached, cx));
+        taken
+    }
+}
+
+/// Files dropped on the composer are attached; while they are dragged over it, its edge shows
+/// where they would go.
+fn file_drop<E: InteractiveElement>(composer: E, state: &Entity<ComposerState>, cx: &App) -> E {
+    let (state, ring) = (state.clone(), cx.theme().ring);
+    composer
+        .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(ring))
+        .on_drop(move |paths: &ExternalPaths, _, cx| {
+            let files = paths.paths().iter().cloned().map(Attached::File).collect();
+            state.update(cx, |_, cx| ComposerState::attach(files, cx));
+        })
+}
+
+/// The images and files of a paste, in order; none for text.
+///
+/// Copied files win over their names written as text (macOS, Windows); text wins over a picture
+/// of it (Windows puts both for cells or a paragraph copied from an office suite): what Linux and
+/// macOS give alone.
+fn attachments_in(clipboard: &ClipboardItem) -> Vec<Attached> {
+    let entries = clipboard.entries();
+    let files: Vec<Attached> = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            ClipboardEntry::ExternalPaths(paths) => Some(paths.paths().iter().cloned().map(Attached::File)),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    if !files.is_empty() {
+        return files;
+    }
+    if entries.iter().any(|entry| matches!(entry, ClipboardEntry::String(_))) {
+        return Vec::new();
+    }
+    entries
+        .iter()
+        .filter_map(|entry| match entry {
+            ClipboardEntry::Image(image) => Some(Attached::Image(Arc::new(image.clone()))),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Why the agent cannot be written to, and what fixes it.

@@ -2,6 +2,7 @@
 //! catalogue only.
 
 mod agent;
+mod attachment;
 mod background;
 mod comment_editor;
 mod composer;
@@ -24,9 +25,10 @@ pub use agent::{
     AgentState, AgentStatus, Author, Brief, BriefFailed, BriefOff, ContextChip, Conversation, Message, PendingBrief,
     WhatWasWrong, WhatWasWrongLabels,
 };
+pub use attachment::AttachmentChip;
 pub use background::{BackgroundTask, BackgroundTasks};
 pub use comment_editor::{CommentEditor, CommentEditorEvent, CommentEditorState, Person};
-pub use composer::{Composer, ComposerEvent, ComposerState, ComposerStatus, Prompt};
+pub use composer::{Attached, Composer, ComposerEvent, ComposerState, ComposerStatus, Prompt};
 pub use details::{ItemHeader, LinkedItems, MergeBox, ReviewState, Reviewer};
 pub use facts::{
     CheckRow, CheckState, ChecksStatus, Comment, CommentCount, LabelTag, RelativeTime, Segment, TimelineEvent,

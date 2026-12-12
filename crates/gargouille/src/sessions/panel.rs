@@ -191,6 +191,9 @@ impl SessionPanel {
                     }
                     ComposerEvent::Send(prompt) => panel.send_written(prompt, cx),
                     ComposerEvent::Stop => panel.cancel(cx),
+                    // Never sent: this composer doesn't take attachments yet (#525 turns
+                    // `takes_attachments` on and sends them as the agent's capabilities allow).
+                    ComposerEvent::Attach(_) => {}
                 },
             ),
             // Scrolled to the top: the entries before are read.

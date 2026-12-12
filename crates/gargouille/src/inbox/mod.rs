@@ -20,10 +20,10 @@ use std::sync::Arc;
 
 use gargouille_engine::{BriefGroup, Engine, Origin, Search};
 use gargouille_model::{Care, ItemKey, SourceIdentity};
-use gargouille_ui::tokens::{ControlSize, Space, Width};
+use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
-    AlertVariant, Button, ButtonVariant, ChecksStatus, Empty, GroupedList, IconName, Input, InputEvent, InputState,
-    ItemRow, Label, ListBox, ListGroup, Menu, MenuItem, Notification, Popover, RelativeTime, push_notification,
+    AlertVariant, Button, ButtonVariant, ChecksStatus, Empty, GroupedList, IconName, InfoTip, Input, InputEvent,
+    InputState, ItemRow, Label, ListBox, ListGroup, Menu, MenuItem, Notification, RelativeTime, push_notification,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -768,13 +768,13 @@ fn run(call: gargouille_engine::Handle<()>, window: &mut Window, cx: &mut App) {
 }
 
 impl InboxView {
-    /// `group`, its `rows` drawn (none when folded), "Show more" when some are not, or an (i)
-    /// icon at the end of its title whose tooltip and name are `trailing`.
+    /// `group`, its `rows` drawn (none when folded), "Show more" when some are not, and an (i)
+    /// right after its count saying `ruled_out`: what the rules put there.
     fn render_group(
         &self,
         group: Group,
         rows: Vec<Row>,
-        trailing: Option<String>,
+        ruled_out: Option<String>,
         keyboard: bool,
         cx: &mut Context<Self>,
     ) -> ListGroup {
@@ -809,36 +809,19 @@ impl InboxView {
         .rows(rows.len(), move |at, _, cx| {
             view.update(cx, |view, cx| view.render_row(&rows[at], keyboard, cx))
         });
-        if more.is_none() && trailing.is_none() {
-            return part;
+        // What the rules put there, said by an (i) right after the count: the keyboard reaches
+        // it and shows its text, as hover and a click do; none of them folds the group.
+        let part = match ruled_out {
+            Some(said) => {
+                let id = ElementId::Name(format!("inbox-group-{}-rules-info", group.id()).into());
+                part.after_count(move |_, _| InfoTip::new(id.clone(), said.clone()))
+            }
+            None => part,
+        };
+        match more {
+            Some(more) => part.trailing(more),
+            None => part,
         }
-        part.trailing(move |window, cx| {
-            // The kit's icon button: the keyboard reaches it, its name is the text, its tooltip
-            // shows it on hover; a click or Enter opens it in a popover (#480 brings the kit's
-            // info tip).
-            let info = trailing.clone().map(|said| {
-                let id = format!("inbox-group-{}-rules", group.id());
-                let button = Button::icon(
-                    ElementId::Name(format!("{id}-info").into()),
-                    IconName::Info,
-                    said.clone(),
-                )
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm);
-                Popover::new(ElementId::Name(id.clone().into()), button, move |_, _| {
-                    div()
-                        .max_w(Width::Sidebar)
-                        .child(Label::new(said.clone()).id(ElementId::Name(format!("{id}-text").into())))
-                        .into_any_element()
-                })
-            });
-            div()
-                .flex()
-                .items_center()
-                .gap(Space::Xxs)
-                .children(info)
-                .children(more.as_ref().map(|more| more(window, cx)))
-        })
     }
 }
 
@@ -973,8 +956,8 @@ impl InboxView {
             .map(|selection| selection.bar("inbox-selection"));
         let mut grouped = GroupedList::new("inbox-rows", text("inbox.list"));
         for (&group, rows) in order.iter().zip(drawn) {
-            let trailing = (group == Group::Dismissed && by_rules > 0).then(|| by_rules_text(by_rules));
-            grouped = grouped.group(self.render_group(group, rows, trailing, keyboard, cx));
+            let ruled_out = (group == Group::Dismissed && by_rules > 0).then(|| by_rules_text(by_rules));
+            grouped = grouped.group(self.render_group(group, rows, ruled_out, keyboard, cx));
         }
         div()
             .id("inbox")

@@ -3400,7 +3400,7 @@ fn with_briefs_the_inbox_is_sorted_by_the_agent(cx: &mut TestAppContext) {
             written_by(window, "inbox-group-dismissed-rules").is_none(),
             "no \"rules: N\""
         );
-        let info = window.find("inbox-group-dismissed-rules-info");
+        let info = window.find(RULES_INFO);
         assert_eq!(info.role(), Some(Role::Button), "an info icon the keyboard reaches");
         assert_eq!(
             info.label(),
@@ -3416,21 +3416,92 @@ fn with_briefs_the_inbox_is_sorted_by_the_agent(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
-    click(cx, window, "inbox-group-dismissed-rules-info");
-    assert!(
-        groups_named(cx, window, &["dismissed"])[0].1,
-        "a click on the icon leaves the group open"
-    );
-    // The click shows the text too, for whom no tooltip shows: the keyboard, a touch.
-    wait_until(cx, window, |window, _| {
-        window.try_find("inbox-group-dismissed-rules-text").is_some()
-            && painted(window).contains("ruled out automatically by Gargouille's rules")
-    });
 }
 
-/// The (i) on Dismissed stays beside "Show more" once the group holds more than a page.
+/// The (i) on Dismissed, saying what the rules put there.
+const RULES_INFO: &str = "inbox-group-dismissed-rules-info";
+
+/// The (i) on Dismissed sits right after its count (#480): Tab or a click reaches it and shows
+/// its text, Escape hides it, and neither its keys nor a click fold the group; a row clicked
+/// still focuses the list.
 #[gpui_kit::test]
-fn the_rules_icon_stays_beside_show_more(cx: &mut TestAppContext) {
+fn the_rules_info_tip_follows_the_count_and_the_keyboard_reads_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_sorted(cx, &dir, &fake);
+    let tip = format!("{RULES_INFO}-tip");
+    let header = child_of("inbox-group-dismissed", "header");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let info = window.find(RULES_INFO).bounds();
+        let count = window.find(child_of("inbox-group-dismissed", "count")).bounds();
+        let band = window.find(child_of("inbox-group-dismissed", "band")).bounds();
+        assert!(count.right() <= info.left(), "right after the group's count");
+        assert!(info.right() < band.center().x, "beside it, not at the title's far end");
+        assert!(window.try_find(tip.clone()).is_none(), "no text at rest");
+    })
+    .unwrap();
+    let focused = |cx: &mut TestAppContext, id: gpui_kit::ElementId| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find(id).focused() == Some(true)
+        })
+        .unwrap()
+    };
+    let tip_shown = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(tip.clone()).is_some()
+                && painted(window).contains("ruled out automatically by Gargouille's rules")
+        })
+        .unwrap()
+    };
+    let open = |cx: &mut TestAppContext| groups_named(cx, window, &["dismissed"])[0].1;
+    assert!(!open(cx), "Dismissed starts folded");
+
+    // The keyboard: the group's title, then the (i), which shows its text.
+    let mut stops = 0;
+    while !focused(cx, header.clone()) {
+        stops += 1;
+        assert!(stops < 30, "Tab reaches the group's title");
+        cx.simulate_keystrokes(window, "tab");
+    }
+    assert!(!tip_shown(cx), "no text before the (i) has the focus");
+    cx.simulate_keystrokes(window, "tab");
+    assert!(focused(cx, RULES_INFO.into()), "Tab reaches the (i) next");
+    assert!(tip_shown(cx), "the keyboard sees its text");
+    cx.simulate_keystrokes(window, "enter space");
+    assert!(!open(cx), "Enter and Space on it leave the group folded");
+    cx.simulate_keystrokes(window, "escape");
+    assert!(!tip_shown(cx), "Escape hides its text");
+    assert!(focused(cx, RULES_INFO.into()), "and keeps the focus");
+
+    // A row clicked gives the focus to the list and hides the text.
+    click(cx, window, row_id(1));
+    assert!(focused(cx, "inbox-rows".into()), "a click on a row focuses the list");
+    assert!(!focused(cx, RULES_INFO.into()), "and takes the focus from the (i)");
+    assert!(!tip_shown(cx), "which shows no text then");
+
+    // A click on the (i) in the list keeps the focus there and shows its text (#678), and
+    // leaves the group as it was.
+    click(cx, window, RULES_INFO);
+    assert!(
+        focused(cx, RULES_INFO.into()),
+        "a click on the (i) gives it the focus, kept"
+    );
+    assert!(tip_shown(cx), "and shows its text");
+    assert!(!open(cx), "a click on it leaves the group folded");
+
+    // A row clicked still focuses the list.
+    click(cx, window, row_id(1));
+    assert!(focused(cx, "inbox-rows".into()), "a row still focuses the list");
+    assert!(!focused(cx, RULES_INFO.into()), "rather than the (i)");
+    assert!(!tip_shown(cx), "and the text goes");
+}
+
+/// Once Dismissed holds more than a page, its (i) and "Show more" both show, in that order: the
+/// (i) right after the count, "Show more" after it, and Tab goes from the one to the other.
+#[gpui_kit::test]
+fn the_rules_info_tip_and_show_more_both_show(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
     let ruled_out = u64::try_from(gargouille::inbox::PAGE).unwrap() + 3;
@@ -3451,7 +3522,7 @@ fn the_rules_icon_stays_beside_show_more(cx: &mut TestAppContext) {
             "more than a page"
         );
         assert_eq!(
-            window.find("inbox-group-dismissed-rules-info").label(),
+            window.find(RULES_INFO).label(),
             Some(
                 format!(
                     "{ruled_out} of these were ruled out automatically by Gargouille's rules \
@@ -3460,6 +3531,26 @@ fn the_rules_icon_stays_beside_show_more(cx: &mut TestAppContext) {
                 .as_str()
             ),
             "the (i) stays"
+        );
+        let info = window.find(RULES_INFO).bounds();
+        let more = window.find("inbox-group-dismissed-more").bounds();
+        assert!(info.right() < more.left(), "the (i) before \"Show more\"");
+    })
+    .unwrap();
+    // The (i) has the focus a click gives it; the next Tab stop is "Show more".
+    click(cx, window, RULES_INFO);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(RULES_INFO).focused(), Some(true), "the (i) has the focus");
+    })
+    .unwrap();
+    cx.simulate_keystrokes(window, "tab");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("inbox-group-dismissed-more").focused(),
+            Some(true),
+            "Tab goes from the (i) to \"Show more\""
         );
     })
     .unwrap();

@@ -4,7 +4,7 @@ use gargouille_ui::{Icon, IconName, IconTone};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{Context, Role, TestAppContext, Window, div};
+use gpui_kit::{Context, Role, TestAppContext, TestSupportExt as _, Window, div};
 
 struct Icons;
 
@@ -1807,5 +1807,80 @@ fn a_diff_of_a_lock_file_is_highlighted_as_toml(cx: &mut TestAppContext) {
             .map(|file| file.language().to_string())
             .collect();
         assert_eq!(languages, ["toml"]);
+    });
+}
+
+/// A label longer than its line, and a short one, wrapping in a column the side panel's
+/// narrowest wide, their tooltips shown as hover does; and the short one alone, unconstrained.
+struct NarrowLabels;
+
+const LONG_LABEL: &str = "kind/a-very-long-label-name-without-any-space-in-it-at-all";
+
+impl Render for NarrowLabels {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("labels")
+                    .test_support()
+                    .w(gargouille_ui::tokens::Width::Sidebar)
+                    .flex()
+                    .flex_wrap()
+                    .child(gargouille_ui::LabelTag::new("long", LONG_LABEL, gpui_kit::Hsla::default()).show_tip(true))
+                    .child(gargouille_ui::LabelTag::new("bug", "kind/bug", gpui_kit::Hsla::default()).show_tip(true)),
+            )
+            .child(div().flex().child(gargouille_ui::LabelTag::new(
+                "free",
+                "kind/bug",
+                gpui_kit::Hsla::default(),
+            )))
+    }
+}
+
+#[gpui_kit::test]
+fn a_label_longer_than_its_line_is_cut_inside_it(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| NarrowLabels);
+    // The tooltip shows from the frame after the one that measures the cut.
+    for _ in 0..2 {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+    }
+    cx.update(|window, _| {
+        let part = |id: &'static str, part: &'static str| window.find((gpui_kit::ElementId::from(id), part)).bounds();
+        let line = window.find("labels").bounds();
+        let (chip, name) = (window.find("long").bounds(), part("long", "name"));
+        assert!(
+            chip.right() <= line.right(),
+            "the chip {chip:?} runs past its line {line:?}"
+        );
+        assert!(
+            name.right() <= chip.right(),
+            "the name {name:?} runs past its chip {chip:?}"
+        );
+        // Cut on its one line, not wrapped.
+        let short = part("bug", "name");
+        assert_eq!(name.size.height, short.size.height, "the long name stays on one line");
+        // Said whole, though cut, and in its tooltip.
+        assert_eq!(window.find("long").label(), Some(LONG_LABEL));
+        let tip = gpui_kit::ElementId::from("long-tip");
+        let said: Vec<String> = gpui_kit::base::test_support::texts(window)
+            .into_iter()
+            .filter(|text| text.path().contains(&tip))
+            .map(|text| text.text().to_owned())
+            .collect();
+        assert!(
+            !said.is_empty() && said.iter().all(|text| text == LONG_LABEL),
+            "a cut label's tooltip says it whole: {said:?}"
+        );
+        // A short one is drawn whole, as wide as alone, with no tooltip.
+        let (bug, free) = (window.find("bug").bounds(), window.find("free").bounds());
+        assert_eq!(bug.size.width, free.size.width, "the short label is not cut");
+        assert!(window.try_find("bug-tip").is_none(), "a whole label has no tooltip");
     });
 }

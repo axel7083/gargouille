@@ -7,16 +7,21 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, FontWeight, Hsla, Role, SharedString, TestSupportExt as _, Window, div};
 
 use crate::Label;
+use crate::overlays::{Escape, Tip};
 use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, TypographyExt as _};
 
 /// A label of an item, as its forge colours it: a dot of its colour and its name, quiet enough
 /// to sit on every row.
+///
+/// It is never wider than its line: a longer name is cut with an ellipsis, said whole as its
+/// accessible name and, while cut, in a tooltip (`{id}-tip`).
 #[derive(Debug, IntoElement)]
 pub struct LabelTag {
     style: StyleRefinement,
     id: ElementId,
     name: SharedString,
     color: Hsla,
+    show_tip: bool,
 }
 
 impl LabelTag {
@@ -27,22 +32,59 @@ impl LabelTag {
             id: id.into(),
             name: name.into(),
             color,
+            show_tip: false,
         }
+    }
+
+    /// Shows its tooltip as hover does, while its name is cut, without the pointer: for a story.
+    #[must_use]
+    pub fn show_tip(mut self, show: bool) -> Self {
+        self.show_tip = show;
+        self
     }
 }
 
 impl RenderOnce for LabelTag {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
         let theme = cx.theme();
         let (border, fg) = (theme.border, theme.muted_foreground);
+        // The whole name's width on one line: its box drawn narrower, the name is cut and its
+        // tooltip says it.
+        let font_size = Typography::Xs.size().to_pixels(window.rem_size());
+        let run = window.text_style().to_run(self.name.len());
+        let whole = window
+            .text_system()
+            .shape_line(self.name.clone(), font_size, &[run], None)
+            .width;
+        let name = div().id((self.id.clone(), "name-box")).min_w_0().child(
+            Label::new(self.name.clone())
+                .id((self.id.clone(), "name"))
+                .typography(Typography::Xs)
+                .text_color(fg)
+                .truncate(),
+        );
+        // Under the pointer only: the label takes no focus, and the keys of what holds it are
+        // its owner's (#668).
+        let escape = window
+            .use_keyed_state((self.id.clone(), "escape"), cx, |_, _| Escape::default())
+            .read(cx)
+            .clone();
+        let name = Tip::new(self.id.clone(), self.name.clone(), escape)
+            .when_narrower_than(whole)
+            .shown(self.show_tip)
+            .wrap(name, window, cx);
+        // Never shrunk by its neighbours, never wider than its line: a name longer than the line
+        // is cut with an ellipsis, its dot whole.
         (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Label)
             .aria_label(self.name.clone())
             .flex_shrink_0()
+            .max_w_full()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(Space::Xs)
@@ -50,13 +92,8 @@ impl RenderOnce for LabelTag {
             .rounded(Radius::Full.get(cx))
             .border_1()
             .border_color(border)
-            .child(div().size(Space::Sm).rounded_full().bg(self.color))
-            .child(
-                Label::new(self.name)
-                    .id((self.id, "name"))
-                    .typography(Typography::Xs)
-                    .text_color(fg),
-            ))
+            .child(div().flex_shrink_0().size(Space::Sm).rounded_full().bg(self.color))
+            .child(name))
         .refine_style(&style)
     }
 }

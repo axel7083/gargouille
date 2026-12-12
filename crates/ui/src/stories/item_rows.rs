@@ -274,21 +274,27 @@ fn reference_label(reference: &str) -> String {
     format!("{shown}#{number}")
 }
 
-fn row(group: &'static str, at: usize, real: &Real) -> ItemRow {
-    let &(reference, item_type, state, title, author, (reason, tone), brief, (short, full), status, count, unread) =
-        real;
+/// What every row of `real` shows: its mark, title, where it is in full, its author, checks,
+/// comments and time.
+fn facts(group: &'static str, at: usize, real: &Real) -> ItemRow {
+    let &(reference, item_type, state, title, author, _, _, (short, full), status, count, _) = real;
     ItemRow::new((group, at), item_type, state, title)
         .source(samples::GITHUB)
         .reference(reference)
-        .reference_label(reference_label(reference))
         .author(author, None)
-        .reason(reason, tone)
-        .brief(brief)
         .when_some(status, |row, (state, failed)| {
             row.checks(checks_status((group, at + 100), state, failed))
         })
         .comments(count, comments_label(count))
         .time(RelativeTime::new((group, at + 200), short, full))
+}
+
+fn row(group: &'static str, at: usize, real: &Real) -> ItemRow {
+    let &(reference, _, _, _, _, (reason, tone), brief, _, _, _, unread) = real;
+    facts(group, at, real)
+        .reference_label(reference_label(reference))
+        .reason(reason, tone)
+        .brief(brief)
         .unread(unread)
         // The third of "Needs you" is open.
         .selected(group == "needs" && at == 2)
@@ -411,24 +417,18 @@ fn panel_size(width: f32, height: f32) -> Size<Rems> {
     size(rems((width + around) / 14.), rems((height + around) / 14.))
 }
 
+/// The rows of "Needs you" drawn narrow: two told why they are here (podman-desktop#20514 in
+/// full, podman#30482 short), two told only where they are and the plain reason.
+const NARROW: [usize; 4] = [1, 2, 6, 4];
+
 /// Rows 220 pixels wide, narrower than the side panel gets: a long reference drawn whole (no
-/// short label) and a short one, each with why it is here, and rows told only where they are and the plain reason (`meta`),
-/// as the app's rows still are. Every text is cut with an ellipsis inside its row.
+/// short label) and a short one, each with why it is here, then rows told only where they are
+/// and the plain reason (`meta`), as the app's rows still are. Nothing runs past its row.
 fn narrow(_: &mut Window, cx: &mut App) -> AnyElement {
     let rows = |at: usize, _: &mut Window, _: &mut App| {
-        let real = &NEEDS[[1, 2, 6, 4][at]];
-        let &(reference, item_type, state, title, author, (reason, tone), _, (short, full), status, count, _) = real;
-        let row = ItemRow::new(("narrow", at), item_type, state, title)
-            .source(samples::GITHUB)
-            .reference(reference)
-            .author(author, None)
-            .when_some(status, |row, (state, failed)| {
-                row.checks(checks_status(("narrow", at + 100), state, failed))
-            })
-            .comments(count, comments_label(count))
-            .time(RelativeTime::new(("narrow", at + 200), short, full));
-        // The first two say why they are here, the second with its short label; the others only
-        // where they are and the reason.
+        let real = &NEEDS[NARROW[at]];
+        let &(reference, _, _, _, author, (reason, tone), ..) = real;
+        let row = facts("narrow", at, real);
         if at < 2 {
             row.when(at == 1, |row| row.reference_label(reference_label(reference)))
                 .reason(reason, tone)

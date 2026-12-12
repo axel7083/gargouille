@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use gargouille_model::{ItemState, ItemType};
 use gpui_kit::StyleRefinement;
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ClickEvent, ElementId, FontWeight, SharedString, TestSupportExt as _, Window, div};
@@ -192,8 +193,8 @@ impl ItemRow {
 
     /// Where it is, in full: `acme/widget#42`, `KEY-7`: in its accessible name and the title's
     /// tooltip, and leading its second line, muted, unless a shorter
-    /// [`reference_label`](Self::reference_label) is drawn there instead. It never gives way:
-    /// only a row narrower than it cuts it, with an ellipsis.
+    /// [`reference_label`](Self::reference_label) is drawn there instead. It stays whole while it
+    /// fits beside the time; narrower, it is cut with an ellipsis.
     #[must_use]
     pub fn reference(mut self, reference: impl Into<SharedString>) -> Self {
         self.reference = Some(reference.into());
@@ -377,31 +378,15 @@ impl ItemRow {
                             reference
                                 .map(|reference| muted(reference, "reference").flex_shrink_0().max_w_full().truncate()),
                         )
-                        // Why it is here, after its dot: the two cut together, so no dot is left
-                        // alone once where it is fills the line.
-                        .child(
-                            div()
-                                .id((id.clone(), "why"))
-                                .test_support()
-                                .flex()
-                                .items_center()
-                                .min_w_0()
-                                .overflow_hidden()
-                                // The same separator as before the brief: a small gap, then the
-                                // dot.
-                                .when(has_reference, |why| {
-                                    why.child(muted("· ".into(), "reference-dot").flex_shrink_0().ml(Space::Xs))
-                                })
-                                .child(
-                                    Label::new(reason)
-                                        .id((id.clone(), "reason"))
-                                        .typography(Typography::Sm)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(tone.text_color(cx))
-                                        .min_w_0()
-                                        .truncate(),
-                                ),
-                        ),
+                        // Why it is here, after its dot, as one text cut as one: no dot is left
+                        // alone, and nothing is laid out past the line, once where it is fills it.
+                        .child(reason_text(
+                            (id.clone(), "reason").into(),
+                            &reason,
+                            tone,
+                            has_reference,
+                            cx,
+                        )),
                 )
             }
             (None, meta) => {
@@ -600,6 +585,31 @@ impl Styled for ItemRow {
     fn style(&mut self) -> &mut StyleRefinement {
         &mut self.style
     }
+}
+
+/// Why a row is there, a word in its `tone`, after the dot that parts it from where it is
+/// (`after`): one text, so the two are cut together, with an ellipsis, never wider than the room
+/// left.
+fn reason_text(id: ElementId, reason: &str, tone: Tone, after: bool, cx: &App) -> impl IntoElement + use<> {
+    let dot = if after { "· " } else { "" };
+    let quiet = gpui_kit::HighlightStyle {
+        color: Some(cx.theme().muted_foreground),
+        font_weight: Some(FontWeight::NORMAL),
+        ..gpui_kit::HighlightStyle::default()
+    };
+    div()
+        .id(id)
+        .test_support()
+        .min_w_0()
+        // The same separator as before the brief: a small gap, then the dot.
+        .when(after, |text| text.ml(Space::Xs))
+        .typography(Typography::Sm)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(tone.text_color(cx))
+        .truncate()
+        .child(gpui_kit::StyledText::new(format!("{dot}{reason}")).with_highlights([(0..dot.len(), quiet)]))
+        // What it says, for tests reading what a row shows: the reason, without the dot.
+        .test_text(reason.to_owned())
 }
 
 /// The agent's headline on a row, after why it is there when it says.

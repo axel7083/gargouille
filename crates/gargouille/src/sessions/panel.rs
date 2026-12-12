@@ -191,6 +191,9 @@ impl SessionPanel {
                     }
                     ComposerEvent::Send(prompt) => panel.send_written(prompt, cx),
                     ComposerEvent::Stop => panel.cancel(cx),
+                    // Pasted images and dropped files are not taken yet: #525 sends them as the
+                    // agent's prompt capabilities allow.
+                    ComposerEvent::Attach(_) => {}
                 },
             ),
             // Scrolled to the top: the entries before are read.

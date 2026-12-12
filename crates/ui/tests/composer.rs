@@ -1,14 +1,23 @@
 //! The composer, typed into and clicked in a window: Enter sends, Shift+Enter starts a line, Stop
-//! stops, an attachment is removed.
+//! stops, an attachment is removed; a pasted image or dropped files are attached, pasted text is
+//! written; the placeholder changes.
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use gargouille_ui::{Composer, ComposerEvent, ComposerState, ComposerStatus, ContextChip, Prompt};
+use gargouille_ui::{
+    Attached, AttachmentChip, Composer, ComposerEvent, ComposerState, ComposerStatus, ContextChip, Prompt,
+};
+use gpui_kit::component::input::Paste;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{Context, ElementId, Entity, TestAppContext, Window, div};
+use gpui_kit::{
+    ClipboardItem, Context, ElementId, Entity, ExternalPaths, FileDropEvent, Image, ImageFormat, ImageSource,
+    TestAppContext, Window, div,
+};
 
 struct Session {
     composer: Entity<ComposerState>,
@@ -164,5 +173,157 @@ fn the_mention_list_stays_over_a_narrow_composer(cx: &mut TestAppContext) {
             list.left() - around >= composer.left() && list.right() + around <= composer.right(),
             "the popover around {list:?} stays over the composer {composer:?}"
         );
+    });
+}
+
+/// A composer whose owner attaches whatever is pasted or dropped, each as a removable chip.
+struct Attaching {
+    composer: Entity<ComposerState>,
+    attached: Vec<Attached>,
+}
+
+impl Attaching {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let composer = cx.new(|cx| ComposerState::new("Write to the agent", window, cx));
+        cx.subscribe(&composer, |owner, _, event: &ComposerEvent, cx| {
+            if let ComposerEvent::Attach(attached) = event {
+                owner.attached.extend(attached.iter().cloned());
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            composer,
+            attached: Vec::new(),
+        }
+    }
+}
+
+impl Render for Attaching {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let chips = self.attached.iter().enumerate().map(|(index, attached)| {
+            let chip = match attached {
+                Attached::Image(image) => {
+                    AttachmentChip::image(("chip", index), "Pasted image", ImageSource::Image(image.clone()))
+                        .problem("This agent doesn't take images")
+                }
+                Attached::File(path) => {
+                    AttachmentChip::file(("chip", index), path.display().to_string()).detail("YAML · 2 KB")
+                }
+            };
+            chip.on_remove(
+                format!("Remove attachment {index}"),
+                cx.listener(move |owner, _, _, cx| {
+                    owner.attached.remove(index);
+                    cx.notify();
+                }),
+            )
+        });
+        div().size_full().child(chips.fold(
+            Composer::new("composer", &self.composer, "Message to Claude", "Send", "Stop"),
+            Composer::attachment,
+        ))
+    }
+}
+
+fn attaching(cx: &mut TestAppContext) -> (Entity<Attaching>, &mut gpui_kit::VisualTestContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (owner, cx) = cx.add_window_view(Attaching::new);
+    cx.update(|window, cx| {
+        let input = owner.read(cx).composer.read(cx).input().clone();
+        input.update(cx, |input, cx| input.focus(window, cx));
+    });
+    cx.run_until_parked();
+    (owner, cx)
+}
+
+fn png() -> Image {
+    Image::from_bytes(
+        ImageFormat::Png,
+        include_bytes!("../assets/samples/screenshot.png").to_vec(),
+    )
+}
+
+#[gpui_kit::test]
+fn a_pasted_image_is_attached_not_written(cx: &mut TestAppContext) {
+    let (owner, cx) = attaching(cx);
+    cx.write_to_clipboard(ClipboardItem::new_image(&png()));
+    cx.dispatch_action(Paste);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let owner = owner.read(cx);
+        assert_eq!(owner.attached, [Attached::Image(Arc::new(png()))]);
+        assert!(owner.composer.read(cx).is_empty(cx), "nothing written");
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let painted: Vec<String> = gpui_kit::base::test_support::texts(window)
+            .iter()
+            .map(|text| text.text().to_owned())
+            .collect();
+        assert!(
+            painted.iter().any(|text| text == "This agent doesn't take images"),
+            "what keeps it from being sent is said on it: {painted:?}"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn pasted_text_is_written_and_attaches_nothing(cx: &mut TestAppContext) {
+    let (owner, cx) = attaching(cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("release notes".into()));
+    cx.dispatch_action(Paste);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let owner = owner.read(cx);
+        assert!(owner.attached.is_empty(), "nothing attached");
+        assert_eq!(
+            owner.composer.read(cx).input().read(cx).value().as_ref(),
+            "release notes"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn dropped_files_are_attached_and_a_chip_s_button_removes_one(cx: &mut TestAppContext) {
+    let (owner, cx) = attaching(cx);
+    let position = cx.update(|window, _| window.find("composer").bounds().center());
+    let paths = ExternalPaths(vec![PathBuf::from("release.yaml"), PathBuf::from("notes.md")].into());
+    cx.simulate_event(FileDropEvent::Entered { position, paths });
+    cx.simulate_event(FileDropEvent::Submit { position });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            owner.read(cx).attached,
+            [
+                Attached::File(PathBuf::from("release.yaml")),
+                Attached::File(PathBuf::from("notes.md"))
+            ]
+        );
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let remove = window.find(ElementId::from((ElementId::from(("chip", 0usize)), "remove")));
+        assert_eq!(remove.role(), Some(gpui_kit::Role::Button));
+        assert_eq!(remove.label(), Some("Remove attachment 0"));
+        window.click(ElementId::from((ElementId::from(("chip", 0usize)), "remove")), cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(owner.read(cx).attached, [Attached::File(PathBuf::from("notes.md"))]));
+}
+
+#[gpui_kit::test]
+fn the_placeholder_changes_once_the_agent_is_known(cx: &mut TestAppContext) {
+    let (owner, cx) = attaching(cx);
+    cx.update(|window, cx| {
+        let composer = owner.read(cx).composer.clone();
+        composer.update(cx, |composer, cx| composer.set_placeholder("Ask Claude", window, cx));
+    });
+    cx.read(|cx| {
+        let input = owner.read(cx).composer.read(cx).input().clone();
+        assert_eq!(input.read(cx).presentation().placeholder().as_ref(), "Ask Claude");
     });
 }

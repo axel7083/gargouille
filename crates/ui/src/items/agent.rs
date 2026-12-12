@@ -1098,13 +1098,7 @@ impl RenderOnce for ContextChip {
         let style = std::mem::take(&mut self.style);
 
         let theme = cx.theme();
-        let (background, border, muted, hover, foreground) = (
-            theme.background,
-            theme.border,
-            theme.muted_foreground,
-            theme.list_hover,
-            theme.foreground,
-        );
+        let (background, border) = (theme.background, theme.border);
         (div()
             .id(self.id.clone())
             .test_support()
@@ -1126,26 +1120,39 @@ impl RenderOnce for ContextChip {
                     .typography(Typography::Sm),
             )
             .when(self.remove.is_some(), |chip| chip.pr(Space::Xs))
-            .children(self.remove.map(|(label, handler)| {
-                // A button of its own: a tab stop, Enter or Space removes the chip.
-                let remove_id = ElementId::from((self.id, "remove"));
-                let (focus, ring) = keyboard::tab_stop(&remove_id, window, cx);
-                div()
-                    .id(remove_id)
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .cursor_pointer()
-                    .rounded(Radius::Sm.get(cx))
-                    .text_color(muted)
-                    .hover(move |button| button.bg(hover).text_color(foreground))
-                    .track_focus(&focus)
-                    .when(ring, |button| button.focus_ring_style(window, cx))
-                    .on_click(move |event, window, cx| handler(event, window, cx))
-                    .child(Icon::new(IconName::Close).size(Space::Md))
-            })))
+            .children(
+                self.remove
+                    .map(|(label, handler)| remove_button((self.id, "remove").into(), label, handler, window, cx)),
+            ))
         .refine_style(&style)
     }
+}
+
+/// The button that removes a chip, named `label`: a tab stop of its own, Enter or Space removes
+/// it as a click does.
+pub(super) fn remove_button(
+    id: ElementId,
+    label: SharedString,
+    handler: ClickHandler,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let (muted, hover, foreground) = (theme.muted_foreground, theme.list_hover, theme.foreground);
+    let (focus, ring) = keyboard::tab_stop(&id, window, cx);
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label)
+        .cursor_pointer()
+        .rounded(Radius::Sm.get(cx))
+        .text_color(muted)
+        .hover(move |button| button.bg(hover).text_color(foreground))
+        .track_focus(&focus)
+        .when(ring, |button| button.focus_ring_style(window, cx))
+        .on_click(move |event, window, cx| handler(event, window, cx))
+        .child(Icon::new(IconName::Close).size(Space::Md))
 }
 
 impl Styled for ContextChip {

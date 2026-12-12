@@ -20,12 +20,12 @@ use super::Story;
 use crate::samples;
 use crate::tokens::{ControlSize, Space, Tone, Width};
 use crate::{
-    AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, Card, CheckRow, CheckState, ChecksStatus,
-    ChoiceCard, Comment, Composer, ComposerState, ComposerStatus, ConfigMenu, ConfigPicker, Confirmation, ContextChip,
-    ContextUsage, Conversation, DropdownMenu, IconName, InputState, ItemCard, ItemChip, ItemIcon, ItemMark, ItemRow,
-    Label, LabelTag, LineStatus, LinkedItem, Markdown, Marker, Menu, MenuItem, Message, MessageScrollerState, Plan,
-    QuestionForm, QuestionFormState, QuestionLabels, Questionnaire, RelativeTime, Segment, SessionRow, SourceMark,
-    StateTag, TimelineEvent, Trace, TraceLine,
+    AgentState, AgentStatus, AttachmentChip, Author, Brief, Button, ButtonVariant, Card, CheckRow, CheckState,
+    ChecksStatus, ChoiceCard, Comment, Composer, ComposerState, ComposerStatus, ConfigMenu, ConfigPicker, Confirmation,
+    ContextChip, ContextUsage, Conversation, DropdownMenu, IconName, InputState, ItemCard, ItemChip, ItemIcon,
+    ItemMark, ItemRow, Label, LabelTag, LineStatus, LinkedItem, Markdown, Marker, Menu, MenuItem, Message,
+    MessageScrollerState, Plan, QuestionForm, QuestionFormState, QuestionLabels, Questionnaire, RelativeTime, Segment,
+    SessionRow, SourceMark, StateTag, TimelineEvent, Trace, TraceLine,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -883,6 +883,46 @@ fn composer(window: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// What is attached before sending: a pasted screenshot, a dropped file, an image the agent
+/// doesn't take (said, not dropped), and the button that attaches files.
+fn composer_attachments(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = composer_with(
+        "composer-attachments-state",
+        "Why does the button overflow here?",
+        window,
+        cx,
+    );
+    let screenshot = || {
+        gpui_kit::ImageSource::Image(std::sync::Arc::new(gpui_kit::Image::from_bytes(
+            gpui_kit::ImageFormat::Png,
+            include_bytes!("../../assets/samples/screenshot.png").to_vec(),
+        )))
+    };
+    Composer::new("composer-attachments", &state, "Message to Claude", "Send", "Stop")
+        .attachment(
+            AttachmentChip::image("attached-shot", "screenshot.png", screenshot())
+                .detail("PNG · 240 KB")
+                .on_remove("Remove screenshot.png", |_, _, _| {}),
+        )
+        .attachment(
+            AttachmentChip::file("attached-file", "release.yaml")
+                .detail("YAML · 2 KB")
+                .on_remove("Remove release.yaml", |_, _, _| {}),
+        )
+        .attachment(
+            AttachmentChip::image("attached-refused", "before-the-fix.png", screenshot())
+                .problem("This agent doesn't take images")
+                .on_remove("Remove before-the-fix.png", |_, _, _| {}),
+        )
+        .attach_button(
+            Button::icon("attach", IconName::Plus, "Attach files")
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm),
+        )
+        .agent(agent_menu())
+        .into_any_element()
+}
+
 /// The model, in groups, as an agent offers it.
 fn model_picker() -> ConfigPicker {
     let choice = |value: &str, name: &str| ConfigChoice {
@@ -1332,6 +1372,12 @@ fn composer_stories() -> Vec<Story> {
             name: "composer",
             size: size(rems(48.), rems(10.)),
             render: composer,
+        },
+        Story {
+            component: "Composer",
+            name: "composer-attachments",
+            size: size(rems(48.), rems(12.)),
+            render: composer_attachments,
         },
         Story {
             component: "Composer",

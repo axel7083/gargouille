@@ -1,0 +1,204 @@
+//! What is attached to a message before it is sent: an image, a file.
+
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    App, ClickEvent, ElementId, ImageSource, ObjectFit, Role, SharedString, StyleRefinement, TestSupportExt as _,
+    Window, div, img,
+};
+
+use super::agent::remove_button;
+use crate::Label;
+use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
+
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// What an attachment shows before its name.
+enum Preview {
+    /// The image itself, small.
+    Image(ImageSource),
+    /// A file's icon.
+    File,
+}
+
+/// Something attached to a message before it is sent, in a [`Composer`](crate::Composer): an
+/// image as its thumbnail, a file as its icon, with its name and what it is ("PNG · 240 KB"), or
+/// what keeps it from being sent ("This agent doesn't take images"). A remove button, a tab
+/// stop.
+///
+/// Follows the attachments of [shadcn-svelte's AI elements](https://www.shadcn-svelte.com/docs/components)'
+/// prompt input.
+#[derive(IntoElement)]
+pub struct AttachmentChip {
+    style: StyleRefinement,
+    id: ElementId,
+    name: SharedString,
+    preview: Preview,
+    detail: Option<SharedString>,
+    problem: Option<SharedString>,
+    remove: Option<(SharedString, ClickHandler)>,
+}
+
+impl AttachmentChip {
+    /// An image named `name` ("screenshot.png"), its thumbnail drawn from `source`.
+    pub fn image(id: impl Into<ElementId>, name: impl Into<SharedString>, source: impl Into<ImageSource>) -> Self {
+        Self::new(id.into(), name.into(), Preview::Image(source.into()))
+    }
+
+    /// A file named `name` ("release.yaml").
+    pub fn file(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Self {
+        Self::new(id.into(), name.into(), Preview::File)
+    }
+
+    fn new(id: ElementId, name: SharedString, preview: Preview) -> Self {
+        Self {
+            style: StyleRefinement::default(),
+            id,
+            name,
+            preview,
+            detail: None,
+            problem: None,
+            remove: None,
+        }
+    }
+
+    /// What it is, under its name: its kind and size ("PNG · 240 KB").
+    #[must_use]
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    /// What keeps it from being sent, in place of its detail ("This agent doesn't take
+    /// images"): said before sending, never dropped silently.
+    #[must_use]
+    pub fn problem(mut self, problem: impl Into<SharedString>) -> Self {
+        self.problem = Some(problem.into());
+        self
+    }
+
+    /// A button that removes it, named `label` ("Remove screenshot.png"), and what it does.
+    #[must_use]
+    pub fn on_remove(
+        mut self,
+        label: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.remove = Some((label.into(), Rc::new(handler)));
+        self
+    }
+}
+
+impl RenderOnce for AttachmentChip {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
+        let theme = cx.theme();
+        let (background, border, muted, muted_background, warning) = (
+            theme.background,
+            theme.border,
+            theme.muted_foreground,
+            theme.muted,
+            theme.warning,
+        );
+        let id = self.id.clone();
+        let size = ControlSize::Lg.height();
+        let preview = div()
+            .size(size)
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(Radius::Sm.get(cx))
+            .overflow_hidden()
+            .bg(muted_background)
+            .map(|preview| match self.preview {
+                Preview::Image(source) => preview.child(img(source).size_full().object_fit(ObjectFit::Cover)),
+                Preview::File => preview.child(Icon::new(IconName::File).text_color(muted)),
+            });
+        // What keeps it from being sent shows on its edge too, not only in words.
+        let edge = if self.problem.is_some() { warning } else { border };
+        let second = match (self.problem, self.detail) {
+            (Some(problem), _) => Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(Space::Xxs)
+                    .text_color(warning)
+                    .child(Icon::new(IconName::CircleAlert).size(Typography::Xs.line_height()))
+                    .child(
+                        // Said whole: what keeps it from being sent is never cut short.
+                        Label::new(problem)
+                            .id((id.clone(), "problem"))
+                            .typography(Typography::Xs)
+                            .text_color(warning)
+                            .whitespace_nowrap(),
+                    )
+                    .into_any_element(),
+            ),
+            (None, Some(detail)) => Some(
+                Label::secondary(detail)
+                    .id((id.clone(), "detail"))
+                    .typography(Typography::Xs)
+                    .max_w(Width::Field)
+                    .truncate()
+                    .into_any_element(),
+            ),
+            (None, None) => None,
+        };
+        (div()
+            .id(self.id.clone())
+            .test_support()
+            .role(Role::Group)
+            .aria_label(self.name.clone())
+            .flex()
+            .items_center()
+            .gap(Space::Sm)
+            .p(Space::Xs)
+            .pr(Space::Sm)
+            .rounded(Radius::Md.get(cx))
+            .bg(background)
+            .border_1()
+            .border_color(edge)
+            .child(preview)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(
+                        Label::new(self.name)
+                            .id((id.clone(), "name"))
+                            .typography(Typography::Sm)
+                            .max_w(Width::Field)
+                            .truncate(),
+                    )
+                    .children(second),
+            )
+            .children(
+                self.remove
+                    .map(|(label, handler)| remove_button((id, "remove").into(), label, handler, window, cx)),
+            ))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for AttachmentChip {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl std::fmt::Debug for AttachmentChip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AttachmentChip")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("problem", &self.problem)
+            .finish_non_exhaustive()
+    }
+}

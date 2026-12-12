@@ -9,7 +9,7 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ElementId, Entity, SharedString, Window, div};
+use gpui_kit::{AnyElement, App, ClipboardItem, ElementId, Entity, SharedString, Window, div};
 
 use crate::SecretLabels;
 use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
@@ -220,10 +220,12 @@ pub struct Textarea {
     bare: bool,
     size: Option<ControlSize>,
     token: Option<TokenRenderer>,
+    paste: Option<PasteHandler>,
     prose: bool,
 }
 
 type TokenRenderer = Rc<dyn Fn(&InlineTokenContext, &mut Window, &mut App) -> AnyElement>;
+type PasteHandler = Rc<dyn Fn(&ClipboardItem, &mut Window, &mut App) -> bool>;
 
 impl Textarea {
     /// A text area showing `state`; `label` is its accessible name.
@@ -237,8 +239,17 @@ impl Textarea {
             bare: false,
             size: None,
             token: None,
+            paste: None,
             prose: false,
         }
+    }
+
+    /// What a paste brings, before it is written: `handler` returns whether it took it (an image,
+    /// a copied file, kept beside the text); otherwise the text is written as always.
+    #[must_use]
+    pub fn on_paste(mut self, handler: impl Fn(&ClipboardItem, &mut Window, &mut App) -> bool + 'static) -> Self {
+        self.paste = Some(Rc::new(handler));
+        self
     }
 
     /// Prose, not code (an answer, a summary): Tab and Shift+Tab move the focus on and back, as
@@ -298,6 +309,10 @@ impl RenderOnce for Textarea {
             .typography(size.typography());
         let textarea = match self.token {
             Some(render) => textarea.token(move |token, window, cx| render(token, window, cx)),
+            None => textarea,
+        };
+        let textarea = match self.paste {
+            Some(paste) => textarea.on_paste(move |clipboard, window, cx| paste(clipboard, window, cx)),
             None => textarea,
         };
         if !self.prose {

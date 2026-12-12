@@ -1,6 +1,8 @@
 //! People's pictures (#521): the avatars the sources name (a reviewer's, a comment author's, an
 //! item's author's), read in the background and kept on disk, in the cache directory, for the
-//! app to draw from a local file. Nothing is read on the UI thread, nor until an item is opened.
+//! app to draw from a local file. Nothing is read on the UI thread: an item's people's once it is
+//! opened, the authors of a feed's entries once the feed is read (#600), so that the lists' rows
+//! draw them too.
 //!
 //! A picture on a connection's own host (a self-hosted instance's) is read through the
 //! connection, with its token ([`Connector::picture`]); any other (the source's avatar host, a
@@ -18,9 +20,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use futures::future::BoxFuture;
+use futures::{FutureExt as _, StreamExt as _};
 use gargouille_model::{Item, ItemKey, ReviewThread, Section, Timestamp};
-use gargouille_source::Connector;
 use gargouille_source::http::{Fetch, MAX_PICTURE, Request, Response};
+use gargouille_source::{Connector, FeedConfig};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -35,6 +39,9 @@ const RETRY_AFTER: i64 = 60 * 60 * 1000;
 
 /// How long reading one picture may take.
 const TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How many pictures one read reads at the same time, at most (a feed's authors may be many).
+const AT_ONCE: usize = 4;
 
 /// How long after a picture is shown the index is written down: the pictures shown meanwhile
 /// (an item's, a page's) are written at once.
@@ -192,16 +199,34 @@ impl Avatars {
         urls: Vec<String>,
         now: Timestamp,
     ) -> Vec<ItemKey> {
+        let wanted = urls.into_iter().map(|url| (key.clone(), url)).collect();
+        self.fetch_for_at(connector, wanted, now).await
+    }
+
+    /// Reads the pictures `wanted` names, each by an item that shows it (a feed's entries, their
+    /// authors'), as [`fetch`](Self::fetch) does: each URL once, however many items show it. The
+    /// items whose pictures are new or changed.
+    pub(crate) async fn fetch_for(&self, connector: &dyn Connector, wanted: Vec<(ItemKey, String)>) -> Vec<ItemKey> {
+        self.fetch_for_at(connector, wanted, Timestamp::now()).await
+    }
+
+    pub(crate) async fn fetch_for_at(
+        &self,
+        connector: &dyn Connector,
+        wanted: Vec<(ItemKey, String)>,
+        now: Timestamp,
+    ) -> Vec<ItemKey> {
         let due: Vec<(String, Option<String>)> = {
             let mut index = self.index.lock().await;
             let index = self.loaded(&mut index).await;
             let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
             reads.failed.retain(|_, at| now.0.saturating_sub(at.0) < RETRY_AFTER);
             let mut due = Vec::new();
-            for url in urls {
+            for (key, url) in wanted {
+                // Being read (here for another item, or by another read): told with it.
                 if let Some(waiting) = reads.reading.get_mut(&url) {
-                    if !waiting.contains(key) {
-                        waiting.push(key.clone());
+                    if !waiting.contains(&key) {
+                        waiting.push(key);
                     }
                     continue;
                 }
@@ -212,7 +237,7 @@ impl Avatars {
                 {
                     continue;
                 }
-                reads.reading.insert(url.clone(), vec![key.clone()]);
+                reads.reading.insert(url.clone(), vec![key]);
                 due.push((url, kept.and_then(|kept| kept.etag.clone())));
             }
             due
@@ -220,8 +245,11 @@ impl Avatars {
         if due.is_empty() {
             return Vec::new();
         }
-        let read =
-            futures::future::join_all(due.iter().map(|(url, etag)| self.read(connector, url, etag.as_deref()))).await;
+        let reads: Vec<BoxFuture<'_, gargouille_source::Result<Response>>> = due
+            .iter()
+            .map(|(url, etag)| self.read(connector, url, etag.as_deref()).boxed())
+            .collect();
+        let read: Vec<_> = futures::stream::iter(reads).buffered(AT_ONCE).collect().await;
 
         let mut index = self.index.lock().await;
         let index = self.loaded(&mut index).await;
@@ -488,6 +516,35 @@ pub(crate) async fn opened(shared: Arc<crate::Shared>, key: ItemKey) {
     read(&shared, &item.connection, &key, urls).await;
 }
 
+/// Reads the pictures of the authors of `feed`'s entries (as stored, once it was read) not kept
+/// yet, through its connection: the inbox's and the views' rows draw them without their items
+/// being opened (#600). Publishes [`Changed::Avatars`] for each item whose author's is new or
+/// changed. Failures are left to the initials.
+///
+/// [`Changed::Avatars`]: crate::Changed::Avatars
+pub(crate) async fn listed(shared: Arc<crate::Shared>, feed: FeedConfig) {
+    let id = feed.id.clone();
+    let rows = match shared.store(move |store| store.read(|r| r.feed(&id))).await {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(feed = feed.id, "cannot read a feed's authors: {error}");
+            return;
+        }
+    };
+    let wanted: Vec<(ItemKey, String)> = rows
+        .into_iter()
+        .filter_map(|row| Some((row.item.key, row.item.author_avatar?)))
+        .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let Ok(connector) = shared.connector(&feed.connection) else {
+        return;
+    };
+    let told = shared.avatars.fetch_for(connector.as_ref(), wanted).await;
+    tell(&shared, told).await;
+}
+
 /// Reads the pictures of `urls`, named by item `key` (of `connection`), not kept yet, through
 /// its connection; publishes [`Changed::Avatars`] for `key` when one is new or changed, and for
 /// the items that asked for one while it was read.
@@ -500,11 +557,16 @@ pub(crate) async fn read(shared: &crate::Shared, connection: &str, key: &ItemKey
     let Ok(connector) = shared.connector(connection) else {
         return;
     };
-    for told in shared.avatars.fetch(connector.as_ref(), key, urls).await {
-        shared
-            .publish_unrecorded(crate::Changed::Avatars, told.to_string())
-            .await;
-    }
+    let told = shared.avatars.fetch(connector.as_ref(), key, urls).await;
+    tell(shared, told).await;
+}
+
+/// Publishes [`Changed::Avatars`] for each of `told`, in one commit.
+///
+/// [`Changed::Avatars`]: crate::Changed::Avatars
+async fn tell(shared: &crate::Shared, told: Vec<ItemKey>) {
+    let keys = told.iter().map(ItemKey::to_string).collect();
+    shared.publish_unrecorded_all(crate::Changed::Avatars, keys).await;
 }
 
 /// The pictures the comments of `threads` name, each once.

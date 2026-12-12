@@ -440,3 +440,61 @@ async fn an_index_naming_a_file_outside_the_directory_starts_again() {
     }
     std::fs::remove_file(outside).unwrap();
 }
+
+/// Counts the reads in flight, and the most at once; each answers a picture after a few turns
+/// of the runtime (so that reads started together overlap).
+#[derive(Default)]
+struct Counting {
+    now: std::sync::atomic::AtomicUsize,
+    most: std::sync::atomic::AtomicUsize,
+    sent: std::sync::Mutex<Vec<String>>,
+}
+
+impl Fetch for Counting {
+    fn fetch(&self, request: Request) -> BoxFuture<'_, SourceResult<Response>> {
+        use std::sync::atomic::Ordering;
+        Box::pin(async move {
+            let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most.fetch_max(now, Ordering::SeqCst);
+            self.sent.lock().unwrap().push(request.path.clone());
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+            self.now.fetch_sub(1, Ordering::SeqCst);
+            Ok(png(&request.path, None))
+        })
+    }
+}
+
+/// A feed's authors (#600): each picture read once however many items show it, a bounded
+/// number at once, every item that shows a new one told.
+#[tokio::test]
+async fn a_feeds_authors_pictures_are_read_once_each_a_few_at_once() {
+    let dir = std::env::temp_dir().join(format!("gargouille-avatars-feed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let counting = Arc::new(Counting::default());
+    let avatars = Avatars::new(dir.clone(), Arc::clone(&counting) as Arc<dyn Fetch>);
+    let forge = Forge {
+        read: Arc::new(Replay::default()),
+    };
+    let url = |person: u64| format!("https://avatars.example.net/u/{person}");
+    // Twenty items by ten people: two items each.
+    let wanted: Vec<(ItemKey, String)> = (1..=20).map(|number| (key(number), url(number % 10))).collect();
+
+    let mut told = avatars.fetch_for_at(&forge, wanted.clone(), at(0)).await;
+
+    assert_eq!(counting.sent.lock().unwrap().len(), 10, "each person's once");
+    let most = counting.most.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(most <= super::AT_ONCE, "at most {} at once, not {most}", super::AT_ONCE);
+    told.sort_by_key(ToString::to_string);
+    let mut every: Vec<ItemKey> = (1..=20).map(key).collect();
+    every.sort_by_key(ToString::to_string);
+    assert_eq!(told, every, "every item told");
+
+    assert!(
+        avatars.fetch_for_at(&forge, wanted, at(1)).await.is_empty(),
+        "kept: nothing new"
+    );
+    assert_eq!(counting.sent.lock().unwrap().len(), 10, "nor read again");
+    let _ = std::fs::remove_dir_all(&dir);
+}

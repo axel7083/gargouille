@@ -529,14 +529,25 @@ impl Shared {
     /// Tells the frontends `entity` `key` changed with nothing written to the store (a file, a
     /// git ref, a login learned): a change at the store's current revision.
     async fn publish_unrecorded(&self, entity: Changed, key: String) {
+        self.publish_unrecorded_all(entity, vec![key]).await;
+    }
+
+    /// The same, for each of `keys`, in one commit; nothing when there are none.
+    async fn publish_unrecorded_all(&self, entity: Changed, keys: Vec<String>) {
+        if keys.is_empty() {
+            return;
+        }
         match self.store(|store| store.read(|r| r.revision())).await {
             Ok(revision) => self.publish(Commit {
                 revision,
-                changes: vec![Change {
-                    entity,
-                    key,
-                    from_seq: None,
-                }],
+                changes: keys
+                    .into_iter()
+                    .map(|key| Change {
+                        entity,
+                        key,
+                        from_seq: None,
+                    })
+                    .collect(),
             }),
             Err(error) => tracing::warn!("cannot read the store's revision: {error}"),
         }

@@ -15333,8 +15333,8 @@ fn an_items_head_shows_its_authors_picture_once_kept(cx: &mut TestAppContext) {
     });
 }
 
-/// An item's row in the inbox and in a view shows its author's picture once kept (read when the
-/// item was opened), their initials until then (#521).
+/// An item's row in the inbox and in a view shows its author's picture once kept, read after
+/// its feed was read without the item being opened (#521, #600).
 #[gpui_kit::test]
 fn an_items_rows_show_its_authors_picture_once_kept(cx: &mut TestAppContext) {
     let fake = views_fake();
@@ -15349,12 +15349,7 @@ fn an_items_rows_show_its_authors_picture_once_kept(cx: &mut TestAppContext) {
     let window = open(cx, setup(&dir, &fake, SOURCES_WITH_BOARD));
     let avatar = || gpui_kit::ElementId::from((row_id(1), "author"));
     wait_until(cx, window, |window, _| window.try_find(avatar()).is_some());
-    cx.update_window(window, |_, window, _| {
-        assert!(paints_initials(window, avatar()), "not kept yet: initials");
-    })
-    .unwrap();
-
-    click(cx, window, row_id(1));
+    // Nothing opened: the sync read it.
     wait_until(cx, window, |window, _| !paints_initials(window, avatar()));
 
     click(cx, window, "place-views");

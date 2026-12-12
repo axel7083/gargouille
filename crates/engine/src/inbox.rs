@@ -145,8 +145,8 @@ pub(crate) async fn query(shared: &Shared, query: InboxQuery) -> Result<Vec<Inbo
     Ok(rows)
 }
 
-/// `rows` given the local files of their authors' pictures kept (none read here: an item's are
-/// read once it is opened).
+/// `rows` given the local files of their authors' pictures kept (none read here: a feed's
+/// authors' are read once it is read, an item's people's once it is opened).
 pub(crate) async fn with_pictures<'a>(shared: &Shared, rows: impl Iterator<Item = &'a mut InboxRow>) {
     let mut rows: Vec<&mut InboxRow> = rows.filter(|row| row.item.author_avatar.is_some()).collect();
     let urls: Vec<String> = rows
@@ -180,7 +180,8 @@ pub struct ItemView {
     /// The pictures of its people kept on disk (local files), by the URL their source names
     /// ([`Item::author_avatar`], [`Review::avatar`](gargouille_model::Review::avatar),
     /// [`Comment::avatar`](gargouille_model::Comment::avatar)); read in the background once it is
-    /// opened ([`crate::Engine::refresh_details`]). A person without one shows their initials.
+    /// opened ([`crate::Engine::refresh_details`]), its author's once its feed is read. A person
+    /// without one shows their initials.
     pub avatars: HashMap<String, PathBuf>,
 }
 

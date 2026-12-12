@@ -1019,3 +1019,166 @@ fn shift_f10_in_a_list_of_entries_opens_the_selected_ones_menu(cx: &mut TestAppC
         );
     });
 }
+
+/// Closable tabs, each known by its name, with a menu that closes it or the others; the chosen
+/// one follows as the app's does: a tab closed before it moves it down a place, and the chosen
+/// one closed, the one taking its place is chosen.
+struct Closing {
+    tabs: Vec<&'static str>,
+    chosen: usize,
+}
+
+impl Closing {
+    /// Keeps the tabs `keep` says.
+    fn keep(&mut self, keep: impl Fn(usize) -> bool, cx: &mut Context<Self>) {
+        let before = (0..self.chosen).filter(|index| !keep(*index)).count();
+        let mut index = 0;
+        self.tabs.retain(|_| {
+            index += 1;
+            keep(index - 1)
+        });
+        self.chosen = (self.chosen - before).min(self.tabs.len().saturating_sub(1));
+        cx.notify();
+    }
+}
+
+impl Render for Closing {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        let tabs = self.tabs.iter().enumerate().map(|(at, name)| {
+            let (close, menu) = (this.clone(), this.clone());
+            Tab::new(*name)
+                .key(*name)
+                .on_close(format!("Close {name}"), move |_, _, cx| {
+                    close.update(cx, |tabs, cx| tabs.keep(|index| index != at, cx)).ok();
+                })
+                .context_menu(move |_, _| {
+                    let (close, others) = (menu.clone(), menu.clone());
+                    gargouille_ui::Menu::new()
+                        .item(gargouille_ui::MenuItem::new("Close").on_click(move |_, _, cx| {
+                            close.update(cx, |tabs, cx| tabs.keep(|index| index != at, cx)).ok();
+                        }))
+                        .item(
+                            gargouille_ui::MenuItem::new("Close other tabs").on_click(move |_, _, cx| {
+                                others.update(cx, |tabs, cx| tabs.keep(|index| index == at, cx)).ok();
+                            }),
+                        )
+                })
+        });
+        div().size_full().child(
+            tabs.fold(TabBar::new("closing", "Open"), TabBar::tab)
+                .selected(self.chosen)
+                .on_select(cx.listener(|tabs, index: &usize, _, cx| {
+                    tabs.chosen = *index;
+                    cx.notify();
+                })),
+        )
+    }
+}
+
+/// The keyboard on the tab `index` of the bar `closing`, by Tab.
+fn tab_to(cx: &mut VisualTestContext, index: usize) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for _ in 0..6 {
+            if window.find(format!("closing-tab-{index}")).focused() == Some(true) {
+                break;
+            }
+            window.focus_next(cx);
+            window.render_frame(cx);
+        }
+    });
+}
+
+/// Chooses the open menu's entry at `place` (from 0) from the keyboard: the arrows, then Enter.
+fn choose_by_keys(cx: &mut VisualTestContext, place: usize) {
+    for _ in 0..=place {
+        cx.simulate_keystrokes("down");
+    }
+    cx.simulate_keystrokes("enter");
+}
+
+/// Whether the tab `index` of the bar `closing` shows the keyboard's ring, in the frame gpui
+/// draws on its own (none drawn here): it has the focus, and the last input was a key.
+fn shows_ring(cx: &mut VisualTestContext, index: usize) -> bool {
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        window.find(format!("closing-tab-{index}")).focused() == Some(true) && window.last_input_was_keyboard()
+    })
+}
+
+fn names(cx: &mut VisualTestContext, tabs: &gpui_kit::Entity<Closing>) -> Vec<&'static str> {
+    cx.read_entity(tabs, |tabs, _| tabs.tabs.clone())
+}
+
+#[gpui_kit::test]
+fn a_tabs_menu_entry_closing_it_leaves_the_focus_on_a_tab_of_the_bar(cx: &mut TestAppContext) {
+    init(cx);
+    let (tabs, cx) = cx.add_window_view(|_, _| Closing {
+        tabs: vec!["Inbox", "acme/widget#42", "acme/widget#7"],
+        chosen: 1,
+    });
+    // The keyboard on the second tab, its menu opened, "Close other tabs" chosen.
+    tab_to(cx, 1);
+    cx.simulate_keystrokes("shift-f10");
+    assert!(menu_shows(cx, "Close other tabs"));
+    choose_by_keys(cx, 1);
+    assert_eq!(names(cx, &tabs), ["acme/widget#42"]);
+    assert!(
+        shows_ring(cx, 0),
+        "the tab kept, now the first, has the focus and shows it"
+    );
+    // The keyboard still works there: its menu opens again.
+    cx.simulate_keystrokes("shift-f10");
+    assert!(
+        menu_shows(cx, "Close other tabs"),
+        "Shift+F10 opens the kept tab's menu"
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(shows_ring(cx, 0), "Escape gives it back to the tab");
+}
+
+#[gpui_kit::test]
+fn closing_the_last_tab_from_its_menu_leaves_the_focus_on_the_one_before(cx: &mut TestAppContext) {
+    init(cx);
+    let (tabs, cx) = cx.add_window_view(|_, _| Closing {
+        tabs: vec!["Inbox", "acme/widget#42", "acme/widget#7"],
+        chosen: 2,
+    });
+    tab_to(cx, 2);
+    cx.simulate_keystrokes("shift-f10");
+    assert!(menu_shows(cx, "Close"));
+    choose_by_keys(cx, 0);
+    assert_eq!(names(cx, &tabs), ["Inbox", "acme/widget#42"]);
+    assert!(shows_ring(cx, 1), "the one before it has the focus and shows it");
+}
+
+#[gpui_kit::test]
+fn closing_a_tab_before_the_focused_one_leaves_the_focus_on_it(cx: &mut TestAppContext) {
+    init(cx);
+    let (tabs, cx) = cx.add_window_view(|_, _| Closing {
+        tabs: vec!["A", "B", "C", "D"],
+        chosen: 2,
+    });
+    tab_to(cx, 2);
+    // From the keyboard on C: the first tab's menu, by a right click, "Close" chosen by keys.
+    cx.update(|window, cx| window.right_click("closing-tab-0", cx));
+    assert!(menu_shows(cx, "Close other tabs"));
+    choose_by_keys(cx, 0);
+    assert_eq!(names(cx, &tabs), ["B", "C", "D"]);
+    assert_eq!(cx.read_entity(&tabs, |tabs, _| tabs.chosen), 1, "C, still chosen");
+    assert!(shows_ring(cx, 1), "C, now second, keeps the focus");
+}
+
+#[gpui_kit::test]
+fn delete_on_a_tab_known_by_its_key_leaves_the_focus_on_the_chosen_one(cx: &mut TestAppContext) {
+    init(cx);
+    let (tabs, cx) = cx.add_window_view(|_, _| Closing {
+        tabs: vec!["A", "B", "C"],
+        chosen: 1,
+    });
+    tab_to(cx, 1);
+    cx.simulate_keystrokes("delete");
+    assert_eq!(names(cx, &tabs), ["A", "C"]);
+    assert!(shows_ring(cx, 1), "C took B's place and is chosen: it has the focus");
+}

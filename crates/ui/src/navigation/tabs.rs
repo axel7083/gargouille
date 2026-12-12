@@ -42,6 +42,7 @@ pub struct Tab {
     suffix: Option<SuffixBuilder>,
     on_close: Option<(SharedString, CloseHandler)>,
     menu: Option<MenuBuilder>,
+    key: Option<ElementId>,
 }
 
 impl Tab {
@@ -54,6 +55,7 @@ impl Tab {
             suffix: None,
             on_close: None,
             menu: None,
+            key: None,
         }
     }
 
@@ -93,6 +95,14 @@ impl Tab {
 }
 
 impl Tab {
+    /// What it stays whatever its place, as its owner knows it (the id of what it holds): its
+    /// focus follows it when tabs before it close. Without one, a tab is known by its place.
+    #[must_use]
+    pub fn key(mut self, key: impl Into<ElementId>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
     /// Its menu ("Close", "Close other tabs"): opened by a right click on the tab, at the
     /// pointer, or by Shift+F10 (and the Menu key) while it has the focus, under it. Escape
     /// closes it and gives the focus back to the tab; a right click does not choose the tab.
@@ -227,15 +237,32 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
     let on_select = bar.on_select;
     let bar_id = bar.id.clone();
     let count = bar.tabs.len();
-    // Each tab's focus, kept with it; only the chosen one is a tab stop.
-    let stops: Vec<(FocusHandle, bool)> = (0..count)
-        .map(|index| keyboard::tab_stop(&tab_id(&bar_id, "tab", index), window, cx))
+    // Each tab's focus, kept with it (by its key, else its place); only the chosen one is a tab
+    // stop.
+    let stops: Vec<(FocusHandle, bool)> = bar
+        .tabs
+        .iter()
+        .enumerate()
+        .map(|(index, tab)| {
+            let kept = match &tab.key {
+                Some(key) => ElementId::Name(format!("{bar_id}-key-{key}").into()),
+                None => tab_id(&bar_id, "place", index),
+            };
+            keyboard::tab_stop(&kept, window, cx)
+        })
         .collect();
     let handles: Rc<Vec<FocusHandle>> = Rc::new(stops.iter().map(|(focus, _)| focus.clone()).collect());
     // A choice past the end (the tabs changed) counts as the last: a tab stays reachable.
     let chosen = bar.selected.min(count.saturating_sub(1));
     let focused = handles.get(chosen).is_some_and(|focus| focus.is_focused(window));
     let strip_state = Strip::follow(&bar_id, chosen, focused, window, cx);
+    // The tab with the focus gone (closed by its menu, its close button or Delete), the chosen
+    // tab takes it, after this frame: gpui draws the next one, its ring with it.
+    if Strip::swap_handles(&strip_state, &handles, window, cx)
+        && let Some(focus) = handles.get(chosen).cloned()
+    {
+        window.defer(cx, move |window, cx| window.focus(&focus, cx));
+    }
     let scroll = strip_state.read(cx).scroll.clone();
     let widest = crate::tokens::Width::Sidebar.rems().to_pixels(window.rem_size());
     let open_fill = cx.theme().list_hover;
@@ -400,8 +427,8 @@ fn strip(
         .when(after, |strip| strip.child(fade(bar, Side::End, cx)))
 }
 
-/// The strip of a bar, kept between frames: its scroll, the tab it brings into view, and the
-/// fades it shows.
+/// The strip of a bar, kept between frames: its scroll, the tab it brings into view, the fades
+/// it shows, and its tabs' focus (to see when the one with the focus is gone).
 #[derive(Default)]
 struct Strip {
     scroll: ScrollHandle,
@@ -413,6 +440,8 @@ struct Strip {
     pending: Option<usize>,
     /// Whether the strip is cut at its start and at its end, as last laid out.
     fades: (bool, bool),
+    /// The tabs' focus, as last drawn.
+    handles: Rc<Vec<FocusHandle>>,
 }
 
 impl Strip {
@@ -429,6 +458,16 @@ impl Strip {
             strip.focused = focused;
         });
         state
+    }
+
+    /// Keeps `handles`, the tabs' focus as drawn now, in place of those drawn last time, and
+    /// says whether the focus is on one of those and on none drawn now: its tab is gone.
+    fn swap_handles(state: &Entity<Self>, handles: &Rc<Vec<FocusHandle>>, window: &Window, cx: &mut App) -> bool {
+        state.update(cx, |strip, _| {
+            let last = std::mem::replace(&mut strip.handles, handles.clone());
+            last.iter()
+                .any(|focus| focus.is_focused(window) && !handles.contains(focus))
+        })
     }
 
     /// After the strip's layout: scrolls the tab asked for clear of the fades, and keeps which
@@ -636,12 +675,8 @@ fn tab_keys(
             window.focus(&handles[to], cx);
         } else if let Some(handler) = delete.as_ref().filter(|_| keyboard::deletes(event)) {
             cx.stop_propagation();
+            // Its focus gone with it, the bar gives it to the chosen tab.
             handler(&ClickEvent::default(), window, cx);
-            // The tabs after it move up a place, the next one onto its focus; the last gone,
-            // the focus goes to the one before it, still in the bar.
-            if index > 0 && index + 1 == handles.len() {
-                window.focus(&handles[index - 1], cx);
-            }
         }
     }
 }

@@ -2,7 +2,12 @@
 //! top, in place whatever the chosen item's length; a conversation's start, its composer in the
 //! middle, what the agent reads removable.
 
-use gargouille_ui::{Button, ButtonVariant, Composer, ComposerState, ContextChip, ConversationStart, Document, Label};
+use gargouille_ui::tokens::ControlSize;
+use gargouille_ui::{
+    AgentState, AgentStatus, Button, ButtonVariant, Composer, ComposerState, ContextChip, ConversationStart, Document,
+    DocumentHead, IconName, Label, Tab, TabBar,
+};
+use gpui_kit::component::Icon;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -176,7 +181,7 @@ fn a_chip_s_button_leaves_it_out_from_the_keyboard_too(cx: &mut TestAppContext) 
     );
 }
 
-/// A wide document (a view's list), its margin hidden: the content and its edges.
+/// A wide document (a view's list), without a margin: the content and its edges.
 struct Wide;
 
 impl Render for Wide {
@@ -234,5 +239,45 @@ fn a_start_taller_than_its_column_scrolls_from_its_top(cx: &mut TestAppContext) 
             chip.top(),
             column.top()
         );
+    });
+}
+
+/// Two heads: one says only where its tab lives, the other has actions and a state too.
+struct Heads;
+
+impl Render for Heads {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let tabs = |id: &'static str| TabBar::new(id, "Open").selected(0).tab(Tab::new("acme/widget#42"));
+        div()
+            .size_full()
+            .flex()
+            .gap_4()
+            .child(div().flex_1().child(
+                DocumentHead::new("text-head", tabs("text-tabs")).part(Icon::new(IconName::FolderGit2), "acme/widget"),
+            ))
+            .child(
+                div().flex_1().child(
+                    DocumentHead::new("actions-head", tabs("actions-tabs"))
+                        .part(Icon::new(IconName::FolderGit2), "acme/widget")
+                        .status(AgentStatus::new("actions-state", AgentState::Working, "Working"))
+                        .trailing(
+                            Button::icon("actions-more", IconName::Ellipsis, "More")
+                                .variant(ButtonVariant::Ghost)
+                                .size(ControlSize::Sm),
+                        ),
+                ),
+            )
+    }
+}
+
+#[gpui_kit::test]
+fn a_head_keeps_one_height_with_or_without_actions(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Heads);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let text = window.find("text-head").bounds().size.height;
+        let actions = window.find("actions-head").bounds().size.height;
+        assert_eq!(text, actions, "the same height: {text:?} and {actions:?}");
     });
 }

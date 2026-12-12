@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 
 use crate::theme::ActiveSurfaces as _;
-use crate::tokens::{Space, Width};
+use crate::tokens::{ControlSize, Space, Width};
 use crate::{Island, Label, PanelHeader, Separator, StatusBar, TabBar, TitleBar};
 
 /// The width of the side panel, one for the whole app, so switching places moves nothing:
@@ -222,7 +222,6 @@ pub struct Document {
     id: ElementId,
     label: SharedString,
     head: Option<DocumentHead>,
-    toggle: Option<AnyElement>,
     wide: bool,
     children: Vec<AnyElement>,
     margin: Option<(SharedString, AnyElement, AnyElement)>,
@@ -236,7 +235,6 @@ impl Document {
             id: id.into(),
             label: label.into(),
             head: None,
-            toggle: None,
             wide: false,
             children: Vec::new(),
             margin: None,
@@ -255,14 +253,6 @@ impl Document {
     #[must_use]
     pub fn wide(mut self, wide: bool) -> Self {
         self.wide = wide;
-        self
-    }
-
-    /// The button that shows or hides the margin, at the end of the head: a tab keeps whether
-    /// its margin shows.
-    #[must_use]
-    pub fn margin_toggle(mut self, toggle: impl IntoElement) -> Self {
-        self.toggle = Some(toggle.into_any_element());
         self
     }
 
@@ -311,34 +301,28 @@ impl RenderOnce for Document {
                 )
         });
         let wide = self.wide;
-        // A wide page's right gutter is the margin's room: none once the margin is hidden.
+        // A wide page's right gutter is the margin's room: none when there is no margin.
         let gutter = wide && margin.is_some();
-        (Island::new(self.id, self.label)
-            .size_full()
-            .children(self.head.map(|head| match self.toggle {
-                Some(toggle) => head.trailing(toggle),
-                None => head,
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .when(!wide, |page| page.justify_center().px(Space::Xl))
-                    .when(gutter, |page| page.pr(Space::Xl))
-                    .gap(Space::Xl)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .when(!wide, |column| column.max_w(Width::Reading))
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .children(self.children),
-                    )
-                    .children(margin),
-            ))
+        (Island::new(self.id, self.label).size_full().children(self.head).child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .when(!wide, |page| page.justify_center().px(Space::Xl))
+                .when(gutter, |page| page.pr(Space::Xl))
+                .gap(Space::Xl)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(!wide, |column| column.max_w(Width::Reading))
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .children(self.children),
+                )
+                .children(margin),
+        ))
         .refine_style(&style)
     }
 }
@@ -500,14 +484,16 @@ impl DocumentHead {
         self
     }
 
-    /// The agent's state about it, at the end: an [`AgentStatus`](crate::AgentStatus).
+    /// The agent's state about it, at the end: an [`AgentStatus`](crate::AgentStatus). The row is
+    /// as tall as a small control ([`ControlSize::Sm`]) whatever it holds.
     #[must_use]
     pub fn status(mut self, status: impl IntoElement) -> Self {
         self.status = Some(status.into_any_element());
         self
     }
 
-    /// Something after the state: the button that shows a collapsed panel; repeat for several.
+    /// Something after the state: the tab's actions, small controls ([`ControlSize::Sm`]), as the
+    /// row is that tall whatever it holds; repeat for several.
     #[must_use]
     pub fn trailing(mut self, element: impl IntoElement) -> Self {
         self.trailing.push(element.into_any_element());
@@ -522,23 +508,26 @@ impl RenderOnce for DocumentHead {
         let id = self.id.clone();
         // Nothing to say where it lives: no row for it, the rule right under the tabs.
         let empty = self.parts.is_empty() && self.status.is_none() && self.trailing.is_empty();
-        let context: Div = div()
-            .flex()
-            .items_center()
-            .gap(Space::Lg)
-            .px(Space::Lg)
-            .py(Space::Sm)
-            .children(self.parts.into_iter().enumerate().map(|(index, (mark, text))| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(Space::Xs)
-                    .child(mark)
-                    .child(Label::secondary(text).id(ElementId::Name(format!("{id}-part-{index}").into())))
-            }))
-            .child(div().flex_1())
-            .children(self.status)
-            .children(self.trailing);
+        // As tall as a small control whatever it holds: a tab's actions or state, once there,
+        // move nothing under the head.
+        let context: Div = div().px(Space::Lg).py(Space::Sm).child(
+            div()
+                .h(ControlSize::Sm.height())
+                .flex()
+                .items_center()
+                .gap(Space::Lg)
+                .children(self.parts.into_iter().enumerate().map(|(index, (mark, text))| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(Space::Xs)
+                        .child(mark)
+                        .child(Label::secondary(text).id(ElementId::Name(format!("{id}-part-{index}").into())))
+                }))
+                .child(div().flex_1())
+                .children(self.status)
+                .children(self.trailing),
+        );
         (div()
             .id(self.id)
             .test_support()

@@ -5,8 +5,8 @@ use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, 
 
 use crate::tokens::{ActiveDensity as _, ControlSize};
 
-/// Something running, for an unknown time. With reduced motion it holds still: the same arc,
-/// not turning.
+/// Something running, for an unknown time. With reduced motion (`App::reduce_motion`) it holds
+/// still: the same mark, not turning, and the same name.
 ///
 /// Follows [shadcn-svelte's spinner](https://www.shadcn-svelte.com/docs/components/spinner).
 #[derive(Debug, IntoElement)]

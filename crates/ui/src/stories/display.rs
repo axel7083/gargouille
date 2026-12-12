@@ -145,6 +145,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: spinners,
         },
         Story {
+            component: "Spinner",
+            name: "spinners-moving",
+            size: size(rems(10.), rems(3.)),
+            render: spinners,
+        },
+        Story {
             component: "Progress",
             name: "progress",
             size: size(rems(24.), rems(6.)),

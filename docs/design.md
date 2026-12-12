@@ -59,6 +59,16 @@ too, never a literal. The app reads the roles it draws with itself (a status lin
 text) through `ActiveColors` (`cx.colors().danger`), never gpui-kit's `ActiveTheme`. Shadows only for what floats above the window: popovers, menus,
 notifications, dialogs, sheets.
 
+Motion has one switch, gpui's: `cx.set_reduce_motion(true)` (read with `cx.reduce_motion()`).
+Everything that moves in the kit moves through gpui's animation element, which reads it: a
+`Spinner` and the marker of a row with work running, a `Skeleton`'s shimmer, a menu or a select
+opening, a `Sheet`, a `Dialog`, a `Notification`, a tooltip. With it on, each shows its end state
+from its first frame and asks for no other: a spinner holds still, named as when it turns; a
+transition starts where it ends. The kit adds no motion of its own: a new animation goes through
+gpui's element too. gpui reads no system preference for it (gpui 0.3.16: it starts off, on every
+platform); following the system is the app's to do. The `-moving` stories are drawn with it off
+(`stories::moving`), beside their still twins.
+
 ## Rules
 
 | Rule | Enforced by |
@@ -107,7 +117,7 @@ Each component follows a shadcn-svelte page and builds on gpui-kit. A control ta
 | `Separator` | A line between groups | [Separator](https://www.shadcn-svelte.com/docs/components/separator) | horizontal, vertical, with a word |
 | `Skeleton` | The shape of something loading | [Skeleton](https://www.shadcn-svelte.com/docs/components/skeleton) | a line of text, a block |
 | `Icon` | An icon on its own, in a semantic colour: before a row's problem, on a feed's row | [Lucide](https://lucide.dev) icons, as shadcn-svelte draws them | `Sm`, `Md`, `Lg`; a tone (muted, success, warning, danger…); decorative unless it has a label |
-| `Spinner` | Something running for an unknown time; with reduced motion the same arc, still | [Spinner](https://www.shadcn-svelte.com/docs/components/spinner) | `Sm`, `Md`, `Lg` |
+| `Spinner` | Something running for an unknown time; with reduced motion the same mark, still, its name unchanged | [Spinner](https://www.shadcn-svelte.com/docs/components/spinner) | `Sm`, `Md`, `Lg` |
 | `Progress` | How far something has got | [Progress](https://www.shadcn-svelte.com/docs/components/progress) | a value, or indeterminate; warning |
 | `Empty` | A place with nothing in it, and what to do about it | [Empty](https://www.shadcn-svelte.com/docs/components/empty) | with a description, with an action, with shortcuts (`shortcut`, repeatable: a muted label then its `Kbd`, one centred block under the action; a long label wraps flush left, no wider than the place; a `List` of rows named "label, keys", not tab stops) |
 | `Alert` | A message that stays until it no longer applies | [Alert](https://www.shadcn-svelte.com/docs/components/alert) | `Info`, `Success`, `Warning`, `Destructive`; a title, a banner, closable |

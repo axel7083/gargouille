@@ -41,14 +41,17 @@ pub fn headless_app() -> HeadlessAppContext {
 
 /// Draws `story` in `mode` at its size, the pointer on the element it names
 /// ([`pointer`](crate::stories::pointer)), past the tooltip delay if it says so, and returns the
-/// pixels.
+/// pixels. With reduced motion, unless the story is [`moving`](crate::stories::moving): then
+/// with motion on, captured [`MOVING_FOR`](crate::stories::MOVING_FOR) after it opens.
 ///
 /// # Errors
 ///
 /// When the window cannot be opened or the renderer is missing.
 pub fn render_story(cx: &mut HeadlessAppContext, story: &Story, mode: ThemeMode) -> anyhow::Result<RgbaImage> {
+    let moving = crate::stories::moving(story.name);
     let size = cx.update(|cx| {
         crate::theme::set_mode(mode, cx);
+        cx.set_reduce_motion(!moving);
         story.size.map(|length| length.to_pixels(cx.theme().font_size))
     });
     let render = story.render;
@@ -78,6 +81,12 @@ pub fn render_story(cx: &mut HeadlessAppContext, story: &Story, mode: ThemeMode)
             cx.advance_clock(delay);
         }
         cx.run_until_parked();
+    }
+    if moving {
+        cx.advance_clock(crate::stories::MOVING_FOR);
+        cx.run_until_parked();
+        // No frame loop draws it again: the frame it is at, drawn.
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))?;
     }
     let image = cx.capture_screenshot(handle);
     cx.update_window(handle, |_, window, _| window.remove_window())?;

@@ -1928,26 +1928,57 @@ impl Render for EveryLink {
 }
 
 #[gpui_kit::test]
-fn every_linked_row_is_one_row_of_the_density_high(cx: &mut TestAppContext) {
-    use gargouille_ui::tokens::{Density, Row};
-    for density in [Density::Compact, Density::Comfortable] {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
-            gargouille_ui::tokens::set_density(density, cx);
-        });
-        let (_, window) = cx.add_window_view(|_, _| EveryLink);
-        window.update(|window, cx| {
-            window.render_frame(cx);
-            let row = density.row_height(Row::OneLine).to_pixels(window.rem_size());
-            for id in ["titled", "loading", "acting", "offered"] {
-                let height = window.find(id).bounds().size.height;
-                // To the layout's rounding, half a pixel.
+fn every_linked_row_is_one_row_of_the_density_high_its_controls_inside(cx: &mut TestAppContext) {
+    use gargouille_ui::theme::{MAX_TEXT_SIZE, MIN_TEXT_SIZE, set_text_size};
+    use gargouille_ui::tokens::{ControlSize, Density, Row, base_font_size};
+    use gpui_kit::{ElementId, Pixels};
+    let named = |id: &'static str, part: &'static str| ElementId::from((ElementId::from(id), part));
+    for size in [
+        Pixels::from(MIN_TEXT_SIZE),
+        base_font_size(),
+        Pixels::from(MAX_TEXT_SIZE),
+    ] {
+        for density in [Density::Compact, Density::Comfortable] {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+                gargouille_ui::tokens::set_density(density, cx);
+                set_text_size(size, cx);
+            });
+            let (_, window) = cx.add_window_view(|_, _| EveryLink);
+            window.update(|window, cx| {
+                window.render_frame(cx);
+                let rem = window.rem_size();
+                let row = density.row_height(Row::OneLine).to_pixels(rem);
+                let at = format!("at {size:?}, {density:?}");
+                // The row less its border holds a small control: what a row's controls are.
                 assert!(
-                    (f32::from(height) - f32::from(row)).abs() <= 0.5,
-                    "{id} at {density:?}: {height:?}, a row is {row:?}"
+                    row - Pixels::from(2.) >= ControlSize::Sm.height().to_pixels(rem),
+                    "a row {at} holds a small control"
                 );
-            }
-        });
+                for (id, controls) in [
+                    ("titled", vec![]),
+                    ("loading", vec![named("loading", "spinner")]),
+                    ("acting", vec![ElementId::from("acting-rerun")]),
+                    ("offered", vec![named("offered", "link"), named("offered", "dismiss")]),
+                ] {
+                    let bounds = window.find(id).bounds();
+                    // To the layout's rounding, half a pixel.
+                    assert!(
+                        (f32::from(bounds.size.height) - f32::from(row)).abs() <= 0.5,
+                        "{id} {at}: {:?}, a row is {row:?}",
+                        bounds.size.height
+                    );
+                    for control in controls {
+                        let inner = window.find(control.clone()).bounds();
+                        assert!(
+                            inner.top() >= bounds.top() + Pixels::from(0.5)
+                                && inner.bottom() <= bounds.bottom() - Pixels::from(0.5),
+                            "{control:?} {at} inside its row, within its border: {inner:?} in {bounds:?}"
+                        );
+                    }
+                }
+            });
+        }
     }
 }

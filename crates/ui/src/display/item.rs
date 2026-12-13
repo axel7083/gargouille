@@ -4,7 +4,7 @@ use gpui_kit::StyleRefinement;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, Entity, FocusHandle, FontWeight, Role, SharedString,
+    AnyElement, App, ClickEvent, Div, ElementId, Entity, FocusHandle, FontWeight, Rems, Role, SharedString,
     TestSupportExt as _, Window, div,
 };
 
@@ -66,6 +66,8 @@ pub struct Item {
     label: Option<SharedString>,
     variant: ItemVariant,
     size: ItemSize,
+    /// The density's row it is always as high as, whatever it holds ([`Item::row`]).
+    row: Option<Row>,
     media: Option<AnyElement>,
     title: Option<AnyElement>,
     title_text: Option<SharedString>,
@@ -121,6 +123,7 @@ impl Item {
             label: None,
             variant: ItemVariant::default(),
             size: ItemSize::default(),
+            row: None,
             media: None,
             title: None,
             title_text: None,
@@ -187,6 +190,16 @@ impl Item {
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title_text = Some(title.into());
         self.title = None;
+        self
+    }
+
+    /// Always as high as the density's `row`: one line of content (no description, header nor
+    /// footer), its controls small ([`ControlSize::Sm`](crate::tokens::ControlSize::Sm)), centred
+    /// with no padding above or under them, so they fit inside it by construction. A list of
+    /// such items is as tall as its rows say, so what is under it can keep its place.
+    #[must_use]
+    pub(crate) fn row(mut self, row: Row) -> Self {
+        self.row = Some(row);
         self
     }
 
@@ -575,6 +588,16 @@ impl Item {
         )
     }
 
+    /// Its height when one row high ([`Item::row`]): it then holds one line, no description,
+    /// header nor footer.
+    fn row_height(&self, cx: &App) -> Option<Rems> {
+        debug_assert!(
+            self.row.is_none() || (self.description.is_none() && self.header.is_none() && self.footer.is_none()),
+            "an item one row high holds one line: no description, header nor footer"
+        );
+        self.row.map(|row| cx.density().row_height(row))
+    }
+
     /// Whether some of its actions show only on hover and focus.
     fn has_quiet_actions(&self) -> bool {
         (self.actions_on_hover && !self.actions.is_empty()) || !self.hover_actions.is_empty()
@@ -608,7 +631,7 @@ impl RenderOnce for Item {
         let theme = cx.theme();
         let (border, muted_bg, hover, active) = (theme.border, theme.muted, theme.list_hover, theme.list_active);
         let id = self.id.clone();
-        let (padding_x, padding_y, gap, radius) = self.size.room();
+        let ((padding_x, padding_y, gap, radius), height) = (self.size.room(), self.row_height(cx));
         let radius = radius.get(cx);
         let (has_description, description) = (self.description.is_some(), self.description_text.take());
         // In a list, the list is the tab stop (or the field its keys are in).
@@ -683,6 +706,7 @@ impl RenderOnce for Item {
             .when(self.size == ItemSize::Xs, |item| {
                 item.min_h(cx.density().row_height(Row::OneLine)).justify_center()
             })
+            .when_some(height, |item, height| item.h(height).py_0())
             .rounded(radius)
             .border_1()
             .border_color(if self.variant == ItemVariant::Outline {

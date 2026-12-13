@@ -1884,3 +1884,101 @@ fn a_label_longer_than_its_line_is_cut_inside_it(cx: &mut TestAppContext) {
         assert!(window.try_find("bug-tip").is_none(), "a whole label has no tooltip");
     });
 }
+
+/// Linked items of every kind: titled, untitled, loading, with an action, a suggestion with its
+/// two buttons.
+struct EveryLink;
+
+impl Render for EveryLink {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mark = || {
+            gargouille_ui::ItemMark::new(
+                gargouille_model::ItemType::Issue,
+                gargouille_model::ItemState::Open,
+                gargouille_ui::samples::GITHUB,
+            )
+        };
+        div().w(gargouille_ui::tokens::Width::Margin).child(
+            gargouille_ui::LinkedItems::new("every", "Linked")
+                .item(
+                    gargouille_ui::LinkedItem::new("titled", mark(), "acme/widget#1", "Crash on start")
+                        .relation("fixes"),
+                )
+                .item(gargouille_ui::LinkedItem::untitled("loading", mark(), "acme/widget#2").loading("Loading"))
+                .item(
+                    gargouille_ui::LinkedItem::new("acting", mark(), "acme/widget#3", "Flaky test").action(
+                        gargouille_ui::Button::new("acting-rerun", "Rerun")
+                            .size(gargouille_ui::tokens::ControlSize::Sm),
+                    ),
+                )
+                .suggested(
+                    "Suggested",
+                    [
+                        gargouille_ui::LinkedItem::new("offered", mark(), "acme/widget#4", "Found in the session")
+                            .suggestion(
+                                "Link acme/widget#4",
+                                |_, _, _| {},
+                                "Dismiss acme/widget#4",
+                                |_, _, _| {},
+                            ),
+                    ],
+                ),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn every_linked_row_is_one_row_of_the_density_high_its_controls_inside(cx: &mut TestAppContext) {
+    use gargouille_ui::theme::{MAX_TEXT_SIZE, MIN_TEXT_SIZE, set_text_size};
+    use gargouille_ui::tokens::{ControlSize, Density, Row, base_font_size};
+    use gpui_kit::{ElementId, Pixels};
+    let named = |id: &'static str, part: &'static str| ElementId::from((ElementId::from(id), part));
+    for size in [
+        Pixels::from(MIN_TEXT_SIZE),
+        base_font_size(),
+        Pixels::from(MAX_TEXT_SIZE),
+    ] {
+        for density in [Density::Compact, Density::Comfortable] {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+                gargouille_ui::tokens::set_density(density, cx);
+                set_text_size(size, cx);
+            });
+            let (_, window) = cx.add_window_view(|_, _| EveryLink);
+            window.update(|window, cx| {
+                window.render_frame(cx);
+                let rem = window.rem_size();
+                let row = density.row_height(Row::OneLine).to_pixels(rem);
+                let at = format!("at {size:?}, {density:?}");
+                // The row less its border holds a small control: what a row's controls are.
+                assert!(
+                    row - Pixels::from(2.) >= ControlSize::Sm.height().to_pixels(rem),
+                    "a row {at} holds a small control"
+                );
+                for (id, controls) in [
+                    ("titled", vec![]),
+                    ("loading", vec![named("loading", "spinner")]),
+                    ("acting", vec![ElementId::from("acting-rerun")]),
+                    ("offered", vec![named("offered", "link"), named("offered", "dismiss")]),
+                ] {
+                    let bounds = window.find(id).bounds();
+                    // To the layout's rounding, half a pixel.
+                    assert!(
+                        (f32::from(bounds.size.height) - f32::from(row)).abs() <= 0.5,
+                        "{id} {at}: {:?}, a row is {row:?}",
+                        bounds.size.height
+                    );
+                    for control in controls {
+                        let inner = window.find(control.clone()).bounds();
+                        assert!(
+                            inner.top() >= bounds.top() + Pixels::from(0.5)
+                                && inner.bottom() <= bounds.bottom() - Pixels::from(0.5),
+                            "{control:?} {at} inside its row, within its border: {inner:?} in {bounds:?}"
+                        );
+                    }
+                }
+            });
+        }
+    }
+}

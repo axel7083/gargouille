@@ -11,7 +11,7 @@ use super::ItemIcon;
 use crate::assets::source_mark;
 use crate::theme::ActiveSurfaces as _;
 use crate::theme::source_color;
-use crate::tokens::ControlSize;
+use crate::tokens::{ControlSize, Row};
 use crate::tokens::{Radius, Space, Typography, TypographyExt as _};
 use crate::{Button, ButtonVariant, Item, ItemSize, Label, Menu, Spinner};
 use gpui_kit::assets::IconName;
@@ -106,6 +106,7 @@ impl RenderOnce for ItemMark {
 /// its mark, its reference, how it relates, its title; at its end, what to know about it now
 /// (its checks, the agent's state). An [`Item`] of size [`ItemSize::Xs`], a link: in an
 /// [`ItemGroup`](crate::ItemGroup), linked items are one tab stop, the arrows moving among them.
+/// Always the density's [`Row::OneLine`] high, whatever it holds.
 #[derive(IntoElement)]
 pub struct LinkedItem {
     style: StyleRefinement,
@@ -297,6 +298,7 @@ impl From<LinkedItem> for Item {
         };
         let mut item = Item::new(id)
             .size(ItemSize::Xs)
+            .row(Row::OneLine)
             .label(name.clone())
             .media(linked.mark)
             .title_element(title)

@@ -4,7 +4,7 @@ use gargouille_ui::theme::{ActiveColors as _, MAX_TEXT_SIZE, MIN_TEXT_SIZE, set_
 use gpui_kit::Pixels;
 use gpui_kit::TestAppContext;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::theme::ThemeMode;
+use gargouille_ui::theme::ThemeMode;
 
 #[gpui_kit::test]
 fn the_colours_are_the_themes_and_follow_its_mode(cx: &mut TestAppContext) {
@@ -163,5 +163,31 @@ fn highlighted_code_reads_on_every_background_it_is_drawn_on(cx: &mut TestAppCon
                 "{mode:?}: comments are quieter than the code"
             );
         }
+    });
+}
+
+/// The app may not import gpui-kit's components (`cargo xtask check-ui`): it names the mode the
+/// theme and the theme's picture take through `gargouille_ui::theme` (#754).
+#[gpui_kit::test]
+fn the_app_names_the_mode_through_the_kit(cx: &mut TestAppContext) {
+    let mode: gargouille_ui::theme::ThemeMode = gargouille_ui::theme::ThemeMode::Dark;
+    let _picture = gargouille_ui::ThemePreview::new(Some(mode));
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        set_mode(mode, cx);
+        assert!(cx.theme().mode.is_dark(), "the mode set through the kit's name");
+    });
+}
+
+/// The app reaches the reduced-motion setting through `gargouille_ui::theme` too (#754): it
+/// re-reads the system's (a no-op under the test scheduler), and the user's choice still wins.
+#[gpui_kit::test]
+fn the_app_reaches_reduce_motion_through_the_kit(cx: &mut TestAppContext) {
+    use gargouille_ui::theme::{ReduceMotionPreference, apply_system_reduce_motion, set_reduce_motion_preference};
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        set_reduce_motion_preference(ReduceMotionPreference::Reduce, cx);
+        apply_system_reduce_motion(cx);
+        assert!(cx.reduce_motion(), "the user's choice wins over the system's");
     });
 }

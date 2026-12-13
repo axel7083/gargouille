@@ -5,7 +5,7 @@
     reason = "a story's canvas is a fixed size, not part of the interface"
 )]
 
-use gpui_kit::component::theme::ThemeMode;
+use crate::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, Window, div, rems, size};
 

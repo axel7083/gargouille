@@ -12,7 +12,7 @@
 //! catalogue only; what it lacks is drawn by hand here and listed in the PR.
 
 use gargouille_model::{ItemState, ItemType, SourceIdentity};
-use gpui_kit::component::theme::ThemeMode;
+use crate::theme::ThemeMode;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, ElementId, SharedString, Window, div};

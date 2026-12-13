@@ -2212,35 +2212,36 @@ impl Shell {
     /// its source tells, then its brief, when the model wrote one, lead the timeline: the
     /// conversation's first rows, or above where it starts, scrolling with it.
     fn render_item_column(&self, tab: &ItemTab, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        match &tab.conversation {
-            Some(conversation) => conversation.panel.clone().into_any_element(),
-            None => div()
-                .id("item-timeline")
-                .size_full()
-                .overflow_y_scroll()
+        if let Some(conversation) = &tab.conversation {
+            return conversation.panel.clone().into_any_element();
+        }
+        let now = Timestamp::now();
+        let events = ItemPanel::lead_drawn(&tab.panel, cx).events;
+        let brief = ItemPanel::brief(&tab.panel, cx);
+        // What leads the timeline, a row apart from the next as the conversation's rows are, so
+        // the timeline keeps its pitch once the conversation takes the column.
+        let lead = (!events.is_empty() || brief.is_some()).then(|| {
+            div()
+                .flex_shrink_0()
+                .pt(Space::Md)
                 .flex()
                 .flex_col()
-                .children({
-                    let now = Timestamp::now();
-                    let events = ItemPanel::lead_drawn(&tab.panel, cx).events;
-                    (!events.is_empty()).then(|| {
-                        div()
-                            .flex_shrink_0()
-                            .pt(Space::Md)
-                            .flex()
-                            .flex_col()
-                            // The conversation's rows' gap: the timeline keeps its pitch once
-                            // the conversation takes the column.
-                            .gap(Space::Md)
-                            .children(events.iter().enumerate().map(|(n, event)| event.marker(n, now)))
-                    })
-                })
-                .children(
-                    ItemPanel::brief(&tab.panel, cx).map(|brief| div().flex_shrink_0().pt(Space::Md).child(brief)),
-                )
-                .child(self.render_start(tab, cx).h_auto().flex_grow(1.).flex_shrink_0())
-                .into_any_element(),
-        }
+                .gap(Space::Md)
+                .children(events.iter().enumerate().map(|(n, event)| event.marker(n, now)))
+                .children(brief)
+        });
+        div()
+            .id("item-timeline")
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            // Where the conversation starts keeps the same gap under what leads it, as the
+            // composer does under the conversation's last row.
+            .gap(Space::Md)
+            .children(lead)
+            .child(self.render_start(tab, cx).h_auto().flex_grow(1.).flex_shrink_0())
+            .into_any_element()
     }
 
     /// Where an item's conversation starts: the composer in the middle of the column, what the

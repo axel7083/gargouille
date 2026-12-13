@@ -195,7 +195,9 @@ pub trait Connector: Send + Sync {
 
     /// How often to re-read an item's details in the background, given how much it matters to
     /// the user: the checks of a "needs me" pull request every [`CHECKS_EVERY`]. The engine
-    /// asks only about the open items that need the user; it reads one asked about whenever its
+    /// asks only about the items that need the user and may still be open
+    /// ([`ItemState::may_be_open`](gargouille_model::ItemState::may_be_open)), not known yet
+    /// included; it reads one asked about whenever its
     /// update time changes, and at least this often. `None` (the default): never in the
     /// background, only when it is opened.
     fn refresh_every(&self, _item: &Item, _care: Option<Care>) -> Option<Duration> {

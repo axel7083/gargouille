@@ -114,7 +114,7 @@ pub fn attention(facts: Facts) -> Attention {
         care: by_reason(facts),
         why: None,
     };
-    let open = matches!(facts.state, ItemState::Open | ItemState::Draft | ItemState::Unknown);
+    let open = facts.state.may_be_open();
     let Some(reviews) = facts.reviews.filter(|_| open) else {
         return by_reason(facts);
     };

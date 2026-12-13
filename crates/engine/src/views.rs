@@ -151,9 +151,7 @@ fn keeps(id: &ViewId, row: &InboxRow, reasons: Option<&Vec<Reason>>) -> bool {
     let Some(reason) = id.reason() else {
         return false;
     };
-    !row.done
-        && matches!(row.item.state, ItemState::Open | ItemState::Draft | ItemState::Unknown)
-        && reasons.is_some_and(|reasons| reasons.contains(&reason))
+    !row.done && row.item.state.may_be_open() && reasons.is_some_and(|reasons| reasons.contains(&reason))
 }
 
 /// The items of list feed `feed` among `entries`, each with its item merged across its feeds

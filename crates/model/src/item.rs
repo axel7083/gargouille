@@ -119,6 +119,14 @@ impl ItemType {
 }
 
 impl ItemState {
+    /// Whether an item in this state may still be open: open, a draft, or not known yet (listed
+    /// before its own read, or a state its source does not say). The one test the rules, the
+    /// briefs, the background reads, the views and the actions offered share (#798).
+    #[must_use]
+    pub fn may_be_open(self) -> bool {
+        matches!(self, Self::Open | Self::Draft | Self::Unknown)
+    }
+
     /// The name the store uses.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -191,5 +199,21 @@ mod tests {
             assert_eq!(care.as_str().parse::<Care>().unwrap(), care);
         }
         assert!("nope".parse::<Care>().is_err());
+    }
+
+    #[test]
+    fn what_may_still_be_open() {
+        let open: Vec<ItemState> = [
+            ItemState::Open,
+            ItemState::Draft,
+            ItemState::Merged,
+            ItemState::Closed,
+            ItemState::Done,
+            ItemState::Unknown,
+        ]
+        .into_iter()
+        .filter(|state| state.may_be_open())
+        .collect();
+        assert_eq!(open, [ItemState::Open, ItemState::Draft, ItemState::Unknown]);
     }
 }

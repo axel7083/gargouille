@@ -203,7 +203,7 @@ pub(crate) async fn poll_once(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .unwrap_or_default();
-    let wait = match outcome {
+    let (wait, stored) = match outcome {
         Ok(poll) => {
             *failures = 0;
             tracing::info!(
@@ -225,22 +225,19 @@ pub(crate) async fn poll_once(
             if let Err(error) = store_poll(shared, feed, &previous, poll, now, wait).await {
                 tracing::error!(feed = feed.id, "cannot store a poll: {error}");
             }
-            notify_new(shared).await;
-            shared.details_wake.notify_one();
-            wait
+            (wait, true)
         }
         Err(error) => {
             *failures = failures.saturating_add(1);
             tracing::info!(feed = feed.id, read, of, elapsed_ms, "feed read stopped");
             let wait = backoff(shared.poll_interval, *failures, &error);
             record_failure(shared, feed, previous, &error, now, wait).await;
-            // What it reported before failing is stored: tell about it too.
-            if report.stored.load(Ordering::Relaxed) {
-                notify_new(shared).await;
-            }
-            wait
+            // What it reported before failing is stored: it is told about and read on too.
+            (wait, report.stored.load(Ordering::Relaxed))
         }
     };
+    // The read ended: what it listed before reading its items is no longer being read
+    // (`briefs::being_read`), so its details and briefs come next, whether it ended well or not.
     shared.status.send_modify(|status| {
         let entry = status.feeds.entry(feed.id.clone()).or_default();
         entry.syncing = false;
@@ -248,6 +245,10 @@ pub(crate) async fn poll_once(
         entry.polls += 1;
         entry.next_poll_at = Some(later(now, wait));
     });
+    if stored {
+        notify_new(shared).await;
+        shared.details_wake.notify_one();
+    }
     wait
 }
 

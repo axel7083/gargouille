@@ -2,7 +2,7 @@
 //! where it can, GraphQL for what REST cannot (ready for review, auto-merge).
 
 use gargouille_model::{
-    Action, Item, ItemKey, ItemRef, ItemState, LineComment, MergeMethod, MergeStatus, Relation, Section, Side, Verdict,
+    Action, Item, ItemKey, ItemRef, LineComment, MergeMethod, MergeStatus, Relation, Section, Side, Verdict,
 };
 use gargouille_source::http::{Method, Request, Response};
 use gargouille_source::{Error, Receipt, Result, Target};
@@ -20,7 +20,7 @@ use crate::GitHubConnector;
 pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
     let state = item.state;
     let mut actions = vec![Action::MarkDone, Action::Comment { body: String::new() }];
-    let open = matches!(state, ItemState::Open | ItemState::Draft | ItemState::Unknown);
+    let open = state.may_be_open();
     if !open {
         return actions;
     }

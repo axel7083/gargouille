@@ -1162,6 +1162,8 @@ settings.appearance.code_font.bundled:
   en: Bundled (%{family})
 settings.appearance.code_font.missing:
   en: "%{family} (not installed)"
+settings.appearance.code_font.looking:
+  en: Looking for fonts…
 settings.appearance.languages:
   en: Language and motion
 settings.appearance.language:

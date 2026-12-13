@@ -171,11 +171,9 @@ impl SharedSettings {
     }
 
     /// The installed monospace families, sorted, the bundled one among them; `None` while they
-    /// are looked for. The kit asks for it as the picker first opens, which its `Select` does not
-    /// tell yet ([#755](https://github.com/axel7083/gargouille/issues/755)): the Appearance page
-    /// asks as it opens. The first call starts looking ([`theme::monospace_families`]: every
-    /// installed family is loaded, off the main thread), once for the app; it notifies when they
-    /// are found.
+    /// are looked for. The Appearance page asks as its code font's picker first opens. The first
+    /// call starts looking ([`theme::monospace_families`]: every installed family is loaded, off
+    /// the main thread), once for the app; it notifies when they are found.
     pub fn monospace_families(&mut self, cx: &mut Context<Self>) -> Option<&[SharedString]> {
         if matches!(self.monospace, Monospace::NotLooked) {
             let looking = theme::monospace_families(cx);
@@ -188,6 +186,13 @@ impl SharedSettings {
                 .ok();
             }));
         }
+        self.found_monospace_families()
+    }
+
+    /// The installed monospace families once found ([`SharedSettings::monospace_families`]),
+    /// without looking for them.
+    #[must_use]
+    pub fn found_monospace_families(&self) -> Option<&[SharedString]> {
         match &self.monospace {
             Monospace::Found(families) => Some(families),
             Monospace::NotLooked | Monospace::Looking(_) => None,
@@ -198,7 +203,7 @@ impl SharedSettings {
     /// do not say when it changes (macOS and Windows: gpui-base follows it live on Linux only). A
     /// choice of the user's (`reduce_motion` set) stays.
     pub fn window_came_forward(cx: &mut App) {
-        gpui_kit::base::apply_system_reduce_motion(cx);
+        theme::apply_system_reduce_motion(cx);
     }
 
     /// A window says it is light or dark: it opened, or the desktop turned. System follows it;

@@ -16,8 +16,8 @@ use gargouille_ui::{
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, Context, Decorations, Entity, FocusHandle, Global, KeyBinding, Menu, MenuItem, Rems,
-    SharedString, Subscription, Task, TitlebarOptions, Window, WindowDecorations, WindowOptions, div,
+    AnyWindowHandle, App, Context, Entity, FocusHandle, Global, KeyBinding, Menu, MenuItem, Rems, SharedString,
+    Subscription, Task, Window, WindowOptions, div,
 };
 
 pub mod app_settings;
@@ -252,16 +252,12 @@ fn open_workspace_window(
     // text size needs.
     let shared = SharedSettings::install(setup.settings.clone(), cx);
     let least = main_window_least_size(&shared.read(cx).settings().appearance);
+    // The title bar is the app's on every platform (it holds the palette): over the system's on
+    // macOS and Windows, the window's decorations asked for on Linux, under the system's where
+    // the desktop keeps them.
     let options = WindowOptions {
-        titlebar: Some(TitlebarOptions {
-            title: Some(text("app.name")),
-            ..TitlebarOptions::default()
-        }),
-        // On Linux the app draws its own decorations, as GNOME on Wayland leaves them to it
-        // anyway: one title bar on every desktop. macOS and Windows keep the system's.
-        window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
         window_min_size: Some(least),
-        ..WindowOptions::default()
+        ..TitleBar::window_options(text("app.name"))
     };
     gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| {
@@ -638,19 +634,12 @@ struct WindowTitle(SharedString);
 
 impl Global for WindowTitle {}
 
-/// Whether the app draws `window`'s title bar: where it decorates the window (on Linux; GNOME on
-/// Wayland leaves it no choice), not where the system draws its own.
-pub(crate) fn draws_title_bar(window: &Window) -> bool {
-    matches!(window.window_decorations(), Decorations::Client { .. })
-}
-
-/// The title bar over `window` where the app decorates it ([`draws_title_bar`]), none where the
-/// system draws its own. Dragging it moves the window, a double click maximises it; its Close
-/// closes as the system's would, so Gargouille may keep running or ask.
-pub(crate) fn title_bar(window: &Window, cx: &App) -> Option<TitleBar> {
-    if !draws_title_bar(window) {
-        return None;
-    }
+/// The title bar of every window, as its platform has it (the kit picks: the app's decorations
+/// on Linux, over the system's on macOS and Windows, a slim strip under the system's where the
+/// desktop decorates the window). Dragging it moves the window, a double click maximises it;
+/// its Close, where it draws one, closes as the system's would, so Gargouille may keep running or
+/// ask.
+pub(crate) fn title_bar(cx: &App) -> TitleBar {
     let title = cx
         .try_global::<WindowTitle>()
         .map_or_else(|| text("app.name"), |title| title.0.clone());
@@ -660,11 +649,11 @@ pub(crate) fn title_bar(window: &Window, cx: &App) -> Option<TitleBar> {
         restore: text("window.restore"),
         close: text("window.close"),
     };
-    Some(TitleBar::new("window-bar", title, labels).on_close(|_, window, cx| {
+    TitleBar::new("window-bar", title, labels).on_close(|_, window, cx| {
         if Background::should_close(window, cx) {
             window.remove_window();
         }
-    }))
+    })
 }
 
 /// The window's title, with how many things need the user when some do.
@@ -677,17 +666,14 @@ fn window_title(count: usize) -> String {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match &self.content {
             Content::Running(shell) => shell.clone().into_any_element(),
             Content::Failed(stopped) => stopped.clone().into_any_element(),
-            Content::Starting => match title_bar(window, cx) {
-                Some(bar) => AppFrame::new("window")
-                    .label(text("app.name"))
-                    .title_bar(bar)
-                    .into_any_element(),
-                None => div().into_any_element(),
-            },
+            Content::Starting => AppFrame::new("window")
+                .label(text("app.name"))
+                .title_bar(title_bar(cx))
+                .into_any_element(),
         };
         div()
             .id("workspace")

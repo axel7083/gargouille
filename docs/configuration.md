@@ -135,7 +135,8 @@ windows too (their title bar, on macOS); System leaves them to the desktop.
 `[discussion] order` is the order every item's discussion reads in, chosen in the discussion's
 title: newest first, as a forge's timeline reads now, with the comment editor above the newest
 comment; or oldest first, the editor under the newest. Either way, comments that come while an item
-is read wait behind a "Show new comments" button, so what is being read does not move. It is a key
+is read wait behind a "Show new comments" button where they will show (in the title newest first,
+above the editor oldest first), so what is being read does not move. It is a key
 of version 1: an older Gargouille logs it and leaves it in the file.
 
 Without the file, the defaults hold. A file without a `version`, with one there is none of, of

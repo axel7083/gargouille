@@ -1913,12 +1913,15 @@ fn comment_authors(window: &Window) -> Vec<String> {
         .collect()
 }
 
-/// Chooses `order` ("Oldest first", "Newest first") in the discussion's title.
-fn order_discussion(cx: &mut TestAppContext, window: AnyWindowHandle, order: &str) {
-    click(cx, window, "item-discussion-order");
-    wait_until(cx, window, |window, _| !menu_entries(window).is_empty());
-    choose(cx, window, order);
-    wait_until(cx, window, |window, _| menu_entries(window).is_empty());
+/// The discussion's order toggle `n` (0: newest first, 1: oldest first).
+fn order_toggle(n: usize) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::from(("item-discussion-order", n))
+}
+
+/// Chooses the discussion's order `n` (0: newest first, 1: oldest first) in its title.
+fn order_discussion(cx: &mut TestAppContext, window: AnyWindowHandle, n: usize) {
+    click(cx, window, order_toggle(n));
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
@@ -1928,17 +1931,27 @@ fn the_discussions_order_is_chosen_in_its_title_and_kept_in_the_settings(cx: &mu
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         let order = window.find("item-discussion-order");
-        assert_eq!(order.role(), Some(Role::Button));
-        assert_eq!(order.label(), Some("Newest first"), "the default, as a forge reads now");
+        assert_eq!(order.role(), Some(Role::Group));
+        assert_eq!(order.label(), Some("Order of the discussion"), "says what it chooses");
         assert!(
             order
                 .path()
                 .contains(&gpui_kit::ElementId::from("item-discussion".to_owned())),
             "in the discussion's title"
         );
+        let (newest, oldest) = (window.find(order_toggle(0)), window.find(order_toggle(1)));
+        assert_eq!(
+            (newest.label(), oldest.label()),
+            (Some("Newest first"), Some("Oldest first"))
+        );
+        assert_eq!(
+            (newest.checked(), oldest.checked()),
+            (Some(true), Some(false)),
+            "the default, as a forge reads now"
+        );
     })
     .unwrap();
-    order_discussion(cx, window, "Oldest first");
+    order_discussion(cx, window, 1);
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(comment_authors(window), ["grace", "ci-bot"], "the oldest first");
@@ -1949,7 +1962,7 @@ fn the_discussions_order_is_chosen_in_its_title_and_kept_in_the_settings(cx: &mu
         );
         assert!(oldest.bottom() <= newest.top());
         assert!(newest.bottom() <= editor.top(), "the editor under the newest comment");
-        assert_eq!(window.find("item-discussion-order").label(), Some("Oldest first"));
+        assert_eq!(window.find(order_toggle(1)).checked(), Some(true));
     })
     .unwrap();
     let written = std::fs::read_to_string(dir.0.join("settings.toml")).unwrap();
@@ -1957,7 +1970,7 @@ fn the_discussions_order_is_chosen_in_its_title_and_kept_in_the_settings(cx: &mu
         written.contains("[discussion]\norder = \"oldest-first\""),
         "kept: {written}"
     );
-    // Kept for the next start.
+    // Kept for a window opened later.
     let next = open(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, next, |window, _| window.try_find(row_id(1)).is_some());
     click(cx, next, row_id(1));
@@ -1967,11 +1980,12 @@ fn the_discussions_order_is_chosen_in_its_title_and_kept_in_the_settings(cx: &mu
         assert_eq!(comment_authors(window), ["grace", "ci-bot"]);
     })
     .unwrap();
-    // And back: the default is no key.
-    order_discussion(cx, next, "Newest first");
-    cx.update_window(next, |_, window, cx| {
-        window.render_frame(cx);
-        assert_eq!(comment_authors(window), ["ci-bot", "grace"]);
+    // And back, from that window: the default is no key, and the first window follows at once,
+    // drawn again of itself.
+    order_discussion(cx, next, 0);
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(comment_authors(window), ["ci-bot", "grace"], "every window");
     })
     .unwrap();
     let written = std::fs::read_to_string(dir.0.join("settings.toml")).unwrap();
@@ -1987,21 +2001,35 @@ fn oldest_first_a_comment_arriving_waits_and_moves_nothing_read(cx: &mut TestApp
     )
     .unwrap();
     let window = open_with_actions(cx, &dir, &fake);
-    let (oldest, newest, editor) = (
+    let (oldest, newest) = (
         in_discussion(cx, window, "comment-0"),
         in_discussion(cx, window, "comment-1"),
-        in_discussion(cx, window, "item-comment"),
     );
-    assert!(oldest < newest && newest < editor);
+    assert!(oldest < newest);
     *fake.details.lock().unwrap() = Some(details_with_comment("Merged it locally, works."));
     let read = fake.details_read.load(Ordering::SeqCst);
     click(cx, window, "item-action-rerun_failed");
     wait_until(cx, window, |_, _| fake.details_read.load(Ordering::SeqCst) > read);
     wait_until(cx, window, |window, _| window.try_find("item-discussion-new").is_some());
     assert_eq!(in_discussion(cx, window, "comment-0"), oldest);
-    assert_eq!(in_discussion(cx, window, "comment-1"), newest);
-    assert_eq!(in_discussion(cx, window, "item-comment"), editor, "nothing read moves");
-    click(cx, window, "item-discussion-new");
+    assert_eq!(in_discussion(cx, window, "comment-1"), newest, "nothing read moves");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        // Where what came will show: after the newest comment drawn, right above the editor.
+        let new = window.find("item-discussion-new");
+        assert!(
+            !new.path().contains(&child_of("item-discussion", "header")),
+            "not in the title, far from where they come"
+        );
+        assert!(window.find("comment-1").bounds().bottom() <= new.bounds().top());
+        assert!(new.bounds().bottom() <= window.find("item-comment").bounds().top());
+    })
+    .unwrap();
+    // Below the margin's fold here: reached from the keyboard.
+    tab_to(cx, window, &"item-discussion-new".into());
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find("comment-1").bounds().bottom() <= window.find("comment-2").bounds().top());

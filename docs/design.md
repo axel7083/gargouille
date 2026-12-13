@@ -166,7 +166,7 @@ and behave the same. Every link and card has a `ContextMenu`.
 
 | Component | For | Follows | Variants and states |
 |---|---|---|---|
-| `Menu`, `MenuItem` | The entries of a menu: an icon, a label, its key binding | [Dropdown Menu](https://www.shadcn-svelte.com/docs/components/dropdown-menu) | header, separator, checked, disabled, destructive, link, submenu, switch (a setting on or off: its label, then a switch; choosing it switches it) |
+| `Menu`, `MenuItem` | The entries of a menu: an icon, a label, its key binding | [Dropdown Menu](https://www.shadcn-svelte.com/docs/components/dropdown-menu) | header, separator, checked, disabled, destructive, link, submenu, switch (a setting on or off: its label, then a switch; choosing it switches it), description (a second, quieter line: what it does, or why it can't be used; drawn only, not yet its accessible description, [#706](https://github.com/axel7083/gargouille/issues/706)) |
 | `DropdownMenu` | A `Button` opening a `Menu` (a caret unless it is an icon alone) | [Dropdown Menu](https://www.shadcn-svelte.com/docs/components/dropdown-menu) | |
 | `ContextMenu` | A `Menu` on right click, and on Shift+F10 when what it wraps has the focus, or is the selected option of a focused `ListBox` | [Context Menu](https://www.shadcn-svelte.com/docs/components/context-menu) | |
 | `Popover` | Content floating by a `Button`: a small form, display options | [Popover](https://www.shadcn-svelte.com/docs/components/popover) | anchored (opened by its owner at a place); kept `within` a room of the window, no wider than it |

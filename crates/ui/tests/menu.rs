@@ -104,7 +104,14 @@ fn a_described_entry_is_named_by_its_label_and_shows_its_description(cx: &mut Te
     open(cx);
     cx.update(|window, cx| {
         window.render_frame(cx);
-        let _ = entry_id(window, "New worktree");
+        let worktree = entry_id(window, "New worktree");
+        assert_eq!(
+            window.find(worktree).checked(),
+            Some(true),
+            "its check, as a plain entry's"
+        );
+        let local = entry_id(window, "Local");
+        assert_ne!(window.find(local).checked(), Some(true), "unchecked");
         assert!(
             window
                 .try_find_by_label("New worktree A detached copy, your clone untouched")
@@ -152,6 +159,11 @@ fn a_disabled_described_entry_is_not_chosen(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         window.render_frame(cx);
         let re_run = entry_id(window, "Re-run all jobs");
+        assert_eq!(
+            window.find(re_run.clone()).disabled(),
+            Some(true),
+            "disabled to assistive technology"
+        );
         window.click(re_run, cx);
     });
     cx.run_until_parked();

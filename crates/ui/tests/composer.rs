@@ -1,6 +1,7 @@
 //! The composer, typed into and clicked in a window: Enter sends, Shift+Enter starts a line, Stop
 //! stops, an attachment is removed; a pasted image or dropped files are attached, pasted text is
-//! written; the placeholder changes.
+//! written; the placeholder changes; its owner accepts or refuses a message, blocks Send with a
+//! reason, and Enter sends nothing while a turn runs.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -9,9 +10,8 @@ use std::sync::Arc;
 
 use gargouille_ui::{
     Attached, AttachmentChip, ChipFoldLabels, Composer, ComposerChip, ComposerEvent, ComposerState, ComposerStatus,
-    Prompt,
 };
-use gpui_kit::component::input::Paste;
+use gpui_kit::component::input::{InlineToken, InputContent, Paste};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -20,9 +20,26 @@ use gpui_kit::{
     ImageFormat, ImageSource, TestAppContext, Window, div,
 };
 
+/// Where the session stands, as the composer is told.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Ready,
+    Working,
+    /// The agent waits for an answer.
+    Waiting,
+    /// The owner is busy before a message can go.
+    Progress,
+    /// The agent can't be written to.
+    Unavailable,
+}
+
 struct Session {
     composer: Entity<ComposerState>,
-    working: bool,
+    turn: Turn,
+    /// Whether it takes what is sent: refused, the message stays in the composer.
+    accepts: bool,
+    /// Why nothing can be sent, if so.
+    blocked: Option<&'static str>,
     events: Vec<ComposerEvent>,
     removed: Rc<Cell<bool>>,
 }
@@ -30,13 +47,24 @@ struct Session {
 impl Session {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let composer = cx.new(|cx| ComposerState::new("Ask Claude", window, cx));
-        cx.subscribe(&composer, |session, _, event: &ComposerEvent, _| {
-            session.events.push(event.clone());
-        })
+        cx.subscribe_in(
+            &composer,
+            window,
+            |session, composer, event: &ComposerEvent, window, cx| {
+                session.events.push(event.clone());
+                if let ComposerEvent::Send(prompt) = event
+                    && session.accepts
+                {
+                    composer.update(cx, |composer, cx| composer.accept(prompt, window, cx));
+                }
+            },
+        )
         .detach();
         Self {
             composer,
-            working: false,
+            turn: Turn::Ready,
+            accepts: true,
+            blocked: None,
             events: Vec::new(),
             removed: Rc::default(),
         }
@@ -48,11 +76,17 @@ impl Render for Session {
         let removed = self.removed.clone();
         div().size_full().child(
             Composer::new("composer", &self.composer, "Message to Claude", "Send", "Stop")
-                .status(if self.working {
-                    ComposerStatus::Working
-                } else {
-                    ComposerStatus::Ready
+                .status(match self.turn {
+                    Turn::Ready => ComposerStatus::Ready,
+                    Turn::Working => ComposerStatus::Working,
+                    Turn::Waiting => ComposerStatus::Waiting("Claude waits for your answer above".into()),
+                    Turn::Progress => ComposerStatus::Progress("Starting the session…".into()),
+                    Turn::Unavailable => ComposerStatus::Unavailable {
+                        reason: "Claude isn't signed in".into(),
+                        action: None,
+                    },
                 })
+                .when_some(self.blocked, Composer::send_blocked)
                 .attachments(
                     labels(),
                     [AttachmentChip::file("file", "release.yaml")
@@ -92,22 +126,441 @@ fn enter_sends_and_shift_enter_starts_a_line(cx: &mut TestAppContext) {
     key(cx, "enter");
     cx.read(|cx| {
         let session = session.read(cx);
-        assert_eq!(
-            session.events,
-            [ComposerEvent::Send(Prompt {
-                text: "first line\nsecond".into(),
-                items: Vec::new(),
-            })]
-        );
-        assert!(session.composer.read(cx).is_empty(cx), "sent, the field is empty");
+        let [ComposerEvent::Send(prompt)] = session.events.as_slice() else {
+            panic!("one message sent: {:?}", session.events);
+        };
+        assert_eq!(prompt.text, "first line\nsecond");
+        assert_eq!(prompt.items.len(), 0, "no mention");
+        assert!(session.composer.read(cx).is_empty(cx), "accepted, the field is empty");
     });
+}
+
+/// The item mentioned in [`mention`].
+const MENTIONED: &str = "github:github.com/acme/infra!88";
+
+/// Writes "Rebase acme/infra!88 on main" in the field, the reference an item, the caret at its end.
+fn mention(session: &Entity<Session>, cx: &mut gpui_kit::VisualTestContext) {
+    cx.update(|window, cx| {
+        let input = session.read(cx).composer.read(cx).input().clone();
+        input.update(cx, |input, cx| {
+            let text = "Rebase acme/infra!88 on main";
+            let content = InputContent::new(text)
+                .with_token(7..20, InlineToken::new(MENTIONED, "acme/infra!88"))
+                .expect("a token");
+            input.set_value(content, window, cx);
+            input.set_cursor_position(gpui_kit::base::input::Position::new(0, 28), window, cx);
+        });
+    });
+    cx.run_until_parked();
+}
+
+/// The field's text, and the item and text of each of its tokens.
+fn field(session: &Entity<Session>, cx: &mut gpui_kit::VisualTestContext) -> (String, Vec<(String, String)>) {
+    cx.read(|cx| {
+        let input = session.read(cx).composer.read(cx).input().read(cx);
+        let content = input.content();
+        let tokens = content
+            .tokens()
+            .iter()
+            .map(|span| (span.token().id().to_string(), content.text()[span.range()].to_string()))
+            .collect();
+        (content.text().to_string(), tokens)
+    })
+}
+
+#[gpui_kit::test]
+fn a_refused_message_keeps_its_text_its_mentions_and_its_chips(cx: &mut TestAppContext) {
+    let (session, cx) = open(cx);
+    session.update(cx, |session, _| session.accepts = false);
+    mention(&session, cx);
+    key(cx, "enter");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click((ElementId::from("composer"), "send"), cx);
+    });
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let events = &session.read(cx).events;
+        assert_eq!(events.len(), 2, "Enter and Send each asked: {events:?}");
+        let ComposerEvent::Send(prompt) = &events[0] else {
+            panic!("a message: {events:?}");
+        };
+        assert_eq!(prompt.text, "Rebase acme/infra!88 on main");
+        assert_eq!(prompt.items, [MENTIONED.parse().expect("a key")]);
+    });
+    assert_eq!(
+        field(&session, cx),
+        (
+            "Rebase acme/infra!88 on main".to_owned(),
+            vec![(MENTIONED.to_owned(), "acme/infra!88".to_owned())]
+        ),
+        "refused, the text and its mention stay as they were"
+    );
+    cx.update(|window, _| {
+        assert!(window.try_find("file").is_some(), "the chip stays");
+    });
+}
+
+#[gpui_kit::test]
+fn a_message_refused_after_it_was_accepted_comes_back_before_what_was_written_since(cx: &mut TestAppContext) {
+    let (session, cx) = open(cx);
+    mention(&session, cx);
+    key(cx, "enter");
+    assert_eq!(field(&session, cx).0, "", "accepted, the field is empty");
+    cx.simulate_input("and acme/infra!88 too");
+    // Written since: a mention too.
+    cx.update(|window, cx| {
+        let input = session.read(cx).composer.read(cx).input().clone();
+        input.update(cx, |input, cx| {
+            input
+                .replace_range_with_token(4..17, InlineToken::new(MENTIONED, "acme/infra!88"), window, cx)
+                .expect("a token");
+        });
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        let (composer, event) = {
+            let session = session.read(cx);
+            (session.composer.clone(), session.events[0].clone())
+        };
+        let ComposerEvent::Send(prompt) = event else {
+            panic!("a message");
+        };
+        composer.update(cx, |composer, cx| composer.restore(&prompt, window, cx));
+    });
+    cx.run_until_parked();
+    let mentioned = (MENTIONED.to_owned(), "acme/infra!88".to_owned());
+    assert_eq!(
+        field(&session, cx),
+        (
+            "Rebase acme/infra!88 on main\nand acme/infra!88 too".to_owned(),
+            vec![mentioned.clone(), mentioned]
+        ),
+        "given back first, its mention an item; what was written since after it"
+    );
+}
+
+#[gpui_kit::test]
+fn a_message_accepted_later_keeps_what_was_written_meanwhile(cx: &mut TestAppContext) {
+    let (session, cx) = open(cx);
+    session.update(cx, |session, _| session.accepts = false);
+    mention(&session, cx);
+    key(cx, "enter");
+    // Written while the owner waits (a session starting): a line, a mention.
+    cx.simulate_keystrokes("shift-enter");
+    cx.simulate_input("then acme/infra!88");
+    cx.update(|window, cx| {
+        let input = session.read(cx).composer.read(cx).input().clone();
+        input.update(cx, |input, cx| {
+            input
+                .replace_range_with_token(34..47, InlineToken::new(MENTIONED, "acme/infra!88"), window, cx)
+                .expect("a token");
+        });
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        let (composer, event) = {
+            let session = session.read(cx);
+            (session.composer.clone(), session.events[0].clone())
+        };
+        let ComposerEvent::Send(prompt) = event else {
+            panic!("a message");
+        };
+        composer.update(cx, |composer, cx| composer.accept(&prompt, window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        field(&session, cx),
+        (
+            "then acme/infra!88".to_owned(),
+            vec![(MENTIONED.to_owned(), "acme/infra!88".to_owned())]
+        ),
+        "the message goes, what was written after it stays"
+    );
+    cx.read(|cx| {
+        let input = session.read(cx).composer.read(cx).input().read(cx);
+        assert_eq!(
+            input.selected_range(),
+            18..18,
+            "the caret stays where the user was typing, at the end"
+        );
+    });
+}
+
+/// Sends `text`, refused: it stays in the field, the caret at its end.
+fn refused(session: &Entity<Session>, cx: &mut gpui_kit::VisualTestContext, text: &str) -> ComposerEvent {
+    session.update(cx, |session, _| session.accepts = false);
+    cx.simulate_input(text);
+    key(cx, "enter");
+    cx.read(|cx| session.read(cx).events.last().cloned().expect("a message"))
+}
+
+/// Accepts `event`'s message, as an owner done waiting does.
+fn accept(session: &Entity<Session>, cx: &mut gpui_kit::VisualTestContext, event: &ComposerEvent) {
+    let ComposerEvent::Send(prompt) = event else {
+        panic!("a message: {event:?}");
+    };
+    cx.update(|window, cx| {
+        let composer = session.read(cx).composer.clone();
+        composer.update(cx, |composer, cx| composer.accept(prompt, window, cx));
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_message_changed_while_the_owner_waits_stays_as_the_user_left_it(cx: &mut TestAppContext) {
+    let (session, cx) = open(cx);
+    // Its last word made longer.
+    let sent = refused(&session, cx, "Fix the test");
+    cx.simulate_input("s");
+    accept(&session, cx, &sent);
+    assert_eq!(field(&session, cx).0, "Fix the tests", "not cut to \"s\"");
+
+    // A word taken out.
+    cx.update(|window, cx| {
+        let input = session.read(cx).composer.read(cx).input().clone();
+        input.update(cx, |input, cx| input.set_value("Fix the flaky test", window, cx));
+    });
+    let sent = refused(&session, cx, "");
+    cx.update(|window, cx| {
+        let input = session.read(cx).composer.read(cx).input().clone();
+        input.update(cx, |input, cx| input.set_value("Fix the test", window, cx));
+    });
+    accept(&session, cx, &sent);
+    assert_eq!(field(&session, cx).0, "Fix the test", "changed, it stays");
+}
+
+#[gpui_kit::test]
+fn up_writes_the_last_message_accepted_again_with_its_mentions(cx: &mut TestAppContext) {
+    let (session, cx) = open(cx);
+    // Refused, then written over: never sent, never recalled.
+    refused(&session, cx, "draft");
+    cx.update(|window, cx| {
+        let input = session.read(cx).composer.read(cx).input().clone();
+        input.update(cx, |input, cx| input.set_value("", window, cx));
+    });
+    key(cx, "up");
+    assert_eq!(field(&session, cx).0, "", "a refused message isn't written again");
+
+    session.update(cx, |session, _| session.accepts = true);
+    mention(&session, cx);
+    key(cx, "enter");
+    assert_eq!(field(&session, cx).0, "", "accepted");
+    key(cx, "up");
+    assert_eq!(
+        field(&session, cx),
+        (
+            "Rebase acme/infra!88 on main".to_owned(),
+            vec![(MENTIONED.to_owned(), "acme/infra!88".to_owned())]
+        ),
+        "written again, its mention an item"
+    );
+}
+
+/// Finds `!88` in any text, as `acme/infra!88`.
+struct FindsBang88;
+
+impl gargouille_ui::live::ReferenceResolver for FindsBang88 {
+    fn find(
+        &self,
+        text: &str,
+        _: Option<&gargouille_model::ItemKey>,
+    ) -> Vec<(std::ops::Range<usize>, gargouille_model::ItemKey)> {
+        text.match_indices("acme/infra!88")
+            .map(|(start, found)| (start..start + found.len(), MENTIONED.parse().expect("a key")))
+            .collect()
+    }
+}
+
+#[gpui_kit::test]
+fn a_reference_ending_the_message_is_sent_as_an_item(cx: &mut TestAppContext) {
+    let (session, cx) = open(cx);
+    cx.update(|_, cx| cx.set_global(gargouille_ui::live::References(Rc::new(FindsBang88))));
+    session.update(cx, |session, _| session.accepts = false);
+    cx.simulate_input("Look at acme/infra!88");
+    key(cx, "enter");
+    cx.read(|cx| {
+        let ComposerEvent::Send(prompt) = &session.read(cx).events[0] else {
+            panic!("a message");
+        };
+        assert_eq!(
+            prompt.items,
+            [MENTIONED.parse().expect("a key")],
+            "the reference at its end too"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn a_blocked_send_is_disabled_and_says_why_and_enter_sends_nothing(cx: &mut TestAppContext) {
+    let (session, cx) = open(cx);
+    session.update(cx, |session, cx| {
+        session.blocked = Some("A file can't be sent: this agent doesn't take images");
+        cx.notify();
+    });
+    cx.simulate_input("Why does it overflow?");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let send = window.find((ElementId::from("composer"), "send"));
+        assert_eq!(send.disabled(), Some(true), "Send can't be clicked");
+        assert_eq!(send.label(), Some("Send"));
+        assert_eq!(
+            send.description(),
+            Some("A file can't be sent: this agent doesn't take images"),
+            "its reason is its description, and its tooltip"
+        );
+        assert!(
+            window.try_find("composer-blocked-tip").is_none(),
+            "not shown before Enter"
+        );
+        window.click((ElementId::from("composer"), "send"), cx);
+    });
+    key(cx, "enter");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            session.read(cx).events.is_empty(),
+            "nothing sent: {:?}",
+            session.read(cx).events
+        );
+        assert!(
+            window.find("composer-blocked-tip").visible(),
+            "Enter shows why over Send"
+        );
+        let painted: Vec<String> = gpui_kit::base::test_support::texts(window)
+            .into_iter()
+            .filter(|text| text.path().contains(&ElementId::from("composer-blocked-tip")))
+            .map(|text| text.text().to_owned())
+            .collect();
+        assert!(
+            !painted.is_empty()
+                && painted
+                    .iter()
+                    .all(|text| text == "A file can't be sent: this agent doesn't take images"),
+            "its reason painted in it: {painted:?}"
+        );
+        let said: Vec<String> = gpui_kit::base::test_support::texts(window)
+            .into_iter()
+            .filter(|text| {
+                text.path()
+                    .contains(&ElementId::from((ElementId::from("composer"), "blocked-said")))
+            })
+            .map(|text| text.text().to_owned())
+            .collect();
+        assert_eq!(
+            said.last().map(String::as_str),
+            Some("A file can't be sent: this agent doesn't take images"),
+            "and said, to a screen reader in the field: {said:?}"
+        );
+    });
+    assert_eq!(field(&session, cx).0, "Why does it overflow?", "Enter wrote no line");
+
+    key(cx, "escape");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("composer-blocked-tip").is_none(), "Escape hides it");
+    });
+    // Away and back once hidden: not shown again before Enter.
+    cx.update(|window, cx| {
+        window.focus_prev(cx);
+        window.render_frame(cx);
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        let input = session.read(cx).composer.read(cx).input().clone();
+        input.update(cx, |input, cx| input.focus(window, cx));
+        window.render_frame(cx);
+        assert!(
+            window.try_find("composer-blocked-tip").is_none(),
+            "the field left, it isn't shown on coming back"
+        );
+    });
+
+    // Enter on a button of the composer is that button's: the chip's × removes it.
+    cx.update(|window, cx| window.focus_prev(cx));
+    key(cx, "enter");
+    cx.read(|cx| {
+        assert!(session.read(cx).removed.get(), "Enter on the chip's × removes it");
+        assert!(session.read(cx).events.is_empty(), "and sends nothing");
+    });
+
+    session.update(cx, |session, cx| {
+        session.blocked = None;
+        cx.notify();
+    });
+    cx.update(|window, cx| {
+        let input = session.read(cx).composer.read(cx).input().clone();
+        input.update(cx, |input, cx| input.focus(window, cx));
+    });
+    cx.run_until_parked();
+    key(cx, "enter");
+    cx.read(|cx| assert_eq!(session.read(cx).events.len(), 1, "unblocked, Enter sends"));
+}
+
+#[gpui_kit::test]
+fn enter_sends_nothing_while_a_turn_runs_or_a_question_waits(cx: &mut TestAppContext) {
+    let (session, cx) = open(cx);
+    cx.simulate_input("next");
+    session.update(cx, |session, cx| {
+        session.turn = Turn::Working;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    key(cx, "enter");
+    key(cx, "ctrl-enter");
+    session.update(cx, |session, cx| {
+        session.turn = Turn::Waiting;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    key(cx, "enter");
+    session.update(cx, |session, cx| {
+        session.turn = Turn::Progress;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    key(cx, "enter");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let send = window.find((ElementId::from("composer"), "send"));
+        assert_eq!(send.disabled(), Some(true), "in progress, Send can't be clicked");
+        assert!(
+            window.try_find((ElementId::from("composer"), "stop")).is_none(),
+            "nothing to stop"
+        );
+        assert!(window.find((ElementId::from("composer"), "progress-spinner")).visible());
+    });
+    cx.read(|cx| {
+        assert!(
+            session.read(cx).events.is_empty(),
+            "nothing sent: {:?}",
+            session.read(cx).events
+        );
+    });
+    assert_eq!(field(&session, cx).0, "next", "the text stays, no line added");
+    cx.simulate_keystrokes("shift-enter");
+    cx.run_until_parked();
+    assert_eq!(field(&session, cx).0, "next\n", "Shift+Enter still starts a line");
+
+    session.update(cx, |session, cx| {
+        session.turn = Turn::Unavailable;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    key(cx, "enter");
+    cx.read(|cx| assert_eq!(session.read(cx).events.len(), 0, "unavailable, nothing sent"));
 }
 
 #[gpui_kit::test]
 fn stop_stops_the_running_turn_and_a_chip_is_removed(cx: &mut TestAppContext) {
     let (session, cx) = open(cx);
     session.update(cx, |session, cx| {
-        session.working = true;
+        session.turn = Turn::Working;
         cx.notify();
     });
     cx.run_until_parked();

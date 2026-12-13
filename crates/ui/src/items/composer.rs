@@ -9,9 +9,13 @@ use gargouille_model::agent::Command;
 use gpui_kit::Focusable as _;
 use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::base::input::Position;
 use gpui_kit::component::StyledExt as _;
-use gpui_kit::component::input::{Enter, Escape, InlineTokenContext, InputEvent, MoveDown, MoveUp, TextareaState};
+use gpui_kit::component::input::{
+    Enter, Escape, InlineTokenContext, InputContent, InputEvent, MoveDown, MoveUp, RopeExt as _, TextareaState,
+};
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -27,9 +31,10 @@ use super::field_suggestions::{
 use super::fold::ChipFoldLabels;
 use crate::forms::typeahead::{Trigger, Typeahead};
 use crate::live;
+use crate::overlays::{Escape as TipEscape, Tip};
 use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{ControlSize, Radius, Space, Typography};
-use crate::{Button, ButtonVariant, Label, Suggestion, SuggestionList, Textarea};
+use crate::{Button, ButtonVariant, Label, Spinner, Suggestion, SuggestionList, Textarea};
 
 /// The most lines the composer grows to before it scrolls.
 const MAX_LINES: usize = 12;
@@ -41,13 +46,29 @@ const HISTORY: usize = 50;
 const MAX_SUGGESTIONS: usize = 6;
 
 /// What the user sends: the text, items written inline as their reference, and the items it
-/// mentions.
+/// mentions. It also keeps the field's content as it was (the mentions as items), so that
+/// [`ComposerState::restore`] can put it back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prompt {
     /// The text.
     pub text: String,
     /// The items mentioned, in order.
     pub items: Vec<ItemKey>,
+    /// The field's content: the text and its mentions where they were.
+    content: InputContent,
+}
+
+impl Prompt {
+    /// A message of `text` alone, mentioning nothing: one not written in a composer (a
+    /// suggestion the user picked).
+    pub fn new(text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            content: InputContent::new(text.clone()),
+            text,
+            items: Vec::new(),
+        }
+    }
 }
 
 /// Something the user gave the composer to attach: its owner decides what it takes, and shows it
@@ -77,7 +98,9 @@ impl std::fmt::Debug for Attached {
 /// What a composer asks of its owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComposerEvent {
-    /// Send this.
+    /// Send this. The field keeps it until its owner takes it with [`ComposerState::accept`]:
+    /// an owner that refuses it (an attachment that can't go, a turn running) does nothing, and
+    /// the text, its mentions and what is attached stay as they were.
     Send(Prompt),
     /// Stop the running turn.
     Stop,
@@ -124,7 +147,11 @@ pub struct ComposerState {
     home: Option<ItemKey>,
     mention: Option<Mention>,
     commands: Vec<Command>,
-    sent: Vec<SharedString>,
+    /// The messages accepted, their mentions as items, for Up.
+    sent: Vec<InputContent>,
+    /// Enter was pressed while Send is blocked: why shows over Send while the field has the
+    /// focus, and is said, until the text changes or Escape hides it.
+    explaining: bool,
     _input: Subscription,
 }
 
@@ -148,6 +175,7 @@ impl ComposerState {
             mention: None,
             commands: Vec::new(),
             sent: Vec::new(),
+            explaining: false,
             _input: subscription,
         }
     }
@@ -198,31 +226,74 @@ impl ComposerState {
         self.input.read(cx).value().trim().is_empty()
     }
 
-    /// Sends what is written, if anything, and empties the field.
+    /// Asks its owner to send what is written, if anything ([`ComposerEvent::Send`]). The field
+    /// keeps it: the owner takes it out with [`ComposerState::accept`] once it takes the message.
+    /// A reference typed in full at its end is an item too.
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (text, items) = {
-            let input = self.input.read(cx);
-            let items = input
-                .tokens()
-                .iter()
-                .filter_map(|span| span.token().id().parse().ok())
-                .collect::<Vec<ItemKey>>();
-            (input.value(), items)
-        };
-        if text.trim().is_empty() {
+        tokenize_references(&self.input, self.home.as_ref(), true, window, cx);
+        let content = self.input.read(cx).content();
+        if content.text().trim().is_empty() {
             return;
         }
-        self.sent.push(text.clone());
+        let items = content
+            .tokens()
+            .iter()
+            .filter_map(|span| span.token().id().parse().ok())
+            .collect::<Vec<ItemKey>>();
+        cx.emit(ComposerEvent::Send(Prompt {
+            text: content.text().to_string(),
+            items,
+            content,
+        }));
+    }
+
+    /// Takes `prompt`, which [`ComposerEvent::Send`] gave, out of the field, and Up writes it
+    /// again. Its owner calls it once it accepted the message: at once, or later (a session
+    /// starting first). What the user wrote after the message meanwhile stays, mentions as
+    /// items; a message the user changed meanwhile stays as they left it.
+    /// It is taken out in place, as an edit: the caret stays where the user is typing, and
+    /// undo keeps working.
+    pub fn accept(&mut self, prompt: &Prompt, window: &mut Window, cx: &mut Context<Self>) {
+        self.sent.push(prompt.content.clone());
         if self.sent.len() > HISTORY {
             self.sent.remove(0);
         }
-        self.mention = None;
-        self.input.update(cx, |input, cx| input.set_value("", window, cx));
-        cx.emit(ComposerEvent::Send(Prompt {
-            text: text.to_string(),
-            items,
-        }));
+        self.explaining = false;
+        let written = self.input.read(cx).content();
+        if let Some(end) = taken(&written, &prompt.content) {
+            self.mention = None;
+            self.input.update(cx, |input, cx| {
+                let selection = input.selected_range();
+                input.set_selected_range(0..end, cx);
+                input.replace("", window, cx);
+                let shifted = |at: usize| at.saturating_sub(end);
+                input.set_selected_range(shifted(selection.start)..shifted(selection.end), cx);
+            });
+            if !self.is_empty(cx) {
+                self.changed(window, cx);
+            }
+        }
         cx.notify();
+    }
+
+    /// Puts `prompt` back in the field as it was sent, its mentions as items: a message accepted
+    /// but then refused before anything went (the engine refused it), or one not written here (a
+    /// suggestion picked). What was written since stays after it, a line apart. What was
+    /// attached is its owner's to give back: a [`Prompt`] holds the text alone.
+    pub fn restore(&mut self, prompt: &Prompt, window: &mut Window, cx: &mut Context<Self>) {
+        let since = self.input.read(cx).content();
+        let content = if since.text().trim().is_empty() {
+            prompt.content.clone()
+        } else {
+            joined(&prompt.content, &since)
+        };
+        let end = content.text().len();
+        self.input.update(cx, |input, cx| {
+            input.set_value(content, window, cx);
+            let end = input.text().offset_to_position(end);
+            input.set_cursor_position(end, window, cx);
+        });
+        self.changed(window, cx);
     }
 
     /// Asks to stop the running turn.
@@ -252,7 +323,8 @@ impl ComposerState {
 
     /// After an edit: references typed in full become items, and an `@` opens the list.
     pub(crate) fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        tokenize_references(&self.input, self.home.as_ref(), window, cx);
+        self.explaining = false;
+        tokenize_references(&self.input, self.home.as_ref(), false, window, cx);
         let (text, cursor) = {
             let input = self.input.read(cx);
             (input.value(), input.cursor())
@@ -347,7 +419,11 @@ impl ComposerState {
         let Some(last) = self.sent.last().cloned() else {
             return false;
         };
-        self.input.update(cx, |input, cx| input.set_value(last, window, cx));
+        let end = last.text().len();
+        self.input.update(cx, |input, cx| {
+            input.set_value(last, window, cx);
+            input.set_selected_range(end..end, cx);
+        });
         true
     }
 }
@@ -361,15 +437,59 @@ impl std::fmt::Debug for ComposerState {
     }
 }
 
+/// Where `sent` ends in `written`, with the line break or spaces after it, when `written` starts
+/// with it as it was sent: the same text and mentions, ending there (what follows is a space,
+/// a mention, or nothing). None when the user changed it (`Fix the test` made `Fix the tests`).
+fn taken(written: &InputContent, sent: &InputContent) -> Option<usize> {
+    let end = sent.text().len();
+    if !written.text().starts_with(sent.text().as_ref()) {
+        return None;
+    }
+    let (before, rest): (Vec<_>, Vec<_>) = written.tokens().iter().partition(|span| span.range().start < end);
+    if before.iter().any(|span| span.range().end > end) || !before.iter().copied().eq(sent.tokens().iter()) {
+        return None;
+    }
+    let tail = &written.text()[end..];
+    let mention = rest.iter().map(|span| span.range().start).min();
+    if !(tail.is_empty() || tail.starts_with(char::is_whitespace) || mention == Some(end)) {
+        return None;
+    }
+    // The line break or spaces after it go with it, up to a mention.
+    let skipped = tail.len() - tail.trim_start().len();
+    Some(mention.map_or(end + skipped, |mention| mention.min(end + skipped)))
+}
+
+/// `first`, then `then` a line apart, each keeping its mentions where they were.
+fn joined(first: &InputContent, then: &InputContent) -> InputContent {
+    let offset = first.text().len() + 1;
+    let joined = InputContent::new(format!("{}\n{}", first.text(), then.text()));
+    let shifted = then.tokens().iter().map(|span| {
+        let range = span.range();
+        (range.start + offset..range.end + offset, span.token())
+    });
+    first
+        .tokens()
+        .iter()
+        .map(|span| (span.range(), span.token()))
+        .chain(shifted)
+        // Each range holds its token's text in the joined text, so none is refused.
+        .fold(joined, |content, (range, token)| {
+            content.clone().with_token(range, token.clone()).unwrap_or(content)
+        })
+}
+
 /// Where the agent's session stands, as the composer shows it.
 pub enum ComposerStatus {
     /// Waiting for a message.
     Ready,
-    /// A turn runs: send becomes stop.
+    /// A turn runs: send becomes stop, and Enter sends nothing.
     Working,
     /// The agent waits for an answer in the conversation (a confirmation, a question): this
-    /// says so, and nothing is sent before it is answered.
+    /// says so, and nothing is sent before it is answered (Send and Enter do nothing).
     Waiting(SharedString),
+    /// Something its owner does before a message can go ("Starting the session…"): said with a
+    /// spinner, quietly; Send and Enter do nothing, and there is nothing to stop.
+    Progress(SharedString),
     /// The agent cannot be written to: why, and what fixes it (sign in, open settings).
     Unavailable {
         /// Why.
@@ -385,6 +505,7 @@ impl std::fmt::Debug for ComposerStatus {
             Self::Ready => f.write_str("Ready"),
             Self::Working => f.write_str("Working"),
             Self::Waiting(text) => f.debug_tuple("Waiting").field(text).finish(),
+            Self::Progress(text) => f.debug_tuple("Progress").field(text).finish(),
             Self::Unavailable { reason, .. } => f
                 .debug_struct("Unavailable")
                 .field("reason", reason)
@@ -417,7 +538,9 @@ pub struct Composer {
     usage: Option<AnyElement>,
     hint: Option<SharedString>,
     min_lines: Option<u16>,
+    send_blocked: Option<SharedString>,
     unfolded: bool,
+    show_blocked: bool,
 }
 
 impl Composer {
@@ -447,8 +570,18 @@ impl Composer {
             usage: None,
             hint: None,
             min_lines: None,
+            send_blocked: None,
             unfolded: false,
+            show_blocked: false,
         }
+    }
+
+    /// Shows why Send is blocked, as Enter in the field does: for a story.
+    #[must_use]
+    #[cfg(feature = "stories")]
+    pub(crate) fn show_blocked(mut self) -> Self {
+        self.show_blocked = true;
+        self
     }
 
     /// Shows all it has attached, as its "+N more" does: for a story.
@@ -477,6 +610,16 @@ impl Composer {
     #[must_use]
     pub fn status(mut self, status: ComposerStatus) -> Self {
         self.status = status;
+        self
+    }
+
+    /// Nothing can be sent, and `reason` says why ("A file can't be sent: this agent doesn't take
+    /// images"): Send is disabled, with the reason as its tooltip and its accessible description,
+    /// and Enter sends nothing but shows the reason over Send. For what its owner knows won't go
+    /// before the user changes it.
+    #[must_use]
+    pub fn send_blocked(mut self, reason: impl Into<SharedString>) -> Self {
+        self.send_blocked = Some(reason.into());
         self
     }
 
@@ -573,8 +716,8 @@ impl RenderOnce for Composer {
         let font = Typography::Md.size().to_pixels(window.rem_size());
         let line = Typography::Md.line_height().to_pixels(window.rem_size());
         let unavailable = matches!(self.status, ComposerStatus::Unavailable { .. });
-        let waiting = matches!(self.status, ComposerStatus::Waiting(_));
-        let working = matches!(self.status, ComposerStatus::Working);
+        let turn = Turn::of(&self.status);
+        let working = turn == Turn::Working;
 
         let focus = input.read(cx).focus_handle(cx);
         let attached = self.attached(&focus, window, cx);
@@ -594,21 +737,24 @@ impl RenderOnce for Composer {
             .bare(true)
             .size(ControlSize::Md)
             .disabled(unavailable)
-            .token(move |token, _, _| token_chip(token, font, line));
-        let field = if self.takes_attachments {
-            field.on_paste(paste(&self.state))
-        } else {
-            field
-        };
+            .token(move |token, _, _| token_chip(token, font, line))
+            .when(self.takes_attachments, |field| field.on_paste(paste(&self.state)));
         let takes_drops = self.takes_attachments && !unavailable;
 
-        let button = action_button(
+        let explaining = self.show_blocked || (self.state.read(cx).explaining && focus.is_focused(window));
+        let (button, mut gate) = send_or_stop(
             &id,
             &self.state,
-            working,
-            empty || waiting || unavailable,
+            Sendable {
+                turn,
+                empty,
+                blocked: self.send_blocked.clone(),
+                explaining,
+            },
             self.send,
             self.stop,
+            window,
+            cx,
         );
 
         (div()
@@ -625,7 +771,10 @@ impl RenderOnce for Composer {
             .bg(surface)
             .border_1()
             .border_color(border)
-            .map(|composer| keyboard(composer, &self.state, working))
+            .map(|composer| {
+                gate.field = Some(focus.clone());
+                keyboard(composer, &self.state, working, gate)
+            })
             .when(takes_drops, |composer| file_drop(composer, &self.state, cx))
             .children(attached)
             .map(|composer| match self.status {
@@ -633,26 +782,9 @@ impl RenderOnce for Composer {
                     composer.child(unavailable_line(&id, reason, action, warning))
                 }
                 status => composer
-                    .when_some(
-                        match status {
-                            ComposerStatus::Waiting(text) => Some(text),
-                            _ => None,
-                        },
-                        |composer, text| composer.child(waiting_line(&id, text, warning)),
-                    )
+                    .children(status_line(&id, status, (warning, muted)))
                     .child(field_area(field, list, self.min_lines, &focus))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(Space::Xs)
-                            .children(self.attach)
-                            .children(self.agent)
-                            .children(self.settings)
-                            .child(div().flex_1())
-                            .children(self.usage)
-                            .child(button),
-                    ),
+                    .child(toolbar(self.attach, self.agent, self.settings, self.usage, button)),
             })
             .child(measure(room))
             .text_color(if unavailable { muted } else { foreground }))
@@ -796,6 +928,48 @@ fn waiting_line(id: &ElementId, text: SharedString, color: Hsla) -> Div {
         .child(Label::secondary(text).id((id.clone(), "waiting")))
 }
 
+/// What the status says above the field: a question waiting, the owner's progress.
+fn status_line(id: &ElementId, status: ComposerStatus, (warning, muted): (Hsla, Hsla)) -> Option<Div> {
+    match status {
+        ComposerStatus::Waiting(text) => Some(waiting_line(id, text, warning)),
+        ComposerStatus::Progress(text) => Some(progress_line(id, text, muted)),
+        _ => None,
+    }
+}
+
+/// Under the field: the attach button, the agent and its settings, then the context's usage and
+/// send or stop at the end.
+fn toolbar(
+    attach: Option<AnyElement>,
+    agent: Option<AnyElement>,
+    settings: Vec<AnyElement>,
+    usage: Option<AnyElement>,
+    button: AnyElement,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(Space::Xs)
+        .children(attach)
+        .children(agent)
+        .children(settings)
+        .child(div().flex_1())
+        .children(usage)
+        .child(button)
+}
+
+/// What its owner does before a message can go: a spinner, and what it does, quietly.
+fn progress_line(id: &ElementId, text: SharedString, muted: Hsla) -> Div {
+    div()
+        .text_color(muted)
+        .flex()
+        .items_center()
+        .gap(Space::Xs)
+        .px(Space::Xs)
+        .child(Spinner::new((id.clone(), "progress-spinner"), text.clone()).size(ControlSize::Sm))
+        .child(Label::secondary(text).id((id.clone(), "progress")))
+}
+
 /// An item mentioned in the field: its chip, without interaction (a click places the caret).
 pub(super) fn token_chip(token: &InlineTokenContext, font: Pixels, line: Pixels) -> AnyElement {
     let text = token.token().text().clone();
@@ -812,12 +986,103 @@ pub(super) fn token_chip(token: &InlineTokenContext, font: Pixels, line: Pixels)
     }
 }
 
-/// Send, or stop while the agent works.
+/// Where the turn stands, for Send and Enter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    /// A message can go.
+    Ready,
+    /// A turn runs: stop instead of send.
+    Working,
+    /// Nothing goes: a question waits, the owner is busy, the agent is unavailable.
+    Busy,
+}
+
+impl Turn {
+    fn of(status: &ComposerStatus) -> Self {
+        match status {
+            ComposerStatus::Ready => Self::Ready,
+            ComposerStatus::Working => Self::Working,
+            _ => Self::Busy,
+        }
+    }
+}
+
+/// Whether Send may send: the turn is ready, something is written, nothing is blocked; and
+/// whether Enter was refused while it was blocked (`explaining`).
+struct Sendable {
+    turn: Turn,
+    empty: bool,
+    blocked: Option<SharedString>,
+    explaining: bool,
+}
+
+/// Send or stop, with why Send is blocked over it while the keyboard asked (Enter); and what
+/// Enter may do.
+fn send_or_stop(
+    id: &ElementId,
+    state: &Entity<ComposerState>,
+    sendable: Sendable,
+    send: SharedString,
+    stop: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) -> (AnyElement, Gate) {
+    let Sendable {
+        turn,
+        empty,
+        blocked,
+        explaining,
+    } = sendable;
+    let (ready, working) = (turn == Turn::Ready, turn == Turn::Working);
+    let blocked = blocked.filter(|_| !working);
+    // Enter is the keyboard's Send: refused while blocked, it shows why over the button.
+    let escape = window
+        .use_keyed_state((id.clone(), "blocked-escape"), cx, |_, _| TipEscape::default())
+        .read(cx)
+        .clone();
+    escape.frame();
+    let button = action_button(id, state, working, empty || !ready, blocked.as_ref(), send, stop);
+    let button = match blocked.clone() {
+        Some(reason) => {
+            // Said too, as the Tip draws it: the field has the focus, Send is out of reach.
+            let text = if explaining {
+                reason.clone()
+            } else {
+                SharedString::default()
+            };
+            let said = div()
+                .id((id.clone(), "blocked-said"))
+                .test_support()
+                .test_text(text.clone())
+                .absolute()
+                .size_0()
+                .overflow_hidden()
+                .child(LiveRegion::new((id.clone(), "blocked-live"), text));
+            let trigger = div().id((id.clone(), "send-blocked")).child(button).child(said);
+            Tip::new(ElementId::Name(format!("{id}-blocked").into()), reason, escape.clone())
+                .pointer(false)
+                .keyboard(explaining)
+                .wrap(trigger, window, cx)
+                .into_any_element()
+        }
+        None => button.into_any_element(),
+    };
+    let gate = Gate {
+        busy: !ready,
+        blocked: blocked.is_some(),
+        escape,
+        field: None,
+    };
+    (button, gate)
+}
+
+/// Send, or stop while the agent works; Send disabled, saying why, while `blocked`.
 fn action_button(
     id: &ElementId,
     state: &Entity<ComposerState>,
     working: bool,
     disabled: bool,
+    blocked: Option<&SharedString>,
     send: SharedString,
     stop: SharedString,
 ) -> Button {
@@ -831,16 +1096,54 @@ fn action_button(
         Button::icon((id.clone(), "send"), IconName::ArrowUp, send)
             .variant(ButtonVariant::Primary)
             .size(ControlSize::Sm)
-            .disabled(disabled)
+            .disabled(disabled || blocked.is_some())
+            .when_some(blocked, |button, reason| button.tooltip(reason.clone()))
             .on_click(move |_, window, cx| state.update(cx, |state, cx| state.send(window, cx)))
     }
 }
 
-/// The keys the composer takes before its field: Enter once the field has sent, the arrows for
-/// the list and the history, Escape for the list or the running turn.
-fn keyboard<E: InteractiveElement>(composer: E, state: &Entity<ComposerState>, working: bool) -> E {
-    let (up, down, escape) = (state.clone(), state.clone(), state.clone());
+/// What Enter may do, as the owner said: nothing while the status is not ready (`busy`: a turn
+/// runs, a question waits, the owner is busy), nothing but say why while Send is `blocked`,
+/// whose tooltip `escape` hides.
+struct Gate {
+    busy: bool,
+    blocked: bool,
+    escape: TipEscape,
+    /// The field's focus: Enter elsewhere in the composer (on a button) is that control's.
+    field: Option<FocusHandle>,
+}
+
+/// The keys the composer takes before its field: Enter once the field has sent, or before it
+/// while nothing may be sent (`gate`), the arrows for the list and the history, Escape for why
+/// Send is blocked, the list or the running turn.
+fn keyboard<E: InteractiveElement>(composer: E, state: &Entity<ComposerState>, working: bool, gate: Gate) -> E {
+    let (enter, up, down, escape) = (state.clone(), state.clone(), state.clone(), state.clone());
+    let Gate {
+        busy,
+        blocked,
+        escape: tip,
+        field,
+    } = gate;
+    let hides = tip.clone();
     composer
+        // Enter sends (Shift+Enter starts a line): not while nothing may be sent. The list still
+        // takes it.
+        .capture_action(move |action: &Enter, window, cx| {
+            let sends = action.secondary || !action.shift;
+            let in_field = field.as_ref().is_some_and(|field| field.is_focused(window));
+            if !sends || !in_field || !(busy || blocked) || enter.read(cx).mention.is_some() {
+                return;
+            }
+            cx.stop_propagation();
+            if blocked && !busy {
+                tip.reset();
+                enter.update(cx, |state, cx| {
+                    state.explaining = true;
+                    cx.notify();
+                });
+                window.refresh();
+            }
+        })
         // The field sends on Enter and passes the key on: taken here, it types no line break.
         .on_action(|_: &Enter, _, _| {})
         // The list and the history take the arrows and Escape before the field.
@@ -855,7 +1158,16 @@ fn keyboard<E: InteractiveElement>(composer: E, state: &Entity<ComposerState>, w
                 cx.stop_propagation();
             }
         })
-        .capture_action(move |_: &Escape, _, cx| {
+        .capture_action(move |_: &Escape, window, cx| {
+            if hides.hides() {
+                escape.update(cx, |state, cx| {
+                    state.explaining = false;
+                    cx.notify();
+                });
+                cx.stop_propagation();
+                window.refresh();
+                return;
+            }
             let handled = escape.update(cx, |state, cx| {
                 state.close(cx)
                     || (working && {

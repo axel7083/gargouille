@@ -183,13 +183,13 @@ impl SessionPanel {
                 &composer,
                 window,
                 |panel, composer, event: &ComposerEvent, window, cx| match event {
-                    // A message given from outside goes first: what is written meanwhile stays in
+                    // A message given from outside goes first: refused, what is written stays in
                     // the field.
-                    ComposerEvent::Send(prompt) if panel.preparing.is_some() || panel.queued.is_some() => {
-                        let input = composer.read(cx).input().clone();
-                        input.update(cx, |input, cx| input.set_value(prompt.text.clone(), window, cx));
+                    ComposerEvent::Send(_) if panel.preparing.is_some() || panel.queued.is_some() => {}
+                    ComposerEvent::Send(prompt) => {
+                        composer.update(cx, |composer, cx| composer.accept(prompt, window, cx));
+                        panel.send_written(prompt, cx);
                     }
-                    ComposerEvent::Send(prompt) => panel.send_written(prompt, cx),
                     ComposerEvent::Stop => panel.cancel(cx),
                     // Never sent: this composer doesn't take attachments yet (#525 turns
                     // `takes_attachments` on and sends them as the agent's capabilities allow).
@@ -1013,12 +1013,12 @@ impl SessionPanel {
                 });
                 ComposerStatus::Unavailable { reason, action }
             }
-            Some(Blocked::Preparing) => ComposerStatus::Waiting(text("session.preparing")),
+            Some(Blocked::Preparing) => ComposerStatus::Progress(text("session.preparing")),
             Some(Blocked::Waiting) => {
                 ComposerStatus::Waiting(rust_i18n::t!("session.waiting", agent = self.agent).into_owned().into())
             }
             Some(Blocked::Working) => ComposerStatus::Working,
-            None if self.queued.is_some() => ComposerStatus::Waiting(text("session.queued")),
+            None if self.queued.is_some() => ComposerStatus::Progress(text("session.queued")),
             None => ComposerStatus::Ready,
         }
     }

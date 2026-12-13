@@ -188,7 +188,7 @@ impl CommentEditorState {
 
     /// After an edit: references typed in full become items, and a trigger opens the list.
     pub(crate) fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        tokenize_references(&self.input, self.home.as_ref(), window, cx);
+        tokenize_references(&self.input, self.home.as_ref(), false, window, cx);
         self.dismissed = false;
         self.offer(cx);
     }

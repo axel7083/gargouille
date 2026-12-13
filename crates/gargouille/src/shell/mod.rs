@@ -994,15 +994,21 @@ impl Shell {
 
     /// The user wrote the first message about item `key`: the session about it starts (the
     /// agent and the folder chosen as for any session), then the message goes, with the items
-    /// the agent reads. Until then the message stays in the field; the form dismissed, nothing
-    /// waits.
+    /// the agent reads. Until then the message stays in the field (the composer keeps what it
+    /// sends); the form dismissed, nothing waits.
     fn start_about(&mut self, key: &ItemKey, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.item_tab(key) else { return };
-        let input = tab.start.composer.read(cx).input().clone();
         let agent = tab.start.agent.clone();
-        let written = prompt.text.clone();
-        input.update(cx, |input, cx| input.set_value(written, window, cx));
         self.start_session(Some(key), Some(First::Written(prompt)), agent, window, cx);
+    }
+
+    /// The user picked suggestion `prompt` about item `key`: it is written in the field, before
+    /// what the user wrote there, and goes as a message written there does.
+    fn start_with_suggestion(&mut self, key: &ItemKey, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.item_tab(key) else { return };
+        let composer = tab.start.composer.clone();
+        composer.update(cx, |composer, cx| composer.restore(&prompt, window, cx));
+        self.start_about(key, prompt, window, cx);
     }
 
     /// Leaves `item` out of what the agent reads about item `key`, or puts it back.
@@ -1038,8 +1044,8 @@ impl Shell {
     /// Sends `prompt`, the first message of session `session` about item `key`, in the tab
     /// showing the session, with the items the agent reads ([`Shell::first_items`], and those it
     /// mentions): links to their pages, and the items themselves when the agent takes them
-    /// ([`Engine::item_context`](gargouille_engine::Engine::item_context)); the item's start
-    /// field, where it was written, is emptied.
+    /// ([`Engine::item_context`](gargouille_engine::Engine::item_context)); the message leaves
+    /// the item's start field, where it was written (what the user wrote since stays).
     fn send_written(
         &mut self,
         session: SessionKey,
@@ -1053,8 +1059,8 @@ impl Shell {
             return;
         };
         if let Some(tab) = self.item_tab(key) {
-            let input = tab.start.composer.read(cx).input().clone();
-            input.update(cx, |input, cx| input.set_value("", window, cx));
+            let composer = tab.start.composer.clone();
+            composer.update(cx, |composer, cx| composer.accept(&prompt, window, cx));
         }
         let mut items = self.first_items(key, cx);
         for item in &prompt.items {
@@ -2157,11 +2163,8 @@ impl Shell {
                     .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Sm)
                     .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
-                        let prompt = Prompt {
-                            text: text(said).to_string(),
-                            items: Vec::new(),
-                        };
-                        shell.start_about(&item, prompt, window, cx);
+                        let prompt = Prompt::new(text(said).to_string());
+                        shell.start_with_suggestion(&item, prompt, window, cx);
                     })),
             );
         }

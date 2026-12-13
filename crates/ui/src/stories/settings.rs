@@ -60,7 +60,49 @@ pub(super) fn stories() -> Vec<Story> {
         story("settings-agent-variable-public", agent_variable_public),
         story("settings-notifications", notifications),
         story("settings-appearance", appearance),
+        Story {
+            component: "Select",
+            name: "select-disabled-reason",
+            size: gpui_kit::size(gpui_kit::rems(40.), gpui_kit::rems(9.5)),
+            render: select_disabled_reason,
+        },
     ]
+}
+
+/// Settings rows whose value is a select: one to change, one disabled for a reason. The row says
+/// the reason, in sight under its title and as its accessible description.
+fn select_disabled_reason(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = |key: &'static str, items: Vec<&'static str>, window: &mut Window, cx: &mut App| {
+        window.use_keyed_state(key, cx, move |window, cx| {
+            SelectState::new(SearchableVec::new(items), Some(IndexPath::default()), window, cx)
+        })
+    };
+    let text_size = state("text-size-state", vec!["Default (14)", "16", "18"], window, cx);
+    let language = state("language-state", vec!["Same as the system (English)"], window, cx);
+    let reason = "More languages will come.";
+    surface(
+        ItemGroup::new("select-rows", "Text and language")
+            .item(
+                Item::new("text-size")
+                    .size(ItemSize::Sm)
+                    .title("Text size")
+                    .description("Everything scales with it.")
+                    .action(Select::new("text-size-select", &text_size, "Text size").w(Width::Field.times(1.6))),
+            )
+            .item(
+                Item::new("language")
+                    .size(ItemSize::Sm)
+                    .title("Language")
+                    .description(reason)
+                    .action(
+                        Select::new("language-select", &language, "Language")
+                            .disabled(true)
+                            .w(Width::Field.times(1.6)),
+                    ),
+            ),
+        cx,
+    )
+    .into_any_element()
 }
 
 /// An element id made of two names, for ids built in a loop or by a helper.

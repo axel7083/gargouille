@@ -18187,9 +18187,11 @@ fn thirty_items_chosen_together_fold_into_two_lines_of_chips_on_the_composer(cx:
         tops.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         tops.dedup();
         assert_eq!(tops.len(), 2, "two lines, the button on the second");
+        // What #603 is about: the composer, field and all, stays in the window.
+        let composer = window.find("session-composer").bounds();
         assert!(
-            !painted(window).contains("Fake reads"),
-            "nothing listed above the composer"
+            composer.top() >= gpui_kit::Pixels::ZERO && composer.bottom() <= window.viewport_size().height,
+            "the composer is in the window: {composer:?}"
         );
     })
     .unwrap();
@@ -18212,6 +18214,19 @@ fn thirty_items_chosen_together_fold_into_two_lines_of_chips_on_the_composer(cx:
     press(cx, window, "space");
     assert_eq!(session_chips_drawn(cx, window, 30), shown, "Space folds them back");
     assert_eq!(session_fold_button(cx, window), Some((more, true)));
+
+    // × on a chip while folded: the next one takes its room, the count follows.
+    click(cx, window, session_chip_remove(1));
+    wait_until(cx, window, |window, _| window.try_find(session_chip(1)).is_none());
+    let now = session_chips_drawn(cx, window, 30);
+    let next = shown.len() as u64 + 1;
+    assert!(now.contains(&next), "the next chip shows: {now:?}");
+    let more = format!("+{} more", 29 - now.len());
+    assert_eq!(
+        session_fold_button(cx, window).map(|(name, _)| name),
+        Some(more),
+        "the count drops"
+    );
 }
 
 /// An inbox of three reviews asked whose default agent is `command`, once drawn.

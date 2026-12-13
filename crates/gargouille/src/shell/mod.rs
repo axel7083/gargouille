@@ -1958,8 +1958,12 @@ impl Shell {
                 let document = Document::new("document", name).child(tab.conversation.panel.clone());
                 self.with_margin(document, &shown, cx)
             }
-            // Nothing to show beside it yet: its conversation starts in the column.
-            OpenTab::Draft(tab) => Document::new("document", text("session.draft.tab")).child(tab.panel.clone()),
+            // Nothing to show beside it yet: its conversation starts in the column. Its head says
+            // what its session will be, as a session's does.
+            OpenTab::Draft(tab) => {
+                head = tab.panel.read(cx).head(head, cx);
+                Document::new("document", text("session.draft.tab")).child(tab.panel.clone())
+            }
             OpenTab::View(tab) => {
                 head = self.view_head(head, tab, cx);
                 self.view_document(tab, cx)

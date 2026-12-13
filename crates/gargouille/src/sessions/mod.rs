@@ -19,6 +19,7 @@ mod panel;
 mod push;
 mod repository;
 mod start;
+mod workplace;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,8 +34,8 @@ use gargouille_ui::tokens::ControlSize;
 use gargouille_ui::{
     AgentState, AlertDialog, AlertVariant, Button, ButtonVariant, Dialog, DropdownMenu, Empty, Field, Form,
     GroupedList, IconName, IndexPath, Input, InputState, ItemMark, ListBox, ListGroup, Menu, MenuItem, Notification,
-    RadioGroup, SearchableVec, Select, SelectState, SessionRow as SessionRowView, open_alert_dialog, open_dialog,
-    push_notification,
+    RadioGroup, SearchableVec, Select, SelectState, SessionRow as SessionRowView, SessionSetting, open_alert_dialog,
+    open_dialog, push_notification,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Task, Window, div};
@@ -429,36 +430,63 @@ pub(crate) fn agent_picker(
     cx: &App,
 ) -> DropdownMenu {
     let label = start_picker_label(list.read(cx).agents(), chosen.as_deref());
-    let (choose, settings) = (std::rc::Rc::new(choose), std::rc::Rc::new(settings));
+    let menu = agent_menu(list, chosen, choose, settings);
     DropdownMenu::new(
         Button::new(id, label)
             .variant(ButtonVariant::Ghost)
             .size(ControlSize::Sm),
-        // The agents are read when the menu opens, not on every frame.
-        move |_, cx| {
-            let list = list.read(cx);
-            let checked = list.agent_for(chosen.as_deref()).map(|agent| agent.id.clone());
-            let menu = list.agents().iter().fold(Menu::new(), |menu, agent| {
-                let (choose, id) = (std::rc::Rc::clone(&choose), agent.id.clone());
-                menu.item(
-                    MenuItem::new(agent_label(agent))
-                        .checked(Some(&agent.id) == checked.as_ref())
-                        .on_click(move |_, window, cx| choose(id.clone(), window, cx)),
-                )
-            });
-            let menu = if list.agents().is_empty() {
-                menu
-            } else {
-                menu.separator()
-            };
-            let settings = std::rc::Rc::clone(&settings);
-            menu.item(
-                MenuItem::new(text("start.agent.settings"))
-                    .icon(IconName::Settings2)
-                    .on_click(move |_, window, cx| settings(window, cx)),
-            )
-        },
+        move |window, cx| menu(window, cx),
     )
+}
+
+/// The agent a new session starts with, as the first of its settings under its composer
+/// ([`SessionSetting`]), its button `id`: what [`agent_picker`] offers, named "Agent".
+pub(crate) fn agent_setting(
+    id: &'static str,
+    list: Entity<SessionList>,
+    chosen: Option<String>,
+    choose: impl Fn(String, &mut Window, &mut App) + 'static,
+    settings: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> SessionSetting {
+    let label = start_picker_label(list.read(cx).agents(), chosen.as_deref());
+    let menu = agent_menu(list, chosen, choose, settings);
+    SessionSetting::new(id, text("start.agent.name"), IconName::Bot, label).menu(move |window, cx| menu(window, cx))
+}
+
+/// The menu of an agent picker: the agents of `list`, `chosen` (or the default one) checked,
+/// each given to `choose`, then the way to Settings › Agents (`settings`). Read as it opens, not
+/// on every frame.
+fn agent_menu(
+    list: Entity<SessionList>,
+    chosen: Option<String>,
+    choose: impl Fn(String, &mut Window, &mut App) + 'static,
+    settings: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl Fn(&mut Window, &mut App) -> Menu + 'static {
+    let (choose, settings) = (std::rc::Rc::new(choose), std::rc::Rc::new(settings));
+    move |_, cx| {
+        let list = list.read(cx);
+        let checked = list.agent_for(chosen.as_deref()).map(|agent| agent.id.clone());
+        let menu = list.agents().iter().fold(Menu::new(), |menu, agent| {
+            let (choose, id) = (std::rc::Rc::clone(&choose), agent.id.clone());
+            menu.item(
+                MenuItem::new(agent_label(agent))
+                    .checked(Some(&agent.id) == checked.as_ref())
+                    .on_click(move |_, window, cx| choose(id.clone(), window, cx)),
+            )
+        });
+        let menu = if list.agents().is_empty() {
+            menu
+        } else {
+            menu.separator()
+        };
+        let settings = std::rc::Rc::clone(&settings);
+        menu.item(
+            MenuItem::new(text("start.agent.settings"))
+                .icon(IconName::Settings2)
+                .on_click(move |_, window, cx| settings(window, cx)),
+        )
+    }
 }
 
 /// Offers the configured agents in `form`'s picker, `chosen` (the user's choice, where the

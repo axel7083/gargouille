@@ -2142,6 +2142,60 @@ session.draft.panel:
   en: New session
 session.draft.starting:
   en: Starting the session…
+session.draft.cloning:
+  en: "Cloning %{repository}…"
+session.draft.settings:
+  en: Session settings
+start.agent.name:
+  en: Agent
+workplace.setting:
+  en: Where it runs
+workplace.scratch:
+  en: Scratch folder
+workplace.scratch.detail:
+  en: a new empty folder, no repository
+workplace.scratch.label:
+  en: Scratch folder, a new empty folder
+workplace.row.in:
+  en: "%{name}, in %{path}"
+workplace.row.clone:
+  en: "Clone %{name} into %{path}"
+workplace.current:
+  en: "%{place}, current"
+workplace.clone:
+  en: Clone
+workplace.field:
+  en: Find a repository
+workplace.placeholder:
+  en: Find a repository by its name
+workplace.position:
+  en: "%{at} of %{count}"
+workplace.count:
+  en: "%{count} results"
+workplace.hint:
+  en: "↑↓ to move · Enter to pick · Esc to close"
+workplace.hint.empty:
+  en: "Type to find repositories to clone too · Esc to close"
+workplace.reading:
+  en: Looking for your clones…
+workplace.retry:
+  en: Try again
+workplace.nothing:
+  en: "No clone matches “%{query}”"
+workplace.worktree:
+  en: Worktree
+workplace.worktree.new:
+  en: New worktree
+workplace.worktree.new.detail:
+  en: "A copy of its own on a new branch, your clone untouched"
+workplace.worktree.new.impossible:
+  en: New worktree (none of your connections reaches this clone)
+workplace.worktree.new.impossible.detail:
+  en: Its remotes are none of your connections' repositories
+workplace.worktree.local:
+  en: Local
+workplace.worktree.local.detail:
+  en: "In your clone, its branch and files as they are"
 session.also_in:
   en: Also in
 session.new.description:

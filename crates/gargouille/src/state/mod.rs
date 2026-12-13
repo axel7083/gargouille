@@ -16,6 +16,7 @@
 //! on. What the agents are doing (running, waiting for the user, idle) is not stored: it comes
 //! from the engine's agent events, as they say it.
 
+mod clones;
 mod facts;
 mod git;
 mod live;
@@ -40,6 +41,7 @@ use gargouille_model::{Care, ItemKey, ItemState, ItemType, Revision, Timestamp};
 use gargouille_ui::{CheckState, Tone};
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity};
 
+pub use self::clones::{ChoicesRead, RepositoryChoices};
 pub use self::git::{DiffPair, DiffRead, FileChange};
 pub use self::live::{ASK_AGAIN, LiveItems, SUGGESTED};
 pub use self::review::{ChangesRead, ReviewFiles, ReviewModel};
@@ -346,6 +348,8 @@ pub struct Bridge {
     states: HashMap<SessionKey, SessionState>,
     /// What the agents ask the user and is still waiting, with the session asking.
     asking: HashMap<RequestId, SessionKey>,
+    /// The repositories a new session can work in, while a draft shows them.
+    repository_choices: WeakEntity<RepositoryChoices>,
     /// The items shown live, and the references found in text.
     live: Rc<LiveItems>,
     /// Wakes the task applying changes: a session was opened, or someone waits for it.
@@ -444,6 +448,7 @@ impl Bridge {
                 open_sessions: HashMap::new(),
                 unread_windows: HashSet::new(),
                 reviews: HashMap::new(),
+                repository_choices: WeakEntity::new_invalid(),
                 states: HashMap::new(),
                 asking: HashMap::new(),
                 live,
@@ -638,6 +643,28 @@ impl Bridge {
         .detach();
         self.reviews.insert(key, model.downgrade());
         model
+    }
+
+    /// The repositories a new session can work in, shared with every draft that shows them:
+    /// read now when none holds them, kept current while one does.
+    pub fn repository_choices(&mut self, cx: &mut Context<Self>) -> Entity<RepositoryChoices> {
+        if let Some(choices) = self.repository_choices.upgrade() {
+            return choices;
+        }
+        let engine = Arc::clone(&self.engine);
+        let choices = cx.new(|cx| RepositoryChoices::new(engine, cx));
+        self.repository_choices = choices.downgrade();
+        choices
+    }
+
+    /// The repositories a new session can work in, while shown, read again when the clones found
+    /// changed (whatever changed, when changes were `missed`).
+    fn refresh_repository_choices(&self, touched: &[Change], missed: bool, cx: &mut Context<Self>) {
+        if (missed || touched.iter().any(|change| change.entity == Changed::LocalClones))
+            && let Some(choices) = self.repository_choices.upgrade()
+        {
+            choices.update(cx, |choices, cx| choices.refresh(cx));
+        }
     }
 
     /// The open reviews whose drafts or viewed files `touched` changed (all of them when changes
@@ -995,6 +1022,7 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
                 }
                 bridge.refresh_git(&touched, missed, cx);
                 bridge.refresh_reviews(&touched, missed, cx);
+                bridge.refresh_repository_choices(&touched, missed, cx);
             });
             if applied.is_err() {
                 return;

@@ -220,11 +220,25 @@ pub fn open_main_window(setup: Arc<Setup>, cx: &mut App) -> Task<anyhow::Result<
     cx.spawn(async move |_| opening.await.map_err(|error| anyhow::anyhow!("{error}")))
 }
 
+/// The least size of a main window at the text size of `appearance`: no narrower than a page
+/// beside its margin, its reading column at its least (the list gives its room first); no lower
+/// than a dialog is wide. gpui takes it as the window opens only: a text size changed while a
+/// window is open holds for the windows opened after
+/// ([#757](https://github.com/axel7083/gargouille/issues/757)).
+fn main_window_least_size(appearance: &app_settings::Appearance) -> gpui_kit::Size<gpui_kit::Pixels> {
+    let rem = gpui_kit::Pixels::from(f32::from(appearance.text_size));
+    gpui_kit::size(shell::page_least_width(rem), Width::Dialog.rems().to_pixels(rem))
+}
+
 /// Opens a main window on what runs: [`Background::show_window`] opens it once.
 fn open_workspace_window(
     setup: Arc<Setup>,
     cx: &mut App,
 ) -> Task<anyhow::Result<(AnyWindowHandle, Entity<Workspace>)>> {
+    // Every window looks as `settings.toml` says from its first frame, and is no smaller than its
+    // text size needs.
+    let shared = SharedSettings::install(setup.settings.clone(), cx);
+    let least = main_window_least_size(&shared.read(cx).settings().appearance);
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some(text("app.name")),
@@ -233,16 +247,9 @@ fn open_workspace_window(
         // On Linux the app draws its own decorations, as GNOME on Wayland leaves them to it
         // anyway: one title bar on every desktop. macOS and Windows keep the system's.
         window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
-        // No narrower than a page beside its margin, its reading column at its least (the list
-        // gives its room first); no lower than a dialog is wide.
-        window_min_size: Some(gpui_kit::size(
-            shell::page_least_width(cx.theme().font_size),
-            Width::Dialog.rems().to_pixels(cx.theme().font_size),
-        )),
+        window_min_size: Some(least),
         ..WindowOptions::default()
     };
-    // Every window looks as `settings.toml` says from its first frame.
-    SharedSettings::install(setup.settings.clone(), cx);
     gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| {
             let ui_state = UiStateFile::load(setup.ui_state.clone());
@@ -264,6 +271,13 @@ fn open_workspace_window(
             // observer once as the window opens too (`open_window` defers `appearance_changed`),
             // so a desktop that turned while no window was open (closed to the tray) is caught.
             let appearance = cx.observe_window_appearance(window, |_, window, cx| window_appearance_said(window, cx));
+            // Coming forward, the window reads the system's reduced motion again where the
+            // platform does not say when it changes (macOS, Windows).
+            let activation = cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    SharedSettings::window_came_forward(cx);
+                }
+            });
             let weak = cx.weak_entity();
             let settings = cx.new(|cx| Settings::new(Arc::clone(&setup), weak, cx));
             let mut workspace = Workspace {
@@ -285,6 +299,7 @@ fn open_workspace_window(
                 _dismissed: dismissed,
                 _focus_lost: focus_lost,
                 _appearance: appearance,
+                _activation: activation,
             };
             // Something has the focus, so the window's shortcuts reach the workspace.
             window.focus(&workspace.focus, cx);
@@ -347,6 +362,8 @@ pub struct Workspace {
     _focus_lost: Subscription,
     /// Following the desktop's light or dark, for the System theme.
     _appearance: Subscription,
+    /// Its coming forward: the system's reduced motion read again.
+    _activation: Subscription,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -697,5 +714,37 @@ impl Render for Workspace {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gargouille_ui::tokens;
+
+    use crate::app_settings::Appearance;
+
+    #[test]
+    fn the_main_windows_least_size_is_the_stored_text_sizes() {
+        let at = |text_size| {
+            main_window_least_size(&Appearance {
+                text_size,
+                ..Appearance::default()
+            })
+        };
+        let (default, large) = (at(14), at(18));
+        let rem = tokens::base_font_size();
+        assert_eq!(
+            default.width,
+            shell::page_least_width(rem),
+            "the page beside its margin"
+        );
+        assert_eq!(default.height, Width::Dialog.rems().to_pixels(rem), "a dialog's width");
+        let scale = 18. / 14.;
+        assert!(
+            (f32::from(large.width) - f32::from(default.width) * scale).abs() < 0.5,
+            "{large:?} at 18, {default:?} at 14"
+        );
+        assert!((f32::from(large.height) - f32::from(default.height) * scale).abs() < 0.5);
     }
 }

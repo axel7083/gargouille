@@ -1074,14 +1074,32 @@ settings.appearance.density.comfortable:
   en: Comfortable
 settings.appearance.density.compact:
   en: Compact
+settings.appearance.text_size:
+  en: Text size
+settings.appearance.text_size.description:
+  en: Everything scales with it.
+settings.appearance.text_size.default:
+  en: Default (%{size})
+settings.appearance.code_font:
+  en: Code font
+settings.appearance.code_font.description:
+  en: In diffs, terminals and code blocks.
+settings.appearance.code_font.bundled:
+  en: Bundled (%{family})
+settings.appearance.code_font.missing:
+  en: "%{family} (not installed)"
 settings.appearance.languages:
-  en: Language
+  en: Language and motion
 settings.appearance.language:
   en: Language
 settings.appearance.language.value:
   en: Same as the system (English)
 settings.appearance.language.description:
   en: More languages will come.
+settings.appearance.motion:
+  en: Reduce motion
+settings.appearance.motion.description:
+  en: Spinners and panels stop animating. Follows the system until changed.
 settings.file_refused.newer:
   en: "%{path} was written by a newer Gargouille and is left as it is: changes here hold until Gargouille quits."
 settings.file_refused.invalid:

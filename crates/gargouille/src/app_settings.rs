@@ -1,10 +1,12 @@
 //! `settings.toml`, in the config directory: the app's own settings that belong to no other file,
 //! as Settings shows them: the folder new sessions about several items are made in
 //! (`[sessions] root`), the folders the user's own git clones are looked for in
-//! (`[sessions] clone_roots`), and how the windows look (`[appearance]`). Read at start, written by the
+//! (`[sessions] clone_roots`), and how the windows look (`[appearance]`: the theme, the density,
+//! the text size, the code font and whether motion is reduced). Read at start, written by the
 //! app when the user changes it; like every file of Gargouille's, it has a required `version`
 //! (docs/configuration.md).
 
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -14,6 +16,14 @@ use crate::toml_file::{TomlFile, VersionedFile, unknown_keys};
 /// The version of `settings.toml` this build reads and writes: a new key keeps it, a new value of a
 /// key bumps it ([`VersionedFile::VERSION`]).
 pub const SETTINGS_VERSION: u32 = 1;
+
+/// The text sizes `[appearance] text_size` takes, in pixels: the kit's, from
+/// [`MIN_TEXT_SIZE`](gargouille_ui::theme::MIN_TEXT_SIZE) to
+/// [`MAX_TEXT_SIZE`](gargouille_ui::theme::MAX_TEXT_SIZE).
+pub const TEXT_SIZES: RangeInclusive<u8> = 12..=18;
+
+/// The text size without `text_size`: the kit's [`base_font_size`](gargouille_ui::tokens::base_font_size).
+pub const DEFAULT_TEXT_SIZE: u8 = 14;
 
 /// Under the data directory, where new sessions' folders are made unless `settings.toml` says.
 const SESSIONS: &str = "sessions";
@@ -32,12 +42,33 @@ pub struct AppSettings {
 }
 
 /// How every window looks: `[appearance]`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Appearance {
     /// Light or dark.
     pub theme: Theme,
     /// How tightly the interface is packed.
     pub density: Density,
+    /// The size of body text, in pixels, one of [`TEXT_SIZES`]: every text, space and control
+    /// scales with it.
+    pub text_size: u8,
+    /// The family code is drawn in (diffs, terminals, code blocks); `None`: the bundled
+    /// [`MONO_FAMILY`](gargouille_ui::theme::MONO_FAMILY).
+    pub code_font: Option<String>,
+    /// Whether spinners and panels stop animating; `None`: as the system says, followed as it
+    /// changes on Linux and read again as a window comes forward on macOS and Windows.
+    pub reduce_motion: Option<bool>,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            theme: Theme::default(),
+            density: Density::default(),
+            text_size: DEFAULT_TEXT_SIZE,
+            code_font: None,
+            reduce_motion: None,
+        }
+    }
 }
 
 /// The colours of every window.
@@ -139,6 +170,9 @@ struct Sessions {
 struct AppearanceTable {
     theme: Option<Theme>,
     density: Option<Density>,
+    text_size: Option<u8>,
+    code_font: Option<String>,
+    reduce_motion: Option<bool>,
     #[serde(flatten)]
     other: toml::Table,
 }
@@ -147,8 +181,8 @@ impl VersionedFile for AppSettings {
     const FILE: &'static str = "settings.toml";
     const VERSION: u32 = SETTINGS_VERSION;
 
-    /// A root or a clone root that is not an absolute path is refused with the file, as is a theme or a density
-    /// there is none of.
+    /// A root or a clone root that is not an absolute path is refused with the file, as is a theme,
+    /// a density or a text size there is none of, or a code font without a name.
     fn read(table: toml::Table) -> Result<(Self, Vec<String>), String> {
         let file: File = table.try_into().map_err(|error| format!("settings.toml: {error}"))?;
         let mut warnings = unknown_keys(Self::FILE, "", &file.other);
@@ -182,10 +216,32 @@ impl VersionedFile for AppSettings {
         let appearance = match file.appearance {
             Some(table) => {
                 warnings.extend(unknown_keys(Self::FILE, "appearance.", &table.other));
+                if let Some(size) = table.text_size
+                    && !TEXT_SIZES.contains(&size)
+                {
+                    return Err(format!(
+                        "settings.toml: `appearance.text_size` is {size}, not one of {} to {}",
+                        TEXT_SIZES.start(),
+                        TEXT_SIZES.end()
+                    ));
+                }
+                if table
+                    .code_font
+                    .as_deref()
+                    .is_some_and(|family| family.trim().is_empty())
+                {
+                    return Err("settings.toml: `appearance.code_font` names no font".to_owned());
+                }
                 let defaults = Appearance::default();
                 Appearance {
                     theme: table.theme.unwrap_or(defaults.theme),
                     density: table.density.unwrap_or(defaults.density),
+                    text_size: table.text_size.unwrap_or(defaults.text_size),
+                    // The bundled family named is the default.
+                    code_font: table
+                        .code_font
+                        .filter(|family| family != gargouille_ui::theme::MONO_FAMILY),
+                    reduce_motion: table.reduce_motion,
                 }
             }
             None => Appearance::default(),
@@ -200,13 +256,28 @@ impl VersionedFile for AppSettings {
         ))
     }
 
-    /// A root not set is no key, nor is a default theme or density; a table left empty goes.
+    /// A root not set is no key, nor is any default of the appearance (motion following the
+    /// system included); a table left empty goes.
     fn write(&self, document: &mut toml_edit::DocumentMut) {
-        let defaults = Appearance::default();
-        let theme = (self.appearance.theme != defaults.theme).then(|| self.appearance.theme.as_str());
-        let density = (self.appearance.density != defaults.density).then(|| self.appearance.density.as_str());
+        let (appearance, defaults) = (&self.appearance, Appearance::default());
+        let theme = (appearance.theme != defaults.theme).then(|| appearance.theme.as_str());
+        let density = (appearance.density != defaults.density).then(|| appearance.density.as_str());
+        let text_size = (appearance.text_size != defaults.text_size).then(|| i64::from(appearance.text_size));
         set_or_remove(document, "appearance", "theme", theme.map(toml_edit::value));
         set_or_remove(document, "appearance", "density", density.map(toml_edit::value));
+        set_or_remove(document, "appearance", "text_size", text_size.map(toml_edit::value));
+        set_or_remove(
+            document,
+            "appearance",
+            "code_font",
+            appearance.code_font.as_deref().map(toml_edit::value),
+        );
+        set_or_remove(
+            document,
+            "appearance",
+            "reduce_motion",
+            appearance.reduce_motion.map(toml_edit::value),
+        );
         let root = self
             .sessions_root
             .as_ref()
@@ -354,6 +425,7 @@ mod tests {
             Appearance {
                 theme: Theme::Dark,
                 density: Density::Comfortable,
+                ..Appearance::default()
             }
         );
         assert_eq!(
@@ -363,7 +435,11 @@ mod tests {
         for theme in [Theme::System, Theme::Light, Theme::Dark] {
             for density in [Density::Compact, Density::Comfortable] {
                 let changed = AppSettings {
-                    appearance: Appearance { theme, density },
+                    appearance: Appearance {
+                        theme,
+                        density,
+                        ..Appearance::default()
+                    },
                     ..AppSettings::default()
                 };
                 assert_eq!(AppSettings::parse(&changed.to_toml()).unwrap().0, changed);
@@ -375,6 +451,7 @@ mod tests {
             appearance: Appearance {
                 theme: Theme::Light,
                 density: Density::Compact,
+                ..Appearance::default()
             },
             ..AppSettings::default()
         };
@@ -386,12 +463,89 @@ mod tests {
     }
 
     #[test]
+    fn the_text_size_the_code_font_and_reduce_motion_round_trip_and_their_defaults_are_no_key() {
+        let (settings, warnings) = AppSettings::parse(
+            "version = 1\n[appearance]\ntext_size = 16\ncode_font = \"Red Hat Mono\"\nreduce_motion = true\n",
+        )
+        .unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(settings.appearance.text_size, 16);
+        assert_eq!(settings.appearance.code_font.as_deref(), Some("Red Hat Mono"));
+        assert_eq!(settings.appearance.reduce_motion, Some(true));
+        assert_eq!(
+            AppSettings::parse(&settings.to_toml()).unwrap().0,
+            settings,
+            "what it writes it reads"
+        );
+        for text_size in TEXT_SIZES {
+            for reduce_motion in [None, Some(false), Some(true)] {
+                let changed = AppSettings {
+                    appearance: Appearance {
+                        text_size,
+                        reduce_motion,
+                        ..Appearance::default()
+                    },
+                    ..AppSettings::default()
+                };
+                assert_eq!(AppSettings::parse(&changed.to_toml()).unwrap().0, changed);
+            }
+        }
+
+        let defaults = Appearance::default();
+        assert_eq!(defaults.text_size, DEFAULT_TEXT_SIZE);
+        assert_eq!(defaults.code_font, None, "the bundled family");
+        assert_eq!(defaults.reduce_motion, None, "follows the system");
+        assert_eq!(
+            AppSettings::default().to_toml(),
+            "version = 1\n",
+            "the defaults are no key"
+        );
+        // The bundled family named is the default.
+        let (bundled, _) = AppSettings::parse(&format!(
+            "version = 1\n[appearance]\ncode_font = {:?}\n",
+            gargouille_ui::theme::MONO_FAMILY
+        ))
+        .unwrap();
+        assert_eq!(bundled.appearance.code_font, None);
+        // Allowed motion is a choice too, kept apart from following the system.
+        let allowed = AppSettings {
+            appearance: Appearance {
+                reduce_motion: Some(false),
+                ..Appearance::default()
+            },
+            ..AppSettings::default()
+        };
+        assert_eq!(
+            allowed.to_toml(),
+            "version = 1\n\n[appearance]\nreduce_motion = false\n"
+        );
+    }
+
+    #[test]
+    fn the_text_sizes_are_the_kits_and_the_default_is_its_base() {
+        assert_eq!(
+            f32::from(DEFAULT_TEXT_SIZE),
+            f32::from(gargouille_ui::tokens::base_font_size())
+        );
+        assert_eq!(f32::from(*TEXT_SIZES.start()), gargouille_ui::theme::MIN_TEXT_SIZE);
+        assert_eq!(f32::from(*TEXT_SIZES.end()), gargouille_ui::theme::MAX_TEXT_SIZE);
+        assert!(TEXT_SIZES.contains(&DEFAULT_TEXT_SIZE));
+    }
+
+    #[test]
     fn an_appearance_value_there_is_none_of_is_refused() {
         for text in [
             "version = 1\n[appearance]\ntheme = \"sepia\"\n",
             "version = 1\n[appearance]\ndensity = \"roomy\"\n",
             "version = 1\n[appearance]\ntheme = 1\n",
             "version = 1\nappearance = \"dark\"\n",
+            "version = 1\n[appearance]\ntext_size = 11\n",
+            "version = 1\n[appearance]\ntext_size = 19\n",
+            "version = 1\n[appearance]\ntext_size = 14.5\n",
+            "version = 1\n[appearance]\ntext_size = \"big\"\n",
+            "version = 1\n[appearance]\ncode_font = \"\"\n",
+            "version = 1\n[appearance]\ncode_font = 1\n",
+            "version = 1\n[appearance]\nreduce_motion = \"yes\"\n",
         ] {
             assert!(matches!(AppSettings::parse(text), Err(Refused::Invalid(_))), "{text}");
         }
@@ -414,6 +568,7 @@ mod tests {
             appearance: Appearance {
                 theme: Theme::Dark,
                 density: Density::Comfortable,
+                ..Appearance::default()
             },
             ..file.settings().clone()
         };

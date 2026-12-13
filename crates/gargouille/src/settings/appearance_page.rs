@@ -1,42 +1,245 @@
-//! The Appearance page, as round 9 chose it (`settings-appearance`): the theme, then the density,
-//! then the language. Each change holds at once in every window and is written to
-//! `settings.toml` ([`SharedSettings`]).
-//!
-//! The mockup's theme cards draw a small window in each theme; the kit has no such card yet, so
-//! each is a [`ChoiceCard`] (#684). Text size, the code font and reduce motion wait for the kit
-//! too (#684).
+//! The Appearance page, as round 9 chose it (`settings-appearance`): the theme's cards, then the
+//! text and layout (text size, density, code font), then the language and motion. Each change
+//! holds at once in every window and is written to `settings.toml` ([`SharedSettings`]).
 
-use gargouille_ui::tokens::{ControlSize, Space, Width};
+use gargouille_ui::theme;
+use gargouille_ui::tokens::{ControlSize, Width};
 use gargouille_ui::{
-    AlertVariant, Button, ChoiceCard, DropdownMenu, Item, ItemGroup, ItemSize, Menu, Notification, Toggle, ToggleGroup,
-    push_notification,
+    AlertVariant, IndexPath, Item, ItemGroup, ItemSize, Notification, RadioCard, RadioCards, SearchableListItem,
+    SearchableVec, Select, SelectEvent, SelectState, Switch, ThemePreview, Toggle, ToggleGroup, push_notification,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Entity, Role, TestSupportExt as _, Window, div};
+use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, Window, WindowAppearance};
 
-use super::Settings;
 use super::layout::{file_refused, form_section, page, surface};
-use crate::app_settings::{Appearance, Density, Theme};
+use super::{Settings, SettingsPageView};
+use crate::app_settings::{Appearance, DEFAULT_TEXT_SIZE, Density, TEXT_SIZES, Theme};
 use crate::shared_settings::SharedSettings;
 use crate::text;
 
-/// The themes, as the cards show them.
-const THEMES: [(Theme, &str); 3] = [
-    (Theme::System, "system"),
-    (Theme::Light, "light"),
-    (Theme::Dark, "dark"),
+/// The themes, as the cards show them, with the appearance each card's picture is drawn in
+/// (`None`: the system's, half and half).
+const THEMES: [(Theme, &str, Option<WindowAppearance>); 3] = [
+    (Theme::System, "system", None),
+    (Theme::Light, "light", Some(WindowAppearance::Light)),
+    (Theme::Dark, "dark", Some(WindowAppearance::Dark)),
 ];
 
 /// The densities, as the toggles show them.
 const DENSITIES: [(Density, &str); 2] = [(Density::Comfortable, "comfortable"), (Density::Compact, "compact")];
 
-/// The Appearance page.
-pub(super) fn appearance(settings: &Settings, cx: &App) -> AnyElement {
+/// One choice of a select: what it shows, and what choosing it sets.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Pick<V> {
+    title: SharedString,
+    value: V,
+}
+
+impl<V: Clone + PartialEq> SearchableListItem for Pick<V> {
+    type Value = V;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn value(&self) -> &V {
+        &self.value
+    }
+}
+
+/// A select of `V`s.
+type PickState<V> = Entity<SelectState<SearchableVec<Pick<V>>>>;
+
+/// The text sizes, smallest first: the default says so.
+fn text_sizes() -> Vec<Pick<u8>> {
+    TEXT_SIZES
+        .map(|size| Pick {
+            title: if size == DEFAULT_TEXT_SIZE {
+                rust_i18n::t!("settings.appearance.text_size.default", size = size)
+                    .into_owned()
+                    .into()
+            } else {
+                size.to_string().into()
+            },
+            value: size,
+        })
+        .collect()
+}
+
+/// The code fonts: the bundled one, the `installed` monospace families (`None` while they are
+/// looked for), and the one `chosen` when it is none of them, said not installed unless it is
+/// the family `in_use`.
+fn code_fonts(chosen: Option<&str>, installed: Option<&[SharedString]>, in_use: &str) -> Vec<Pick<Option<String>>> {
+    let bundled = Pick {
+        title: rust_i18n::t!("settings.appearance.code_font.bundled", family = theme::MONO_FAMILY)
+            .into_owned()
+            .into(),
+        value: None,
+    };
+    let mut fonts: Vec<_> = std::iter::once(bundled)
+        .chain(
+            installed
+                .unwrap_or_default()
+                .iter()
+                .filter(|family| family.as_ref() != theme::MONO_FAMILY)
+                .map(|family| Pick {
+                    title: family.clone(),
+                    value: Some(family.to_string()),
+                }),
+        )
+        .collect();
+    if let Some(chosen) = chosen
+        && !fonts.iter().any(|font| font.value.as_deref() == Some(chosen))
+    {
+        let title = if chosen == in_use {
+            chosen.to_owned()
+        } else {
+            rust_i18n::t!("settings.appearance.code_font.missing", family = chosen).into_owned()
+        };
+        fonts.push(Pick {
+            title: title.into(),
+            value: Some(chosen.to_owned()),
+        });
+    }
+    fonts
+}
+
+/// The row of `value` among `picks`.
+fn row_of<V: PartialEq>(picks: &[Pick<V>], value: &V) -> Option<IndexPath> {
+    picks
+        .iter()
+        .position(|pick| pick.value == *value)
+        .map(|row| IndexPath::default().row(row))
+}
+
+/// The Appearance page's selects, made with its page: they follow `settings.toml` as it changes
+/// and write a choice through [`SharedSettings`].
+pub(crate) struct AppearanceSelects {
+    text_size: PickState<u8>,
+    code_font: PickState<Option<String>>,
+    /// The code fonts the select was last given.
+    code_fonts: Vec<Pick<Option<String>>>,
+    language: Entity<SelectState<SearchableVec<SharedString>>>,
+    _subscriptions: [Subscription; 3],
+}
+
+impl std::fmt::Debug for AppearanceSelects {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppearanceSelects")
+            .field("code_fonts", &self.code_fonts)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The code fonts `shared` offers now; the installed families are looked for on the first call.
+fn code_fonts_of(shared: &Entity<SharedSettings>, cx: &mut App) -> Vec<Pick<Option<String>>> {
+    let in_use = theme::code_font(cx);
+    shared.update(cx, |shared, cx| {
+        let chosen = shared.settings().appearance.code_font.clone();
+        code_fonts(chosen.as_deref(), shared.monospace_families(cx), &in_use)
+    })
+}
+
+impl AppearanceSelects {
+    /// The selects of the Appearance page, as `settings.toml` says; the installed monospace
+    /// families start being looked for (once for the app), the code font's choices. As the page
+    /// opens rather than the picker: the kit's `Select` does not say it opened
+    /// ([#755](https://github.com/axel7083/gargouille/issues/755)).
+    pub(super) fn new(settings: &Entity<Settings>, window: &mut Window, cx: &mut Context<SettingsPageView>) -> Self {
+        let shared = settings.read(cx).app.clone();
+        let appearance = shared.read(cx).settings().appearance.clone();
+        let sizes = text_sizes();
+        let size_row = row_of(&sizes, &appearance.text_size);
+        let text_size = cx.new(|cx| SelectState::new(SearchableVec::new(sizes), size_row, window, cx));
+        let code_fonts = code_fonts_of(&shared, cx);
+        let font_row = row_of(&code_fonts, &appearance.code_font);
+        let code_font = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(code_fonts.clone()), font_row, window, cx)
+                // Machines have dozens of fonts.
+                .searchable(true)
+        });
+        let language = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(vec![text("settings.appearance.language.value")]),
+                Some(IndexPath::default()),
+                window,
+                cx,
+            )
+        });
+        let size_chosen = {
+            let shared = shared.clone();
+            cx.subscribe_in(
+                &text_size,
+                window,
+                move |_, _, event: &SelectEvent<SearchableVec<Pick<u8>>>, window, cx| {
+                    if let SelectEvent::Confirm(Some(size)) = event {
+                        let size = *size;
+                        change(&shared, |shared, cx| shared.set_text_size(size, cx), window, cx);
+                    }
+                },
+            )
+        };
+        let font_chosen = {
+            let shared = shared.clone();
+            cx.subscribe_in(
+                &code_font,
+                window,
+                move |_, _, event: &SelectEvent<SearchableVec<Pick<Option<String>>>>, window, cx| {
+                    if let SelectEvent::Confirm(Some(family)) = event {
+                        let family = family.clone();
+                        change(&shared, |shared, cx| shared.set_code_font(family, cx), window, cx);
+                    }
+                },
+            )
+        };
+        let follow = cx.observe_in(&shared, window, |view: &mut SettingsPageView, shared, window, cx| {
+            if let Some(selects) = &mut view.appearance {
+                selects.follow(&shared, window, cx);
+            }
+        });
+        Self {
+            text_size,
+            code_font,
+            code_fonts,
+            language,
+            _subscriptions: [size_chosen, font_chosen, follow],
+        }
+    }
+
+    /// Takes the choices and the values `settings.toml` says now, when they changed.
+    fn follow(&mut self, shared: &Entity<SharedSettings>, window: &mut Window, cx: &mut App) {
+        let appearance = shared.read(cx).settings().appearance.clone();
+        if self.text_size.read(cx).selected_value() != Some(&appearance.text_size) {
+            let row = row_of(&text_sizes(), &appearance.text_size);
+            self.text_size
+                .update(cx, |state, cx| state.set_selected_index(row, window, cx));
+        }
+        let fonts = code_fonts_of(shared, cx);
+        let changed = fonts != self.code_fonts;
+        let moved = self.code_font.read(cx).selected_value() != Some(&appearance.code_font);
+        if !changed && !moved {
+            return;
+        }
+        let row = row_of(&fonts, &appearance.code_font);
+        if changed {
+            self.code_fonts.clone_from(&fonts);
+        }
+        self.code_font.update(cx, |state, cx| {
+            if changed {
+                state.set_items(SearchableVec::new(fonts), window, cx);
+            }
+            state.set_selected_index(row, window, cx);
+        });
+    }
+}
+
+/// The Appearance page; its selects made with the page's view.
+pub(super) fn appearance(settings: &Settings, selects: &AppearanceSelects, cx: &App) -> AnyElement {
     let shared = settings.app.clone();
     let (appearance, refused) = {
         let shared = shared.read(cx);
         (
-            shared.settings().appearance,
+            shared.settings().appearance.clone(),
             file_refused("appearance-file-refused", shared.file()),
         )
     };
@@ -44,9 +247,9 @@ pub(super) fn appearance(settings: &Settings, cx: &App) -> AnyElement {
         "appearance-page",
         text("settings.section.appearance"),
         refused.into_iter().chain([
-            theme_section(&shared, appearance),
-            layout_section(&shared, appearance, cx),
-            language_section(cx),
+            theme_section(&shared, &appearance),
+            layout_section(&shared, &appearance, selects, cx),
+            language_section(&shared, selects, cx),
         ]),
     )
     .into_any_element()
@@ -70,38 +273,50 @@ fn change(
     }
 }
 
-/// System, Light and Dark, side by side: one is picked.
-fn theme_section(shared: &Entity<SharedSettings>, appearance: Appearance) -> AnyElement {
+/// System, Light and Dark, side by side, each a picture of the window in it: one is picked.
+fn theme_section(shared: &Entity<SharedSettings>, appearance: &Appearance) -> AnyElement {
     let label = text("settings.appearance.theme");
-    let cards = THEMES.into_iter().map(|(theme, id)| {
-        let shared = shared.clone();
-        ChoiceCard::new(
-            format!("appearance-theme-{id}"),
-            text(&format!("settings.appearance.theme.{id}")),
-        )
-        .selected(appearance.theme == theme)
-        .flex_1()
-        .on_click(move |window, cx| change(&shared, |shared, cx| shared.set_theme(theme, cx), window, cx))
-    });
+    let cards = THEMES.into_iter().fold(
+        RadioCards::new("appearance-themes", label.clone()),
+        |cards, (_, id, mode)| {
+            cards.card(
+                RadioCard::new(text(&format!("settings.appearance.theme.{id}")))
+                    .preview(ThemePreview::new(mode.map(Into::into))),
+            )
+        },
+    );
+    let shared = shared.clone();
     form_section(
         "appearance-theme",
-        label.clone(),
-        div()
-            .id("appearance-themes")
-            .test_support()
-            .role(Role::RadioGroup)
-            .aria_label(label)
-            .flex()
-            .gap(Space::Md)
-            .max_w(Width::Dialog)
-            .children(cards),
+        label,
+        cards
+            .selected(THEMES.iter().position(|(theme, ..)| *theme == appearance.theme))
+            .on_change(move |index, window, cx| {
+                let theme = THEMES[*index].0;
+                change(&shared, |shared, cx| shared.set_theme(theme, cx), window, cx);
+            })
+            .max_w(Width::Dialog),
     )
 }
 
-/// The density, Comfortable or Compact.
-fn layout_section(shared: &Entity<SharedSettings>, appearance: Appearance, cx: &App) -> AnyElement {
+/// A select at the end of a settings row: small, as the mockup's menu triggers.
+fn select<V: SearchableListItem + 'static>(
+    id: &'static str,
+    state: &Entity<SelectState<SearchableVec<V>>>,
+    label: SharedString,
+) -> Select<SearchableVec<V>> {
+    Select::new(id, state, label).size(ControlSize::Sm)
+}
+
+/// The text size, the density (Comfortable or Compact) and the code font.
+fn layout_section(
+    shared: &Entity<SharedSettings>,
+    appearance: &Appearance,
+    selects: &AppearanceSelects,
+    cx: &App,
+) -> AnyElement {
     let title = text("settings.appearance.density");
-    let shared = shared.clone();
+    let density_shared = shared.clone();
     let toggles = DENSITIES.into_iter().enumerate().fold(
         ToggleGroup::new("appearance-density-choice", title.clone())
             .single(true)
@@ -110,7 +325,12 @@ fn layout_section(shared: &Entity<SharedSettings>, appearance: Appearance, cx: &
             .on_click(move |pressed: &Vec<bool>, window, cx| {
                 if let Some(at) = pressed.iter().position(|pressed| *pressed) {
                     let density = DENSITIES[at].0;
-                    change(&shared, |shared, cx| shared.set_density(density, cx), window, cx);
+                    change(
+                        &density_shared,
+                        |shared, cx| shared.set_density(density, cx),
+                        window,
+                        cx,
+                    );
                 }
             }),
         |group, (index, (density, id))| {
@@ -123,13 +343,30 @@ fn layout_section(shared: &Entity<SharedSettings>, appearance: Appearance, cx: &
             )
         },
     );
-    let rows = ItemGroup::new("appearance-layout-rows", text("settings.appearance.layout")).item(
-        Item::new("appearance-density")
-            .size(ItemSize::Sm)
-            .title(title)
-            .description(text("settings.appearance.density.description"))
-            .action(toggles),
-    );
+    let text_size = text("settings.appearance.text_size");
+    let code_font = text("settings.appearance.code_font");
+    let rows = ItemGroup::new("appearance-layout-rows", text("settings.appearance.layout"))
+        .item(
+            Item::new("appearance-text-size")
+                .size(ItemSize::Sm)
+                .title(text_size.clone())
+                .description(text("settings.appearance.text_size.description"))
+                .action(select("appearance-text-size-select", &selects.text_size, text_size)),
+        )
+        .item(
+            Item::new("appearance-density")
+                .size(ItemSize::Sm)
+                .title(title)
+                .description(text("settings.appearance.density.description"))
+                .action(toggles),
+        )
+        .item(
+            Item::new("appearance-code-font")
+                .size(ItemSize::Sm)
+                .title(code_font.clone())
+                .description(text("settings.appearance.code_font.description"))
+                .action(select("appearance-code-font-select", &selects.code_font, code_font)),
+        );
     form_section(
         "appearance-layout",
         text("settings.appearance.layout"),
@@ -137,24 +374,86 @@ fn layout_section(shared: &Entity<SharedSettings>, appearance: Appearance, cx: &
     )
 }
 
-/// The language: English only for now, so the row is shown disabled, saying more will come.
-fn language_section(cx: &App) -> AnyElement {
-    let title = text("settings.appearance.language");
-    let rows = ItemGroup::new("appearance-language-rows", text("settings.appearance.languages")).item(
-        Item::new("appearance-language")
-            .size(ItemSize::Sm)
-            .title(title)
-            .description(text("settings.appearance.language.description"))
-            .action(DropdownMenu::new(
-                Button::new("appearance-language-value", text("settings.appearance.language.value"))
-                    .size(ControlSize::Sm)
-                    .disabled(true),
-                |_, _| Menu::new(),
-            )),
-    );
+/// The language, English only for now: its select is off, the row saying more will come. Then
+/// reduce motion, the system's until changed.
+fn language_section(shared: &Entity<SharedSettings>, selects: &AppearanceSelects, cx: &App) -> AnyElement {
+    let language = text("settings.appearance.language");
+    let motion = text("settings.appearance.motion");
+    let shared = shared.clone();
+    let rows = ItemGroup::new("appearance-language-rows", text("settings.appearance.languages"))
+        .item(
+            Item::new("appearance-language")
+                .size(ItemSize::Sm)
+                .title(language.clone())
+                .description(text("settings.appearance.language.description"))
+                .action(select("appearance-language-select", &selects.language, language).disabled(true)),
+        )
+        .item(
+            Item::new("appearance-motion")
+                .size(ItemSize::Sm)
+                .title(motion.clone())
+                .description(text("settings.appearance.motion.description"))
+                .action(
+                    Switch::new("appearance-motion-switch", motion)
+                        .label_hidden(true)
+                        // What holds: the system's until chosen.
+                        .checked(cx.reduce_motion())
+                        .on_change(move |on, window, cx| {
+                            let reduce = *on;
+                            change(&shared, |shared, cx| shared.set_reduce_motion(reduce, cx), window, cx);
+                        }),
+                ),
+        );
     form_section(
         "appearance-languages",
         text("settings.appearance.languages"),
         surface("appearance-languages", text("settings.appearance.languages"), rows, cx),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn titles<V>(picks: &[Pick<V>]) -> Vec<&str> {
+        picks.iter().map(|pick| pick.title.as_ref()).collect()
+    }
+
+    #[test]
+    fn the_text_sizes_are_around_the_default_which_says_so() {
+        assert_eq!(
+            titles(&text_sizes()),
+            ["12", "13", "Default (14)", "15", "16", "17", "18"]
+        );
+    }
+
+    #[test]
+    fn the_code_fonts_are_the_bundled_one_then_the_installed_ones() {
+        let bundled = "Bundled (JetBrains Mono)";
+        let installed: Vec<SharedString> = vec!["Fira Code".into(), theme::MONO_FAMILY.into(), "Red Hat Mono".into()];
+        assert_eq!(
+            titles(&code_fonts(None, Some(&installed), theme::MONO_FAMILY)),
+            [bundled, "Fira Code", "Red Hat Mono"],
+            "the bundled family once"
+        );
+        assert_eq!(
+            code_fonts(Some("Red Hat Mono"), Some(&installed), "Red Hat Mono").len(),
+            3,
+            "chosen and installed: listed once"
+        );
+        assert_eq!(
+            titles(&code_fonts(Some("Gone Mono"), Some(&installed), theme::MONO_FAMILY)),
+            [bundled, "Fira Code", "Red Hat Mono", "Gone Mono (not installed)"]
+        );
+        // While the families are looked for, the one in use is installed.
+        assert_eq!(
+            titles(&code_fonts(Some("Red Hat Mono"), None, "Red Hat Mono")),
+            [bundled, "Red Hat Mono"]
+        );
+        assert_eq!(
+            titles(&code_fonts(Some("Gone Mono"), None, theme::MONO_FAMILY)),
+            [bundled, "Gone Mono (not installed)"]
+        );
+        assert_eq!(code_fonts(None, None, theme::MONO_FAMILY)[0].value, None);
+    }
 }

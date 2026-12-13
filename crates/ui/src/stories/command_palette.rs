@@ -24,7 +24,7 @@ use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{Space, Width};
 use crate::{
     CommandPalette, Empty, IconName, ItemMark, Label, SearchListLabels, SearchListRow, SearchListSection,
-    SearchListState, SourceMark, TitleBar,
+    SearchListState, SourceMark, TitleBar, TitleBarMode,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -584,7 +584,11 @@ fn draw(state: State, window: &mut Window, cx: &mut App) -> AnyElement {
         .flex()
         .flex_col()
         .bg(cx.surfaces().canvas)
-        .child(TitleBar::new("window-bar", "Gargouille", window_control_labels()).center(palette))
+        .child(
+            TitleBar::new("window-bar", "Gargouille", window_control_labels())
+                .mode(TitleBarMode::ClientSide)
+                .center(palette),
+        )
         .child(content(cx))
         .into_any_element()
 }

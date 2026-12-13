@@ -24,5 +24,5 @@ pub use selection_bar::SelectionBar;
 pub use sidebar::{Sidebar, SidebarGroup, SidebarItem};
 pub use structure::{Breadcrumb, Collapsible, Resizable, StatusBar, Toolbar};
 pub use tabs::{Tab, TabBar, TabVariant};
-pub use title_bar::{TitleBar, WindowControlLabels};
+pub use title_bar::{TitleBar, TitleBarMode, WindowControlLabels};
 pub use view_switch::ViewSwitch;

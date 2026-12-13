@@ -67,8 +67,8 @@ pub use items::{
 pub use navigation::{
     AppFrame, Breadcrumb, Choice, ChosenChange, Collapsible, Document, DocumentHead, GroupedList, ListBox, ListGroup,
     ListOption, ListScroll, OptionFocus, PanelHeader, Rail, RailItem, Resizable, SelectionBar, SidePanel,
-    SidePanelWidth, Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar, TabVariant, TitleBar, Toolbar,
-    ViewSwitch, WindowControlLabels,
+    SidePanelWidth, Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar, TabVariant, TitleBar, TitleBarMode,
+    Toolbar, ViewSwitch, WindowControlLabels,
 };
 pub use overlays::{
     AlertDialog, CommandPalette, ContextMenu, Dialog, DropdownMenu, FocusCommandPalette, HoverCard, InfoTip, Menu,

@@ -406,8 +406,6 @@ selection.done:
   en: Done
 selection.start:
   en: "Start a session with %{count} items"
-selection.starting:
-  en: Starting a session…
 inbox.loading:
   en: Loading…
 inbox.empty.title:
@@ -2062,8 +2060,12 @@ session.new.title:
   en: New session
 session.new.title_about:
   en: "Work on %{item} with an agent"
-session.new.failed:
-  en: The session did not start
+session.draft.tab:
+  en: New session
+session.draft.panel:
+  en: New session
+session.draft.starting:
+  en: Starting the session…
 session.also_in:
   en: Also in
 session.new.description:

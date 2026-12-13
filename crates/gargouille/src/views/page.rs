@@ -393,25 +393,11 @@ impl ViewPage {
         );
     }
 
-    /// The user asked to start a session with `items`: the bar says it is starting until
-    /// [`ViewPage::start_ended`]; asked again meanwhile, nothing more starts.
+    /// The user asked to start a session with `items`: its draft opens ([`StartWith`]), the
+    /// selection ends.
     fn begin_start(&mut self, items: Vec<ItemKey>, cx: &mut Context<Self>) {
-        if self.choice.starting() {
-            return;
-        }
-        self.choice.set_starting(true);
-        self.rechoose(cx);
+        self.clear_chosen(cx);
         cx.emit(StartWith(items));
-        cx.notify();
-    }
-
-    /// The session asked for started (the selection ends), or could not (it stays).
-    pub fn start_ended(&mut self, started: bool, cx: &mut Context<Self>) {
-        self.choice.set_starting(false);
-        if started {
-            self.clear_chosen(cx);
-        }
-        self.rechoose(cx);
         cx.notify();
     }
 

@@ -97,23 +97,27 @@ code_font = "Red Hat Mono"      # an installed font (the bundled JetBrains Mono,
 reduce_motion = true            # true or false (the system's, the default)
 ```
 
-A session started with several items chosen together (the inbox's selection, a view's) starts
-at once with the default agent, in a new empty folder made for it under `root`, named for when
-it starts (`2026-12-12T10-31-04Z`, `-2` after it when two start in the same second). Without
-`root`, that is the data directory's `sessions` (`~/.local/share/gargouille/sessions` on Linux).
-Deleting the session removes its folder only while it is still empty: what the agent wrote there
-stays. Should Gargouille stop between making the folder and storing the session (a crash), that
-empty folder stays under the root, Gargouille's no longer: nothing removes it. Settings › Agents
-shows the folder and changes it; writing the default there removes the key.
+A new session (Agents › New session, `+`, or several items chosen together: the inbox's selection, a
+view's) opens at once as a draft with the default agent: nothing runs and nothing is made until its
+first message, and closing it before leaves nothing. Its first message starts it in a new empty
+folder made for it under `root`, named for when it starts (`2026-12-12T10-31-04Z`, `-2` after it
+when two start in the same second). Without `root`, that is the data directory's `sessions`
+(`~/.local/share/gargouille/sessions` on Linux). Deleting the session removes its folder only while
+it is still empty: what the agent wrote there stays. Should Gargouille stop between making the
+folder and storing the session (a crash), that empty folder stays under the root, Gargouille's no
+longer: nothing removes it. Settings › Agents shows the folder and changes it; writing the default
+there removes the key.
 
-A new session can work in one of your own git clones. Gargouille looks for them under
-`clone_roots`, three folders deep at most (`~/src/github.com/acme/widget`), leaving out hidden
-folders, links and what is inside a clone; without `clone_roots`, under your home directory's
-`github`, `gitlab`, `src`, `code`, `projects`, `repos`, `git`, `dev` and `workspace`. Each clone is
-matched by its remotes to your connections' repositories (`origin` first). The list is kept while
-Gargouille runs and looked for again in the background every few minutes; Gargouille's own clones
-(under the data directory's `clones`) are listed after yours. `clone_roots = []` turns it off:
-your clones are not looked for. The paths are whole: `~` is not your home directory there.
+Gargouille looks for your own git clones, for a new session to work in (the picker under the
+composer comes with [#694](https://github.com/axel7083/gargouille/issues/694); until then a new
+session about no item works in its scratch folder). It looks under `clone_roots`, three folders deep
+at most (`~/src/github.com/acme/widget`), leaving out hidden folders, links and what is inside a
+clone; without `clone_roots`, under your home directory's `github`, `gitlab`, `src`, `code`,
+`projects`, `repos`, `git`, `dev` and `workspace`. Each clone is matched by its remotes to your
+connections' repositories (`origin` first). The list is kept while Gargouille runs and looked for
+again in the background every few minutes; Gargouille's own clones (under the data directory's
+`clones`) are listed after yours. `clone_roots = []` turns it off: your clones are not looked for.
+The paths are whole: `~` is not your home directory there.
 
 `[appearance]` is how every window looks, changed by Settings › Appearance and applied at once to
 every window. `theme = "system"` follows the desktop's light or dark while Gargouille runs;

@@ -17,9 +17,10 @@ use gargouille_engine::look_at_file;
 use gargouille_model::agent::{
     Attachment, Delivery, MAX_ATTACHMENT_BYTES, MAX_PROMPT_BYTES, PromptBlock, PromptSupport, Undeliverable, uri_name,
 };
-use gargouille_ui::{Attached, AttachmentChip};
+use gargouille_ui::tokens::ControlSize;
+use gargouille_ui::{Attached, AttachmentChip, Button, ButtonVariant, Composer, IconName};
 use gpui_kit::{
-    AppContext as _, Context, ElementId, EventEmitter, Image, ImageFormat, ImageSource, PathPromptOptions,
+    App, AppContext as _, Context, ElementId, Entity, EventEmitter, Image, ImageFormat, ImageSource, PathPromptOptions,
     SharedString, Task,
 };
 
@@ -157,6 +158,47 @@ impl Pending {
             None => chip.detail(self.detail(support)),
         }
     }
+}
+
+/// `composer` taking what `attachments` holds, for an agent taking `support` (`None`: not known
+/// yet, as a draft's agent before it starts), the message's text `written` bytes long: pasted,
+/// dropped or picked with its button (`attach`), each a chip saying how it goes or why it cannot,
+/// removed with its ×; Send blocked, saying why, while one cannot go.
+pub(crate) fn attach_to(
+    composer: Composer,
+    attachments: &Entity<Attachments>,
+    support: Option<PromptSupport>,
+    written: usize,
+    attach: &'static str,
+    cx: &App,
+) -> Composer {
+    let problems = attachments.read(cx).problems(support, written);
+    let chips: Vec<_> = attachments
+        .read(cx)
+        .pending()
+        .iter()
+        .zip(problems)
+        .enumerate()
+        .map(|(index, (pending, problem))| {
+            let label = rust_i18n::t!("session.attachment.remove", name = pending.name()).into_owned();
+            let attachments = attachments.clone();
+            // The composer keeps the keyboard's place.
+            pending.chip(support, problem).on_remove(label, move |_, _, cx| {
+                attachments.update(cx, |attachments, cx| attachments.remove(index, cx));
+            })
+        })
+        .collect();
+    let choosing = attachments.clone();
+    let button = Button::icon(attach, IconName::Plus, text("session.composer.attach"))
+        .variant(ButtonVariant::Ghost)
+        .size(ControlSize::Sm)
+        .on_click(move |_, _, cx| choosing.update(cx, |attachments, cx| attachments.choose(cx)));
+    let mut composer = composer.takes_attachments(true).attach_button(button);
+    // While one cannot go, Send says why instead of sending.
+    if let Some(refusal) = attachments.read(cx).refusal(support, written) {
+        composer = composer.send_blocked(refusal);
+    }
+    composer.attachments(super::start::fold_labels(), chips)
 }
 
 /// What a message being written has attached, in order. Its owner shows the chips and sends

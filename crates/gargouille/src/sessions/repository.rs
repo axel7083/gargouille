@@ -149,12 +149,10 @@ impl NewSessionForm {
         repository.chosen = path;
         repository.error = None;
         let before = self.places.get(self.place).copied();
-        if let Some(about) = &self.about {
-            self.places = places(about)
-                .into_iter()
-                .filter(|place| own || !matches!(place, Place::Git(gargouille_model::agent::WorktreeAt::Change(_))))
-                .collect();
-        }
+        self.places = places(&self.about)
+            .into_iter()
+            .filter(|place| own || !matches!(place, Place::Git(gargouille_model::agent::WorktreeAt::Change(_))))
+            .collect();
         self.place = before
             .and_then(|before| self.places.iter().position(|place| *place == before))
             .unwrap_or_default();

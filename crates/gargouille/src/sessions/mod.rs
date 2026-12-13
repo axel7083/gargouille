@@ -13,6 +13,7 @@ mod background;
 mod changes;
 mod conversation;
 mod details;
+mod draft;
 mod links;
 mod panel;
 mod push;
@@ -28,10 +29,12 @@ use gargouille_model::agent::{
     Workplace, WorktreeAt, WorktreeRequest,
 };
 use gargouille_model::{ItemKey, ItemRef, ItemState, ItemType, SourceIdentity};
+use gargouille_ui::tokens::ControlSize;
 use gargouille_ui::{
-    AgentState, AlertDialog, AlertVariant, Dialog, Empty, Field, Form, GroupedList, IconName, IndexPath, Input,
-    InputState, ItemMark, ListBox, ListGroup, Menu, MenuItem, Notification, RadioGroup, SearchableVec, Select,
-    SelectState, SessionRow as SessionRowView, open_alert_dialog, open_dialog, push_notification,
+    AgentState, AlertDialog, AlertVariant, Button, ButtonVariant, Dialog, DropdownMenu, Empty, Field, Form,
+    GroupedList, IconName, IndexPath, Input, InputState, ItemMark, ListBox, ListGroup, Menu, MenuItem, Notification,
+    RadioGroup, SearchableVec, Select, SelectState, SessionRow as SessionRowView, open_alert_dialog, open_dialog,
+    push_notification,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Task, Window, div};
@@ -39,6 +42,7 @@ use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, SharedString, Su
 pub use self::background::SessionBackground;
 pub use self::changes::SessionChanges;
 pub use self::details::SessionDetails;
+pub use self::draft::{DraftEvent, DraftPanel};
 pub use self::links::{Linked, Listed, Margin, OpenHandler};
 pub use self::panel::{SessionPanel, SessionView};
 pub(crate) use self::start::{Reads, conversation_start};
@@ -115,6 +119,8 @@ pub fn explain(error: &Error) -> SharedString {
         Error::Attachment(error) => rust_i18n::t!("session.error.attachment", why = error.to_string())
             .into_owned()
             .into(),
+        // A first message that did not start its session: why.
+        Error::Unsent(unsent) => explain(&unsent.error),
         error => error.to_string().into(),
     }
 }
@@ -364,7 +370,8 @@ struct NewSessionForm {
     agents: Vec<ConfiguredAgent>,
     agent: Entity<SelectState<SearchableVec<SharedString>>>,
     folder: Entity<InputState>,
-    about: Option<ItemKey>,
+    /// The item it is about.
+    about: ItemKey,
     /// The connection a worktree is made through; where it may work, and the one chosen.
     git: Option<String>,
     places: Vec<Place>,
@@ -409,6 +416,51 @@ pub(crate) fn start_picker_label(agents: &[ConfiguredAgent], chosen: Option<&str
     }
 }
 
+/// The agent picker where a conversation starts, its button `id`: the agents of `list`, the one
+/// `chosen` (the default until the user chooses) checked, each given to `choose`; the way to
+/// Settings › Agents after them (`settings`). It says when the agents are being read, and when
+/// none is installed.
+pub(crate) fn agent_picker(
+    id: &'static str,
+    list: Entity<SessionList>,
+    chosen: Option<String>,
+    choose: impl Fn(String, &mut Window, &mut App) + 'static,
+    settings: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> DropdownMenu {
+    let label = start_picker_label(list.read(cx).agents(), chosen.as_deref());
+    let (choose, settings) = (std::rc::Rc::new(choose), std::rc::Rc::new(settings));
+    DropdownMenu::new(
+        Button::new(id, label)
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm),
+        // The agents are read when the menu opens, not on every frame.
+        move |_, cx| {
+            let list = list.read(cx);
+            let checked = list.agent_for(chosen.as_deref()).map(|agent| agent.id.clone());
+            let menu = list.agents().iter().fold(Menu::new(), |menu, agent| {
+                let (choose, id) = (std::rc::Rc::clone(&choose), agent.id.clone());
+                menu.item(
+                    MenuItem::new(agent_label(agent))
+                        .checked(Some(&agent.id) == checked.as_ref())
+                        .on_click(move |_, window, cx| choose(id.clone(), window, cx)),
+                )
+            });
+            let menu = if list.agents().is_empty() {
+                menu
+            } else {
+                menu.separator()
+            };
+            let settings = std::rc::Rc::clone(&settings);
+            menu.item(
+                MenuItem::new(text("start.agent.settings"))
+                    .icon(IconName::Settings2)
+                    .on_click(move |_, window, cx| settings(window, cx)),
+            )
+        },
+    )
+}
+
 /// Offers the configured agents in `form`'s picker, `chosen` (the user's choice, where the
 /// conversation starts) selected, or else the default one.
 fn fill_agents(
@@ -437,28 +489,24 @@ fn fill_agents(
     });
 }
 
-/// Opens the form starting a session (about `about`, when it is about an item: in a worktree
-/// when Gargouille's git reaches its repository), agent `chosen` selected in it (the default
-/// one when none is); once it started, `started` opens it.
+/// Opens the form starting a session about item `about` (in a worktree when Gargouille's git
+/// reaches its repository), agent `chosen` selected in it (the default one when none is); once
+/// it started, `started` opens it. A session about no item starts from a draft
+/// ([`DraftPanel`]).
 pub fn new_session(
     bridge: &Entity<Bridge>,
-    about: Option<About>,
+    about: &About,
     chosen: Option<String>,
     started: impl Fn(StartedSession, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let git = about.as_ref().and_then(|about| about.git.clone());
-    let picked = match (&about, &git) {
-        (Some(about), Some(connection)) => Some((connection.clone(), about.key.path().to_owned())),
-        _ => None,
-    };
-    let places = match (&about, &git) {
-        (Some(about), Some(_)) => places(&about.key),
-        _ => Vec::new(),
-    };
-    let about = about.map(|about| about.key);
-    let about = about.as_ref();
+    let git = about.git.clone();
+    let picked = git
+        .as_ref()
+        .map(|connection| (connection.clone(), about.key.path().to_owned()));
+    let places = if git.is_some() { places(&about.key) } else { Vec::new() };
+    let about = &about.key;
     let (engine, list) = {
         let bridge = bridge.read(cx);
         (Arc::clone(bridge.engine()), bridge.sessions().clone())
@@ -477,7 +525,7 @@ pub fn new_session(
         agents: Vec::new(),
         agent,
         folder,
-        about: about.cloned(),
+        about: about.clone(),
         git,
         places,
         place: 0,
@@ -506,10 +554,7 @@ pub fn new_session(
     });
     form.update(cx, |form, _| form.following = Some(following));
     let started: Started = std::rc::Rc::new(started);
-    let title = match about {
-        Some(key) => rust_i18n::t!("session.new.title_about", item = engine.reference(key)).into_owned(),
-        None => text("session.new.title").to_string(),
-    };
+    let title = rust_i18n::t!("session.new.title_about", item = engine.reference(about)).into_owned();
     open_dialog(window, cx, move |_, cx| {
         let (body, start, engine, started) = (form.clone(), form.clone(), Arc::clone(&engine), started.clone());
         let starting = {
@@ -696,13 +741,13 @@ fn start_from(
             .map(|agent| (agent.id.clone(), SharedString::from(agent.name.clone())));
         let folder = own_clone.unwrap_or_else(|| PathBuf::from(state.folder.read(cx).value().trim()));
         // In git: through the item's connection, in its repository.
-        let worktree = match (state.places.get(state.place), &state.git, &state.about) {
-            (Some(Place::Git(at)), Some(connection), Some(about)) => Some(WorktreeRequest {
+        let worktree = match (state.places.get(state.place), &state.git) {
+            (Some(Place::Git(at)), Some(connection)) => Some(WorktreeRequest {
                 connection: connection.clone(),
                 repository: state
                     .repository
                     .as_ref()
-                    .map_or_else(|| about.path().to_owned(), |repository| repository.chosen.clone()),
+                    .map_or_else(|| state.about.path().to_owned(), |repository| repository.chosen.clone()),
                 at: *at,
             }),
             _ => None,
@@ -721,7 +766,7 @@ fn start_from(
     };
     let in_git = worktree.is_some();
     let options = StartOptions {
-        about: about.clone().map(SessionAbout::Item),
+        about: Some(SessionAbout::Item(about.clone())),
         ..StartOptions::default()
     };
     let workplace = match worktree {
@@ -751,7 +796,7 @@ fn start_from(
                     StartedSession {
                         key,
                         agent: name,
-                        about,
+                        about: Some(about),
                     },
                     window,
                     cx,

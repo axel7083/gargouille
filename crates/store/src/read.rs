@@ -162,11 +162,16 @@ pub(crate) fn revision(connection: &Connection) -> Result<Revision> {
         })
 }
 
-const ITEM_COLUMNS: &str = "items.key, items.connection, items.item_type, items.title, items.state, items.url,
+pub(crate) const ITEM_COLUMNS: &str =
+    "items.key, items.connection, items.item_type, items.title, items.state, items.url,
      items.author, items.author_is_bot, items.created_at, items.updated_at, items.ext, items.author_avatar";
 
 /// How many columns [`ITEM_COLUMNS`] holds: what a query reads after them starts there.
-const ITEM_WIDTH: usize = 12;
+pub(crate) const ITEM_WIDTH: usize = 12;
+
+/// The labels of the items whose keys `?1` lists (a JSON array).
+pub(crate) const LABELS_OF: &str =
+    "SELECT key, name, color FROM item_labels WHERE key IN (SELECT value FROM json_each(?1)) ORDER BY key, name";
 
 const BOARD_COLUMNS: &str = "feed_items.position, feed_items.board_status, feed_items.board_color";
 
@@ -648,7 +653,37 @@ impl<'a> Reader<'a> {
         Ok(labels)
     }
 
-    fn with_labels(&self, mut item: Item) -> Result<Item> {
+    /// `items` with their labels, in one query.
+    pub(crate) fn with_labels_of(&self, items: &mut [Item]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let keys: Vec<String> = items.iter().map(|item| item.key.to_string()).collect();
+        let keys = serde_json::to_string(&keys).map_err(|error| Error::Corrupt {
+            column: "items.key",
+            reason: error.to_string(),
+        })?;
+        let mut statement = self.connection.prepare_cached(LABELS_OF)?;
+        let mut labels: HashMap<String, Vec<Label>> = HashMap::new();
+        for row in statement.query_map([keys], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                Label {
+                    name: row.get(1)?,
+                    color: row.get(2)?,
+                },
+            ))
+        })? {
+            let (key, label) = row?;
+            labels.entry(key).or_default().push(label);
+        }
+        for item in items {
+            item.labels = labels.remove(&item.key.to_string()).unwrap_or_default();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn with_labels(&self, mut item: Item) -> Result<Item> {
         let mut statement = self
             .connection
             .prepare_cached("SELECT name, color FROM item_labels WHERE key = ?1 ORDER BY name")?;
@@ -671,7 +706,7 @@ fn with_labels(mut item: Item, labels: &mut HashMap<String, Vec<Label>>) -> Item
 }
 
 /// Reads the item columns starting at `at` (see [`ITEM_COLUMNS`]); labels come separately.
-fn item_from(row: &Row<'_>, at: usize) -> Result<Item> {
+pub(crate) fn item_from(row: &Row<'_>, at: usize) -> Result<Item> {
     let key: String = row.get(at)?;
     let item_type: String = row.get(at + 2)?;
     let state: String = row.get(at + 4)?;

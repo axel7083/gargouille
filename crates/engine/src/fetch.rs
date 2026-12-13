@@ -32,8 +32,27 @@ pub(crate) struct Fetches {
 struct State {
     reading: HashSet<ItemKey>,
     missed: HashMap<ItemKey, Instant>,
-    /// Connections a lookup found rate limited or unreachable, passed by until then.
-    limited: HashMap<String, Instant>,
+    /// Connections a lookup found rate limited or unreachable, passed by until then, and why.
+    limited: HashMap<String, (Instant, PassedBy)>,
+}
+
+/// Why a lookup passes a connection by.
+#[derive(Debug, Clone)]
+enum PassedBy {
+    /// Its source said it is rate limited, until when if it said.
+    RateLimited(Option<Timestamp>),
+    /// It could not be reached.
+    Unreachable(String),
+}
+
+impl PassedBy {
+    /// What a request through it would fail with.
+    fn error(self) -> gargouille_source::Error {
+        match self {
+            Self::RateLimited(reset_at) => gargouille_source::Error::RateLimited { reset_at },
+            Self::Unreachable(why) => gargouille_source::Error::Unreachable(why),
+        }
+    }
 }
 
 /// How long a connection a lookup found unreachable (or rate limited, its source not saying
@@ -66,18 +85,18 @@ impl Fetches {
         state.reading.insert(key.clone())
     }
 
-    /// Passes `connection` by until `until`.
-    fn limit(&self, connection: &str, until: Instant) {
+    /// Passes `connection` by until `until`, for `why`.
+    fn limit(&self, connection: &str, until: Instant, why: PassedBy) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.limited.insert(connection.to_owned(), until);
+        state.limited.insert(connection.to_owned(), (until, why));
     }
 
-    /// Whether `connection` is passed by now.
-    fn is_limited(&self, connection: &str) -> bool {
+    /// Why `connection` is passed by now, if it is.
+    fn passed_by(&self, connection: &str) -> Option<PassedBy> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
-        state.limited.retain(|_, until| *until > now);
-        state.limited.contains_key(connection)
+        state.limited.retain(|_, (until, _)| *until > now);
+        state.limited.get(connection).map(|(_, why)| why.clone())
     }
 
     /// Whether `key` is cached as missing.
@@ -85,6 +104,11 @@ impl Fetches {
     pub(crate) fn missed(&self, key: &ItemKey) -> bool {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.missed.get(key).is_some_and(|at| at.elapsed() < MISS_FOR)
+    }
+
+    /// One of the slots reads take, held while it reads.
+    pub(crate) async fn slot(&self) -> Result<tokio::sync::SemaphorePermit<'_>> {
+        self.slots.acquire().await.map_err(|_| crate::Error::Stopped)
     }
 
     /// `key` was read; `missed` when it is still not stored.
@@ -142,27 +166,12 @@ async fn read(shared: &Shared, key: &ItemKey) -> Result<Read> {
         Reader::None => return Ok(Read::Missed),
     };
     let connector = shared.connector(&connection)?;
-    let _slot = shared
-        .fetches
-        .slots
-        .acquire()
-        .await
-        .map_err(|_| crate::Error::Stopped)?;
+    let _slot = shared.fetches.slot().await?;
     let items = match connector.lookup(&Lookup::Reference(key.clone())).await {
         Ok(items) => items,
         Err(gargouille_source::Error::Unsupported | gargouille_source::Error::NotFound) => return Ok(Read::Missed),
-        Err(gargouille_source::Error::RateLimited { reset_at }) => {
-            let wait = reset_at.map_or(PASS_BY, |reset_at| {
-                let left = u64::try_from(reset_at.0.saturating_sub(Timestamp::now().0)).unwrap_or(0);
-                Duration::from_millis(left).clamp(Duration::from_secs(1), PASS_BY_AT_MOST)
-            });
-            tracing::debug!(connection, "rate limited reading an item by its key");
-            shared.fetches.limit(&connection, Instant::now() + wait);
-            return Ok(Read::Skipped);
-        }
-        Err(gargouille_source::Error::Unreachable(_)) => {
-            tracing::debug!(connection, "unreachable reading an item by its key");
-            shared.fetches.limit(&connection, Instant::now() + PASS_BY);
+        Err(error) if pass_by(shared, &connection, &error) => {
+            tracing::debug!(connection, "reading an item by its key: {error}");
             return Ok(Read::Skipped);
         }
         Err(error) => {
@@ -208,20 +217,58 @@ fn connection_of(shared: &Shared, key: &ItemKey) -> Reader {
                 .connections
                 .get(&connection.id)
                 .is_some_and(|state| state.connected)
-                && !limited(&status, &connection.id)
-                && !shared.fetches.is_limited(&connection.id)
+                && refusal(&status, shared, &connection.id).is_none()
         })
         .map_or(Reader::NoneNow, |connection| Reader::Connection(connection.id.clone()))
 }
 
-/// Whether the status says `connection` is not to be asked now: its quota spent until it resets,
-/// or it cannot be reached.
-fn limited(status: &crate::Status, connection: &str) -> bool {
-    let Some(state) = status.connections.get(connection) else {
-        return false;
+/// Whether `connection` may be asked something now, by a lookup made on demand (a search at its
+/// source): it is connected, its quota is not spent and it can be reached; else what asking would
+/// fail with.
+pub(crate) fn may_ask(shared: &Shared, connection: &str) -> Result<()> {
+    let status = shared.status.borrow();
+    if !status.connections.get(connection).is_some_and(|state| state.connected) {
+        return Err(crate::Error::NotConnected(connection.to_owned()));
+    }
+    refusal(&status, shared, connection).map_or(Ok(()), |error| Err(error.into()))
+}
+
+/// What a request through `connection` would fail with now, by what the status says (its quota
+/// spent until it resets, it cannot be reached) and what lookups met (a rate limit, no answer);
+/// `None` when it may be asked.
+fn refusal(status: &crate::Status, shared: &Shared, connection: &str) -> Option<gargouille_source::Error> {
+    if let Some(state) = status.connections.get(connection) {
+        if let Some(quota) = state.quota
+            && quota.remaining == 0
+            && quota.reset_at.is_none_or(|reset_at| reset_at > Timestamp::now())
+        {
+            return Some(gargouille_source::Error::RateLimited {
+                reset_at: quota.reset_at,
+            });
+        }
+        if state.offline_since.is_some() {
+            return Some(gargouille_source::Error::Unreachable(
+                state.error.clone().unwrap_or_else(|| "offline".to_owned()),
+            ));
+        }
+    }
+    shared.fetches.passed_by(connection).map(PassedBy::error)
+}
+
+/// Passes `connection` by when a lookup through it met `error`, a rate limit (until it resets,
+/// [`PASS_BY_AT_MOST`] at most) or no answer ([`PASS_BY`]); whether it did.
+pub(crate) fn pass_by(shared: &Shared, connection: &str, error: &gargouille_source::Error) -> bool {
+    let (wait, why) = match error {
+        gargouille_source::Error::RateLimited { reset_at } => (
+            reset_at.map_or(PASS_BY, |reset_at| {
+                let left = u64::try_from(reset_at.0.saturating_sub(Timestamp::now().0)).unwrap_or(0);
+                Duration::from_millis(left).clamp(Duration::from_secs(1), PASS_BY_AT_MOST)
+            }),
+            PassedBy::RateLimited(*reset_at),
+        ),
+        gargouille_source::Error::Unreachable(why) => (PASS_BY, PassedBy::Unreachable(why.clone())),
+        _ => return false,
     };
-    let spent = state
-        .quota
-        .is_some_and(|quota| quota.remaining == 0 && quota.reset_at.is_none_or(|reset_at| reset_at > Timestamp::now()));
-    spent || state.offline_since.is_some()
+    shared.fetches.limit(connection, Instant::now() + wait, why);
+    true
 }

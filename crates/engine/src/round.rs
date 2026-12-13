@@ -17,6 +17,7 @@ use gargouille_source::ReferenceContext;
 use gargouille_store::EntryRow;
 
 use crate::inbox::{self, InboxList, InboxQuery, InboxRow, ItemView, Known, StoredItem};
+use crate::palette::{self, PaletteResults};
 use crate::views::{self, ViewDefinition, ViewId, ViewInfo, ViewRow};
 use crate::{Error, Result, Shared, briefs};
 
@@ -44,6 +45,9 @@ pub struct RoundQuery {
     pub subagents: Vec<SessionKey>,
     /// These sessions' transcripts, each over its window ([`crate::Engine::session_window`]).
     pub windows: Vec<(SessionKey, Window)>,
+    /// What the command palette finds for this text in the store ([`crate::Engine::palette_search`],
+    /// without reading a link's item from its source).
+    pub palette: Option<String>,
 }
 
 /// What a round read, all of it of the store at [`Round::revision`]; each part in its query's
@@ -72,6 +76,8 @@ pub struct Round {
     pub subagents: Vec<(SessionKey, Result<Vec<SessionSummary>>)>,
     /// Each session's transcript over its window.
     pub windows: Vec<SessionWindow>,
+    /// What the command palette found.
+    pub palette: Option<Result<PaletteResults>>,
 }
 
 /// A session's transcript, as a round read it.
@@ -100,6 +106,7 @@ struct StoreState {
     sessions: Option<Result<Vec<SessionSummary>>>,
     subagents: Vec<(SessionKey, Result<Vec<SessionSummary>>)>,
     windows: Vec<SessionWindow>,
+    palette: Option<Result<palette::Stored>>,
 }
 
 impl RoundQuery {
@@ -127,9 +134,12 @@ pub(crate) async fn read(shared: &Shared, query: RoundQuery) -> Result<Round> {
         None
     };
     let logins = shared.logins.all();
+    // What the palette was asked, read against the source kinds before the store.
+    let palette_asked = query.palette.as_deref().map(|text| palette::Asked::read(shared, text));
     let asked = query.clone();
+    let asked_palette = palette_asked.clone();
     let stored = shared
-        .store(move |store| store.read(|r| read_stored(r, &asked, logins)))
+        .store(move |store| store.read(|r| read_stored(r, &asked, asked_palette.as_ref(), logins)))
         .await?;
     let StoreState {
         revision,
@@ -140,6 +150,7 @@ pub(crate) async fn read(shared: &Shared, query: RoundQuery) -> Result<Round> {
         sessions,
         subagents,
         windows,
+        palette: stored_palette,
     } = stored;
     let (entries, known) = entries.unwrap_or_default();
     let unread = |why: &str| Error::View(format!("the views made cannot be read: {why}"));
@@ -214,6 +225,9 @@ pub(crate) async fn read(shared: &Shared, query: RoundQuery) -> Result<Round> {
         sessions,
         subagents,
         windows,
+        palette: stored_palette
+            .zip(palette_asked)
+            .map(|(stored, asked)| stored.map(|stored| stored.results(shared, &asked, revision))),
     })
 }
 
@@ -222,6 +236,7 @@ pub(crate) async fn read(shared: &Shared, query: RoundQuery) -> Result<Round> {
 fn read_stored(
     r: &gargouille_store::Reader<'_>,
     query: &RoundQuery,
+    palette: Option<&palette::Asked>,
     logins: std::collections::HashMap<String, String>,
 ) -> gargouille_store::Result<StoreState> {
     let revision = r.revision()?;
@@ -273,6 +288,7 @@ fn read_stored(
             }
         })
         .collect();
+    let palette = palette.map(|asked| palette::Stored::read_in(r, asked).map_err(Error::from));
     Ok(StoreState {
         revision,
         entries,
@@ -282,6 +298,7 @@ fn read_stored(
         sessions,
         subagents,
         windows,
+        palette,
     })
 }
 

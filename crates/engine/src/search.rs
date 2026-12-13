@@ -134,12 +134,8 @@ fn matches(filter: &Filter, row: &InboxRow) -> bool {
     match filter {
         Filter::Text(_) => true,
         Filter::Repo(repo) => {
-            let path = item.key.path().to_lowercase();
-            let project = match item.key.item() {
-                gargouille_model::ItemRef::Ticket(key) => key.split('-').next().unwrap_or_default().to_lowercase(),
-                _ => String::new(),
-            };
-            path == *repo || path.ends_with(&format!("/{repo}")) || (!project.is_empty() && project == *repo)
+            let container = item.key.container().to_lowercase();
+            container == *repo || container.ends_with(&format!("/{repo}"))
         }
         Filter::Author(author) => item
             .author

@@ -5,7 +5,8 @@
 
 -- One row per item, whichever feed or lookup brought it.
 CREATE TABLE items (
-  key            TEXT PRIMARY KEY,
+  id             INTEGER PRIMARY KEY,           -- its row in item_search (kept by VACUUM, unlike a plain rowid)
+  key            TEXT NOT NULL UNIQUE,
   kind           TEXT NOT NULL,                 -- source kind: github, gitlab, jira
   host           TEXT NOT NULL,                 -- github.com, gitlab.acme.com, issues.redhat.com
   connection     TEXT NOT NULL,                 -- connection id (sources.toml) that last read it: its tokens
@@ -26,6 +27,20 @@ CREATE TABLE items (
 CREATE INDEX items_updated   ON items (updated_at DESC);
 CREATE INDEX items_container ON items (kind, host, container);
 CREATE INDEX items_rev       ON items (rev);
+CREATE INDEX items_number    ON items (number COLLATE NOCASE, updated_at DESC, key);
+
+-- The full-text index of the items (the command palette's search), one row per item, its rowid
+-- the item's id. The writer keeps it in step with items, item_labels and details, in the same
+-- transaction: what an item says of itself (title, reference, author, repository, labels) as it
+-- is stored, what its details say (description, comments) once they are read.
+CREATE VIRTUAL TABLE item_search USING fts5 (
+  title, reference, author, repository, labels, description, comments,
+  tokenize = 'unicode61 remove_diacritics 2',
+  prefix = '2 3'
+);
+-- Its ranking (`ORDER BY rank`), each column's weight in bm25: what an item says of itself weighs
+-- more than a word deep in its text.
+INSERT INTO item_search (item_search, rank) VALUES ('rank', 'bm25(10.0, 8.0, 3.0, 3.0, 3.0, 1.0, 0.5)');
 
 -- Labels, so lists show coloured labels without opening the item.
 CREATE TABLE item_labels (

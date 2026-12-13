@@ -19,6 +19,7 @@ mod llm_calls;
 mod read;
 mod repositories;
 mod review;
+mod search;
 mod sessions;
 mod views;
 mod worktrees;
@@ -34,16 +35,18 @@ pub use briefs::{BriefRow, NewBrief, OutcomeRow, WrittenRow};
 pub use folds::CommentFold;
 pub use llm_calls::{LlmCallRow, NewLlmCall, NewPrice, SpendRow};
 pub use read::{ConnectionRow, Details, EntryRow, FeedRow, Reader, Tier, UserState, WriteRow};
+pub use search::{SearchField, Snippet, TextHit};
 pub use sessions::{NewSession, TERMINAL_OUTPUT_KEPT, UntoldEvent};
 pub use views::{NewView, StoredView};
 pub use write::{FeedCursor, Origin, StillFailing, Writer};
 
 /// The cache's schema version: bump it with any change to `sql/cache.sql`, or to what a
 /// cached value means (a source's details read differently).
-pub const CACHE_VERSION: i64 = 9;
+pub const CACHE_VERSION: i64 = 10;
 
 const CACHE: &str = include_str!("../sql/cache.sql");
 const CACHE_TABLES: &[&str] = &[
+    "item_search",
     "repositories",
     "repository_lists",
     "item_labels",

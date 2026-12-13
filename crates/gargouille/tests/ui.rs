@@ -18767,13 +18767,11 @@ fn the_appearance_page_shows_what_settings_toml_says(cx: &mut TestAppContext) {
     .unwrap();
 }
 
-/// The rem of `window`'s last frame: the text size every token scales from.
+/// The rem of the last frame gpui drew of `window` by itself (the test draws none): the text size
+/// every token scales from, as gpui-kit's root sets it.
 fn rem(cx: &mut TestAppContext, window: AnyWindowHandle) -> gpui_kit::Pixels {
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        window.rem_size()
-    })
-    .unwrap()
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, _| window.rem_size()).unwrap()
 }
 
 #[gpui_kit::test]
@@ -18854,6 +18852,29 @@ fn the_code_font_is_the_bundled_one_unless_chosen(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
+    // Small, as the mockup draws them (`ControlSize::Sm`, as its menu triggers), at either density.
+    for density in [1usize, 0] {
+        click(cx, window, gpui_kit::ElementId::from(("appearance-density", density)));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let small = gargouille_ui::tokens::ControlSize::Sm
+                .height()
+                .to_pixels(window.rem_size());
+            for select in [
+                "appearance-text-size-select",
+                "appearance-code-font-select",
+                "appearance-language-select",
+            ] {
+                assert_eq!(
+                    window.find(select).bounds().size.height,
+                    small,
+                    "{select}, density {density}"
+                );
+            }
+        })
+        .unwrap();
+    }
+    click(cx, window, gpui_kit::ElementId::from(("appearance-density", 1usize)));
     // The bundled family comes first.
     choose_option(cx, window, "appearance-code-font-select", -1);
     cx.update_window(window, |_, window, cx| {

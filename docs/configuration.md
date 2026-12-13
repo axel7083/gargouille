@@ -121,8 +121,8 @@ every window. `theme = "system"` follows the desktop's light or dark while Gargo
 every text, space and control scales with it. `code_font` is the family diffs, terminals and code
 blocks are drawn in: Settings › Appearance offers the installed monospace fonts; a font no longer
 installed draws in JetBrains Mono, the file keeping its name. `reduce_motion` stops spinners and
-panels from animating; without it, Gargouille follows the system's setting while it runs. A default
-is no key (motion following the system included). A Light or Dark theme is forced on the native
+panels from animating; without it, Gargouille follows the system's setting: on Linux as it
+changes, on macOS and Windows each time a Gargouille window comes forward. A default is no key (motion following the system included). A Light or Dark theme is forced on the native
 windows too (their title bar, on macOS); System leaves them to the desktop.
 
 Without the file, the defaults hold. A file without a `version`, with one there is none of, of

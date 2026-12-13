@@ -2,7 +2,8 @@
 //! `[appearance]` holds for every window at once, those open and those opened later: the theme
 //! (System follows the desktop while Gargouille runs; Light or Dark is forced on the native
 //! windows too), the density, the text size, the code font, and whether motion is reduced (as the
-//! system says until chosen).
+//! system says until chosen: followed as it changes on Linux, read again as a window comes forward
+//! on macOS and Windows).
 
 use std::path::PathBuf;
 
@@ -158,7 +159,9 @@ impl SharedSettings {
     }
 
     /// The installed monospace families, sorted, the bundled one among them; `None` while they
-    /// are looked for. The first call starts looking ([`theme::monospace_families`]: every
+    /// are looked for. The kit asks for it as the picker first opens, which its `Select` does not
+    /// tell yet ([#755](https://github.com/axel7083/gargouille/issues/755)): the Appearance page
+    /// asks as it opens. The first call starts looking ([`theme::monospace_families`]: every
     /// installed family is loaded, off the main thread), once for the app; it notifies when they
     /// are found.
     pub fn monospace_families(&mut self, cx: &mut Context<Self>) -> Option<&[SharedString]> {
@@ -177,6 +180,13 @@ impl SharedSettings {
             Monospace::Found(families) => Some(families),
             Monospace::NotLooked | Monospace::Looking(_) => None,
         }
+    }
+
+    /// A window came forward: the system's reduced motion is read again, for the platforms that
+    /// do not say when it changes (macOS and Windows: gpui-base follows it live on Linux only). A
+    /// choice of the user's (`reduce_motion` set) stays.
+    pub fn window_came_forward(cx: &mut App) {
+        gpui_kit::base::apply_system_reduce_motion(cx);
     }
 
     /// A window says it is light or dark: it opened, or the desktop turned. System follows it;

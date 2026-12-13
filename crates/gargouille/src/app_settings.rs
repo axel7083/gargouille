@@ -54,8 +54,8 @@ pub struct Appearance {
     /// The family code is drawn in (diffs, terminals, code blocks); `None`: the bundled
     /// [`MONO_FAMILY`](gargouille_ui::theme::MONO_FAMILY).
     pub code_font: Option<String>,
-    /// Whether spinners and panels stop animating; `None`: as the system says, followed while
-    /// Gargouille runs.
+    /// Whether spinners and panels stop animating; `None`: as the system says, followed as it
+    /// changes on Linux and read again as a window comes forward on macOS and Windows.
     pub reduce_motion: Option<bool>,
 }
 

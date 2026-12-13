@@ -3,7 +3,7 @@
 //! holds at once in every window and is written to `settings.toml` ([`SharedSettings`]).
 
 use gargouille_ui::theme;
-use gargouille_ui::tokens::Width;
+use gargouille_ui::tokens::{ControlSize, Width};
 use gargouille_ui::{
     AlertVariant, IndexPath, Item, ItemGroup, ItemSize, Notification, RadioCard, RadioCards, SearchableListItem,
     SearchableVec, Select, SelectEvent, SelectState, Switch, ThemePreview, Toggle, ToggleGroup, push_notification,
@@ -142,7 +142,9 @@ fn code_fonts_of(shared: &Entity<SharedSettings>, cx: &mut App) -> Vec<Pick<Opti
 
 impl AppearanceSelects {
     /// The selects of the Appearance page, as `settings.toml` says; the installed monospace
-    /// families start being looked for (once for the app), the code font's choices.
+    /// families start being looked for (once for the app), the code font's choices. As the page
+    /// opens rather than the picker: the kit's `Select` does not say it opened
+    /// ([#755](https://github.com/axel7083/gargouille/issues/755)).
     pub(super) fn new(settings: &Entity<Settings>, window: &mut Window, cx: &mut Context<SettingsPageView>) -> Self {
         let shared = settings.read(cx).app.clone();
         let appearance = shared.read(cx).settings().appearance.clone();
@@ -297,13 +299,13 @@ fn theme_section(shared: &Entity<SharedSettings>, appearance: &Appearance) -> An
     )
 }
 
-/// A select at the end of a settings row, as wide as the kit's (`select-disabled-reason`).
+/// A select at the end of a settings row: small, as the mockup's menu triggers.
 fn select<V: SearchableListItem + 'static>(
     id: &'static str,
     state: &Entity<SelectState<SearchableVec<V>>>,
     label: SharedString,
 ) -> Select<SearchableVec<V>> {
-    Select::new(id, state, label).w(Width::Field.times(1.6))
+    Select::new(id, state, label).size(ControlSize::Sm)
 }
 
 /// The text size, the density (Comfortable or Compact) and the code font.

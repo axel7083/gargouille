@@ -1516,44 +1516,18 @@ impl SessionPanel {
         (views, push)
     }
 
-    /// `composer` taking attachments: pasted, dropped or picked with its button, each a chip
-    /// saying how it goes to the agent or why it cannot, removed with its ×; Send blocked, saying
-    /// why, while one cannot go.
+    /// `composer` taking attachments ([`super::attachments::attach_to`]), for this session's
+    /// agent.
     fn with_attachments(&self, composer: Composer, cx: &mut Context<Self>) -> Composer {
-        let support = self.prompt_support();
-        let attachments = self.attachments.clone();
         let written = self.composer.read(cx).input().read(cx).value().len();
-        let problems = attachments.read(cx).problems(support, written);
-        let chips: Vec<_> = attachments
-            .read(cx)
-            .pending()
-            .iter()
-            .zip(problems)
-            .enumerate()
-            .map(|(index, (pending, problem))| {
-                let label = rust_i18n::t!("session.attachment.remove", name = pending.name()).into_owned();
-                pending.chip(support, problem).on_remove(
-                    label,
-                    cx.listener(move |panel, _: &ClickEvent, _, cx| panel.remove_attachment(index, cx)),
-                )
-            })
-            .collect();
-        let attach = Button::icon("session-attach", IconName::Plus, text("session.composer.attach"))
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Sm)
-            .on_click(move |_, _, cx| attachments.update(cx, |attachments, cx| attachments.choose(cx)));
-        let mut composer = composer.takes_attachments(true).attach_button(attach);
-        // While one cannot go, Send says why instead of sending.
-        if let Some(refusal) = self.attachments.read(cx).refusal(support, written) {
-            composer = composer.send_blocked(refusal);
-        }
-        composer.attachments(super::start::fold_labels(), chips)
-    }
-
-    /// Removes attachment `index` (the composer keeps the keyboard's place).
-    fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.attachments
-            .update(cx, |attachments, cx| attachments.remove(index, cx));
+        super::attachments::attach_to(
+            composer,
+            &self.attachments,
+            self.prompt_support(),
+            written,
+            "session-attach",
+            cx,
+        )
     }
 
     /// What went wrong, said above the composer: reading the session, what the user did, the file

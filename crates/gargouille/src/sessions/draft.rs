@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use gargouille_engine::{Engine, Started};
 use gargouille_model::ItemKey;
-use gargouille_model::agent::{ConfiguredAgent, FirstMessage, SessionDraft, StartOptions, Workplace};
+use gargouille_model::agent::{Attachment, ConfiguredAgent, FirstMessage, SessionDraft, StartOptions, Workplace};
 use gargouille_ui::tokens::{Space, Width};
 use gargouille_ui::{Alert, AlertVariant, Composer, ComposerEvent, ComposerState, ComposerStatus, Prompt};
 use gpui_kit::prelude::*;
@@ -25,6 +25,7 @@ use gpui_kit::{
     Window, div,
 };
 
+use super::attachments::{Attachments, AttachmentsChanged};
 use super::{Reads, conversation_start, explain};
 use crate::settings::Settings;
 use crate::state::Bridge;
@@ -54,6 +55,8 @@ pub struct DraftPanel {
     bridge: Entity<Bridge>,
     engine: Arc<Engine>,
     composer: Entity<ComposerState>,
+    /// What the user attached to the first message: kept until the session started.
+    attachments: Entity<Attachments>,
     /// The agent the user chose in its picker; the default one until they do.
     agent: Option<String>,
     /// The items its agent reads with the first message, linked to the session; each removable.
@@ -94,12 +97,23 @@ impl DraftPanel {
         let engine = Arc::clone(bridge.read(cx).engine());
         let composer = cx.new(|cx| ComposerState::new(placeholder(None, bridge, cx), window, cx));
         let list = bridge.read(cx).sessions().clone();
+        let attachments = cx.new(|_| Attachments::default());
         let subscriptions = vec![
-            cx.subscribe_in(&composer, window, |draft, _, event: &ComposerEvent, window, cx| {
-                if let ComposerEvent::Send(prompt) = event {
-                    draft.send(prompt, window, cx);
-                }
-            }),
+            cx.subscribe_in(
+                &composer,
+                window,
+                |draft, _, event: &ComposerEvent, window, cx| match event {
+                    ComposerEvent::Send(prompt) => draft.send(prompt, window, cx),
+                    ComposerEvent::Attach(attached) => {
+                        let attached = attached.clone();
+                        draft
+                            .attachments
+                            .update(cx, |attachments, cx| attachments.attach(attached, cx));
+                    }
+                    ComposerEvent::Stop => {}
+                },
+            ),
+            cx.subscribe(&attachments, |_, _, AttachmentsChanged, cx| cx.notify()),
             // The agents, once read, are named in it.
             cx.observe_in(&list, window, |draft, _, window, cx| {
                 draft.refresh_placeholder(window, cx);
@@ -109,6 +123,7 @@ impl DraftPanel {
             bridge: bridge.clone(),
             engine,
             composer,
+            attachments,
             agent: None,
             items,
             settings,
@@ -117,6 +132,13 @@ impl DraftPanel {
             error: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// What went wrong, said under it: the start, else the file chooser.
+    fn problem(&self, cx: &App) -> Option<SharedString> {
+        self.error
+            .clone()
+            .or_else(|| self.attachments.read(cx).error().cloned())
     }
 
     /// Its composer.
@@ -128,7 +150,10 @@ impl DraftPanel {
     /// Nothing done in it yet: no item to read, nothing written, no start asked.
     #[must_use]
     pub fn untouched(&self, cx: &App) -> bool {
-        self.items.is_empty() && self.starting.is_none() && self.composer.read(cx).is_empty(cx)
+        self.items.is_empty()
+            && self.starting.is_none()
+            && self.composer.read(cx).is_empty(cx)
+            && self.attachments.read(cx).pending().is_empty()
     }
 
     /// The session its first message started, for its tab to show; once.
@@ -166,6 +191,13 @@ impl DraftPanel {
         if self.starting.is_some() {
             return;
         }
+        // What keeps an attachment from going is known before any agent starts (Send is
+        // blocked then: should a message reach here, it is refused, said why).
+        if let Some(refusal) = self.attachments.read(cx).refusal(None, prompt.text.len()) {
+            self.error = Some(refusal);
+            cx.notify();
+            return;
+        }
         let agent = {
             let list = self.bridge.read(cx).sessions().read(cx);
             agent_to_start(list.agents(), self.agent.as_deref()).cloned()
@@ -192,9 +224,16 @@ impl DraftPanel {
                 ..StartOptions::default()
             },
         };
+        let sent: Vec<Attachment> = self
+            .attachments
+            .read(cx)
+            .pending()
+            .iter()
+            .map(|pending| pending.attachment().clone())
+            .collect();
         let message = FirstMessage {
             text: prompt.text.clone(),
-            attachments: Vec::new(),
+            attachments: sent.clone(),
             items,
         };
         let start = self.engine.start_with_message(draft, message);
@@ -210,6 +249,15 @@ impl DraftPanel {
                         draft
                             .composer
                             .update(cx, |composer, cx| composer.accept(&prompt, window, cx));
+                        // What was sent leaves; what was attached meanwhile stays.
+                        draft.attachments.update(cx, |attachments, cx| {
+                            let rest: Vec<_> = attachments
+                                .take(cx)
+                                .into_iter()
+                                .filter(|pending| !sent.contains(pending.attachment()))
+                                .collect();
+                            attachments.put_back(rest, cx);
+                        });
                         draft.started = Some(DraftStarted { started, agent: name });
                         cx.emit(DraftEvent::Started);
                     }
@@ -298,6 +346,9 @@ impl Render for DraftPanel {
         .hint(text("session.composer.hint"))
         .status(status)
         .agent(picker);
+        let written = self.composer.read(cx).input().read(cx).value().len();
+        // What the user attached comes first, before the items the agent reads.
+        let composer = super::attachments::attach_to(composer, &self.attachments, None, written, "draft-attach", cx);
         let bridge = self.bridge.read(cx);
         let start = conversation_start(
             "draft-start",
@@ -333,7 +384,7 @@ impl Render for DraftPanel {
                     .px(Space::Xl)
                     .pb(Space::Md)
                     // Found by its id and named by its words: the design system's alert is neither.
-                    .children(self.error.clone().map(|problem| {
+                    .children(self.problem(cx).map(|problem| {
                         div()
                             .id("draft-problem")
                             .test_support()

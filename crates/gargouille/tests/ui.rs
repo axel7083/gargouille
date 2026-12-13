@@ -19365,7 +19365,7 @@ fn session_of(
     write_agents(dir, &args);
     let (window, workspace) = open_workspace(cx, setup(dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     // What the agent takes is known: the chips can say how each goes.
     wait_until(cx, window, |_, cx| {
         let shell = workspace.read(cx).shell().unwrap().read(cx);
@@ -19420,9 +19420,14 @@ fn paste_in_composer(
 
 /// Drops `paths` on the open session's composer.
 fn drop_on_composer(cx: &mut TestAppContext, window: AnyWindowHandle, paths: &[PathBuf]) {
+    drop_on(cx, window, "session-composer", paths);
+}
+
+/// Drops `paths` on composer `composer`.
+fn drop_on(cx: &mut TestAppContext, window: AnyWindowHandle, composer: &'static str, paths: &[PathBuf]) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        let position = window.find("session-composer").bounds().center();
+        let position = window.find(composer).bounds().center();
         let paths = gpui_kit::ExternalPaths(paths.to_vec().into());
         window.dispatch_event(
             gpui_kit::PlatformInput::FileDrop(gpui_kit::FileDropEvent::Entered { position, paths }),
@@ -19440,11 +19445,16 @@ fn drop_on_composer(cx: &mut TestAppContext, window: AnyWindowHandle, paths: &[P
 
 /// The composer's attachment chips, in order: their names.
 fn chips_in(window: &mut Window) -> Vec<String> {
-    if window.try_find("session-composer").is_none() {
+    chips_within(window, "session-composer")
+}
+
+/// The attachment chips of composer `composer`, in order: their names.
+fn chips_within(window: &mut Window, composer: &'static str) -> Vec<String> {
+    if window.try_find(composer).is_none() {
         return Vec::new();
     }
     window
-        .within("session-composer")
+        .within(composer)
         .find_all_by_role(Role::Group)
         .into_iter()
         .filter(|chip| {
@@ -19748,23 +19758,19 @@ fn a_first_message_on_a_start_with_items_gives_them_before_its_attachments(cx: &
     wait_until(cx, window, |window, _| {
         (1..=3).all(|n| window.try_find(row_id(n)).is_some())
     });
-    let key = start_with_chosen(cx, window, &workspace, &[3, 2, 1]);
-    wait_until(cx, window, |window, _| {
-        (1..=3).all(|n| window.try_find(session_chip(n)).is_some())
-    });
-    wait_until(cx, window, |_, cx| {
-        let shell = workspace.read(cx).shell().unwrap().read(cx);
-        shell.session_panel(key).unwrap().read(cx).prompt_support().is_some()
-    });
+    // The draft of a session with items 3, 2 and 1: a file attached to its first message.
+    draft_with_chosen(cx, window, &workspace, &[3, 2, 1]);
     let log = dir.0.join("build.log");
     std::fs::write(&log, "error: it failed").unwrap();
-    drop_on_composer(cx, window, std::slice::from_ref(&log));
-    wait_until(cx, window, |window, _| chips_in(window) == ["build.log"]);
+    drop_on(cx, window, "draft-composer", std::slice::from_ref(&log));
+    wait_until(cx, window, |window, _| {
+        chips_within(window, "draft-composer") == ["build.log"]
+    });
     // What the user attached comes first, before the items the agent reads: never folded away.
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         let first = window
-            .within("session-composer")
+            .within("draft-composer")
             .find_all_by_role(Role::Group)
             .into_iter()
             .next()
@@ -19773,7 +19779,7 @@ fn a_first_message_on_a_start_with_items_gives_them_before_its_attachments(cx: &
     })
     .unwrap();
 
-    send(cx, window, &workspace, key, "look");
+    send_draft(cx, window, "look");
     wait_until(cx, window, |_, _| !prompts_received(&recorded).is_empty());
     let prompt = prompts_received(&recorded).remove(0);
     let at = |said: &str| prompt.find(said).unwrap_or_else(|| panic!("{said} in {prompt}"));
@@ -19783,19 +19789,9 @@ fn a_first_message_on_a_start_with_items_gives_them_before_its_attachments(cx: &
         prompt.rfind("https://").unwrap() < at(r#""name":"build.log""#),
         "{prompt}"
     );
-}
-
-/// The items the open session's composer's field holds as mentions (tokens), in order.
-fn composer_mentions(cx: &mut TestAppContext, workspace: &gpui_kit::Entity<Workspace>, key: SessionKey) -> Vec<String> {
-    let input = composer_input(cx, workspace, key);
-    cx.update(|cx| {
-        input
-            .read(cx)
-            .tokens()
-            .iter()
-            .map(|span| span.token().id().to_string())
-            .collect()
-    })
+    // Sent: the session's tab has no chip left; nothing is attached to its next message.
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    assert_eq!(composer_chips(cx, window), Vec::<String>::new());
 }
 
 #[gpui_kit::test]
@@ -19811,50 +19807,61 @@ fn a_mention_survives_a_refused_send_and_its_item_goes_with_the_next(cx: &mut Te
     wait_until(cx, window, |window, _| {
         (1..=3).all(|n| window.try_find(row_id(n)).is_some())
     });
-    // A session on its start with items 1 and 2: its first message gives them, and those it
+    // The draft of a session with items 1 and 2: its first message gives them, and those it
     // mentions.
     let key3 = key(3).to_string();
-    let session = start_with_chosen(cx, window, &workspace, &[2, 1]);
-    wait_until(cx, window, |_, cx| {
-        let shell = workspace.read(cx).shell().unwrap().read(cx);
-        shell
-            .session_panel(session)
-            .unwrap()
-            .read(cx)
-            .prompt_support()
-            .is_some()
-    });
+    draft_with_chosen(cx, window, &workspace, &[2, 1]);
     let notes = dir.0.join("notes.md");
     std::fs::write(&notes, "# Bug").unwrap();
-    drop_on_composer(cx, window, std::slice::from_ref(&notes));
-    wait_until(cx, window, |window, _| painted(window).contains("MD · 5 B · embedded"));
-    // Gone before it is sent: the engine refuses the message.
+    drop_on(cx, window, "draft-composer", std::slice::from_ref(&notes));
+    wait_until(cx, window, |window, _| {
+        chips_within(window, "draft-composer") == ["notes.md"]
+    });
+    // Gone before it is sent: the message is refused, before any agent starts.
     std::fs::remove_file(&notes).unwrap();
 
     // Item 3 mentioned by its page, pasted: an item in the field.
-    send(
-        cx,
-        window,
-        &workspace,
-        session,
-        "compare https://example.com/acme/widget/pull/3 ",
-    );
+    send_draft(cx, window, "compare https://example.com/acme/widget/pull/3 ");
     wait_until(cx, window, |window, _| {
-        window
-            .try_find(gpui_kit::ElementId::from(("session-problem", 0usize)))
-            .is_some()
+        window.try_find(gpui_kit::ElementId::from("draft-problem")).is_some()
     });
     assert!(prompts_received(&recorded).is_empty(), "nothing sent");
+    let (mentions, text) = cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let draft = shell.active_draft().unwrap().read(cx);
+        let input = draft.composer().read(cx).input().read(cx);
+        let mentions: Vec<String> = input
+            .tokens()
+            .iter()
+            .map(|span| span.token().id().to_string())
+            .collect();
+        (mentions, input.value().to_string())
+    });
+    assert_eq!(mentions, [key3], "the mention is still an item");
+    assert!(text.starts_with("compare "), "{text}");
     assert_eq!(
-        composer_mentions(cx, &workspace, session),
-        [key3],
-        "the mention is still an item"
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            chips_within(window, "draft-composer")
+        })
+        .unwrap(),
+        ["notes.md"],
+        "what was attached stays"
     );
-    assert!(composer_text(cx, &workspace, session).starts_with("compare "));
 
     // Without the file, the message goes, with the item it mentions.
     click(cx, window, child_of("session-attachment-0", "remove"));
-    let input = composer_input(cx, &workspace, session);
+    let input = cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        shell
+            .active_draft()
+            .unwrap()
+            .read(cx)
+            .composer()
+            .read(cx)
+            .input()
+            .clone()
+    });
     cx.update_window(window, |_, window, cx| {
         let focus = gpui_kit::Focusable::focus_handle(input.read(cx), cx);
         window.focus(&focus, cx);

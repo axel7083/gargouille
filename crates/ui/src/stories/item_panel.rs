@@ -651,12 +651,12 @@ fn issue_start_frame(window: &mut Window, cx: &mut App) -> AnyElement {
     let start = crate::ConversationStart::new(
         "start",
         "Start a conversation about acme/infra#57",
-        crate::Composer::new("start-box", &input, "Message to Claude", "Send", "Stop").agent(DropdownMenu::new(
-            Button::new("start-agent", "Claude · Opus")
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm),
-            |_, _| Menu::new().item(MenuItem::new("Claude").checked(true)),
-        )),
+        crate::Composer::new("start-box", &input, "Message to Claude", "Send", "Stop"),
+    )
+    .settings_label("Session settings")
+    .setting(
+        crate::SessionSetting::new("start-agent", "Agent", IconName::Bot, "Claude · Opus")
+            .menu(|_, _| Menu::new().item(MenuItem::new("Claude").checked(true))),
     )
     .context_label("Claude reads")
     .context(chip(

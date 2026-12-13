@@ -42,6 +42,6 @@ pub use row::ItemRow;
 pub use session::SessionRow;
 pub use settings::{ConfigMenu, ConfigPicker, ContextUsage};
 pub use source::SourceMark;
-pub use start::ConversationStart;
+pub use start::{ConversationStart, SessionSetting};
 pub use trace::{LineStatus, Marker, Questionnaire, Trace, TraceLine};
 pub use turn::{Confirmation, Plan, tool_icon};

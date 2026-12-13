@@ -504,7 +504,10 @@ impl Composer {
         self
     }
 
-    /// The agent: a [`DropdownMenu`](crate::DropdownMenu) of the configured ones.
+    /// The agent: a [`DropdownMenu`](crate::DropdownMenu) of the configured ones, in the toolbar
+    /// of a conversation's composer. Not on a [`ConversationStart`](crate::ConversationStart):
+    /// there the agent is its first [`SessionSetting`](crate::SessionSetting), under the composer,
+    /// and comes back here once the first message is sent.
     #[must_use]
     pub fn agent(mut self, agent: impl IntoElement) -> Self {
         self.agent = Some(agent.into_any_element());

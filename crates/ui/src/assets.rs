@@ -60,6 +60,12 @@ icon_assets!(
         // A comment on a whole file; adding a reaction to a comment.
         MessageSquarePlus,
         FaceSlightlySmilingPlus,
+        // Where a new session runs: a scratch folder, a new worktree, a repository to clone, and
+        // a search that found nothing.
+        FolderDot,
+        GitBranchPlus,
+        Download,
+        SearchX,
     ]
 );
 
@@ -116,6 +122,20 @@ mod tests {
             gpui_kit::assets::IconName::Power.path(),
             gpui_kit::component::IconName::Inbox.path(),
         ] {
+            assert!(Assets.load(&path).unwrap().is_some_and(|svg| !svg.is_empty()), "{path}");
+        }
+    }
+
+    #[test]
+    fn where_a_session_runs_has_its_icons() {
+        use gpui_kit::assets::IconName;
+        for icon in [
+            IconName::FolderDot,
+            IconName::GitBranchPlus,
+            IconName::Download,
+            IconName::SearchX,
+        ] {
+            let path = icon.path();
             assert!(Assets.load(&path).unwrap().is_some_and(|svg| !svg.is_empty()), "{path}");
         }
     }

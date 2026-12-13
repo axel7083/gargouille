@@ -55,6 +55,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: icons,
         },
         Story {
+            component: "Icon",
+            name: "icons-workplace",
+            size: size(rems(37.), rems(2.75)),
+            render: icons_workplace,
+        },
+        Story {
             component: "Markdown",
             name: "markdown-forge-margin",
             size: size(rems(30.), rems(60.)),
@@ -646,6 +652,28 @@ fn diff_column(window: &mut Window, cx: &mut App) -> AnyElement {
 }
 
 /// Icons on their own: each tone at each size, then as rows and messages use them.
+/// Where a new session runs: a scratch folder, a new worktree, a repository to clone, a search
+/// that found nothing.
+fn icons_workplace(_: &mut Window, _: &mut App) -> AnyElement {
+    let icon = |icon, text: &'static str| {
+        div()
+            .flex()
+            .items_center()
+            .gap(Space::Xs)
+            .child(Icon::new(icon))
+            .child(Label::new(text))
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(Space::Lg)
+        .child(icon(IconName::FolderDot, "Scratch folder"))
+        .child(icon(IconName::GitBranchPlus, "New worktree"))
+        .child(icon(IconName::Download, "Clone"))
+        .child(icon(IconName::SearchX, "No match"))
+        .into_any_element()
+}
+
 fn icons(_: &mut Window, _: &mut App) -> AnyElement {
     let tones = [
         IconTone::Default,

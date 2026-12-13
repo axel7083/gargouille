@@ -268,7 +268,7 @@ impl ActiveSurfaces for App {
 
 impl Surfaces {
     /// The surfaces of the dark or the light mode.
-    fn of(dark: bool) -> Self {
+    pub(crate) fn of(dark: bool) -> Self {
         let pick = |dark_color: u32, light_color: u32| Hsla::from(rgb(if dark { dark_color } else { light_color }));
         Self {
             canvas: pick(0x26_28_2C, 0xE9_EA_EE),

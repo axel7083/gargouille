@@ -12,9 +12,11 @@ use super::Story;
 use crate::tokens::{ControlSize, Space, Width};
 use crate::{
     Button, ButtonVariant, Checkbox, Combobox, ComboboxState, Field, FieldRow, Form, FormSection, IconName, IndexPath,
-    Input, InputState, RadioGroup, SearchableVec, Select, SelectGroup, SelectState, Switch, Textarea, TextareaState,
+    Input, InputState, RadioCard, RadioCards, RadioGroup, SearchableVec, Select, SelectGroup, SelectState, Switch,
+    Textarea, TextareaState, ThemePreview,
 };
 
+#[expect(clippy::too_many_lines, reason = "one entry per story, read top to bottom")]
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
@@ -64,6 +66,24 @@ pub(super) fn stories() -> Vec<Story> {
             name: "radio-group-descriptions",
             size: size(rems(30.), rems(9.)),
             render: radio_group_descriptions,
+        },
+        Story {
+            component: "RadioCards",
+            name: "radio-cards-theme",
+            size: size(rems(36.), rems(7.)),
+            render: radio_cards_theme,
+        },
+        Story {
+            component: "RadioCards",
+            name: "radio-cards-descriptions",
+            size: size(rems(36.), rems(6.)),
+            render: radio_cards_descriptions,
+        },
+        Story {
+            component: "ThemePreview",
+            name: "theme-previews",
+            size: size(rems(30.), rems(5.)),
+            render: theme_previews,
         },
         Story {
             component: "Input",
@@ -462,5 +482,35 @@ fn form(window: &mut Window, cx: &mut App) -> AnyElement {
                 .action(Button::new("cancel", "Cancel"))
                 .action(Button::new("save", "Save").variant(ButtonVariant::Primary)),
         )
+        .into_any_element()
+}
+
+/// The theme's cards, as Settings › Appearance draws them: the system's chosen.
+fn radio_cards_theme(_: &mut Window, _: &mut App) -> AnyElement {
+    RadioCards::new("theme", "Theme")
+        .card(RadioCard::new("System").preview(ThemePreview::new("system-preview", None)))
+        .card(RadioCard::new("Light").preview(ThemePreview::new("light-preview", Some(false))))
+        .card(RadioCard::new("Dark").preview(ThemePreview::new("dark-preview", Some(true))))
+        .selected(Some(0))
+        .max_w(Width::Dialog)
+        .into_any_element()
+}
+
+/// Cards without a picture, a line under each name; none chosen yet.
+fn radio_cards_descriptions(_: &mut Window, _: &mut App) -> AnyElement {
+    RadioCards::new("density", "Density")
+        .card(RadioCard::new("Comfortable").description("More room around each row."))
+        .card(RadioCard::new("Compact").description("More rows in the lists."))
+        .into_any_element()
+}
+
+/// The pictures alone: the system's, light, dark.
+fn theme_previews(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .gap(Space::Md)
+        .child(div().flex_1().child(ThemePreview::new("system", None)))
+        .child(div().flex_1().child(ThemePreview::new("light", Some(false))))
+        .child(div().flex_1().child(ThemePreview::new("dark", Some(true))))
         .into_any_element()
 }

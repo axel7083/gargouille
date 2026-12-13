@@ -251,3 +251,133 @@ fn a_grouped_select_chooses_across_groups(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// The theme's cards, the chosen one kept by the view, as Settings keeps it.
+struct Themes {
+    chosen: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl Render for Themes {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (chosen, view) = (self.chosen.clone(), cx.entity().downgrade());
+        div().child(
+            gargouille_ui::RadioCards::new("theme", "Theme")
+                .card(
+                    gargouille_ui::RadioCard::new("System")
+                        .description("Follows the desktop")
+                        .preview(gargouille_ui::ThemePreview::new("system-preview", None)),
+                )
+                .card(gargouille_ui::RadioCard::new("Light"))
+                .card(gargouille_ui::RadioCard::new("Dark"))
+                .selected(Some(self.chosen.get()))
+                .on_change(move |index, _, cx| {
+                    chosen.set(*index);
+                    view.update(cx, |_, cx| cx.notify()).ok();
+                }),
+        )
+    }
+}
+
+fn themes(cx: &mut TestAppContext) -> (std::rc::Rc<std::cell::Cell<usize>>, &mut VisualTestContext) {
+    init(cx);
+    let chosen = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (_, cx) = cx.add_window_view({
+        let chosen = chosen.clone();
+        |_, _| Themes { chosen }
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    (chosen, cx)
+}
+
+/// The card ids of the theme's group, in order.
+fn card(index: usize) -> gpui_kit::ElementId {
+    (gpui_kit::ElementId::from("theme"), index.to_string()).into()
+}
+
+#[gpui_kit::test]
+fn radio_cards_are_a_named_group_of_radios(cx: &mut TestAppContext) {
+    let (_, cx) = themes(cx);
+    cx.update(|window, _| {
+        let group = window.find("theme");
+        assert_eq!(group.role(), Some(Role::RadioGroup));
+        assert_eq!(group.label(), Some("Theme"));
+        let names: Vec<_> = (0..3)
+            .map(|index| {
+                let card = window.find(card(index));
+                assert_eq!(card.role(), Some(Role::RadioButton));
+                (card.label().map(str::to_owned), card.checked())
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                (Some("System".to_owned()), Some(true)),
+                (Some("Light".to_owned()), Some(false)),
+                (Some("Dark".to_owned()), Some(false)),
+            ],
+            "each card named, the chosen one checked"
+        );
+        assert_eq!(window.find(card(0)).description(), Some("Follows the desktop"));
+    });
+}
+
+#[gpui_kit::test]
+fn arrows_move_between_radio_cards_and_space_or_enter_picks(cx: &mut TestAppContext) {
+    let (chosen, cx) = themes(cx);
+    cx.update(|window, cx| {
+        window.focus_next(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(card(0)).focused(),
+            Some(true),
+            "Tab lands on the chosen card"
+        );
+        window.press("right", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(card(1)).focused(), Some(true), "Right moves on");
+    });
+    assert_eq!(chosen.get(), 0, "moving does not pick");
+    cx.update(|window, cx| window.press("space", cx));
+    assert_eq!(chosen.get(), 1, "Space picks the focused card");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.press("right", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+    });
+    assert_eq!(chosen.get(), 2, "Enter picks too");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(card(2)).checked(), Some(true));
+        window.press("home", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(card(0)).focused(), Some(true), "Home goes to the first");
+    });
+}
+
+#[gpui_kit::test]
+fn a_click_picks_a_radio_card(cx: &mut TestAppContext) {
+    let (chosen, cx) = themes(cx);
+    cx.update(|window, cx| window.click(card(2), cx));
+    assert_eq!(chosen.get(), 2);
+}
+
+#[gpui_kit::test]
+fn radio_cards_are_one_tab_stop(cx: &mut TestAppContext) {
+    let (_, cx) = themes(cx);
+    let reached: Vec<Vec<bool>> = (0..3)
+        .map(|_| {
+            cx.update(|window, cx| {
+                window.focus_next(cx);
+                window.render_frame(cx);
+                (0..3)
+                    .map(|index| window.find(card(index)).focused() == Some(true))
+                    .collect()
+            })
+        })
+        .collect();
+    assert!(
+        reached.iter().all(|focused| focused == &[true, false, false]),
+        "Tab only ever reaches the chosen card, the window's one stop: {reached:?}"
+    );
+}

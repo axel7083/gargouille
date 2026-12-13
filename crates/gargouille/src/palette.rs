@@ -183,11 +183,9 @@ impl Palette {
         self.failed = None;
         self.pending = None;
         if query.is_empty() {
-            // The items opened lately are read as the results open.
+            // Emptied: what was found for the text goes (a link's section with it), and the items
+            // opened lately are read again.
             self.found = None;
-            self.searching = None;
-            cx.notify();
-            return;
         }
         self.ask(query.to_owned(), window, cx);
     }
@@ -227,7 +225,8 @@ impl Palette {
     /// The `at`-th result is chosen: an item opens, a command runs, a forge is searched.
     fn choose(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         // What shows is what the last text found: chosen once the engine answers for this one.
-        if self.searching.is_some() {
+        // Nothing typed, what shows is what is chosen: the items opened lately only add to it.
+        if self.searching.is_some() && !self.query.is_empty() {
             self.pending = Some(at);
             return;
         }

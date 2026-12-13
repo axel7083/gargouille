@@ -897,17 +897,16 @@ impl Engine {
         self.spawn(move |shared| Box::pin(async move { palette::search(&shared, text).await }))
     }
 
-    /// The user opened item `key` (a tab shows it): kept as when they last read it, user data,
-    /// so the palette lists it among the items opened lately ([`Engine::palette_search`] with
-    /// nothing typed); the change published.
+    /// The user opened item `key` (a tab shows it): kept, user data, so the palette lists it
+    /// among the items opened lately ([`Engine::palette_search`] with nothing typed). Nothing is
+    /// published: no list shows it, and the palette reads it as it opens.
     pub fn item_opened(&self, key: ItemKey) -> Handle<()> {
         self.spawn(move |shared| {
             Box::pin(async move {
                 let now = Timestamp::now();
-                let ((), commit) = shared
-                    .store(move |store| store.write(|w| w.mark_read(&key, now)))
+                let ((), _unpublished) = shared
+                    .store(move |store| store.write(|w| w.mark_opened(&key, now)))
                     .await?;
-                shared.publish(commit);
                 Ok(())
             })
         })

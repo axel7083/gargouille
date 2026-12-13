@@ -21018,6 +21018,16 @@ fn nothing_typed_the_palette_lists_the_items_opened_lately_first_and_keeps_them_
         );
     })
     .unwrap();
+    // Typed, then emptied: nothing typed again, the same list.
+    cx.simulate_input(window, "a");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(palette_rows(window, "recent").is_empty(), "not while text is typed");
+    })
+    .unwrap();
+    cx.simulate_keystrokes(window, "backspace");
+    wait_until(cx, window, |window, _| palette_rows(window, "recent").len() == 2);
     // The arrows start on the first: Enter opens it.
     cx.simulate_keystrokes(window, "enter");
     cx.run_until_parked();

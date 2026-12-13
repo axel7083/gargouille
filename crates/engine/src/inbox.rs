@@ -58,7 +58,7 @@ pub struct InboxRow {
     pub done: bool,
     /// The feeds it is in.
     pub feeds: Vec<String>,
-    /// The user opened it: a feed says so, or its author is the connection's account.
+    /// The user authored it: a feed says so, or its author is the connection's account.
     pub by_me: bool,
     /// The user moved it by hand ([`crate::Engine::move_to`]), and its source has not changed it
     /// since: their verdict holds.

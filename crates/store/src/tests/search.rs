@@ -561,11 +561,11 @@ fn one_search_over_ten_thousand_items_answers_within_a_frame() {
 }
 
 #[test]
-fn the_items_read_lately_come_the_latest_first_and_outlive_a_restart() {
+fn the_items_opened_lately_come_the_latest_first_change_nothing_and_outlive_a_restart() {
     let dir = TempDir::new();
     let keys_read = |store: &Store, limit: usize| -> Vec<ItemKey> {
         store
-            .read(|r| r.items_read_lately(limit))
+            .read(|r| r.items_opened_lately(limit))
             .unwrap()
             .into_iter()
             .map(|item| item.key)
@@ -577,15 +577,23 @@ fn the_items_read_lately_come_the_latest_first_and_outlive_a_restart() {
             .write(|w| (1..=4).try_for_each(|number| w.put_item(&titled(number, "An item"))))
             .unwrap();
         assert!(keys_read(&store, 10).is_empty(), "none read yet");
-        store.write(|w| w.mark_read(&key(2), Timestamp(10))).unwrap();
-        store.write(|w| w.mark_read(&key(3), Timestamp(20))).unwrap();
-        store.write(|w| w.mark_read(&key(1), Timestamp(30))).unwrap();
+        store.write(|w| w.mark_opened(&key(2), Timestamp(10))).unwrap();
+        store.write(|w| w.mark_opened(&key(3), Timestamp(20))).unwrap();
+        store.write(|w| w.mark_opened(&key(1), Timestamp(30))).unwrap();
         // Read again: it comes first, once.
-        store.write(|w| w.mark_read(&key(2), Timestamp(40))).unwrap();
+        store.write(|w| w.mark_opened(&key(2), Timestamp(40))).unwrap();
         // Read, but not stored (a cache wiped): left out.
-        store.write(|w| w.mark_read(&key(9), Timestamp(50))).unwrap();
+        store.write(|w| w.mark_opened(&key(9), Timestamp(50))).unwrap();
         assert_eq!(keys_read(&store, 10), [key(2), key(1), key(3)]);
         assert_eq!(keys_read(&store, 2), [key(2), key(1)], "the latest only");
+        assert!(
+            store
+                .read(|r| r.changes_since(gargouille_model::Revision(0)))
+                .unwrap()
+                .iter()
+                .all(|(_, change)| change.entity != crate::Entity::ItemState),
+            "an item opened changes nothing a list shows: no round is woken"
+        );
     }
     let store = open(&dir.db());
     assert_eq!(keys_read(&store, 10), [key(2), key(1), key(3)], "kept across a restart");

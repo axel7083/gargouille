@@ -48,7 +48,8 @@ pub struct UserState {
     pub done_version: Option<Timestamp>,
     /// The user's own verdict, if they gave one; see [`UserState::user_care`].
     pub care: Option<Care>,
-    /// When the user read it.
+    /// When the user last opened it in Gargouille (a tab showed it:
+    /// [`Writer::mark_opened`](crate::Writer::mark_opened)); never the source's read state.
     pub read_at: Option<Timestamp>,
     /// The item's update time when the user gave their verdict.
     pub care_version: Option<Timestamp>,

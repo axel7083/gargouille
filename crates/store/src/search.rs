@@ -172,15 +172,15 @@ impl Reader<'_> {
         items.into_iter().map(|item| self.with_labels(item?)).collect()
     }
 
-    /// The stored items the user read lately ([`Writer::mark_read`]: opened), the latest first,
+    /// The stored items the user opened lately ([`Writer::mark_opened`]), the latest first,
     /// `limit` at most: what the command palette lists before anything is typed. User data, so
     /// kept across restarts; an item no longer stored (the cache wiped) is left out.
     ///
     /// # Errors
     ///
     /// When the query fails or a stored value is corrupt.
-    pub fn items_read_lately(&self, limit: usize) -> Result<Vec<Item>> {
-        let mut statement = self.connection.prepare_cached(&sql::READ_LATELY)?;
+    pub fn items_opened_lately(&self, limit: usize) -> Result<Vec<Item>> {
+        let mut statement = self.connection.prepare_cached(&sql::OPENED_LATELY)?;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let items = statement
             .query_map([limit], |row| Ok(item_from(row, 0)))?
@@ -295,8 +295,8 @@ pub(crate) mod sql {
         )
     });
 
-    /// The stored items read, the latest read first, `?1` at most.
-    pub(crate) static READ_LATELY: LazyLock<String> = LazyLock::new(|| {
+    /// The stored items opened, the latest opened first, `?1` at most.
+    pub(crate) static OPENED_LATELY: LazyLock<String> = LazyLock::new(|| {
         format!(
             "SELECT {ITEM_COLUMNS} FROM item_state JOIN items ON items.key = item_state.key
              WHERE item_state.read_at IS NOT NULL

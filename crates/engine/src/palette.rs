@@ -123,7 +123,7 @@ impl Stored {
     pub(crate) fn read_in(r: &gargouille_store::Reader<'_>, asked: &Asked) -> gargouille_store::Result<Self> {
         match asked {
             Asked::Nothing => Ok(Self {
-                recent: r.items_read_lately(PALETTE_RECENT)?,
+                recent: r.items_opened_lately(PALETTE_RECENT)?,
                 ..Self::default()
             }),
             Asked::Link(key) => Ok(Self {

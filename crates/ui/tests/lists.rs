@@ -901,3 +901,79 @@ fn a_grouped_lists_rows_keep_as_much_room_on_both_sides(cx: &mut TestAppContext)
         "the same room at its start and at its end"
     );
 }
+
+/// [`Dismissed`] in a list with the keyboard, as the inbox's: its own focus, a row selected by a
+/// click.
+struct DismissedFocused {
+    focus: FocusHandle,
+    toggled: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl Render for DismissedFocused {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let toggled = self.toggled.clone();
+        div().size_full().child(
+            GroupedList::new("inbox", "Inbox")
+                .keys(&self.focus, None, |_, _, _| {})
+                .group(
+                    ListGroup::new("dismissed", "Dismissed")
+                        .count(1)
+                        .open(true)
+                        .after_count(|_, _| gargouille_ui::InfoTip::new("info", RULED_OUT))
+                        .on_toggle(move |_, _, _| toggled.set(toggled.get() + 1))
+                        .rows(1, |at, _, _| {
+                            ItemRow::new(format!("dismissed-{at}"), ItemType::Issue, ItemState::Open, "An issue")
+                        }),
+                ),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_click_on_an_info_tip_in_a_list_with_the_keyboard_keeps_its_focus(cx: &mut TestAppContext) {
+    init(cx);
+    let toggled = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (view, cx) = cx.add_window_view({
+        let toggled = toggled.clone();
+        |_, cx| DismissedFocused {
+            focus: cx.focus_handle(),
+            toggled,
+        }
+    });
+    let (info, row) = cx.update(|window, cx| {
+        window.render_frame(cx);
+        (window.find("info").bounds(), window.find("dismissed-0").bounds())
+    });
+
+    // The ⓘ keeps the focus a click gives it, and shows its text; the group stays open.
+    cx.simulate_click(info.center(), gpui_kit::Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("info").focused(), Some(true), "the ⓘ has the focus");
+        assert!(window.try_find("info-tip").is_some(), "and shows its text");
+    });
+    assert_eq!(toggled.get(), 0, "the group stays as it was");
+
+    // A row clicked gives the focus to the list, as before.
+    cx.simulate_click(row.center(), gpui_kit::Modifiers::default());
+    cx.run_until_parked();
+    let list_focused = cx.update(|window, cx| view.read(cx).focus.is_focused(window));
+    assert!(list_focused, "a click on a row focuses the list");
+
+    // The group's title keeps the focus a click gives it too, and folds the group.
+    let header = gpui_kit::ElementId::from("dismissed");
+    let title = cx.update(|window, _| window.find((header.clone(), "title")).bounds());
+    cx.simulate_click(title.center(), gpui_kit::Modifiers::default());
+    cx.run_until_parked();
+    let (list_focused, band_focused) = cx.update(|window, cx| {
+        window.render_frame(cx);
+        (
+            view.read(cx).focus.is_focused(window),
+            window.find((header.clone(), "header")).focused(),
+        )
+    });
+    assert!(!list_focused, "the list leaves the focus to the title");
+    assert_eq!(band_focused, Some(true), "the title has the focus");
+    assert_eq!(toggled.get(), 1, "and folds the group");
+}

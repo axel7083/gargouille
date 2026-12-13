@@ -758,7 +758,13 @@ impl RenderOnce for ListBox {
                 };
                 list.track_focus(&focus.tab_stop(true))
                     // A click in it gives it the focus: the arrows go on from the row clicked.
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&click, cx))
+                    // Not a click a control in it took the focus with (an ⓘ, a group's title):
+                    // gpui marks that press handled, and the control keeps its focus.
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        if !window.default_prevented() {
+                            window.focus(&click, cx);
+                        }
+                    })
                     // Shift+F10: the menu of the option selected, at its corner.
                     .on_action(move |_: &ShowContextMenu, window, cx| {
                         // Only its own: a control in it (a group's header) has its own menu.

@@ -43,7 +43,6 @@ pub struct Select<D: SearchableListDelegate + 'static> {
     label: SharedString,
     placeholder: Option<SharedString>,
     disabled: bool,
-    reason: Option<SharedString>,
     size: Option<ControlSize>,
 }
 
@@ -57,7 +56,6 @@ impl<D: SearchableListDelegate + 'static> Select<D> {
             label: label.into(),
             placeholder: None,
             disabled: false,
-            reason: None,
             size: None,
         }
     }
@@ -76,17 +74,6 @@ impl<D: SearchableListDelegate + 'static> Select<D> {
         self
     }
 
-    /// Disabled, for `reason` ("More languages will come"): a group named as the select holds
-    /// it, the reason its accessible description, so a screen reader says why with the select.
-    /// A disabled select takes no focus: show the reason in sight too, as the description of
-    /// its row ([`Item::description`](crate::Item::description)), never on hover only.
-    #[must_use]
-    pub fn disabled_reason(mut self, reason: impl Into<SharedString>) -> Self {
-        self.disabled = true;
-        self.reason = Some(reason.into());
-        self
-    }
-
     /// Its size, instead of the density's.
     #[must_use]
     pub fn size(mut self, size: ControlSize) -> Self {
@@ -100,8 +87,8 @@ impl<D: SearchableListDelegate + 'static> RenderOnce for Select<D> {
         let size = self.size.unwrap_or_else(|| cx.density().size());
         let style = self.style;
         let mut select = KitSelect::new(&self.state)
-            .id(self.id.clone())
-            .accessibility_label(self.label.clone())
+            .id(self.id)
+            .accessibility_label(self.label)
             .disabled(self.disabled)
             .with_size(size.content())
             .h(size.height())
@@ -109,20 +96,7 @@ impl<D: SearchableListDelegate + 'static> RenderOnce for Select<D> {
         if let Some(placeholder) = self.placeholder {
             select = select.placeholder(placeholder);
         }
-        match self.reason {
-            // The kit's select takes no description: the group around it says why, the
-            // caller's style on the group.
-            Some(reason) => div()
-                .id((self.id, "reason"))
-                .test_support()
-                .role(Role::Group)
-                .aria_label(self.label)
-                .aria_description(reason)
-                .child(select.w_full())
-                .refine_style(&style)
-                .into_any_element(),
-            None => select.refine_style(&style).into_any_element(),
-        }
+        select.refine_style(&style)
     }
 }
 

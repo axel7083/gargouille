@@ -67,8 +67,8 @@ pub(super) fn stories() -> Vec<Story> {
     ]
 }
 
-/// Settings rows whose value is a select: one to change, one disabled for a reason, said in sight
-/// under its title and to a screen reader with the select.
+/// Settings rows whose value is a select: one to change, one disabled for a reason. The row says
+/// the reason, in sight under its title and as its accessible description.
 fn select_disabled_reason(window: &mut Window, cx: &mut App) -> AnyElement {
     let state = |key: &'static str, items: Vec<&'static str>, window: &mut Window, cx: &mut App| {
         window.use_keyed_state(key, cx, move |window, cx| {
@@ -94,7 +94,7 @@ fn select_disabled_reason(window: &mut Window, cx: &mut App) -> AnyElement {
                     .description(reason)
                     .action(
                         Select::new("language-select", &language, "Language")
-                            .disabled_reason(reason)
+                            .disabled(true)
                             .w(Width::Field.times(1.6)),
                     ),
             ),

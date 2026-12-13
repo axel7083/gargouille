@@ -213,25 +213,32 @@ fn a_picker_says_which_option_it_sets(cx: &mut TestAppContext) {
     });
 }
 
-/// A settings row whose select is disabled for a reason, said in sight.
+/// Settings rows: one whose select is disabled for a reason its description says, one whose
+/// description is made of parts, one with no description.
 struct Language {
     state: Entity<gargouille_ui::SelectState<gargouille_ui::SearchableVec<&'static str>>>,
 }
 
 impl Render for Language {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let reason = "More languages will come.";
-        div().child(
-            gargouille_ui::Item::new("language")
-                .title("Language")
-                .description(reason)
-                .action(gargouille_ui::Select::new("language-select", &self.state, "Language").disabled_reason(reason)),
-        )
+        div()
+            .child(
+                gargouille_ui::Item::new("language")
+                    .title("Language")
+                    .description("More languages will come.")
+                    .action(gargouille_ui::Select::new("language-select", &self.state, "Language").disabled(true)),
+            )
+            .child(
+                gargouille_ui::Item::new("parts")
+                    .title("Parts")
+                    .description_element(gargouille_ui::Label::new("A part")),
+            )
+            .child(gargouille_ui::Item::new("bare").title("Bare"))
     }
 }
 
 #[gpui_kit::test]
-fn a_select_disabled_for_a_reason_says_why(cx: &mut TestAppContext) {
+fn a_rows_description_says_why_its_select_is_off(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
@@ -248,30 +255,25 @@ fn a_select_disabled_for_a_reason_says_why(cx: &mut TestAppContext) {
     });
     cx.update(|window, cx| {
         window.render_frame(cx);
-        let select = window.find("language-select");
-        assert_eq!(select.role(), Some(Role::ComboBox));
-        assert_eq!(select.label(), Some("Language"));
-        assert_eq!(select.disabled(), Some(true), "it can't be changed");
-        let group = window.find((gpui_kit::ElementId::from("language-select"), "reason"));
-        assert_eq!(group.role(), Some(Role::Group));
-        assert_eq!(group.label(), Some("Language"));
+        let row = window.find("language");
+        assert_eq!(row.label(), Some("Language"), "the row is named by its title");
         assert_eq!(
-            group.description(),
+            row.description(),
             Some("More languages will come."),
-            "a screen reader says why with the select"
+            "a screen reader says the reason after the row's name"
         );
         assert!(
             gpui_kit::base::test_support::texts(window)
                 .iter()
                 .any(|text| text.visible() && text.text() == "More languages will come."),
-            "the reason is in sight, not on hover"
+            "the same string is in sight, not on hover"
         );
-        window.focus_next(cx);
-        window.render_frame(cx);
-        assert_ne!(
-            window.find("language-select").focused(),
-            Some(true),
-            "disabled, it takes no focus: the reason is read in the row"
-        );
+        let select = window.find("language-select");
+        assert_eq!(select.role(), Some(Role::ComboBox));
+        assert_eq!(select.label(), Some("Language"));
+        assert_eq!(select.disabled(), Some(true), "it can't be changed");
+        // A disabled select is no tab stop, so Tab doesn't say the reason yet: #723.
+        assert_eq!(window.find("parts").description(), None, "its parts say themselves");
+        assert_eq!(window.find("bare").description(), None);
     });
 }

@@ -72,6 +72,7 @@ pub struct Item {
     title_tip: Option<TitleTip>,
     escape: Option<Escape>,
     description: Option<AnyElement>,
+    description_text: Option<SharedString>,
     value: Option<AnyElement>,
     value_text: Option<SharedString>,
     actions: Vec<AnyElement>,
@@ -126,6 +127,7 @@ impl Item {
             title_tip: None,
             escape: None,
             description: None,
+            description_text: None,
             value: None,
             value_text: None,
             actions: Vec::new(),
@@ -197,18 +199,30 @@ impl Item {
         self
     }
 
-    /// What it is in a sentence, under the title, quieter: two lines at most.
+    /// What it is in a sentence, under the title, quieter: two lines at most. It is also the
+    /// row's accessible description, so a screen reader says it after the row's name; a reason
+    /// its action is off ("More languages will come.") is said here, as [`Field`](crate::Field)
+    /// says its error.
     #[must_use]
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        let description = description.into();
         let id = (self.id.clone(), "description");
-        self.description = Some(Label::secondary(description).id(id).line_clamp(2).into_any_element());
+        self.description = Some(
+            Label::secondary(description.clone())
+                .id(id)
+                .line_clamp(2)
+                .into_any_element(),
+        );
+        self.description_text = Some(description);
         self
     }
 
-    /// What it is under the title, made of several parts.
+    /// What it is under the title, made of several parts; not an accessible description, the
+    /// parts say themselves.
     #[must_use]
     pub fn description_element(mut self, description: impl IntoElement) -> Self {
         self.description = Some(description.into_any_element());
+        self.description_text = None;
         self
     }
 
@@ -596,7 +610,7 @@ impl RenderOnce for Item {
         let id = self.id.clone();
         let (padding_x, padding_y, gap, radius) = self.size.room();
         let radius = radius.get(cx);
-        let has_description = self.description.is_some();
+        let (has_description, description) = (self.description.is_some(), self.description_text.take());
         // In a list, the list is the tab stop (or the field its keys are in).
         let grouped = self.place != Place::Alone;
         let role = self.role();
@@ -651,6 +665,7 @@ impl RenderOnce for Item {
             .test_support()
             .role(role)
             .aria_label(name.clone())
+            .when_some(description, |item, description| item.aria_description(description))
             .when(grouped || self.selected, |item| item.aria_selected(self.selected))
             .when_some(self.position, |item, (position, count)| {
                 item.aria_position_in_set(position).aria_size_of_set(count)

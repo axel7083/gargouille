@@ -41,8 +41,9 @@ pub enum SearchListEvent {
     Query(SharedString),
     /// A result was chosen (Enter, a click): its place among the results, in order, from 0.
     Confirm(usize),
-    /// The field was left with Escape: the results closed, the field empty, the focus back
-    /// where it was before [`SearchListState::focus`].
+    /// The field was left with Escape (or [`SearchListState::dismiss`]): the results closed, the
+    /// field empty, the focus back where it was before [`SearchListState::focus`]. Not told when
+    /// its owner hands the focus elsewhere ([`SearchListState::dismiss_to`]).
     Dismiss,
 }
 
@@ -68,7 +69,8 @@ impl Target {
 /// Its results open as the field takes the focus or its text changes, and close as the focus
 /// leaves the list (the focus stays where it went) or with Escape. The first Escape empties a
 /// field that is not; the next leaves, the focus back where it was before it came in, by
-/// [`focus`](Self::focus) (the keys) or a press on the field.
+/// [`focus`](Self::focus) (the keys) or a press on the field. A choice that opens something
+/// closes it with the focus handed there ([`dismiss_to`](Self::dismiss_to)).
 pub struct SearchListState {
     input: Entity<InputState>,
     /// The whole list's: its results and their buttons are within, the field too.
@@ -321,6 +323,20 @@ impl SearchListState {
         }
         cx.emit(SearchListEvent::Dismiss);
         cx.notify();
+    }
+
+    /// Closes its results and empties the field, as [`dismiss`](Self::dismiss) does, but hands
+    /// the focus to `focus` rather than back where it was: a choice that opens something (an
+    /// item's composer, a tab) gives it the keys. Its owner, who closes it, is not told
+    /// [`SearchListEvent::Dismiss`]; Escape and a click elsewhere still behave as before.
+    ///
+    /// For a list its owner closes itself, as the [`CommandPalette`](crate::CommandPalette)'s; a
+    /// picker in a popover ([`SessionSetting::search`](crate::SessionSetting::search)) closes
+    /// through its popover, which brings the focus back to its button.
+    pub fn dismiss_to(&mut self, focus: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
+        self.back = None;
+        self.reset(window, cx);
+        window.focus(focus, cx);
     }
 
     /// Back as it was before it was used, whatever closed it (a choice, a click elsewhere): its

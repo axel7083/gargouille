@@ -13,8 +13,8 @@ use crate::theme::ThemeMode;
 use crate::tokens::{ControlSize, Space, Width};
 use crate::{
     Button, ButtonVariant, Checkbox, Combobox, ComboboxState, Field, FieldRow, Form, FormSection, IconName, IndexPath,
-    Input, InputState, RadioCard, RadioCards, RadioGroup, SearchableVec, Select, SelectGroup, SelectState, Switch,
-    Textarea, TextareaState, ThemePreview,
+    Input, InputState, LazySelectState, RadioCard, RadioCards, RadioGroup, SearchableVec, Select, SelectGroup,
+    SelectState, Switch, Textarea, TextareaState, ThemePreview,
 };
 
 #[expect(clippy::too_many_lines, reason = "one entry per story, read top to bottom")]
@@ -109,6 +109,24 @@ pub(super) fn stories() -> Vec<Story> {
             name: "select-grouped",
             size: size(rems(32.), rems(6.5)),
             render: select_grouped,
+        },
+        Story {
+            component: "Select",
+            name: "select-lazy-loading",
+            size: size(rems(32.), rems(14.)),
+            render: select_lazy_loading,
+        },
+        Story {
+            component: "Select",
+            name: "select-lazy-grouped-loading",
+            size: size(rems(32.), rems(16.)),
+            render: select_lazy_grouped_loading,
+        },
+        Story {
+            component: "Select",
+            name: "select-lazy-loaded",
+            size: size(rems(32.), rems(22.)),
+            render: select_lazy_loaded,
         },
         Story {
             component: "Combobox",
@@ -331,6 +349,98 @@ fn select_grouped(window: &mut Window, cx: &mut App) -> AnyElement {
         .child(Select::new("models", &empty, "Model").placeholder("Choose a model"))
         .child(Select::new("models-chosen", &chosen, "Model"))
         .into_any_element()
+}
+
+/// The fonts a code-font picker knows before it opens: the bundled one, and the one chosen.
+const KNOWN_FONTS: [&str; 2] = ["Bundled (JetBrains Mono)", "Fira Code"];
+
+/// Every monospace font the picker finds, once it looks.
+const ALL_FONTS: [&str; 8] = [
+    "Bundled (JetBrains Mono)",
+    "Cascadia Code",
+    "DejaVu Sans Mono",
+    "Fira Code",
+    "IBM Plex Mono",
+    "Iosevka",
+    "Noto Sans Mono",
+    "Source Code Pro",
+];
+
+/// A searchable select of fonts, open, Fira Code chosen: its options found once it opened, and
+/// given if `found`.
+fn select_lazy(key: &'static str, found: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+    let fonts = window.use_keyed_state(key, cx, |window, cx| {
+        let mut fonts = LazySelectState::new(
+            SearchableVec::new(KNOWN_FONTS.to_vec()),
+            "Looking for fonts…",
+            window,
+            cx,
+            |options, window, cx| {
+                SelectState::new(options, Some(IndexPath::default().row(1)), window, cx).searchable(true)
+            },
+        );
+        if found {
+            fonts.set_options(SearchableVec::new(ALL_FONTS.to_vec()), window, cx);
+        }
+        fonts
+    });
+    open_once(key, &fonts.read(cx).select().clone(), window, cx);
+    column()
+        .w(Width::ListPane)
+        .child(Select::lazy(key, fonts.read(cx), "Code font"))
+        .into_any_element()
+}
+
+/// Opens `select` by the keys, once, as the first frame is drawn.
+fn open_once<D>(key: &'static str, select: &gpui_kit::Entity<SelectState<D>>, window: &mut Window, cx: &mut App)
+where
+    D: crate::SearchableListDelegate + 'static,
+    <D::Item as crate::SearchableListItem>::Value: PartialEq + Clone,
+{
+    let opened = window.use_keyed_state((gpui_kit::ElementId::from(key), "opened"), cx, |_, _| false);
+    if !*opened.read(cx) {
+        opened.write(cx, true);
+        let trigger = gpui_kit::Focusable::focus_handle(select.read(cx), cx);
+        window.defer(cx, move |window, cx| {
+            window.focus(&trigger, cx);
+            window.dispatch_action(Box::new(gpui_kit::base::actions::SelectDown), cx);
+        });
+    }
+}
+
+/// Models grouped by their provider, their list just opened while the others are looked for:
+/// the loading row ends the first group's heading, every heading drawn alike.
+fn select_lazy_grouped_loading(window: &mut Window, cx: &mut App) -> AnyElement {
+    let key = "lazy-grouped";
+    let models = window.use_keyed_state(key, cx, |window, cx| {
+        LazySelectState::new(
+            SearchableVec::new(vec![
+                SelectGroup::new("Acme LiteLLM").items(["claude-haiku-5-5", "gpt-5.4-mini"]),
+                SelectGroup::new("Ollama").items(["qwen3"]),
+            ]),
+            "Looking for models…",
+            window,
+            cx,
+            |options, window, cx| SelectState::new(options, Some(IndexPath::default().section(1)), window, cx),
+        )
+    });
+    open_once(key, &models.read(cx).select().clone(), window, cx);
+    column()
+        .w(Width::ListPane)
+        .child(Select::lazy(key, models.read(cx), "Model"))
+        .into_any_element()
+}
+
+/// A code-font picker just opened: the fonts it knows under a loading row, while it looks for
+/// the others.
+fn select_lazy_loading(window: &mut Window, cx: &mut App) -> AnyElement {
+    select_lazy("lazy-loading", false, window, cx)
+}
+
+/// The same picker once the fonts came: every one listed, Fira Code still chosen, the arrows on
+/// it.
+fn select_lazy_loaded(window: &mut Window, cx: &mut App) -> AnyElement {
+    select_lazy("lazy-loaded", true, window, cx)
 }
 
 fn combobox(window: &mut Window, cx: &mut App) -> AnyElement {

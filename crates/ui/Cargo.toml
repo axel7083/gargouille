@@ -132,6 +132,11 @@ required-features = ["test-support"]
 name = "settings"
 required-features = ["test-support"]
 
+# A select whose options come once it opens, opened and moved through in a window.
+[[test]]
+name = "lazy_select"
+required-features = ["test-support"]
+
 # A menu entry with a description, chosen with the pointer and the keyboard in a window.
 [[test]]
 name = "menu"

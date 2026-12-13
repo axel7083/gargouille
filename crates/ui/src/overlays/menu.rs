@@ -6,10 +6,11 @@ use gpui_kit::component::switch::Switch as KitSwitch;
 use gpui_kit::component::{ActiveTheme as _, Icon, Side, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Role, SharedString,
+    Action, Anchor, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Role, SharedString,
     TestSupportExt as _, Window, div,
 };
 
+use super::placement;
 use crate::tokens::{ActiveDensity as _, ControlSize, Space, Typography, TypographyExt as _, Width};
 use crate::{Button, Label};
 
@@ -388,14 +389,29 @@ impl DropdownMenu {
 }
 
 impl RenderOnce for DropdownMenu {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let size = self.trigger.size_or(cx.density().size());
         let menu = self.menu;
         let caret = !self.trigger.is_icon_only();
-        self.trigger
-            .into_kit(size)
-            .dropdown_caret(caret)
-            .dropdown_menu(move |popup, window, cx| menu(window, cx).fill(popup, window, cx))
+        // Under its button, or over it where it doesn't fit under it (#802): measured as it opens.
+        let opening = placement::opening(self.trigger.id(), false, window, cx);
+        let measured = menu.clone();
+        let above = placement::flipped(
+            &opening,
+            false,
+            placement::room(window),
+            move |window, cx| measured(window, cx).build(window, cx).into_any_element(),
+            None,
+            window,
+            cx,
+        );
+        let changed = opening.clone();
+        placement::Tracked::new(self.trigger.into_kit(size).dropdown_caret(caret), opening)
+            .dropdown_menu_with_anchor(
+                if above { Anchor::BottomLeft } else { Anchor::TopLeft },
+                move |popup, window, cx| menu(window, cx).fill(popup, window, cx),
+            )
+            .on_open_change(move |open, _, cx| placement::set_open(&changed, *open, cx))
     }
 }
 

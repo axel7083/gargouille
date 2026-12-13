@@ -5,6 +5,7 @@ mod hover;
 mod info_tip;
 mod layer;
 mod menu;
+mod placement;
 mod suggestions;
 mod tip;
 

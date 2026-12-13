@@ -142,6 +142,11 @@ required-features = ["test-support"]
 name = "menu"
 required-features = ["test-support"]
 
+# A popup near the window's right or bottom edge, inside the window and at its trigger.
+[[test]]
+name = "popup_placement"
+required-features = ["test-support"]
+
 # An alert dialog giving the focus back as it closes, in a window.
 [[test]]
 name = "alert_dialog"

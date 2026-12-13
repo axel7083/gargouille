@@ -193,6 +193,18 @@ pub(super) fn stories() -> Vec<Story> {
             render: title_bar,
         },
         Story {
+            component: "TitleBar",
+            name: "title-bar-center",
+            size: size(rems(80.), rems(2.5)),
+            render: title_bar_center,
+        },
+        Story {
+            component: "TitleBar",
+            name: "title-bar-center-narrow",
+            size: size(rems(24.), rems(2.5)),
+            render: title_bar_center,
+        },
+        Story {
             component: "StatusBar",
             name: "status-bar",
             size: size(rems(44.), rems(2.5)),
@@ -564,6 +576,22 @@ pub(super) fn window_control_labels() -> WindowControlLabels {
 
 fn title_bar(_: &mut Window, _: &mut App) -> AnyElement {
     TitleBar::new("window-bar", "Gargouille", window_control_labels()).into_any_element()
+}
+
+/// A search field in the middle of the bar, centred between its ends; narrow, it gives way.
+fn title_bar_center(window: &mut Window, cx: &mut App) -> AnyElement {
+    let search = window.use_keyed_state("title-bar-search", cx, |window, cx| {
+        crate::InputState::new(window, cx).placeholder("Search commands and items")
+    });
+    TitleBar::new("window-bar", "Gargouille", window_control_labels())
+        .center(
+            crate::Input::new("title-bar-search-field", &search, "Search commands and items")
+                .leading_icon(IconName::Search)
+                .size(crate::tokens::ControlSize::Sm)
+                .w(crate::tokens::Width::Reading.rems())
+                .max_w_full(),
+        )
+        .into_any_element()
 }
 
 fn status_bar(_: &mut Window, _: &mut App) -> AnyElement {

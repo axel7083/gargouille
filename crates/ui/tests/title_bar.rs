@@ -8,18 +8,21 @@ use gargouille_ui::{TitleBar, WindowControlLabels};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{Context, Role, TestAppContext, VisualTestContext, Window, div};
+use gpui_kit::{Context, Role, TestAppContext, TestSupportExt as _, VisualTestContext, Window, div};
 #[cfg(not(target_os = "macos"))]
 use gpui_kit::{Modifiers, MouseButton, point};
 
 struct Window_ {
     closed: Rc<Cell<usize>>,
     title: String,
+    center: bool,
 }
 
 impl Render for Window_ {
+    #[expect(clippy::disallowed_methods, reason = "a test's field, not a size drawn")]
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let closed = self.closed.clone();
+        let center = self.center;
         div().size_full().child(
             TitleBar::new(
                 "window-bar",
@@ -31,7 +34,17 @@ impl Render for Window_ {
                     close: "Close".into(),
                 },
             )
-            .on_close(move |_, _, _| closed.set(closed.get() + 1)),
+            .on_close(move |_, _, _| closed.set(closed.get() + 1))
+            .when(center, |bar| {
+                bar.center(
+                    div()
+                        .id("search")
+                        .test_support()
+                        .w(gpui_kit::rems(20.))
+                        .h(gpui_kit::rems(1.5))
+                        .on_click(|_, _, _| {}),
+                )
+            }),
         )
     }
 }
@@ -41,6 +54,14 @@ fn window(cx: &mut TestAppContext) -> (Rc<Cell<usize>>, &mut VisualTestContext) 
 }
 
 fn window_titled<'a>(cx: &'a mut TestAppContext, title: &str) -> (Rc<Cell<usize>>, &'a mut VisualTestContext) {
+    window_with(cx, title, false)
+}
+
+fn window_with<'a>(
+    cx: &'a mut TestAppContext,
+    title: &str,
+    center: bool,
+) -> (Rc<Cell<usize>>, &'a mut VisualTestContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
@@ -49,7 +70,7 @@ fn window_titled<'a>(cx: &'a mut TestAppContext, title: &str) -> (Rc<Cell<usize>
     let (_, cx) = cx.add_window_view({
         let closed = closed.clone();
         let title = title.to_owned();
-        |_, _| Window_ { closed, title }
+        move |_, _| Window_ { closed, title, center }
     });
     cx.update(|window, cx| window.render_frame(cx));
     (closed, cx)
@@ -207,5 +228,69 @@ fn a_long_title_leaves_the_window_buttons_in_view(cx: &mut TestAppContext) {
             "Close ends at {:?}, in a {width:?} window",
             close.right()
         );
+    });
+}
+
+/// What is in the middle is centred between the bar's ends, whatever the title's length.
+#[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "a test's positions, not sizes drawn")]
+fn the_center_is_centred_between_the_ends(cx: &mut TestAppContext) {
+    let (_, cx) = window_with(cx, "Gargouille", true);
+    cx.update(|window, _| {
+        let start = window.find((gpui_kit::ElementId::from("window-bar"), "start")).bounds();
+        let end = window.find((gpui_kit::ElementId::from("window-bar"), "end")).bounds();
+        let search = window.find("search").bounds();
+        let middle = (start.left() + end.right()) / 2.;
+        let off = (search.center().x - middle).abs();
+        assert!(
+            off < gpui_kit::px(1.),
+            "centred: {:?} against {middle:?}",
+            search.center().x
+        );
+    });
+}
+
+/// The test platform's `start_window_move` is `unimplemented!()`: a press in the middle that
+/// started a move would panic here. What is there takes its presses.
+#[gpui_kit::test]
+fn a_press_in_the_center_is_its_own_not_a_move(cx: &mut TestAppContext) {
+    let (_, cx) = window_with(cx, "Gargouille", true);
+    let at = cx.update(|window, _| window.find("search").bounds().center());
+    let drift = gpui_kit::point(at.x - gpui_kit::Pixels::from(1.0_f32), at.y);
+    cx.simulate_mouse_down(at, gpui_kit::MouseButton::Left, gpui_kit::Modifiers::default());
+    cx.simulate_mouse_move(drift, Some(gpui_kit::MouseButton::Left), gpui_kit::Modifiers::default());
+    cx.simulate_mouse_up(drift, gpui_kit::MouseButton::Left, gpui_kit::Modifiers::default());
+}
+
+/// In a narrow window the title gives way, then the middle: it shrinks, never over the app's icon,
+/// and the window's buttons stay in view.
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "a test's window and sizes, not sizes drawn")]
+fn a_narrow_window_shrinks_the_center_not_the_buttons(cx: &mut TestAppContext) {
+    let (_, cx) = window_with(cx, "Gargouille", true);
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(300.), gpui_kit::px(200.)));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let width = window.viewport_size().width;
+        let close = window
+            .find_all_by_label("Close")
+            .into_iter()
+            .find(|element| element.role() == Some(Role::Button))
+            .map(|button| button.bounds())
+            .expect("Close is drawn");
+        assert!(
+            close.right() <= width,
+            "Close in view: {:?} in {width:?}",
+            close.right()
+        );
+        let search = window.find("search").bounds();
+        assert!(
+            search.size.width < gpui_kit::rems(20.).to_pixels(window.rem_size()),
+            "the middle shrinks"
+        );
+        let start = window.find((gpui_kit::ElementId::from("window-bar"), "start")).bounds();
+        assert!(start.size.width > gpui_kit::px(0.), "the app's icon stays");
+        assert!(search.left() >= start.right(), "the middle never covers the start");
     });
 }

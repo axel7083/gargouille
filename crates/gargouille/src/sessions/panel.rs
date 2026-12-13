@@ -613,16 +613,14 @@ impl SessionPanel {
     }
 
     /// Where the session starts, before its first message: the composer in the middle of the
-    /// column, the items its agent reads above it (`items`, each removable).
+    /// column, the items its agent reads attached to it (`items`, each removable).
     fn render_start(&self, items: &[ItemKey], composer: Composer, cx: &mut Context<Self>) -> ConversationStart {
-        let agent = (!self.agent.is_empty()).then_some(self.agent.as_ref());
         let bridge = self.bridge.read(cx);
         super::conversation_start(
             "session-start",
             super::start::items_label(bridge, items),
             composer,
             super::Reads {
-                agent,
                 items,
                 chips: "session-start-chip",
             },
@@ -1289,7 +1287,7 @@ impl Render for SessionPanel {
             composer = composer.usage(usage);
         }
         let changes = (self.view == SessionView::Changes).then(|| self.changes.clone());
-        // On its start, the composer is in the middle of the column, under what the agent reads.
+        // On its start, the composer is in the middle of the column, what the agent reads on it.
         let (start, composer) = match self.reads(cx) {
             Some(items) if self.view == SessionView::Conversation => (
                 Some(

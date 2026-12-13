@@ -10524,6 +10524,31 @@ fn focused(cx: &mut TestAppContext, window: AnyWindowHandle, id: &gpui_kit::Elem
     .unwrap()
 }
 
+/// Presses Tab until the field of composer `composer` has the focus: past what is attached to it.
+#[track_caller]
+fn tab_to_field(cx: &mut TestAppContext, window: AnyWindowHandle, composer: &str) {
+    let composer = gpui_kit::ElementId::Name(composer.to_owned().into());
+    let in_field = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.elements().iter().any(|element| {
+                element.focused() == Some(true)
+                    && element.role() == Some(Role::MultilineTextInput)
+                    && element.path().contains(&composer)
+            })
+        })
+        .unwrap()
+    };
+    for _ in 0..80 {
+        if in_field(cx) {
+            return;
+        }
+        cx.update_window(window, |_, window, cx| window.focus_next(cx)).unwrap();
+        cx.run_until_parked();
+    }
+    panic!("Tab never reached the field of {composer:?}");
+}
+
 /// Presses Tab until `id`, or a control in it, has the focus.
 #[track_caller]
 fn tab_to(cx: &mut TestAppContext, window: AnyWindowHandle, id: &gpui_kit::ElementId) {
@@ -12308,6 +12333,17 @@ fn value_in(window: &Window, id: &'static str) -> String {
         .unwrap_or_default()
 }
 
+/// What the field of composer `composer` holds: not what is attached to it.
+fn field_value(window: &Window, composer: &'static str) -> String {
+    let composer = gpui_kit::ElementId::from(composer);
+    window
+        .elements()
+        .iter()
+        .filter(|element| element.role() == Some(Role::MultilineTextInput) && element.path().contains(&composer))
+        .find_map(|element| element.value().map(str::to_owned))
+        .unwrap_or_default()
+}
+
 /// Writes `text` in the text field `id`, over what it holds.
 fn write_in(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str, text: &str) {
     cx.update_window(window, |_, window, cx| {
@@ -13115,7 +13151,7 @@ fn a_clone_started_while_looking_for_it_is_not_said_missing(cx: &mut TestAppCont
     cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
         .unwrap();
     wait_until(cx, window, |window, _| window.try_find("start-composer").is_some());
-    tab_to(cx, window, &"start-composer".into());
+    tab_to_field(cx, window, "start-composer");
     // The form opens, its clone looked for; at once, the folder emptied and Start: it clones.
     cx.update_window(window, |_, window, cx| {
         window.input("hello", cx);
@@ -14457,7 +14493,7 @@ fn the_first_message_starts_a_session_and_the_item_stays_in_the_margin(cx: &mut 
             under_head(window)
         })
         .unwrap();
-    tab_to(cx, window, &"start-composer".into());
+    tab_to_field(cx, window, "start-composer");
     cx.update_window(window, |_, window, cx| {
         window.input("what does it fix?", cx);
         window.press("enter", cx);
@@ -14517,7 +14553,7 @@ fn a_written_first_message_goes_to_the_session_it_started(cx: &mut TestAppContex
         let shell = workspace.read(cx).shell().unwrap().read(cx);
         !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
-    tab_to(cx, window, &"start-composer".into());
+    tab_to_field(cx, window, "start-composer");
     cx.update_window(window, |_, window, cx| {
         window.input("what does it fix?", cx);
         window.press("enter", cx);
@@ -14635,7 +14671,6 @@ fn the_agent_chosen_where_a_conversation_starts_starts_it(cx: &mut TestAppContex
     });
     cx.update_window(window, |_, window, _| {
         assert_eq!(window.find("start-composer").label(), Some("Message to Plain"));
-        assert!(painted(window).contains("Plain reads"), "what it reads");
     })
     .unwrap();
     assert_eq!(
@@ -14907,7 +14942,7 @@ fn tab_goes_through_the_column_then_the_linked_items_then_the_item(cx: &mut Test
 /// Writes `message` in the open item's start composer and sends it: the form starting a session
 /// opens.
 fn write_first_message(cx: &mut TestAppContext, window: AnyWindowHandle, message: &str) {
-    tab_to(cx, window, &"start-composer".into());
+    tab_to_field(cx, window, "start-composer");
     cx.update_window(window, |_, window, cx| {
         window.input(message, cx);
         window.press("enter", cx);
@@ -15138,7 +15173,7 @@ fn a_deleted_sessions_item_starts_again_with_an_empty_composer(cx: &mut TestAppC
     wait_until(cx, window, |window, _| window.try_find("start").is_some());
     cx.update_window(window, |_, window, _| {
         assert_eq!(
-            value_in(window, "start-composer"),
+            field_value(window, "start-composer"),
             "",
             "the message sent is not there again"
         );
@@ -18036,13 +18071,14 @@ fn items_chosen_together_open_their_session_in_a_new_empty_folder_on_its_start_n
     assert!(summary.folder.is_dir());
     assert_eq!(std::fs::read_dir(&summary.folder).unwrap().count(), 0, "empty");
 
-    // Its start: every item a chip under "Fake reads"; nothing sent for the user.
+    // Its start: every item a chip on the composer; nothing sent for the user.
     wait_until(cx, window, |window, _| {
         window.try_find("session-start").is_some() && (1..=3).all(|n| window.try_find(session_chip(n)).is_some())
     });
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert!(painted(window).contains("Fake reads"), "{}", painted(window));
+        let composer = gpui_kit::ElementId::Name("session-composer".into());
+        assert!((1..=3).all(|n| window.find(session_chip(n)).path().contains(&composer)));
         assert!(window.try_find("session-conversation").is_none(), "no conversation yet");
     })
     .unwrap();
@@ -18136,6 +18172,120 @@ fn a_chip_removed_unlinks_its_item_and_stays_removed_after_a_restart(cx: &mut Te
         assert!(window.try_find(session_chip(2)).is_none(), "still left out");
     })
     .unwrap();
+}
+
+/// The fold's button under the chips of a session's start, if it shows: its name and whether it
+/// has the focus.
+fn session_fold_button(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<(String, bool)> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find("session-composer-attachments-more").map(|button| {
+            (
+                button.label().unwrap_or_default().to_owned(),
+                button.focused() == Some(true),
+            )
+        })
+    })
+    .unwrap()
+}
+
+/// The items of `count` whose chip is drawn on a session's start.
+fn session_chips_drawn(cx: &mut TestAppContext, window: AnyWindowHandle, count: u64) -> Vec<u64> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        (1..=count)
+            .filter(|&n| window.try_find(session_chip(n)).is_some())
+            .collect()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn thirty_items_chosen_together_fold_into_two_lines_of_chips_on_the_composer(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = (1..=30).map(|n| entry(n, Reason::ReviewRequested)).collect();
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    // The 30 started together, as the selection bar does.
+    cx.update_window(window, |_, window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().clone();
+        shell.update(cx, |shell, cx| {
+            shell.start_with((1..=30).map(key).collect(), |_, _| {}, window, cx);
+        });
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("session-start").is_some() && window.try_find(session_chip(1)).is_some()
+    });
+
+    // The chips are the composer's, folded past two lines: the first ones show, then "+N more".
+    let shown = session_chips_drawn(cx, window, 30);
+    assert!(!shown.is_empty() && shown.len() < 30, "some fold: {shown:?}");
+    assert_eq!(
+        shown,
+        (1..=shown.len() as u64).collect::<Vec<_>>(),
+        "the first ones show"
+    );
+    let more = format!("+{} more", 30 - shown.len());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let composer = gpui_kit::ElementId::Name("session-composer".into());
+        assert!(
+            window.find(session_chip(1)).path().contains(&composer),
+            "a chip of the composer"
+        );
+        let mut tops: Vec<_> = shown
+            .iter()
+            .map(|&n| window.find(session_chip(n)).bounds().top())
+            .chain([window.find("session-composer-attachments-more").bounds().top()])
+            .collect();
+        tops.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        tops.dedup();
+        assert_eq!(tops.len(), 2, "two lines, the button on the second");
+        // What #603 is about: the composer, field and all, stays in the window.
+        let composer = window.find("session-composer").bounds();
+        assert!(
+            composer.top() >= gpui_kit::Pixels::ZERO && composer.bottom() <= window.viewport_size().height,
+            "the composer is in the window: {composer:?}"
+        );
+    })
+    .unwrap();
+    assert_eq!(session_fold_button(cx, window), Some((more.clone(), false)));
+
+    // Keyboard reachable: Tab gets to it, Enter shows every chip, Space folds them back.
+    tab_to(
+        cx,
+        window,
+        &gpui_kit::ElementId::Name("session-composer-attachments-more".into()),
+    );
+    assert_eq!(session_fold_button(cx, window), Some((more.clone(), true)));
+    press(cx, window, "enter");
+    assert_eq!(session_chips_drawn(cx, window, 30).len(), 30, "Enter shows them all");
+    assert_eq!(
+        session_fold_button(cx, window),
+        Some(("Show fewer".to_owned(), true)),
+        "the focus stays on it"
+    );
+    press(cx, window, "space");
+    assert_eq!(session_chips_drawn(cx, window, 30), shown, "Space folds them back");
+    assert_eq!(session_fold_button(cx, window), Some((more, true)));
+
+    // × on a chip while folded: the next one takes its room, the count follows.
+    click(cx, window, session_chip_remove(1));
+    wait_until(cx, window, |window, _| window.try_find(session_chip(1)).is_none());
+    let now = session_chips_drawn(cx, window, 30);
+    let next = shown.len() as u64 + 1;
+    assert!(now.contains(&next), "the next chip shows: {now:?}");
+    let more = format!("+{} more", 29 - now.len());
+    assert_eq!(
+        session_fold_button(cx, window).map(|(name, _)| name),
+        Some(more),
+        "the count drops"
+    );
 }
 
 /// An inbox of three reviews asked whose default agent is `command`, once drawn.

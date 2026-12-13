@@ -50,6 +50,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: menu_descriptions_choice,
         },
         Story {
+            component: "Menu",
+            name: "menu-checked-icons",
+            size: size(rems(24.), rems(10.)),
+            render: menu_checked_icons,
+        },
+        Story {
             component: "DropdownMenu",
             name: "dropdown-menu",
             size: size(rems(24.), rems(3.)),
@@ -172,6 +178,27 @@ fn menu_descriptions_choice(window: &mut Window, cx: &mut App) -> AnyElement {
                 .description("In your clone, its branch and files as they are")
                 .checked(false),
         );
+    div().w(rems(22.)).child(menu.preview(window, cx)).into_any_element()
+}
+
+/// Options with icons, one checked: where a session runs. Each keeps its icon, and the check
+/// goes to the end of the entries, lined up.
+fn menu_checked_icons(window: &mut Window, cx: &mut App) -> AnyElement {
+    let menu = Menu::new()
+        .item(MenuItem::new("Scratch folder").icon(IconName::Folder).checked(false))
+        .item(
+            MenuItem::new("podman-desktop/podman-desktop")
+                .icon(IconName::Github)
+                .checked(true),
+        )
+        .item(
+            MenuItem::new("New worktree")
+                .icon(IconName::GitBranch)
+                .description("A detached copy, your clone untouched")
+                .checked(false),
+        )
+        .separator()
+        .item(MenuItem::new("Clone a repository").icon(IconName::Download));
     div().w(rems(22.)).child(menu.preview(window, cx)).into_any_element()
 }
 

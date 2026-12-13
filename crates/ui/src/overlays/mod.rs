@@ -1,5 +1,6 @@
 //! What floats over the window: menus, popovers, dialogs, sheets, notifications.
 
+mod command_palette;
 mod hover;
 mod info_tip;
 mod layer;
@@ -7,6 +8,7 @@ mod menu;
 mod suggestions;
 mod tip;
 
+pub use command_palette::{CommandPalette, FocusCommandPalette};
 pub use hover::HoverCard;
 pub use info_tip::InfoTip;
 pub use layer::{

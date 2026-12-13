@@ -49,8 +49,7 @@ bitmaps only, so reactions there are in the system's Apple Color Emoji.
 
 The user sets the theme and the text size, and the kit carries them to every window:
 `theme::set_mode(ThemeMode, cx)` switches light or dark (`theme::ThemeMode`, re-exported so the
-app never imports gpui-kit; the app still does for reduce motion until
-[#763](https://github.com/axel7083/gargouille/issues/763)). `theme::set_text_size` scales body text from 12 to 18 px, and every
+app never names gpui-kit's theme types). `theme::set_text_size` scales body text from 12 to 18 px, and every
 token with it, since tokens are rems (`theme::text_size` reads it back). Both survive a theme
 change, as the code font does.
 

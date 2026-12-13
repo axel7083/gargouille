@@ -70,6 +70,8 @@ struct Fake {
     searched: Mutex<Vec<String>>,
     /// What the next lookup by key fails with, once.
     refuse_lookup: Mutex<Option<String>>,
+    /// When set, the next lookup by key waits for it: a slow read.
+    held_lookup: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
     /// The repositories it lists, for the clone picker.
     repositories: Mutex<Vec<String>>,
     /// The checks a live read answers while one runs; none read live when unset.
@@ -371,7 +373,13 @@ impl Connector for FakeConnector {
             .filter(|item| item.key == *key)
             .cloned()
             .collect();
-        Box::pin(async move { Ok(found) })
+        let held = self.0.held_lookup.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(held) = held {
+                let _ = held.await;
+            }
+            Ok(found)
+        })
     }
 
     fn repositories(&self) -> BoxFuture<'_, gargouille_source::Result<Vec<gargouille_source::Repository>>> {
@@ -20829,6 +20837,46 @@ fn a_link_pasted_in_the_palette_opens_its_item_stored_or_not(cx: &mut TestAppCon
     })
     .unwrap();
     wait_until(cx, window, |window, _| focus_within(window, "start-composer"));
+}
+
+#[gpui_kit::test]
+fn a_link_read_after_the_user_moved_on_takes_neither_the_keys_nor_the_centre(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    fake.found.lock().unwrap().push(entry(7, Reason::Mention).item);
+    let (release, held) = futures::channel::oneshot::channel();
+    *fake.held_lookup.lock().unwrap() = Some(held);
+    let window = open_with_palette(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    // Item 1 open, its composer with the keys.
+    palette_find(cx, window, "acme/widget#1");
+    wait_until(cx, window, |window, _| !palette_rows(window, "items").is_empty());
+    cx.simulate_keystrokes(window, "enter");
+    wait_until(cx, window, |window, _| focus_within(window, "start-composer"));
+
+    // A link not stored, read slowly; meanwhile the user goes back to the composer.
+    palette_find(cx, window, "https://example.com/acme/widget/pull/7");
+    wait_until(cx, window, |window, _| !palette_rows(window, "link").is_empty());
+    cx.simulate_keystrokes(window, "enter");
+    wait_until(cx, window, |_, _| fake.looked_up.lock().unwrap().contains(&key(7)));
+    cx.update_window(window, |_, window, cx| window.click("start-composer", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| focus_within(window, "start-composer"));
+    release.send(()).unwrap();
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        tabs(cx, window),
+        [("acme/widget#1".to_owned(), true)],
+        "the tab the user is in stays in front"
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(focus_within(window, "start-composer"), "the keys stay where they went");
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

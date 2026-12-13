@@ -269,9 +269,13 @@ impl Palette {
                     return;
                 }
                 match read {
+                    // Opened while the palette still has the keys: the user who moved on (a
+                    // click, Tab, a shortcut) keeps the tab and the field they went to.
                     Ok(Some(item)) => {
                         palette.link = None;
-                        palette.open(&item.key, window, cx);
+                        if palette.state.read(cx).focus_handle(cx).contains_focused(window, cx) {
+                            palette.open(&item.key, window, cx);
+                        }
                     }
                     Ok(None) => {
                         let why = rust_i18n::t!("palette.link.not_found", source = source);

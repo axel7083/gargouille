@@ -30,6 +30,26 @@ struct GraphQlError {
     message: String,
     #[serde(rename = "type")]
     kind: Option<String>,
+    /// Where in the answer it is: `["repository"]` for the repository's part alone.
+    #[serde(default)]
+    path: Vec<serde_json::Value>,
+}
+
+impl GraphQlError {
+    /// Whether it is about the repository's part alone: the users' search still stands.
+    fn of_the_repository(&self) -> bool {
+        self.path.first().and_then(serde_json::Value::as_str) == Some("repository")
+    }
+
+    /// What the search fails with: GitHub's limit spent is a rate limit (GraphQL says it in a
+    /// 200), whatever else is the error.
+    fn into_error(self) -> Error {
+        if self.kind.as_deref() == Some("RATE_LIMITED") {
+            Error::RateLimited { reset_at: None }
+        } else {
+            Error::Other(format!("GitHub: {}", self.message))
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -77,21 +97,15 @@ pub(crate) async fn people(connector: &GitHubConnector, item: &ItemKey, text: &s
         "variables": { "owner": owner, "name": name, "text": text, "users": format!("{text} type:user") },
     }));
     let answer: Answer = connector.read.send(request).await?.json()?;
-    let Some(data) = answer.data else {
-        let message = answer
-            .errors
-            .first()
-            .map_or_else(|| "answered without data".to_owned(), |error| error.message.clone());
-        return Err(Error::Other(format!("GitHub: {message}")));
-    };
-    // The repository alone may be refused (`NOT_FOUND`): the users' search stands.
-    if let Some(error) = answer
-        .errors
-        .iter()
-        .find(|error| error.kind.as_deref() != Some("NOT_FOUND"))
-    {
-        return Err(Error::Other(format!("GitHub: {}", error.message)));
+    // The repository alone may be refused (gone, out of the token's reach, an organisation's
+    // single sign-on): the users' search stands. Any other error is the search's.
+    let mut errors = answer.errors.into_iter().filter(|error| !error.of_the_repository());
+    if let Some(error) = errors.next() {
+        return Err(error.into_error());
     }
+    let data = answer
+        .data
+        .ok_or_else(|| Error::Other("GitHub answered without data".to_owned()))?;
     let repository = data.repository.map(|repository| repository.mentionable_users.nodes);
     let users = data.search.map(|search| search.nodes);
     let mut people: Vec<Person> = Vec::new();
@@ -111,6 +125,7 @@ pub(crate) async fn people(connector: &GitHubConnector, item: &ItemKey, text: &s
             continue;
         }
         people.push(Person {
+            mention: format!("@{login}"),
             handle: login,
             name: node.name.filter(|name| !name.trim().is_empty()),
             avatar: node.avatar_url,

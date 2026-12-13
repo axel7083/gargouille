@@ -3393,7 +3393,8 @@ fn people_to_mention_are_the_projects_members_first_then_the_instances() {
         "/projects/acme%2Ftools%2Fcli/members/all",
         ok(
             r#"[{"id": 2, "username": "grace", "name": "Grace Hopper", "state": "active", "avatar_url": "https://gitlab.example.com/uploads/-/system/user/avatar/2/avatar.png"},
-                {"id": 5, "username": "gregor", "name": "Gregor", "state": "blocked", "avatar_url": null}]"#,
+                {"id": 5, "username": "gregor", "name": "Gregor", "state": "blocked", "avatar_url": null},
+                {"id": 9, "username": "project_3_bot_4f2a", "name": "Group bot", "state": "active", "bot": true}]"#,
             &[],
         ),
     )
@@ -3419,8 +3420,10 @@ fn people_to_mention_are_the_projects_members_first_then_the_instances() {
         .collect();
     assert_eq!(
         summary,
-        [("grace", Some("Grace Hopper"), true), ("grant", Some("Grant"), true)]
+        [("grace", Some("Grace Hopper"), true), ("grant", Some("Grant"), true)],
+        "blocked accounts and bots left out"
     );
+    assert_eq!(found[0].mention, "@grace");
     let asked: Vec<_> = read
         .sent()
         .iter()
@@ -3472,7 +3475,8 @@ fn people_to_mention_when_the_instance_refuses_its_users_are_the_members() {
 #[test]
 fn a_people_search_rate_limited_is_rate_limited() {
     let (connector, read, _) = connector();
-    read.on(Method::Get, "/projects/acme%2Ftools%2Fcli/members/all", status(429));
+    read.on(Method::Get, "/projects/acme%2Ftools%2Fcli/members/all", status(429))
+        .on(Method::Get, "/users", status(429));
     let outcome = block_on(connector.people(
         &ItemKey::issue("gitlab", "gitlab.example.com", "acme/tools/cli", 3),
         "gr",
@@ -3486,4 +3490,24 @@ fn a_blank_people_search_asks_nothing() {
     let key = ItemKey::issue("gitlab", "gitlab.example.com", "acme/tools/cli", 3);
     assert_eq!(block_on(connector.people(&key, " ")).unwrap(), []);
     assert_eq!(read.sent().len(), 0, "nothing asked");
+}
+
+/// Only a refusal means the instance keeps its users to admins: a broken answer is the search's.
+#[test]
+fn people_to_mention_when_the_users_answer_fails_fails() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/projects/acme%2Ftools%2Fcli/members/all",
+        ok(
+            r#"[{"id": 2, "username": "grace", "name": "Grace Hopper", "state": "active"}]"#,
+            &[],
+        ),
+    )
+    .on(Method::Get, "/users", status(500));
+    let outcome = block_on(connector.people(
+        &ItemKey::issue("gitlab", "gitlab.example.com", "acme/tools/cli", 3),
+        "gr",
+    ));
+    assert!(outcome.is_err());
 }

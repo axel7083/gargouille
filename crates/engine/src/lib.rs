@@ -926,13 +926,19 @@ impl Engine {
 
     /// People who can be mentioned in a comment on `item` whose handle or name matches `text`
     /// ([`Connector::people`]), read from its source through the first connection of its kind and
-    /// host that may be asked; a blank `text` asks nothing.
-    /// Asked as the user types (the caller waits between keys), it is paced as
-    /// [`Engine::forge_search`] is: refused without asking while that connection's searches are
-    /// rate limited or it cannot be reached, a rate limit met passing its searches by until it
-    /// resets. Nothing is stored.
+    /// host that may be asked; a blank `text` asks nothing. Nothing is stored.
+    ///
+    /// Asked as the user types (the caller waits between keys, and drops the handle of a text
+    /// typed past): they go one at a time per connection, never taking an item read's slot; one
+    /// whose handle is dropped stops at once, waiting its turn (never asked) or asking (its
+    /// request dropped). A rate limit met passes that connection's people searches by until it
+    /// resets, their own limit: a search's ([`Engine::forge_search`]) is apart.
     pub fn people(&self, item: ItemKey, text: String) -> Handle<Vec<gargouille_source::Person>> {
-        self.spawn(move |shared| Box::pin(async move { people::people(&shared, item, text).await }))
+        let (answer, handle) = Handle::pair();
+        let shared = Arc::clone(&self.shared);
+        self.runtime()
+            .spawn(async move { people::answer(&shared, item, text, answer).await });
+        handle
     }
 
     /// The stored items among `keys`, in their order, feeds' or fetched; never reads a source.

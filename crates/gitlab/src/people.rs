@@ -22,43 +22,48 @@ struct Member {
     state: Option<String>,
     #[serde(default)]
     avatar_url: Option<String>,
+    /// A project's or group's access token acts through it.
+    #[serde(default)]
+    bot: bool,
 }
 
 /// [`Connector::people`](gargouille_source::Connector::people): `item`'s project members matching
 /// `text` (`/members/all`, inherited from its groups too), then the instance's users
-/// (`/users?search=`), each once, blocked accounts left out. An instance that keeps its users to
-/// admins (a refusal there) leaves the members. Nothing is asked for a blank text.
+/// (`/users?search=`), asked together; each once, blocked accounts and bots left out. An instance
+/// that keeps its users to admins (401, 403 or 404 there) leaves the members. Nothing is asked for a blank text.
 pub(crate) async fn people(connector: &GitLabConnector, item: &ItemKey, text: &str) -> Result<Vec<Person>> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(Vec::new());
     }
-    let members: Vec<Member> = connector
-        .read
-        .send(
+    // Both at once: the list fills as the user types.
+    let (members, users) = futures::join!(
+        connector.read.send(
             Request::get(format!("/projects/{}/members/all", project_id(item.path())))
                 .query("query", text)
                 .query("per_page", PER_PAGE),
-        )
-        .await?
-        .json()?;
-    let users: Vec<Member> = match connector
-        .read
-        .send(Request::get("/users").query("search", text).query("per_page", PER_PAGE))
-        .await
-    {
+        ),
+        connector
+            .read
+            .send(Request::get("/users").query("search", text).query("per_page", PER_PAGE),),
+    );
+    let members: Vec<Member> = members?.json()?;
+    let users: Vec<Member> = match users {
         Ok(response) => response.json()?,
-        Err(Error::Unauthorized(_) | Error::NotFound | Error::Other(_)) => Vec::new(),
+        // Kept to admins: the members stand.
+        Err(Error::Unauthorized(_) | Error::NotFound) => Vec::new(),
         Err(error) => return Err(error),
     };
     let mut people: Vec<Person> = Vec::new();
     for member in members.into_iter().chain(users) {
-        if member.state.as_deref().is_some_and(|state| state != "active")
+        if member.bot
+            || member.state.as_deref().is_some_and(|state| state != "active")
             || people.iter().any(|known| known.handle == member.username)
         {
             continue;
         }
         people.push(Person {
+            mention: format!("@{}", member.username),
             handle: member.username,
             name: member.name.filter(|name| !name.trim().is_empty()),
             avatar: member.avatar_url,

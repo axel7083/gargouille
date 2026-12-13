@@ -11,9 +11,10 @@ use crate::{Api, JiraConnector, api};
 const PER_PAGE: &str = "20";
 
 /// [`Connector::people`](gargouille_source::Connector::people): the people who can be assigned
-/// ticket `item` matching `text` (`/user/assignable/search`), then the site's users
-/// (`/user/search`), each once, by their account id on Cloud and their name on Server; apps',
-/// customers' and inactive accounts left out. Cloud searches by `query`, Server by `username`.
+/// ticket `item` matching `text` (`/user/assignable/search`; none for a ticket the account cannot
+/// see), then the site's users (`/user/search`), asked together; each once, by their account id on Cloud and their name on Server; apps',
+/// customers' and inactive accounts left out; each mentioned as Jira writes it in text
+/// (`[~accountid:…]`, `[~name]`). Cloud searches by `query`, Server by `username`.
 /// Nothing is asked for a blank text.
 pub(crate) async fn people(connector: &JiraConnector, item: &ItemKey, text: &str) -> Result<Vec<Person>> {
     let text = text.trim();
@@ -27,25 +28,27 @@ pub(crate) async fn people(connector: &JiraConnector, item: &ItemKey, text: &str
         Api::Cloud => "query",
         Api::Server => "username",
     };
-    let assignable: Vec<api::User> = connector
-        .read
-        .send(
+    // Both at once: the list fills as the user types.
+    let (assignable, users) = futures::join!(
+        connector.read.send(
             Request::get("/user/assignable/search")
                 .query("issueKey", ticket.as_str())
                 .query(by, text)
                 .query("maxResults", PER_PAGE),
-        )
-        .await?
-        .json()?;
-    let users: Vec<api::User> = connector
-        .read
-        .send(
+        ),
+        connector.read.send(
             Request::get("/user/search")
                 .query(by, text)
                 .query("maxResults", PER_PAGE),
-        )
-        .await?
-        .json()?;
+        ),
+    );
+    let assignable: Vec<api::User> = match assignable {
+        Ok(response) => response.json()?,
+        // A ticket the account cannot see: the site's users stand.
+        Err(Error::NotFound) => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    let users: Vec<api::User> = users?.json()?;
     let mut people: Vec<Person> = Vec::new();
     for user in assignable.into_iter().chain(users) {
         let person = user.account_type.as_deref().is_none_or(|kind| kind == "atlassian");
@@ -59,8 +62,13 @@ pub(crate) async fn people(connector: &JiraConnector, item: &ItemKey, text: &str
             continue;
         }
         let avatar = user.avatar();
+        let mention = match connector.api {
+            Api::Cloud => format!("[~accountid:{handle}]"),
+            Api::Server => format!("[~{handle}]"),
+        };
         people.push(Person {
             handle,
+            mention,
             name: Some(user.display_name).filter(|name| !name.trim().is_empty()),
             avatar,
         });

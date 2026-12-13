@@ -1485,6 +1485,10 @@ fn people_to_mention_on_cloud_are_the_tickets_assignable_first_then_the_sites() 
             ("7d32ce", Some("Greta"), None),
         ]
     );
+    assert_eq!(
+        found[0].mention, "[~accountid:5b10ac8d82e05b22cc7d4ef5]",
+        "what a comment writes to mention them: a mention once posted"
+    );
     let asked: Vec<_> = read
         .sent()
         .iter()
@@ -1529,6 +1533,7 @@ fn people_to_mention_on_server_are_named_by_their_user_name() {
         (found[0].handle.as_str(), found[0].name.as_deref()),
         ("ghopper", Some("Grace Hopper"))
     );
+    assert_eq!(found[0].mention, "[~ghopper]", "Server's wiki markup");
     let sent = read.sent();
     assert!(
         sent.iter()
@@ -1543,4 +1548,30 @@ fn a_blank_people_search_asks_nothing() {
     let (connector, read) = connector(Api::Cloud, true);
     assert_eq!(block_on(connector.people(&ticket("OCPBUGS-12"), " ")).unwrap(), []);
     assert_eq!(read.sent().len(), 0, "nothing asked");
+}
+
+/// A ticket the account cannot see (404 on who can be assigned it) still finds the site's users.
+#[test]
+fn people_to_mention_on_a_ticket_not_seen_are_the_sites() {
+    let (connector, read) = connector(Api::Cloud, true);
+    read.on(Method::Get, "/user/assignable/search", status(404)).on(
+        Method::Get,
+        "/user/search",
+        ok(
+            r#"[{"accountId": "7d32ce", "accountType": "atlassian", "displayName": "Greta", "active": true, "avatarUrls": {}}]"#,
+            &[],
+        ),
+    );
+    let found = block_on(connector.people(&ticket("OCPBUGS-12"), "gr")).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].handle, "7d32ce");
+}
+
+#[test]
+fn a_people_search_rate_limited_is_rate_limited() {
+    let (connector, read) = connector(Api::Cloud, true);
+    read.on(Method::Get, "/user/assignable/search", status(429))
+        .on(Method::Get, "/user/search", status(429));
+    let outcome = block_on(connector.people(&ticket("OCPBUGS-12"), "gr"));
+    assert!(matches!(outcome, Err(Error::RateLimited { .. })));
 }

@@ -73,6 +73,8 @@ struct Script {
     people_asked: Mutex<Vec<(ItemKey, String)>>,
     /// What the next people search fails with.
     people_error: Mutex<Option<SourceError>>,
+    /// Held by the next people search, once asked, until it is sent to (or dropped).
+    people_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
     /// The connections that cannot connect.
     refused: Mutex<Vec<String>>,
     /// What `live` answers when the item has a running check: re-read that often.
@@ -315,7 +317,13 @@ impl Connector for FakeConnector {
             .push((item.clone(), text.to_owned()));
         let error = self.0.people_error.lock().unwrap().take();
         let found = self.0.people_found.lock().unwrap().clone();
-        Box::pin(async move { error.map_or(Ok(found), Err) })
+        let gate = self.0.people_gate.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
+            error.map_or(Ok(found), Err)
+        })
     }
 
     fn lookup<'a>(

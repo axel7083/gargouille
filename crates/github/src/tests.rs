@@ -3990,6 +3990,7 @@ fn people_to_mention_are_the_repository_ones_first_then_githubs() {
         found[0].avatar.as_deref(),
         Some("https://avatars.githubusercontent.com/u/2?v=4")
     );
+    assert_eq!(found[0].mention, "@grace");
     let sent = read.sent();
     assert_eq!(sent.len(), 1, "one request");
     assert_eq!(
@@ -4016,10 +4017,46 @@ fn people_to_mention_without_the_repository_are_githubs() {
         found,
         [gargouille_source::Person {
             handle: "ada".into(),
+            mention: "@ada".into(),
             name: Some("Ada".into()),
             avatar: None
         }]
     );
+}
+
+/// A repository the token may not see (an organisation enforcing SAML single sign-on): GitHub's
+/// users still stand, whatever the error on the repository says.
+#[test]
+fn people_to_mention_when_the_repository_is_forbidden_are_githubs() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Post,
+        "/graphql",
+        ok(
+            r#"{"data": {"repository": null, "search": {"nodes": [{"__typename": "User", "login": "ada", "name": null, "avatarUrl": null}]}},
+               "errors": [{"type": "FORBIDDEN", "path": ["repository"], "message": "Resource protected by organization SAML enforcement."}]}"#,
+            &[],
+        ),
+    );
+    let found = block_on(connector.people(&pull(12), "ada")).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].handle, "ada");
+}
+
+/// GitHub's GraphQL says its limit is spent in a 200: the search is rate limited.
+#[test]
+fn a_people_search_over_graphqls_limit_is_rate_limited() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Post,
+        "/graphql",
+        ok(
+            r#"{"data": null, "errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded for user ID 1."}]}"#,
+            &[],
+        ),
+    );
+    let outcome = block_on(connector.people(&pull(12), "ada"));
+    assert!(matches!(outcome, Err(Error::RateLimited { .. })));
 }
 
 #[test]

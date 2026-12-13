@@ -12,7 +12,7 @@
 //! asked whatever was missed lately, and joins a read of the same key in flight.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use gargouille_model::{Item, ItemKey, Timestamp};
@@ -28,6 +28,8 @@ pub(crate) const MISS_FOR: Duration = Duration::from_mins(10);
 /// What is being read, and what was not found lately.
 pub(crate) struct Fetches {
     slots: tokio::sync::Semaphore,
+    /// Each connection's turn for people searches: one at a time, apart from item reads' slots.
+    people: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     state: Mutex<State>,
     /// Told each time a read ends: who waits for a key being read looks again.
     ended: tokio::sync::Notify,
@@ -50,6 +52,9 @@ pub(crate) enum Asking {
     Item,
     /// A search (`Lookup::Search`).
     Search,
+    /// People to mention (`Connector::people`): asked as the user types, its own limit (GitHub
+    /// answers it through GraphQL, not its search's quota).
+    People,
 }
 
 /// Why a lookup passes a connection by.
@@ -81,6 +86,7 @@ impl Default for Fetches {
     fn default() -> Self {
         Self {
             slots: tokio::sync::Semaphore::new(AT_ONCE),
+            people: Mutex::default(),
             state: Mutex::default(),
             ended: tokio::sync::Notify::new(),
         }
@@ -133,6 +139,19 @@ impl Fetches {
     }
 
     /// One of the slots reads take, held while it reads.
+    /// `connection`'s turn for a people search, once the one before is over: they go one at a
+    /// time per connection, never taking an item read's slot.
+    pub(crate) async fn people_turn(&self, connection: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = Arc::clone(
+            self.people
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(connection.to_owned())
+                .or_default(),
+        );
+        turn.lock_owned().await
+    }
+
     pub(crate) async fn slot(&self) -> Result<tokio::sync::SemaphorePermit<'_>> {
         self.slots.acquire().await.map_err(|_| crate::Error::Stopped)
     }
@@ -275,9 +294,9 @@ fn connection_of(shared: &Shared, key: &ItemKey) -> Reader {
         .map_or(Reader::NoneNow, |connection| Reader::Connection(connection.id.clone()))
 }
 
-/// The first connection of `key`'s kind and host that may be asked a search now (a people search
-/// about it, say); when none may, what asking the first would fail with.
-pub(crate) fn searching(shared: &Shared, key: &ItemKey) -> Result<String> {
+/// The first connection of `key`'s kind and host that may be asked `asking` now (people to
+/// mention on it, say); when none may, what asking the first would fail with.
+pub(crate) fn asked_about(shared: &Shared, key: &ItemKey, asking: Asking) -> Result<String> {
     let configured: Vec<String> = shared
         .sources
         .connections
@@ -291,9 +310,9 @@ pub(crate) fn searching(shared: &Shared, key: &ItemKey) -> Result<String> {
     };
     configured
         .iter()
-        .find(|connection| may_ask(shared, connection, Asking::Search).is_ok())
+        .find(|connection| may_ask(shared, connection, asking).is_ok())
         .cloned()
-        .map_or_else(|| may_ask(shared, first, Asking::Search).map(|()| first.clone()), Ok)
+        .map_or_else(|| may_ask(shared, first, asking).map(|()| first.clone()), Ok)
 }
 
 /// Whether `connection` may be asked `asking` now, by a lookup made on demand (a search at its
@@ -354,7 +373,7 @@ pub(crate) fn pass_by(shared: &Shared, connection: &str, asking: Asking, error: 
             );
         }
         gargouille_source::Error::Unreachable(why) => {
-            for asking in [Asking::Item, Asking::Search] {
+            for asking in [Asking::Item, Asking::Search, Asking::People] {
                 shared.fetches.limit(
                     connection,
                     asking,

@@ -246,8 +246,11 @@ impl Button {
         self
     }
 
-    /// Tracks its focus with its owner's `focus` handle, so the owner can give it the focus.
-    pub(crate) fn track_focus(mut self, focus: &FocusHandle) -> Self {
+    /// Tracks its focus with its owner's `focus` handle, so the owner can give it the focus
+    /// (`window.focus(&focus, cx)`): the action of an empty place once what had the focus is
+    /// gone. A tab stop as any button, its ring shown when the last input was a key.
+    #[must_use]
+    pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
         self.focus = Some(focus.clone());
         self
     }

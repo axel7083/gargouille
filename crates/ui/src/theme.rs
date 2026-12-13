@@ -103,11 +103,14 @@ struct TextSize(Pixels);
 
 impl Global for TextSize {}
 
-/// The smallest text size [`set_text_size`] takes, in pixels.
-pub const MIN_TEXT_SIZE: f32 = 10.;
+/// The smallest text size [`set_text_size`] takes, in pixels: the smallest the stories draw
+/// (`text-size-12`), two steps under the default, as the Appearance page offers (#683).
+pub const MIN_TEXT_SIZE: f32 = 12.;
 
-/// The largest text size [`set_text_size`] takes, in pixels.
-pub const MAX_TEXT_SIZE: f32 = 24.;
+/// The largest text size [`set_text_size`] takes, in pixels: the largest the stories draw
+/// (`text-size-18`). The app's least window width grows with it (1090 px at 18), still within a
+/// laptop's screen.
+pub const MAX_TEXT_SIZE: f32 = 18.;
 
 /// The size of body text: the rem, of which every text, space, control and radius token is a
 /// multiple. [`base_font_size`](tokens::base_font_size) (14 px) until [`set_text_size`] changes it.
@@ -121,8 +124,14 @@ pub fn text_size(cx: &App) -> Pixels {
 /// text becomes `size` and every token with it (the other text steps and the code font's size,
 /// spaces, controls, rows, the kit's radii), as they are all in rems. Kept between [`MIN_TEXT_SIZE`] and
 /// [`MAX_TEXT_SIZE`].
+/// A size that is not a number (a hand-edited settings file) is the default.
 pub fn set_text_size(size: Pixels, cx: &mut App) {
-    let size = px(f32::from(size).clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE));
+    let size = f32::from(size);
+    let size = if size.is_finite() {
+        px(size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE))
+    } else {
+        tokens::base_font_size()
+    };
     cx.set_global(TextSize(size));
     // gpui-kit redraws every window when its theme changes; its root sets each window's rem from
     // the theme's font size.
@@ -131,9 +140,10 @@ pub fn set_text_size(size: Pixels, cx: &mut App) {
 
 /// Sets the sizes of gpui-kit's theme for body text of `size`: the rem and the code font's size.
 ///
-/// gpui-kit's radii stay at their pixels: some of its controls are drawn in pixels (a switch takes
-/// its pill shape only from a 4 px radius), so they would lose their shape below 14 px. The
-/// kit's own corners ([`Radius::get`]) are in rems and scale.
+/// gpui-kit's radii stay at their pixels: its switch is drawn in pixels and takes its pill shape
+/// only from a 4 px radius, so it would lose it below 14 px. The kit's own corners
+/// ([`Radius::get`]) are in rems and scale. Until the switch is sized in rems
+/// ([#711](https://github.com/axel7083/gargouille/issues/711)), when these radii can scale too.
 fn scale(theme: &mut Theme, size: Pixels) {
     theme.font_size = size;
     theme.mono_font_size = tokens::Typography::Mono.size().to_pixels(size);

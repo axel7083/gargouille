@@ -14,7 +14,7 @@
 use gargouille_model::{ItemState, ItemType, SourceIdentity};
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Div, ElementId, Window, div};
+use gpui_kit::{AnyElement, App, Div, ElementId, SharedString, Window, div};
 
 use super::Story;
 use super::fake::{column, tool};
@@ -1559,7 +1559,7 @@ fn switch_row(id: &'static str, title: &'static str, description: &'static str, 
 }
 
 /// A row whose action is a menu showing its value.
-fn menu_row(id: &'static str, title: &'static str, description: &'static str, value: &'static str) -> Item {
+fn menu_row(id: &'static str, title: &'static str, description: &'static str, value: impl Into<SharedString>) -> Item {
     let item = Item::new(id).size(ItemSize::Sm).title(title);
     let item = if description.is_empty() {
         item
@@ -1740,7 +1740,12 @@ pub(super) fn appearance(_: &mut Window, cx: &mut App) -> AnyElement {
                     "text-size",
                     "Text size",
                     "Everything scales with it.",
-                    "Default (14)",
+                    // What the page is drawn at (the `text-size-*` stories).
+                    if crate::theme::text_size(cx) == crate::tokens::base_font_size() {
+                        "Default (14)".to_owned()
+                    } else {
+                        format!("{}", f32::from(crate::theme::text_size(cx)))
+                    },
                 ))
                 .item(
                     Item::new("density")

@@ -55,6 +55,8 @@ fn the_text_size_scales_the_rem_and_the_code_font_and_outlives_a_mode_change(cx:
         assert_eq!(text_size(cx), px(MAX_TEXT_SIZE));
         set_text_size(px(1.), cx);
         assert_eq!(text_size(cx), px(MIN_TEXT_SIZE));
+        set_text_size(px(f32::NAN), cx);
+        assert_eq!(text_size(cx), px(14.), "not a number: the default");
         set_text_size(px(14.), cx);
         assert_eq!(sizes(cx), (px(14.), px(13.), px(4.), px(8.)), "back to the defaults");
     });

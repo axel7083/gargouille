@@ -1,9 +1,10 @@
 //! A search list in a window: the focus in its field opens its results, the arrows move through
-//! them (bringing them into view) and Enter chooses one, Escape empties the field then brings the
-//! focus back where it was, leaving the list closes them; a failed section's Try again reached by
-//! the pointer and the keys; hanging, no lower than the window; a combo box over a list box of
-//! its results, each an option even with the same title. Hanging from its field, as the command
-//! palette's, or flat under it, as a picker's in a popover.
+//! them (bringing them into view) and Enter chooses one (a choice that opens something handing
+//! it the focus), Escape empties the field then brings the focus back where it was, leaving the
+//! list closes them; a failed section's Try again reached by the pointer and the keys; hanging,
+//! no lower than the window; a combo box over a list box of its results, each an option even with
+//! the same title. Hanging from its field, as the command palette's, or flat under it, as a
+//! picker's in a popover.
 
 use std::rc::Rc;
 
@@ -41,6 +42,10 @@ enum Kind {
 struct Shell {
     list: Entity<SearchListState>,
     before: FocusHandle,
+    /// What a choice opens, when it opens something: the focus handed to it.
+    opened: FocusHandle,
+    /// Whether a choice opens [`Shell::opened`], as the command palette opens an item.
+    opens: bool,
     events: Vec<SearchListEvent>,
     kind: Kind,
     retried: Rc<std::cell::Cell<usize>>,
@@ -49,14 +54,20 @@ struct Shell {
 impl Shell {
     fn new(kind: Kind, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let list = cx.new(|cx| SearchListState::new("Type a command or an item", window, cx));
-        cx.subscribe(&list, |shell, _, event: &SearchListEvent, cx| {
+        cx.subscribe_in(&list, window, |shell, list, event: &SearchListEvent, window, cx| {
             shell.events.push(event.clone());
+            if shell.opens && matches!(event, SearchListEvent::Confirm(_)) {
+                let opened = shell.opened.clone();
+                list.update(cx, |list, cx| list.dismiss_to(&opened, window, cx));
+            }
             cx.notify();
         })
         .detach();
         Self {
             list,
             before: cx.focus_handle(),
+            opened: cx.focus_handle(),
+            opens: false,
             events: Vec::new(),
             kind,
             retried: Rc::default(),
@@ -138,6 +149,7 @@ impl Render for Shell {
             .size_full()
             .child(div().w(gargouille_ui::tokens::Width::Dock.rems()).child(list))
             .child(div().track_focus(&self.before).child(Button::new("before", "Before")))
+            .child(div().track_focus(&self.opened).child(Button::new("opened", "Opened")))
     }
 }
 
@@ -218,6 +230,60 @@ fn typing_is_heard_the_arrows_move_and_enter_chooses(cx: &mut TestAppContext) {
             Some(&SearchListEvent::Confirm(1)),
             "down stops at the last result, up goes back one"
         );
+    });
+}
+
+#[gpui_kit::test]
+fn a_choice_that_opens_something_hands_it_the_focus_and_escape_still_brings_it_back(cx: &mut TestAppContext) {
+    let (shell, cx) = open(Kind::Hanging, cx);
+    shell.update(cx, |shell, _| shell.opens = true);
+    focus(&shell, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert!(!open_now(&shell, cx), "the choice closes the results");
+    assert_eq!(results(cx), 0);
+    cx.update(|window, cx| {
+        let shell = shell.read(cx);
+        assert!(
+            shell.opened.is_focused(window),
+            "the focus is on what the choice opened"
+        );
+        assert!(!shell.before.is_focused(window), "not back where it was");
+        assert!(shell.list.read(cx).query(cx).is_empty(), "the field is emptied");
+        assert_eq!(
+            shell.events[shell.events.len() - 2..],
+            [SearchListEvent::Confirm(1), SearchListEvent::Query("".into())],
+            "its owner, who closed it, hears the choice and the field emptied, no Dismiss"
+        );
+    });
+
+    // From where the focus was handed, the keys come in again: Escape brings it back there, not
+    // where it was before the earlier choice.
+    focus(&shell, cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(
+            shell.read(cx).opened.is_focused(window),
+            "Escape brings it back where it was"
+        );
+    });
+
+    // And from where it first was, as before.
+    cx.update(|window, cx| {
+        let before = shell.read(cx).before.clone();
+        window.focus(&before, cx);
+    });
+    focus(&shell, cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(
+            shell.read(cx).before.is_focused(window),
+            "Escape still brings the focus back"
+        );
+        assert_eq!(shell.read(cx).events.last(), Some(&SearchListEvent::Dismiss));
     });
 }
 

@@ -350,12 +350,8 @@ margin.label:
   en: "Linked to %{item}"
 start.label:
   en: "Start a conversation about %{item}"
-start.reads:
-  en: "%{agent} reads"
 start.composer:
   en: Message to the agent
-start.reads_unknown:
-  en: The agent reads
 start.agent.loading:
   en: Reading the agents…
 start.agent.none:

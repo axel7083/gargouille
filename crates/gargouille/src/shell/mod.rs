@@ -2111,7 +2111,7 @@ impl Shell {
     }
 
     /// Where an item's conversation starts: the composer in the middle of the column, what the
-    /// agent reads above it (each removable), things to ask under it.
+    /// agent reads attached to it (each removable), things to ask under it.
     fn render_start(&self, tab: &ItemTab, cx: &mut Context<Self>) -> ConversationStart {
         let engine = Arc::clone(self.bridge.read(cx).engine());
         let name = engine.reference(&tab.key);
@@ -2138,7 +2138,6 @@ impl Shell {
             rust_i18n::t!("start.label", item = name).into_owned(),
             composer,
             Reads {
-                agent: agent.as_deref(),
                 items: &reads,
                 chips: "start-chip",
             },

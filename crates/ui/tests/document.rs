@@ -5,7 +5,7 @@
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
     AgentState, AgentStatus, Button, ButtonVariant, Composer, ComposerState, ContextChip, ConversationStart, Document,
-    DocumentHead, IconName, Label, Tab, TabBar,
+    DocumentHead, IconName, Label, SessionSetting, Tab, TabBar,
 };
 use gpui_kit::component::Icon;
 use gpui_kit::component::theme::ThemeMode;
@@ -181,37 +181,59 @@ fn a_chip_s_button_leaves_it_out_from_the_keyboard_too(cx: &mut TestAppContext) 
     );
 }
 
-/// A start with its settings under the composer: the agent, where it runs, how.
+/// A start with its settings under the composer: the agent, where it runs, how; in a column as
+/// narrow as a dialog when `narrow`, a long repository picked.
 struct Settled {
     composer: Entity<ComposerState>,
+    narrow: bool,
 }
 
 impl Render for Settled {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let composer = Composer::new("settled-box", &self.composer, "Message to Claude", "Send", "Stop");
-        let setting = |id: &'static str, text: &'static str| {
-            Button::new(id, text)
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm)
+        let place = if self.narrow {
+            "kubernetes-sigs/cluster-api-provider-azure"
+        } else {
+            "podman-desktop/podman-desktop"
         };
+        let start = ConversationStart::new("settled", "Start a new session", composer)
+            .settings_label("Session settings")
+            .setting(SessionSetting::new("agent", "Agent", IconName::Bot, "Claude · Opus"))
+            .setting(SessionSetting::new(
+                "place",
+                "Where it runs",
+                IconName::FolderGit2,
+                place,
+            ))
+            .setting(SessionSetting::new(
+                "worktree",
+                "Worktree",
+                IconName::GitBranch,
+                "New worktree",
+            ))
+            .suggestion(Button::new("ask", "Sum up the discussion").variant(ButtonVariant::Ghost));
         div().size_full().child(
-            ConversationStart::new("settled", "Start a new session", composer)
-                .setting(setting("agent", "Claude · Opus"))
-                .setting(setting("place", "podman-desktop/podman-desktop"))
-                .setting(setting("worktree", "New worktree"))
-                .suggestion(Button::new("ask", "Sum up the discussion").variant(ButtonVariant::Ghost)),
+            div()
+                .when(self.narrow, |column| column.w(gargouille_ui::tokens::Width::Dialog))
+                .child(start),
         )
     }
 }
 
+fn settled(cx: &mut TestAppContext, narrow: bool) -> (Entity<Settled>, &mut VisualTestContext) {
+    init(cx);
+    let (view, cx) = cx.add_window_view(move |window, cx| Settled {
+        composer: cx.new(|cx| ComposerState::new("Ask Claude", window, cx)),
+        narrow,
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    (view, cx)
+}
+
 #[gpui_kit::test]
 fn the_settings_sit_under_the_composer_before_the_suggestions(cx: &mut TestAppContext) {
-    init(cx);
-    let (_, cx) = cx.add_window_view(|window, cx| Settled {
-        composer: cx.new(|cx| ComposerState::new("Ask Claude", window, cx)),
-    });
-    cx.update(|window, cx| {
-        window.render_frame(cx);
+    let (_, cx) = settled(cx, false);
+    cx.update(|window, _| {
         let composer = window.find("settled-box").bounds();
         let (agent, place, worktree) = (
             window.find("agent").bounds(),
@@ -231,31 +253,70 @@ fn the_settings_sit_under_the_composer_before_the_suggestions(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn tab_reaches_the_settings_after_the_composer(cx: &mut TestAppContext) {
-    init(cx);
-    let (_, cx) = cx.add_window_view(|window, cx| Settled {
-        composer: cx.new(|cx| ComposerState::new("Ask Claude", window, cx)),
+fn a_setting_is_named_by_what_it_sets_and_its_value_in_a_named_group(cx: &mut TestAppContext) {
+    let (_, cx) = settled(cx, false);
+    cx.update(|window, _| {
+        assert_eq!(window.find("worktree").label(), Some("Worktree: New worktree"));
+        assert_eq!(window.find("agent").label(), Some("Agent: Claude · Opus"));
+        let group = window.find((gpui_kit::ElementId::from("settled"), "settings"));
+        assert_eq!(group.role(), Some(Role::Group));
+        assert_eq!(group.label(), Some("Session settings"));
     });
+}
+
+#[gpui_kit::test]
+fn narrow_the_settings_wrap_and_a_long_value_is_cut(cx: &mut TestAppContext) {
+    let (_, cx) = settled(cx, true);
+    cx.update(|window, _| {
+        let composer = window.find("settled-box").bounds();
+        for id in ["agent", "place", "worktree"] {
+            let setting = window.find(id).bounds();
+            assert!(
+                setting.right() <= composer.right(),
+                "{id} stays inside the column: {setting:?} in {composer:?}"
+            );
+        }
+        let (agent, worktree) = (window.find("agent").bounds(), window.find("worktree").bounds());
+        assert!(worktree.top() > agent.top(), "the row wraps");
+        assert_eq!(
+            window.find("place").label(),
+            Some("Where it runs: kubernetes-sigs/cluster-api-provider-azure"),
+            "named in full, however it is cut"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn tab_reaches_the_settings_after_the_composer(cx: &mut TestAppContext) {
+    let (view, cx) = settled(cx, false);
     let order = cx.update(|window, cx| {
-        window.render_frame(cx);
-        let mut order = Vec::new();
+        let composer = view.read(cx).composer.clone();
+        let mut order: Vec<&str> = Vec::new();
         for _ in 0..8 {
             window.focus_next(cx);
             window.render_frame(cx);
-            for (id, name) in [
-                ("agent", "agent"),
-                ("place", "place"),
-                ("worktree", "worktree"),
-                ("ask", "ask"),
-            ] {
-                if window.find(id).focused() == Some(true) && order.last() != Some(&name) {
+            let stops = [
+                ("composer", {
+                    let field = gpui_kit::Focusable::focus_handle(composer.read(cx).input().read(cx), cx);
+                    Some(field.is_focused(window))
+                }),
+                ("agent", window.find("agent").focused()),
+                ("place", window.find("place").focused()),
+                ("worktree", window.find("worktree").focused()),
+                ("ask", window.find("ask").focused()),
+            ];
+            for (name, focused) in stops {
+                if focused == Some(true) && order.last() != Some(&name) {
                     order.push(name);
                 }
             }
         }
         order
     });
-    assert_eq!(order[..4], ["agent", "place", "worktree", "ask"]);
+    assert!(
+        order.starts_with(&["composer", "agent", "place", "worktree", "ask"]),
+        "the composer, then the settings, then the suggestions: {order:?}"
+    );
 }
 
 /// A wide document (a view's list), without a margin: the content and its edges.

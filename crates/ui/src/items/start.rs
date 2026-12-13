@@ -2,8 +2,82 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, StyleRefinement, TestSupportExt as _, Window, div};
 
-use crate::tokens::Space;
-use crate::{Composer, Label};
+use crate::overlays::MenuBuilder;
+use crate::tokens::{ControlSize, Space, Width};
+use crate::{Button, ButtonVariant, Composer, DropdownMenu, IconName, Label, Menu};
+
+/// One setting of a session not started yet, under its composer: what it sets, its icon, its
+/// value, and a menu of the other values ("Worktree", a branch icon, "New worktree"). A small
+/// ghost button showing the icon and the value, a caret after them; a value longer than
+/// [`Width::RowTitle`] is cut in its middle (both ends of `owner/name` stay), whole in its
+/// tooltip. To assistive technology it is named by what it sets and its value ("Worktree: New
+/// worktree"): the value alone doesn't say what it sets. It doesn't shrink below that cut yet
+/// ([#725](https://github.com/axel7083/gargouille/issues/725)): a column narrower than one
+/// setting overflows.
+///
+/// Given to [`ConversationStart::setting`]; the agent is the first one.
+#[derive(IntoElement)]
+pub struct SessionSetting {
+    id: ElementId,
+    name: SharedString,
+    icon: IconName,
+    value: SharedString,
+    menu: Option<MenuBuilder>,
+}
+
+impl SessionSetting {
+    /// The setting `name` ("Worktree", translated), drawn as `icon` and its `value`.
+    pub fn new(
+        id: impl Into<ElementId>,
+        name: impl Into<SharedString>,
+        icon: IconName,
+        value: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            icon,
+            value: value.into(),
+            menu: None,
+        }
+    }
+
+    /// The menu it opens: its values, the current one checked; built each time it opens.
+    #[must_use]
+    pub fn menu(mut self, menu: impl Fn(&mut Window, &mut App) -> Menu + 'static) -> Self {
+        self.menu = Some(std::rc::Rc::new(menu));
+        self
+    }
+}
+
+impl RenderOnce for SessionSetting {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let trigger = Button::new(self.id, self.value.clone())
+            .leading_icon(self.icon)
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .accessible_name(format!("{}: {}", self.name, self.value))
+            .tooltip(self.value)
+            .cut_in_middle(Width::RowTitle)
+            .min_w_0();
+        let menu = self.menu.unwrap_or_else(|| std::rc::Rc::new(|_, _| Menu::new()));
+        // No wider than its row either: in a narrow column it shrinks, its value cut further.
+        div()
+            .flex()
+            .min_w_0()
+            .max_w_full()
+            .child(DropdownMenu::new(trigger, move |window, cx| menu(window, cx)))
+    }
+}
+
+impl std::fmt::Debug for SessionSetting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionSetting")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
 
 /// Where a conversation starts, before its first message: the composer in the middle of the
 /// reading column (as a new session starts in an IDE's agent), what the agent will read above
@@ -22,6 +96,7 @@ pub struct ConversationStart {
     composer: Composer,
     context_label: Option<SharedString>,
     context: Vec<AnyElement>,
+    settings_label: Option<SharedString>,
     settings: Vec<AnyElement>,
     suggestions: Vec<AnyElement>,
 }
@@ -36,6 +111,7 @@ impl ConversationStart {
             composer,
             context_label: None,
             context: Vec::new(),
+            settings_label: None,
             settings: Vec::new(),
             suggestions: Vec::new(),
         }
@@ -55,17 +131,26 @@ impl ConversationStart {
         self
     }
 
-    /// Adds a setting of the session to be, in a row right under the composer, from its start
-    /// edge: the agent, where it runs ("Scratch folder"), how ("New worktree"). Each a small
-    /// ghost [`DropdownMenu`](crate::DropdownMenu) or a button opening a picker; repeat for
-    /// several, in their order. Tab reaches them after the composer, before the suggestions.
+    /// Names its settings for assistive technology ("Session settings"): the row of
+    /// [`ConversationStart::setting`]s is a group of that name.
     #[must_use]
-    pub fn setting(mut self, setting: impl IntoElement) -> Self {
+    pub fn settings_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.settings_label = Some(label.into());
+        self
+    }
+
+    /// Adds a setting of the session to be, in a row right under the composer, from its start
+    /// edge: the agent first, then where it runs ("Scratch folder"), how ("New worktree"); repeat
+    /// for several, in their order. On a start the agent is here, not in the composer's toolbar
+    /// (give the composer no [`Composer::agent`](crate::Composer::agent)). Tab reaches them after
+    /// the composer, before the suggestions; the row wraps when narrow.
+    #[must_use]
+    pub fn setting(mut self, setting: SessionSetting) -> Self {
         self.settings.push(setting.into_any_element());
         self
     }
 
-    /// Adds a thing to ask: a ghost [`Button`](crate::Button) that sends it; repeat for several.
+    /// Adds a thing to ask: a ghost [`Button`] that sends it; repeat for several.
     #[must_use]
     pub fn suggestion(mut self, suggestion: impl IntoElement) -> Self {
         self.suggestions.push(suggestion.into_any_element());
@@ -89,8 +174,12 @@ impl RenderOnce for ConversationStart {
                 )
                 .children(self.context)
         });
+        let settings_label = self.settings_label;
         let settings = (!self.settings.is_empty()).then(|| {
             div()
+                .id((id.clone(), "settings"))
+                .test_support()
+                .when_some(settings_label, |row, label| row.role(Role::Group).aria_label(label))
                 .flex()
                 .flex_wrap()
                 .items_center()

@@ -13,7 +13,7 @@ use gargouille_model::agent::{
 use gargouille_model::{ItemState, ItemType};
 use gpui_kit::base::input::Position;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Entity, Hsla, Window, div, rems, size};
+use gpui_kit::{AnyElement, App, Entity, Hsla, SharedString, Window, div, rems, size};
 
 use super::Story;
 use crate::samples;
@@ -892,8 +892,10 @@ fn conversation_start(window: &mut Window, cx: &mut App) -> AnyElement {
     crate::ConversationStart::new(
         "start",
         "Start a conversation about acme/infra#57",
-        Composer::new("start-composer", &state, "Message to Claude", "Send", "Stop").agent(agent_menu()),
+        Composer::new("start-composer", &state, "Message to Claude", "Send", "Stop"),
     )
+    .settings_label("Session settings")
+    .setting(agent_setting())
     .context_label("Claude reads")
     .context(chip("start-57", samples::GITLAB, "acme/infra#57"))
     .context(chip("start-1288", samples::JIRA, "KEY-1288"))
@@ -902,42 +904,104 @@ fn conversation_start(window: &mut Window, cx: &mut App) -> AnyElement {
     .into_any_element()
 }
 
-/// A new session, nothing made yet: under the composer, the agent, the repository it runs in and
-/// how (a new worktree), each a menu.
-fn conversation_start_settings(window: &mut Window, cx: &mut App) -> AnyElement {
-    let state = window.use_keyed_state("start-settings-state", cx, |window, cx| {
-        ComposerState::new("Ask Claude anything, or @ an item", window, cx)
-    });
-    let setting = |id: &'static str, icon, text: &'static str, menu: fn() -> Menu| {
-        DropdownMenu::new(
-            Button::new(id, text)
-                .leading_icon(icon)
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm),
-            move |_, _| menu(),
-        )
-    };
-    crate::ConversationStart::new(
-        "start-settings",
-        "Start a new session",
-        Composer::new("start-settings-composer", &state, "Message to Claude", "Send", "Stop"),
-    )
-    .setting(setting("start-agent", IconName::Bot, "Claude · Opus", || {
+/// The agent's setting: Claude chosen.
+fn agent_setting() -> crate::SessionSetting {
+    crate::SessionSetting::new("start-agent", "Agent", IconName::Bot, "Claude · Opus").menu(|_, _| {
         Menu::new()
             .item(MenuItem::new("Claude").checked(true))
             .item(MenuItem::new("OpenCode"))
-    }))
-    .setting(setting(
-        "start-place",
-        IconName::Github,
-        "podman-desktop/podman-desktop",
-        Menu::new,
-    ))
-    .setting(setting("start-worktree", IconName::GitBranch, "New worktree", || {
+    })
+}
+
+/// Where the session runs: `current` checked among a scratch folder and two clones.
+fn place_setting(icon: IconName, current: &'static str) -> crate::SessionSetting {
+    crate::SessionSetting::new("start-place", "Where it runs", icon, current).menu(move |_, _| {
+        [
+            "Scratch folder",
+            "podman-desktop/podman-desktop",
+            "podman-container-tools/podman",
+        ]
+        .into_iter()
+        .fold(Menu::new(), |menu, place| {
+            menu.item(MenuItem::new(place).checked(place == current))
+        })
+    })
+}
+
+fn worktree_setting() -> crate::SessionSetting {
+    crate::SessionSetting::new("start-worktree", "Worktree", IconName::GitBranch, "New worktree").menu(|_, _| {
         Menu::new()
             .item(MenuItem::new("New worktree").checked(true))
             .item(MenuItem::new("Local"))
-    }))
+    })
+}
+
+fn start_settings(
+    id: &'static str,
+    place: Option<&'static str>,
+    window: &mut Window,
+    cx: &mut App,
+) -> crate::ConversationStart {
+    let state = window.use_keyed_state(SharedString::from(format!("{id}-state")), cx, |window, cx| {
+        ComposerState::new("Ask Claude anything, or @ an item", window, cx)
+    });
+    let start = crate::ConversationStart::new(
+        id,
+        "Start a new session",
+        Composer::new(
+            SharedString::from(format!("{id}-composer")),
+            &state,
+            "Message to Claude",
+            "Send",
+            "Stop",
+        ),
+    )
+    .settings_label("Session settings")
+    .setting(agent_setting());
+    match place {
+        Some(place) => start
+            .setting(place_setting(IconName::FolderGit2, place))
+            .setting(worktree_setting()),
+        None => start.setting(place_setting(IconName::Folder, "Scratch folder")),
+    }
+}
+
+/// A new session, nothing made yet: under the composer, the agent, the repository it runs in and
+/// how (a new worktree), each a menu.
+fn conversation_start_settings(window: &mut Window, cx: &mut App) -> AnyElement {
+    start_settings("start-settings", Some("podman-desktop/podman-desktop"), window, cx).into_any_element()
+}
+
+/// By default: a scratch folder, no worktree to choose; what Claude reads above, things to ask
+/// under the settings.
+fn conversation_start_settings_scratch(window: &mut Window, cx: &mut App) -> AnyElement {
+    let suggestion = |id: &'static str, text: &'static str| {
+        Button::new(id, text)
+            .leading_icon(IconName::Sparkles)
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+    };
+    start_settings("start-scratch", None, window, cx)
+        .context_label("Claude reads")
+        .context(
+            ContextChip::new("start-scratch-20501", "podman-desktop/podman-desktop#20501")
+                .leading(ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB))
+                .on_remove("Leave out podman-desktop/podman-desktop#20501", |_, _, _| {}),
+        )
+        .suggestion(suggestion("start-scratch-review", "Review the pull request"))
+        .suggestion(suggestion("start-scratch-sum", "Sum up the discussion"))
+        .into_any_element()
+}
+
+/// In a column as narrow as a dialog, a long repository picked: the settings wrap, its name cut
+/// in its middle.
+fn conversation_start_settings_narrow(window: &mut Window, cx: &mut App) -> AnyElement {
+    start_settings(
+        "start-narrow",
+        Some("kubernetes-sigs/cluster-api-provider-azure"),
+        window,
+        cx,
+    )
     .into_any_element()
 }
 
@@ -1588,10 +1652,22 @@ fn composer_stories() -> Vec<Story> {
             render: conversation_start,
         },
         Story {
-            component: "ConversationStart",
+            component: "SessionSetting",
             name: "conversation-start-settings",
             size: size(rems(48.), rems(14.)),
             render: conversation_start_settings,
+        },
+        Story {
+            component: "ConversationStart",
+            name: "conversation-start-settings-scratch",
+            size: size(rems(48.), rems(18.)),
+            render: conversation_start_settings_scratch,
+        },
+        Story {
+            component: "ConversationStart",
+            name: "conversation-start-settings-narrow",
+            size: size(rems(35.), rems(14.)),
+            render: conversation_start_settings_narrow,
         },
         Story {
             component: "Composer",

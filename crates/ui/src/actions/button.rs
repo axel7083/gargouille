@@ -4,9 +4,9 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button as KitButton, ButtonVariant as KitVariant, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ClickEvent, ElementId, FocusHandle, SharedString, StyleRefinement, Window};
+use gpui_kit::{App, ClickEvent, ElementId, FocusHandle, SharedString, StyleRefinement, Window, div};
 
-use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
+use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _, Width};
 
 pub(crate) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -66,6 +66,10 @@ pub struct Button {
     tab_order: TabOrder,
     focus: Option<FocusHandle>,
     expanded: Option<bool>,
+    /// Its accessible name, when its label alone doesn't say what it does.
+    name: Option<SharedString>,
+    /// Its label cut in its middle when too long for it, rather than at its end.
+    cut_middle: Option<Width>,
     style: StyleRefinement,
 }
 
@@ -112,6 +116,8 @@ impl Button {
             tab_order: TabOrder::In,
             expanded: None,
             focus: None,
+            name: None,
+            cut_middle: None,
             style: StyleRefinement::default(),
         }
     }
@@ -240,6 +246,20 @@ impl Button {
             .width
     }
 
+    /// Its accessible name, when what it shows doesn't say what it does: a setting showing its
+    /// value ("New worktree") named with what it sets ("Worktree: New worktree").
+    pub(crate) fn accessible_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Cuts its label in its middle past `width` (a reference, a repository's `owner/name`), or
+    /// when the button is narrower than its label, so both ends stay.
+    pub(crate) fn cut_in_middle(mut self, width: Width) -> Self {
+        self.cut_middle = Some(width);
+        self
+    }
+
     /// Whether what it shows or hides is shown: a disclosure says so to assistive technologies.
     pub(crate) fn aria_expanded(mut self, expanded: bool) -> Self {
         self.expanded = Some(expanded);
@@ -273,7 +293,7 @@ impl Button {
         let mut button = KitButton::new(self.id)
             .with_variant(variant)
             .with_size(size.content())
-            .accessibility_label(self.label.clone())
+            .accessibility_label(self.name.clone().unwrap_or_else(|| self.label.clone()))
             .disabled(self.disabled)
             .loading(self.loading)
             .selected(self.selected)
@@ -287,9 +307,24 @@ impl Button {
         if self.variant == ButtonVariant::Outline {
             button = button.outline();
         }
+        let label = |button: KitButton, label: SharedString| {
+            if let Some(width) = self.cut_middle {
+                button.child(
+                    div()
+                        .min_w_0()
+                        .max_w(width)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis_middle()
+                        .child(label),
+                )
+            } else {
+                button.label(label)
+            }
+        };
         match self.icon {
-            Icon::None => button = button.label(self.label),
-            Icon::Leading(icon) => button = button.icon(icon).label(self.label),
+            Icon::None => button = label(button, self.label),
+            Icon::Leading(icon) => button = label(button.icon(icon), self.label),
             Icon::Alone(icon) => button = button.icon(icon),
         }
         match (tooltip, &self.shortcut) {

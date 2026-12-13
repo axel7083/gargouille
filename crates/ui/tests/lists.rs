@@ -921,6 +921,7 @@ impl Render for DismissedFocused {
                         .open(true)
                         .after_count(|_, _| gargouille_ui::InfoTip::new("info", RULED_OUT))
                         .on_toggle(move |_, _, _| toggled.set(toggled.get() + 1))
+                        .trailing(|_, _| gargouille_ui::Button::new("more", "Show more"))
                         .rows(1, |at, _, _| {
                             ItemRow::new(format!("dismissed-{at}"), ItemType::Issue, ItemState::Open, "An issue")
                         }),
@@ -976,4 +977,19 @@ fn a_click_on_an_info_tip_in_a_list_with_the_keyboard_keeps_its_focus(cx: &mut T
     assert!(!list_focused, "the list leaves the focus to the title");
     assert_eq!(band_focused, Some(true), "the title has the focus");
     assert_eq!(toggled.get(), 1, "and folds the group");
+
+    // A button in it, which never takes the focus (gpui-kit's), handles its press: the focus
+    // stays where it was, on the title, and the list does not take it.
+    let more = cx.update(|window, _| window.find("more").bounds());
+    cx.simulate_click(more.center(), gpui_kit::Modifiers::default());
+    cx.run_until_parked();
+    let (list_focused, title_focused) = cx.update(|window, cx| {
+        window.render_frame(cx);
+        (
+            view.read(cx).focus.is_focused(window),
+            window.find((header.clone(), "header")).focused(),
+        )
+    });
+    assert!(!list_focused, "a button's press leaves the list's focus alone");
+    assert_eq!(title_focused, Some(true), "the focus stays where it was");
 }

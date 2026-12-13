@@ -163,6 +163,86 @@ impl Clones {
     }
 }
 
+/// Where `repository` of `connection` (its repositories at `base_url`) is cloned for a session:
+/// under `root` (the first clone root there is) by its forge's host (the connection's id for a
+/// forge with no host: a `file` URL) then its path there, `~/src/github.com/acme/widget`, so two
+/// forges' `acme/widget` never meet; without a root, with Gargouille's own clones.
+pub(crate) fn destination_under(
+    shared: &Shared,
+    root: Option<&Path>,
+    connection: &str,
+    base_url: &str,
+    repository: &str,
+) -> Result<PathBuf> {
+    let own = super::clone_path(shared, connection, repository)?;
+    let Some(root) = root else { return Ok(own) };
+    let host = base_url
+        .split_once("://")
+        .map(|(_, rest)| rest.split('/').next().unwrap_or_default())
+        .and_then(|host| host.rsplit('@').next())
+        .filter(|host| !host.is_empty() && super::valid_repository(host))
+        .unwrap_or(connection);
+    Ok(root.join(host).join(repository))
+}
+
+/// Where `repository` of `connection` is cloned for a session ([`destination_under`]): the first
+/// clone root there is now.
+pub(crate) fn destination(shared: &Shared, connection: &str, repository: &str) -> Result<PathBuf> {
+    let base_url = reached(shared)
+        .into_iter()
+        .find(|(id, _)| id == connection)
+        .map(|(_, base_url)| base_url)
+        .ok_or_else(|| crate::Error::NotConnected(connection.to_owned()))?;
+    destination_under(
+        shared,
+        shared.git.clones.first_root(),
+        connection,
+        &base_url,
+        repository,
+    )
+}
+
+/// Whether `path` may take a clone of `repository` of `connection` for a session: `Ok(true)` when
+/// a clone of that very repository is already there (to use), `Ok(false)` when nothing is (to
+/// clone into); refused when a folder up to `root` is a clone (it would go inside it), or when
+/// something else is there.
+pub(crate) async fn may_clone_into(
+    shared: &Shared,
+    root: &Path,
+    path: &Path,
+    connection: &str,
+    repository: &str,
+) -> Result<bool> {
+    for folder in path.ancestors().skip(1) {
+        if std::fs::symlink_metadata(folder.join(".git")).is_ok() {
+            return Err(crate::Error::Config(format!(
+                "{} is a clone: {repository} is not cloned inside it",
+                folder.display()
+            )));
+        }
+        if folder == root {
+            break;
+        }
+    }
+    if std::fs::symlink_metadata(path).is_err() {
+        return Ok(false);
+    }
+    let ours = std::fs::symlink_metadata(path.join(".git")).is_ok()
+        && remotes(&shared.git.git, path).await.is_ok_and(|remotes| {
+            matched(&reached(shared), &remotes)
+                .iter()
+                .any(|found| found.connection == connection && found.repository.eq_ignore_ascii_case(repository))
+        });
+    if ours {
+        Ok(true)
+    } else {
+        Err(crate::Error::Config(format!(
+            "{} is there already, and it is not a clone of {repository}",
+            path.display()
+        )))
+    }
+}
+
 /// Looks for the clones, within the read's time limit: under the roots, then under Gargouille's
 /// own root. A root not read in time is left out, said so; a clone whose remotes are not read in
 /// time is listed matched to nothing.
@@ -417,7 +497,8 @@ pub(crate) async fn choices(shared: &Arc<Shared>, refresh: bool) -> Result<Vec<R
         .map(|found| (found.connection.clone(), found.repository.to_lowercase()))
         .collect();
     let mut choices: Vec<RepositoryChoice> = clones.into_iter().map(RepositoryChoice::Cloned).collect();
-    for (connection, _) in reached(shared) {
+    let root = shared.git.clones.first_root().map(Path::to_path_buf);
+    for (connection, base_url) in reached(shared) {
         let listed = match super::repositories(shared, connection.clone(), refresh).await {
             Ok(listed) => listed,
             Err(error) => {
@@ -426,10 +507,14 @@ pub(crate) async fn choices(shared: &Arc<Shared>, refresh: bool) -> Result<Vec<R
             }
         };
         for repository in listed.repositories {
-            if seen.insert((connection.clone(), repository.path.to_lowercase())) {
+            if seen.insert((connection.clone(), repository.path.to_lowercase()))
+                && let Ok(destination) =
+                    destination_under(shared, root.as_deref(), &connection, &base_url, &repository.path)
+            {
                 choices.push(RepositoryChoice::NotCloned {
                     connection: connection.clone(),
                     repository,
+                    destination,
                 });
             }
         }

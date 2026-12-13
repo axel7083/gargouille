@@ -114,8 +114,9 @@ there removes the key.
 Gargouille looks for your own git clones, for a new session to work in: a new session's
 "Where it runs" under its composer lists them, after the scratch folder, and, once you type, the
 repositories your connections list that are not cloned. One of those is cloned when the session's
-first message is sent, under the first of the clone roots that exists, at its path at the forge
-(`~/github/acme/widget`); with none there, under the data directory's `clones`. It looks under `clone_roots`, three folders deep
+first message is sent, under the first of the clone roots that exists, by its forge's host and its
+path there (`~/src/github.com/acme/widget`), never inside another clone nor over a folder that is not
+a clone of it; with none there, under the data directory's `clones`. It looks under `clone_roots`, three folders deep
 at most (`~/src/github.com/acme/widget`), leaving out hidden folders, links and what is inside a
 clone; without `clone_roots`, under your home directory's `github`, `gitlab`, `src`, `code`,
 `projects`, `repos`, `git`, `dev` and `workspace`. Each clone is matched by its remotes to your

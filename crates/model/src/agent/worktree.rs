@@ -183,6 +183,9 @@ pub enum RepositoryChoice {
         connection: String,
         /// The repository.
         repository: ListedRepository,
+        /// Where it would be cloned for a session (`Engine::clone_for_session`): under the
+        /// first clone root there is, by its forge's host and its path there.
+        destination: PathBuf,
     },
 }
 

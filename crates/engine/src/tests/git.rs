@@ -669,23 +669,39 @@ fn a_repository_is_cloned_on_demand_under_the_root() {
     assert!(block_on(engine.cloned("forge".into(), "acme/../x".into())).is_err());
 }
 
+/// Where a repository not cloned would go, as the picker lists it.
+fn destination_of(engine: &crate::Engine, repository: &str) -> PathBuf {
+    block_on(engine.repository_choices(false))
+        .unwrap()
+        .into_iter()
+        .find_map(|choice| match choice {
+            RepositoryChoice::NotCloned {
+                repository: listed,
+                destination,
+                ..
+            } if listed.path == repository => Some(destination),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{repository} listed, not cloned"))
+}
+
 /// A repository picked for a new session is cloned where the user keeps theirs: under the first
-/// clone root there is, at its path at the source; said before, found among the clones after.
-/// Picked again, the clone there is used. With no clone root there, it goes with Gargouille's own.
+/// clone root there is, by its forge's host (its connection, for a forge with no host) and its
+/// path there; said by the picker's list before, found among the clones after; picked again,
+/// the clone there is used. With no clone root there, it goes with Gargouille's own.
 #[test]
-fn a_repository_picked_for_a_session_is_cloned_under_the_first_clone_root_there_is() {
+fn a_repository_picked_for_a_session_is_cloned_under_the_first_clone_root_by_its_forge() {
     let setup = Setup::new();
     let engine = setup.engine();
     // No root there yet: Gargouille's own clones.
     assert_eq!(
-        engine.clone_destination("forge", "acme/widget").unwrap(),
+        destination_of(&engine, "acme/widget"),
         setup.root().join("clones/forge/acme/widget")
     );
     std::fs::create_dir_all(setup.code()).unwrap();
-    let destination = engine.clone_destination("forge", "acme/widget").unwrap();
-    assert_eq!(destination, setup.code().join("acme/widget"));
+    let destination = destination_of(&engine, "acme/widget");
+    assert_eq!(destination, setup.code().join("forge/acme/widget"));
     assert!(!destination.exists(), "nothing cloned before it is asked");
-    assert!(engine.clone_destination("forge", "acme/../x").is_err());
 
     let path = block_on(engine.clone_for_session("forge".into(), "acme/widget".into())).unwrap();
     assert_eq!(path, destination);
@@ -696,9 +712,78 @@ fn a_repository_picked_for_a_session_is_cloned_under_the_first_clone_root_there_
             && clone.repositories.iter().any(|found| found.repository == "acme/widget")),
         "the new clone is among the user's at once: {clones:?}"
     );
+    assert_eq!(
+        std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+        1,
+        "nothing beside it: no temporary folder left"
+    );
     // Asked again: the clone there is used.
     let again = block_on(engine.clone_for_session("forge".into(), "acme/widget".into())).unwrap();
     assert_eq!(again, path);
+}
+
+/// A clone is never made inside another clone, nor over a folder that is not a clone of that
+/// very repository: it is refused, said why, and nothing is written.
+#[test]
+fn a_clone_for_a_session_never_goes_inside_a_clone_nor_over_another_folder() {
+    let setup = Setup::new();
+    // The user keeps a clone where the forge's folder would be.
+    let base = setup.forge.base_url.clone();
+    setup.user_repository("forge", &[("origin", &format!("{base}acme/api.git"))]);
+    let engine = setup.engine();
+    let inside = block_on(engine.clone_for_session("forge".into(), "acme/widget".into()));
+    let said = inside.expect_err("not inside a clone").to_string();
+    assert!(said.contains("is a clone"), "{said}");
+    assert!(!setup.code().join("forge/acme").exists(), "nothing written in it");
+
+    // A clone of another repository where it would go.
+    let setup = Setup::new();
+    let other = setup.user_repository("forge/acme/widget", &[("origin", "https://elsewhere.test/a/b.git")]);
+    let engine = setup.engine();
+    let over = block_on(engine.clone_for_session("forge".into(), "acme/widget".into()));
+    let said = over.expect_err("not over another clone").to_string();
+    assert!(said.contains("not a clone of acme/widget"), "{said}");
+    assert!(!other.join("README.md").exists(), "left as it was");
+}
+
+/// Dropped while it clones (a draft closed, Stop), the clone stops and leaves nothing: no folder
+/// where it was going, no temporary one beside it.
+#[cfg(unix)]
+#[test]
+fn a_clone_for_a_session_given_up_stops_and_leaves_nothing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let setup = Setup::new();
+    std::fs::create_dir_all(setup.code()).unwrap();
+    // `git clone` makes its folder, then takes long; anything else is git's.
+    let git = gargouille_platform::find_program("git").unwrap();
+    let sleep = gargouille_platform::find_program("sleep").unwrap();
+    let script = setup.dir.0.join("slow-git");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do [ \"$arg\" = clone ] && {{ for last; do :; done; mkdir -p \"$last\"; exec '{sleep}' 600; }}; done\nexec '{git}' \"$@\"\n",
+            sleep = sleep.display(),
+            git = git.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let sources = "version = 1\n\n[[connection]]\nid = \"forge\"\nkind = \"forge\"\nurl = \"https://forge.test\"\n";
+    let engine = setup.engine_with(sources, Arc::new(ForgeTokens), Some(script));
+    let cloning = engine.clone_for_session("forge".into(), "acme/widget".into());
+    let under = setup.code().join("forge/acme");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::fs::read_dir(&under).map_or(0, Iterator::count) == 0 {
+        assert!(std::time::Instant::now() < deadline, "the clone started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(cloning);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::fs::read_dir(&under).map_or(0, Iterator::count) > 0 {
+        assert!(std::time::Instant::now() < deadline, "what it made is removed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!under.join("widget").exists());
 }
 
 /// On the user's click: the worktree's branch is pushed with Gargouille's token, logged, and a
@@ -1426,6 +1511,7 @@ fn the_picker_lists_the_clones_then_the_repositories_not_cloned_and_follows_new_
             path: path.into(),
             default_branch: Some("main".into()),
         },
+        destination: setup.code().join("forge").join(path),
     };
 
     assert_eq!(

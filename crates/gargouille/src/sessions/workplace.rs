@@ -7,7 +7,7 @@
 //!
 //! Nothing is made while the user chooses: the first message starts the session where they chose
 //! ([`work_in`]). A repository not cloned yet is cloned then, where the user keeps their clones
-//! ([`Engine::clone_destination`]), its new worktree from its default branch.
+//! ([`Engine::clone_for_session`]), its new worktree from its default branch.
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -31,14 +31,22 @@ pub(crate) enum Place {
     /// A new empty folder of its own, under the sessions' root.
     #[default]
     Scratch,
-    /// A clone on this machine.
-    Cloned(LocalClone),
+    /// A clone on this machine, as the repository its remote `at` is (a fork's `upstream`, when
+    /// that is the one found).
+    Cloned {
+        /// The clone.
+        clone: LocalClone,
+        /// Which of its repositories it is taken as.
+        at: usize,
+    },
     /// A repository a connection lists, cloned when the session starts.
     NotCloned {
         /// The connection.
         connection: String,
         /// The repository: `acme/widget`.
         repository: String,
+        /// Where it would be cloned.
+        destination: PathBuf,
     },
 }
 
@@ -48,17 +56,8 @@ impl Place {
     pub(crate) fn name(&self) -> SharedString {
         match self {
             Self::Scratch => text("workplace.scratch"),
-            Self::Cloned(clone) => clone.repositories.first().map_or_else(
-                || {
-                    clone
-                        .path
-                        .file_name()
-                        .map_or_else(
-                            || clone.path.display().to_string(),
-                            |name| name.to_string_lossy().into_owned(),
-                        )
-                        .into()
-                },
+            Self::Cloned { clone, at } => clone.repositories.get(*at).map_or_else(
+                || folder_name(&clone.path).into(),
                 |found| found.repository.clone().into(),
             ),
             Self::NotCloned { repository, .. } => repository.clone().into(),
@@ -70,13 +69,23 @@ impl Place {
     fn in_git(&self) -> Option<(&str, &str)> {
         match self {
             Self::Scratch => None,
-            Self::Cloned(clone) => clone
+            Self::Cloned { clone, at } => clone
                 .repositories
-                .first()
+                .get(*at)
                 .map(|found| (found.connection.as_str(), found.repository.as_str())),
-            Self::NotCloned { connection, repository } => Some((connection, repository)),
+            Self::NotCloned {
+                connection, repository, ..
+            } => Some((connection, repository)),
         }
     }
+}
+
+/// The name of the folder at `path`: a clone's, when none of its remotes is a connection's.
+fn folder_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 /// How a session works in a repository.
@@ -109,19 +118,40 @@ pub(crate) fn worktree_possible(place: &Place) -> bool {
 
 /// The places found for `query` among `choices`, by name only, whatever its case: with nothing
 /// typed, the scratch folder then every clone; once something is, the clones then the
-/// repositories to clone that match.
+/// repositories to clone that match. A clone is found by any of its repositories (a fork by its
+/// `upstream` too), and taken as the one found; else by its folder's name.
 pub(crate) fn found(choices: &[RepositoryChoice], query: &str) -> Vec<Place> {
     let query = query.trim().to_lowercase();
-    let places = choices.iter().filter_map(|choice| match choice {
-        RepositoryChoice::Cloned(clone) => Some(Place::Cloned(clone.clone())),
-        RepositoryChoice::NotCloned { connection, repository } if !query.is_empty() => Some(Place::NotCloned {
-            connection: connection.clone(),
-            repository: repository.path.clone(),
-        }),
-        RepositoryChoice::NotCloned { .. } => None,
-    });
-    let matching: Vec<Place> = places
-        .filter(|place| query.is_empty() || place.name().to_lowercase().contains(&query))
+    let matches = |name: &str| name.to_lowercase().contains(&query);
+    let matching: Vec<Place> = choices
+        .iter()
+        .filter_map(|choice| match choice {
+            RepositoryChoice::Cloned(clone) if query.is_empty() => Some(Place::Cloned {
+                clone: clone.clone(),
+                at: 0,
+            }),
+            RepositoryChoice::Cloned(clone) => {
+                let at = clone
+                    .repositories
+                    .iter()
+                    .position(|found| matches(&found.repository))
+                    .or_else(|| matches(&folder_name(&clone.path)).then_some(0))?;
+                Some(Place::Cloned {
+                    clone: clone.clone(),
+                    at,
+                })
+            }
+            RepositoryChoice::NotCloned {
+                connection,
+                repository,
+                destination,
+            } if !query.is_empty() && matches(&repository.path) => Some(Place::NotCloned {
+                connection: connection.clone(),
+                repository: repository.path.clone(),
+                destination: destination.clone(),
+            }),
+            RepositoryChoice::NotCloned { .. } => None,
+        })
         .collect();
     let scratch = query.is_empty().then_some(Place::Scratch);
     scratch.into_iter().chain(matching).collect()
@@ -155,7 +185,7 @@ pub(crate) fn work_in(place: &Place, checkout: Checkout, root: PathBuf) -> WorkI
     };
     match place {
         Place::Scratch => WorkIn::Now(Workplace::NewFolderIn(root)),
-        Place::Cloned(clone) => match place.in_git() {
+        Place::Cloned { clone, .. } => match place.in_git() {
             Some((connection, repository)) => WorkIn::Now(Workplace::Worktree {
                 clone: clone.path.clone(),
                 request: WorktreeRequest {
@@ -166,7 +196,9 @@ pub(crate) fn work_in(place: &Place, checkout: Checkout, root: PathBuf) -> WorkI
             }),
             None => WorkIn::Now(Workplace::Folder(clone.path.clone())),
         },
-        Place::NotCloned { connection, repository } => WorkIn::AfterCloning {
+        Place::NotCloned {
+            connection, repository, ..
+        } => WorkIn::AfterCloning {
             connection: connection.clone(),
             repository: repository.clone(),
             at,
@@ -220,14 +252,12 @@ fn matches(name: &str, query: &str) -> Vec<Range<usize>> {
 }
 
 /// What the picker needs to show its places: where the user's home is, each connection's
-/// source, where a repository would be cloned.
+/// source.
 pub(crate) struct Shown<'a> {
     /// The user's home, for `~`.
     pub(crate) home: Option<&'a Path>,
     /// The source of a connection, for its mark.
     pub(crate) source: &'a dyn Fn(&str) -> Option<SourceIdentity>,
-    /// The engine: where a repository would be cloned.
-    pub(crate) engine: &'a Engine,
 }
 
 /// One place, as its row shows it: owned, drawn each time the list is.
@@ -277,7 +307,7 @@ fn place_row(place: &Place, current: bool, query: &str, shown: &Shown<'_>) -> Pl
             None,
             text("workplace.scratch.label"),
         ),
-        Place::Cloned(clone) => {
+        Place::Cloned { clone, .. } => {
             let path: SharedString = shown_path(&clone.path, shown.home).into();
             let source = place.in_git().and_then(|(connection, _)| (shown.source)(connection));
             let icon = source.is_none().then_some(IconName::FolderGit2);
@@ -286,12 +316,12 @@ fn place_row(place: &Place, current: bool, query: &str, shown: &Shown<'_>) -> Pl
                 .into();
             (path, icon, source, None, label)
         }
-        Place::NotCloned { connection, repository } => {
-            let path: SharedString = shown
-                .engine
-                .clone_destination(connection, repository)
-                .map_or_default(|path| shown_path(&path, shown.home))
-                .into();
+        Place::NotCloned {
+            connection,
+            destination,
+            ..
+        } => {
+            let path: SharedString = shown_path(destination, shown.home).into();
             let source = (shown.source)(connection);
             let icon = source.is_none().then_some(IconName::Download);
             let label = rust_i18n::t!("workplace.row.clone", name = name, path = path)
@@ -334,10 +364,10 @@ pub(crate) fn place_setting(
         .collect();
     let icon = match current {
         Place::Scratch => IconName::Folder,
-        Place::Cloned(_) => IconName::FolderGit2,
+        Place::Cloned { .. } => IconName::FolderGit2,
         Place::NotCloned { .. } => IconName::Download,
     };
-    let any_clone = places.iter().any(|place| matches!(place, Place::Cloned(_)));
+    let any_clone = places.iter().any(|place| matches!(place, Place::Cloned { .. }));
     let query: SharedString = query.trim().to_owned().into();
     // What is not cloned shows once something is typed: the hint says so.
     let hint = text(if query.is_empty() {
@@ -461,6 +491,7 @@ mod tests {
                 path: repository.into(),
                 default_branch: Some("main".into()),
             },
+            destination: PathBuf::from("/src/github.com").join(repository),
         }
     }
 
@@ -497,6 +528,33 @@ mod tests {
         // By name only: not the folder a clone is in.
         assert_eq!(names(&found(&choices(), "src")), Vec::<String>::new());
         assert_eq!(names(&found(&choices(), "note")), ["notes"]);
+    }
+
+    #[test]
+    fn a_fork_is_found_by_its_upstream_too_and_taken_as_the_one_found() {
+        let fork = RepositoryChoice::Cloned(LocalClone {
+            path: PathBuf::from("/src/widget"),
+            repositories: ["me/widget", "acme/widget"]
+                .into_iter()
+                .map(|repository| SourceRepository {
+                    connection: "fake".into(),
+                    repository: repository.into(),
+                })
+                .collect(),
+            gargouille: false,
+        });
+        let choices = [fork];
+        assert_eq!(names(&found(&choices, "")), ["Scratch folder", "me/widget"]);
+        let places = found(&choices, "acme/");
+        assert_eq!(names(&places), ["acme/widget"]);
+        let WorkIn::Now(Workplace::Worktree { request, .. }) =
+            work_in(&places[0], Checkout::NewWorktree, PathBuf::from("/root"))
+        else {
+            panic!("in git");
+        };
+        assert_eq!(request.repository, "acme/widget", "the repository found, not origin's");
+        // By its folder too.
+        assert_eq!(names(&found(&choices, "WIDGET")), ["me/widget"]);
     }
 
     #[test]

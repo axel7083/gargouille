@@ -2175,7 +2175,7 @@ workplace.count:
 workplace.hint:
   en: "↑↓ to move · Enter to pick · Esc to close"
 workplace.hint.empty:
-  en: "Type to find your connections' repositories too · Enter to pick · Esc to close"
+  en: "Type to find repositories to clone too · Esc to close"
 workplace.reading:
   en: Looking for your clones…
 workplace.retry:

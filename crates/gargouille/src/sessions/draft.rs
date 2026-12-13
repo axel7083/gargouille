@@ -210,6 +210,10 @@ impl DraftPanel {
 
     /// The agent it starts with: `id`, chosen in its picker.
     fn choose_agent(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        // While its session starts, its agent is decided.
+        if self.starting.is_some() {
+            return;
+        }
         self.agent = Some(id);
         // Why the last one could not start is no longer what holds.
         self.error = None;
@@ -226,6 +230,10 @@ impl DraftPanel {
 
     /// Where it works: the place at `at` among those found, chosen in its picker.
     fn choose_place(&mut self, at: usize, cx: &mut Context<Self>) {
+        // While its session starts, where it starts is decided.
+        if self.starting.is_some() {
+            return;
+        }
         if let Some(place) = self.found(cx).into_iter().nth(at) {
             self.place = place;
             // Why the last one could not start is no longer what holds.
@@ -236,6 +244,9 @@ impl DraftPanel {
 
     /// How it works in a repository: `checkout`, chosen under its composer.
     fn choose_checkout(&mut self, checkout: Checkout, cx: &mut Context<Self>) {
+        if self.starting.is_some() {
+            return;
+        }
         self.checkout = checkout;
         self.error = None;
         cx.notify();
@@ -400,7 +411,8 @@ impl DraftPanel {
         };
         match workplace::checkout_in(&self.place, self.checkout) {
             Some(Checkout::NewWorktree) => head.part(IconName::GitBranchPlus, text("workplace.worktree.new")),
-            Some(Checkout::Local) => head.part(IconName::GitBranch, text("workplace.worktree.local")),
+            // As the session's head says it once started.
+            Some(Checkout::Local) => head.part(IconName::GitBranch, text("session.details.in_clone")),
             None => head,
         }
     }
@@ -420,7 +432,6 @@ impl DraftPanel {
         let shown = workplace::Shown {
             home: setup.home.as_deref(),
             source: &source,
-            engine: &self.engine,
         };
         let place = workplace::place_setting(
             "draft-place",

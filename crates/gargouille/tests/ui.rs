@@ -11979,10 +11979,24 @@ fn a_clone_found_from_the_keyboard_is_where_the_drafts_session_starts_in_a_new_w
     forge.run(&roots.0.join("notes"), &["init", "-q"]);
     let (_dir, _fake, window, workspace) = open_on_forge_with(cx, &forge, Vec::new(), &[], |dir, _| {
         write_clone_roots(dir, &[&roots.0]);
+        None
     });
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     open_draft(cx, window, &workspace);
     assert_eq!(setting_label(cx, window, "draft-agent").as_deref(), Some("Agent: Fake"));
+    let agent_buttons = cx
+        .update_window(window, |_, window, _| {
+            window
+                .find_all_by_role(Role::Button)
+                .into_iter()
+                .filter(|button| button.label().is_some_and(|label| label.contains("Fake")))
+                .count()
+        })
+        .unwrap();
+    assert_eq!(
+        agent_buttons, 1,
+        "the agent once, as the first setting: not in the composer too"
+    );
     assert_eq!(
         setting_label(cx, window, "draft-place").as_deref(),
         Some("Where it runs: Scratch folder"),
@@ -12063,6 +12077,7 @@ fn a_drafts_head_says_its_agent_and_where_it_will_run_as_a_sessions_does(cx: &mu
     );
     let (_dir, _fake, window, workspace) = open_on_forge_with(cx, &forge, Vec::new(), &[], |dir, _| {
         write_clone_roots(dir, &[&roots.0]);
+        None
     });
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     open_draft(cx, window, &workspace);
@@ -12079,7 +12094,11 @@ fn a_drafts_head_says_its_agent_and_where_it_will_run_as_a_sessions_does(cx: &mu
     wait_until(cx, window, |window, _| {
         window.find("draft-worktree").label() == Some("Worktree: Local")
     });
-    assert_eq!(head_parts(cx, window), ["Fake", "acme/widget", "Local"]);
+    assert_eq!(
+        head_parts(cx, window),
+        ["Fake", "acme/widget", "The clone itself"],
+        "as the session's head will say it"
+    );
 }
 
 #[gpui_kit::test]
@@ -12092,6 +12111,7 @@ fn local_runs_the_drafts_session_in_the_clone_itself(cx: &mut TestAppContext) {
     );
     let (_dir, _fake, window, workspace) = open_on_forge_with(cx, &forge, Vec::new(), &[], |dir, _| {
         write_clone_roots(dir, &[&roots.0]);
+        None
     });
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     open_draft(cx, window, &workspace);
@@ -12127,6 +12147,7 @@ fn a_clone_of_no_connections_repository_runs_the_session_in_its_folder(cx: &mut 
     forge.run(&roots.0.join("notes"), &["init", "-q"]);
     let (_dir, _fake, window, workspace) = open_on_forge_with(cx, &forge, Vec::new(), &[], |dir, _| {
         write_clone_roots(dir, &[&roots.0]);
+        None
     });
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     open_draft(cx, window, &workspace);
@@ -12182,6 +12203,7 @@ fn a_forge_repository_not_cloned_is_cloned_under_the_clone_root_when_the_drafts_
         write_clone_roots(dir, &[&roots.0]);
         // The fake connection lists it.
         *fake.repositories.lock().unwrap() = vec!["acme/widget".into()];
+        None
     });
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     open_draft(cx, window, &workspace);
@@ -12190,7 +12212,8 @@ fn a_forge_repository_not_cloned_is_cloned_under_the_clone_root_when_the_drafts_
         find_workplace(cx, window, "", 1),
         ["Scratch folder, a new empty folder, current"]
     );
-    let destination = roots.0.join("acme").join("widget");
+    // Under the clone root, by its forge (the fake one has no host: its connection).
+    let destination = roots.0.join("fake").join("acme").join("widget");
     cx.update_window(window, |_, window, cx| window.input("widget", cx))
         .unwrap();
     wait_until(cx, window, |window, _| {
@@ -12241,6 +12264,115 @@ fn a_forge_repository_not_cloned_is_cloned_under_the_clone_root_when_the_drafts_
     assert!(
         clones.iter().any(|clone| same_folder(&clone.path, &destination)),
         "the new clone is among the user's"
+    );
+}
+
+/// While its session starts, where it runs is decided: a choice made meanwhile changes nothing
+/// it shows, and the session starts where the message was sent for.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn the_drafts_settings_hold_while_its_session_starts(cx: &mut TestAppContext) {
+    let forge = Forge::new();
+    let roots = TempDir::new();
+    forge.run(
+        &roots.0,
+        &["clone", "-q", &format!("{}acme/widget.git", forge.base_url()), "widget"],
+    );
+    let (_dir, _fake, window, workspace) = open_on_forge_with(cx, &forge, Vec::new(), &[], |dir, _| {
+        write_clone_roots(dir, &[&roots.0]);
+        // An agent slow to start: the session starts for a while.
+        Some(slow_agent(dir, &dir.0.join("agent-pids"), "2"))
+    });
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    open_draft(cx, window, &workspace);
+    find_workplace(cx, window, "widget", 2);
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    tab_to_field(cx, window, "draft-composer");
+    send_draft(cx, window, "hello");
+    cx.run_until_parked();
+
+    // The scratch folder picked meanwhile: above the clone, current.
+    find_workplace(cx, window, "", 2);
+    cx.update_window(window, |_, window, cx| window.press("up", cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        setting_label(cx, window, "draft-place").as_deref(),
+        Some("Where it runs: acme/widget"),
+        "still where the message was sent for"
+    );
+    assert_eq!(
+        head_parts(cx, window),
+        ["Fake", "acme/widget", "New worktree"],
+        "and its head says so"
+    );
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    let key = cx
+        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .expect("its tab shows the session");
+    let worktree = futures::executor::block_on(engine(cx, &workspace).worktree(key))
+        .unwrap()
+        .expect("it works in git");
+    assert!(same_folder(&worktree.clone, &roots.0.join("widget")));
+}
+
+#[gpui_kit::test]
+fn a_repository_that_cannot_be_cloned_keeps_the_message_and_leaves_nothing(cx: &mut TestAppContext) {
+    let forge = Forge::new();
+    let roots = TempDir::new();
+    let (_dir, _fake, window, workspace) = open_on_forge_with(cx, &forge, Vec::new(), &[], |dir, fake| {
+        write_clone_roots(dir, &[&roots.0]);
+        // Listed, but not at the forge.
+        *fake.repositories.lock().unwrap() = vec!["acme/missing".into()];
+        None
+    });
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    open_draft(cx, window, &workspace);
+    find_workplace(cx, window, "", 1);
+    cx.update_window(window, |_, window, cx| window.input("missing", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.find_all_by_role(Role::ListBoxOption).len() == 1
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let said = window
+            .elements()
+            .iter()
+            .filter(|element| element.path().contains(&gpui_kit::ElementId::from("workplace-nothing")))
+            .filter_map(|element| element.label().map(str::to_owned))
+            .collect::<Vec<_>>();
+        assert!(
+            said.iter().any(|said| said.contains("No clone matches “missing”")),
+            "said over what is left to clone: {said:?}"
+        );
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    tab_to_field(cx, window, "draft-composer");
+    send_draft(cx, window, "keep this");
+    wait_until(cx, window, |window, _| {
+        window.try_find(gpui_kit::ElementId::from("draft-problem")).is_some()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("session-panel").is_none(), "still a draft");
+    })
+    .unwrap();
+    assert_eq!(draft_text(cx, &workspace), "keep this", "the text stays");
+    let sessions = futures::executor::block_on(engine(cx, &workspace).sessions()).unwrap();
+    assert_eq!(sessions.len(), 0, "no session stored");
+    assert_eq!(
+        std::fs::read_dir(&roots.0).unwrap().count(),
+        0,
+        "nothing left under the clone root"
     );
 }
 
@@ -13358,27 +13490,28 @@ fn open_on_forge(
     entries: Vec<FeedEntry>,
     args: &[&str],
 ) -> (TempDir, Arc<Fake>, AnyWindowHandle, gpui_kit::Entity<Workspace>) {
-    open_on_forge_with(cx, forge, entries, args, |_, _| {})
+    open_on_forge_with(cx, forge, entries, args, |_, _| None)
 }
 
 /// [`open_on_forge`], `before` given the app's folder and the fake source before the window
-/// opens: to write `settings.toml`, to list repositories.
+/// opens: to write `settings.toml`, to list repositories; the agent's command it gives, else the
+/// fake agent.
 fn open_on_forge_with(
     cx: &mut TestAppContext,
     forge: &Forge,
     entries: Vec<FeedEntry>,
     args: &[&str],
-    before: impl FnOnce(&TempDir, &Fake),
+    before: impl FnOnce(&TempDir, &Fake) -> Option<String>,
 ) -> (TempDir, Arc<Fake>, AnyWindowHandle, gpui_kit::Entity<Workspace>) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    before(&dir, &fake);
+    let command = before(&dir, &fake).unwrap_or_else(|| fake_agent().display().to_string());
     *fake.entries.lock().unwrap() = entries;
     *fake.git_base.lock().unwrap() = Some(forge.base_url());
     let mut file = gargouille_engine::AgentsFile::open(&dir.0.join("agents.toml")).unwrap();
     file.set_agent(&gargouille_engine::NewAgent {
         id: "fake".into(),
         name: "Fake".into(),
-        command: fake_agent().display().to_string(),
+        command,
         args: args.iter().map(|arg| (*arg).to_owned()).collect(),
         env: forge.environment(),
     })

@@ -5,6 +5,7 @@
     reason = "a story's canvas is a fixed size, not part of the interface"
 )]
 
+use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, Window, div, rems, size};
 
@@ -488,9 +489,9 @@ fn form(window: &mut Window, cx: &mut App) -> AnyElement {
 /// The theme's cards, as Settings › Appearance draws them: the system's chosen.
 fn radio_cards_theme(_: &mut Window, _: &mut App) -> AnyElement {
     RadioCards::new("theme", "Theme")
-        .card(RadioCard::new("System").preview(ThemePreview::new("system-preview", None)))
-        .card(RadioCard::new("Light").preview(ThemePreview::new("light-preview", Some(false))))
-        .card(RadioCard::new("Dark").preview(ThemePreview::new("dark-preview", Some(true))))
+        .card(RadioCard::new("System").preview(ThemePreview::new(None)))
+        .card(RadioCard::new("Light").preview(ThemePreview::new(Some(ThemeMode::Light))))
+        .card(RadioCard::new("Dark").preview(ThemePreview::new(Some(ThemeMode::Dark))))
         .selected(Some(0))
         .max_w(Width::Dialog)
         .into_any_element()
@@ -498,9 +499,9 @@ fn radio_cards_theme(_: &mut Window, _: &mut App) -> AnyElement {
 
 /// Cards without a picture, a line under each name; none chosen yet.
 fn radio_cards_descriptions(_: &mut Window, _: &mut App) -> AnyElement {
-    RadioCards::new("density", "Density")
-        .card(RadioCard::new("Comfortable").description("More room around each row."))
-        .card(RadioCard::new("Compact").description("More rows in the lists."))
+    RadioCards::new("links", "Where links open")
+        .card(RadioCard::new("In Gargouille").description("The item, in a tab of its own."))
+        .card(RadioCard::new("In the browser").description("Its page, on its forge."))
         .into_any_element()
 }
 
@@ -509,8 +510,8 @@ fn theme_previews(_: &mut Window, _: &mut App) -> AnyElement {
     div()
         .flex()
         .gap(Space::Md)
-        .child(div().flex_1().child(ThemePreview::new("system", None)))
-        .child(div().flex_1().child(ThemePreview::new("light", Some(false))))
-        .child(div().flex_1().child(ThemePreview::new("dark", Some(true))))
+        .child(div().flex_1().child(ThemePreview::new(None)))
+        .child(div().flex_1().child(ThemePreview::new(Some(ThemeMode::Light))))
+        .child(div().flex_1().child(ThemePreview::new(Some(ThemeMode::Dark))))
         .into_any_element()
 }

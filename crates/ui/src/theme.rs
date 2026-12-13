@@ -441,6 +441,16 @@ fn highlight_theme(dark: bool) -> Arc<HighlightTheme> {
     theme
 }
 
+/// The colour of a field's border, dark then light: also the ink of a [`ThemePreview`](crate::ThemePreview).
+const INPUT: (u32, u32) = (0x40_43_4A, 0xD1_D3_D9);
+
+/// The page and the ink of a picture of the dark or the light mode, whatever the mode in use:
+/// the island, and lines in the colour of a field's border, as quiet as text seen from afar.
+pub(crate) fn preview_colors(dark: bool) -> (Hsla, Hsla) {
+    let ink = Hsla::from(rgb(if dark { INPUT.0 } else { INPUT.1 }));
+    (Surfaces::of(dark).island, ink)
+}
+
 /// Switches the theme to `mode`, in the Islands colours, then sets what a theme change resets: the
 /// bundled interface font, the code font ([`code_font`]) and the text size ([`text_size`]).
 pub fn set_mode(mode: ThemeMode, cx: &mut App) {
@@ -466,7 +476,7 @@ pub fn set_mode(mode: ThemeMode, cx: &mut App) {
         c.muted = surfaces.inline;
         c.muted_foreground = pick(0x9F_A2_A8, 0x5F_62_69);
         c.border = pick(0x2F_31_35, 0xE4_E5_E9);
-        c.input = pick(0x40_43_4A, 0xD1_D3_D9);
+        c.input = pick(INPUT.0, INPUT.1);
         // The focus: a soft accent, as shadcn's ring is a soft neutral. gpui-kit draws it as the
         // focused control's border and, at half strength, a band outside it: in the full accent
         // that read as a thick double border (#500); softer, the edge reads as one line.

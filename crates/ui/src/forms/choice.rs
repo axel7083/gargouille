@@ -1,13 +1,15 @@
 use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
+use gpui_kit::base::{Radio as BaseRadio, RadioGroup as BaseRadioGroup};
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::checkbox::Checkbox as KitCheckbox;
 use gpui_kit::component::radio::{Radio, RadioGroup as KitRadioGroup};
 use gpui_kit::component::switch::Switch as KitSwitch;
+use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Toggled, Window, div};
+use gpui_kit::{AnyElement, App, Axis, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div};
 
 use crate::keyboard;
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Space, TypographyExt as _};
@@ -426,10 +428,11 @@ impl RadioCard {
 /// One choice among a few, each a card with a picture of what it chooses: the theme (System,
 /// Light, Dark).
 ///
-/// A radio group (WAI-ARIA): one tab stop, on the chosen card; the arrows move between the
-/// cards and Space or Enter, or a click, picks the one the focus is on. Moving does not pick:
-/// what a card chooses can change the whole window. Each card is a radio named by its name, its
-/// focus ring shown when the keyboard is on it.
+/// gpui-kit's headless radio group, styled as cards: the WAI-ARIA radio group pattern. One tab
+/// stop, on the chosen card; the arrows move and pick, wrapping (Left and Right swapped right to
+/// left); Space, Enter or a click picks; picking the chosen card does nothing. Each card a radio
+/// named by its name, its position in the set, its description its accessible description, its
+/// focus ring shown when the keyboard is on it; the group horizontal.
 ///
 /// Follows the choice cards of [shadcn-svelte's radio group](https://www.shadcn-svelte.com/docs/components/radio-group),
 /// side by side, sharing the width.
@@ -486,60 +489,55 @@ impl Styled for RadioCards {
 
 impl RenderOnce for RadioCards {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ids: Vec<ElementId> = (0..self.cards.len())
-            .map(|index| ElementId::from((self.id.clone(), index.to_string())))
-            .collect();
-        let rovings = keyboard::Roving::group(&ids, self.selected, window, cx);
         let count = self.cards.len();
-        let (border, accent) = (cx.theme().border, cx.theme().primary);
+        let theme = cx.theme();
+        let (border, accent) = (theme.border, theme.primary);
         let radius = Radius::Lg.get(cx);
-        let cards = self
-            .cards
-            .into_iter()
-            .zip(rovings)
-            .enumerate()
-            .map(|(index, (card, roving))| {
-                let id = ids[index].clone();
-                let chosen = self.selected == Some(index);
-                let handler = self.on_change.clone();
-                let element = div()
-                    .id(id.clone())
-                    .test_support()
-                    .role(Role::RadioButton)
-                    .aria_label(card.label.clone())
-                    .when_some(card.description.clone(), |card, description| {
-                        card.aria_description(description)
-                    })
-                    .aria_toggled(if chosen { Toggled::True } else { Toggled::False })
-                    .aria_position_in_set(index + 1)
-                    .aria_size_of_set(count)
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(Space::Sm)
-                    .p(Space::Sm)
-                    .rounded(radius)
-                    .border_2()
-                    .border_color(if chosen { accent } else { border })
-                    .cursor_pointer()
-                    .on_click(move |_, window, cx| {
-                        if let Some(handler) = &handler {
-                            handler(&index, window, cx);
-                        }
-                    })
-                    .children(card.preview)
-                    .child(Label::new(card.label).id((id.clone(), "label")))
-                    .children(
-                        card.description
-                            .map(|description| Label::secondary(description).id((id.clone(), "description"))),
-                    );
-                roving.across().apply(element, window, cx)
-            });
-        (div()
-            .id(self.id.clone())
-            .test_support()
-            .role(Role::RadioGroup)
+        let cards = self.cards.into_iter().enumerate().map(|(index, card)| {
+            let id = ElementId::from((self.id.clone(), index.to_string()));
+            let focus = window
+                .use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone();
+            let ring = focus.is_focused(window) && window.last_input_was_keyboard();
+            let handler = self.on_change.clone();
+            let radio = BaseRadio::new(id.clone())
+                .checked(self.selected == Some(index))
+                .accessibility_label(card.label.clone())
+                .set_position(index + 1, count)
+                .track_focus(&focus)
+                .when_some(card.description.clone(), |radio, description| {
+                    radio.aria_description(description)
+                })
+                .when_some(handler, |radio, handler| {
+                    radio.on_change(move |_, _, window, cx| handler(&index, window, cx))
+                })
+                .styles(|styles| styles.checked(|checked| checked.border_color(accent)))
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(Space::Sm)
+                .p(Space::Sm)
+                .rounded(radius)
+                .border_2()
+                .border_color(border)
+                .cursor_pointer()
+                .children(card.preview)
+                .child(Label::new(card.label).id((id.clone(), "label")))
+                .children(
+                    card.description
+                        .map(|description| Label::secondary(description).id((id.clone(), "description"))),
+                );
+            if ring {
+                radio.focus_ring_style(window, cx)
+            } else {
+                radio
+            }
+        });
+        let cards: Vec<_> = cards.collect();
+        (BaseRadioGroup::new(self.id)
+            .axis(Axis::Horizontal)
             .aria_label(self.label)
             .flex()
             .gap(Space::Md)
@@ -548,19 +546,19 @@ impl RenderOnce for RadioCards {
     }
 }
 
-/// A small picture of the window in a theme, for the card that chooses it: its canvas, an
-/// island, lines of text. `dark` says which theme; `None` is the system's, half light, half
-/// dark. Drawn in the colours of that theme, whatever the theme in use. Decorative.
+/// A small picture of the window in a theme, for the card that chooses it: a page with lines
+/// of text on it, in that theme's colours whatever the theme in use. `None` is the system's:
+/// half light, half dark. Decorative.
 #[derive(Debug, IntoElement)]
 pub struct ThemePreview {
-    id: ElementId,
-    dark: Option<bool>,
+    mode: Option<ThemeMode>,
 }
 
 impl ThemePreview {
-    /// The light (`Some(false)`), dark (`Some(true)`) or system's (`None`) theme.
-    pub fn new(id: impl Into<ElementId>, dark: Option<bool>) -> Self {
-        Self { id: id.into(), dark }
+    /// The `mode`'s picture, or the system's (`None`).
+    #[must_use]
+    pub fn new(mode: Option<ThemeMode>) -> Self {
+        Self { mode }
     }
 }
 
@@ -568,32 +566,31 @@ impl RenderOnce for ThemePreview {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let radius = Radius::Sm.get(cx);
         let half = |dark: bool| {
-            let surfaces = crate::theme::Surfaces::of(dark);
-            let line = |width: Space| div().h(Space::Xs).w(width).rounded(radius).bg(surfaces.canvas);
-            div().flex_1().min_w_0().bg(surfaces.canvas).p(Space::Xs).child(
-                div()
-                    .h_full()
-                    .rounded(radius)
-                    .bg(surfaces.island)
-                    .p(Space::Xs)
-                    .flex()
-                    .flex_col()
-                    .gap(Space::Xxs)
-                    .child(line(Space::Xl))
-                    .child(line(Space::Xxl))
-                    .child(line(Space::Lg)),
-            )
+            let (page, ink) = crate::theme::preview_colors(dark);
+            let line = |width: Space| div().h(Space::Xs).w(width).rounded(radius).bg(ink);
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .bg(page)
+                .p(Space::Xs)
+                .flex()
+                .flex_col()
+                .gap(Space::Xxs)
+                .child(line(Space::Xl))
+                .child(line(Space::Xxl))
+                .child(line(Space::Lg))
         };
         div()
-            .id(self.id)
             .w_full()
+            .h(Space::Xxl.times(2.))
             .flex()
             .rounded(Radius::Md.get(cx))
             .overflow_hidden()
             .border_1()
             .border_color(cx.theme().border)
-            .map(|preview| match self.dark {
-                Some(dark) => preview.child(half(dark)),
+            .map(|preview| match self.mode {
+                Some(mode) => preview.child(half(mode.is_dark())),
                 None => preview.child(half(false)).child(half(true)),
             })
     }

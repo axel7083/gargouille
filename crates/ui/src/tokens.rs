@@ -82,6 +82,30 @@ impl Space {
     }
 }
 
+/// A list's scrollbar ([`ListBox`](crate::ListBox)), drawn over its rows' end, at its edge: thin
+/// at rest, wider under the pointer, caught as wide as it gets. A list's rows keep
+/// [`Reach`](Self::Reach) clear at their end, so it hides none of what they show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollbarWidth {
+    /// 4 px: its thumb at rest.
+    Rest,
+    /// 8 px: its thumb under the pointer, or dragged.
+    Hover,
+    /// 8 px: where the pointer catches it.
+    Reach,
+}
+
+impl ScrollbarWidth {
+    /// The width in rems.
+    #[must_use]
+    pub fn rems(self) -> Rems {
+        match self {
+            Self::Rest => Space::Xs.rems(),
+            Self::Hover | Self::Reach => Space::Sm.rems(),
+        }
+    }
+}
+
 impl From<Space> for AbsoluteLength {
     fn from(space: Space) -> Self {
         space.rems().into()

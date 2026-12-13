@@ -37,6 +37,8 @@ enum Kind {
     /// Flat: rows led by an icon, a smaller icon, a source's mark, an item's mark, and an item's
     /// mark beside its icon, wider than an icon.
     Mixed,
+    /// Flat: rows with a shortcut at their end.
+    Keys,
 }
 
 struct Shell {
@@ -140,6 +142,9 @@ impl Render for Shell {
                 SearchListRow::new("podman machine init hangs")
                     .media(|_, _| ItemMark::new(ItemType::Issue, ItemState::Open, samples::GITHUB).beside()),
             ]),
+            Kind::Keys => list.rows(["Go to the inbox", "Go to the agents"].map(|title| {
+                SearchListRow::new(title).shortcut(gpui_kit::Keystroke::parse("ctrl-1").expect("a keystroke"))
+            })),
             Kind::Twins => list.rows([
                 SearchListRow::new("Bump dependencies").detail("podman-desktop#1"),
                 SearchListRow::new("Bump dependencies").detail("podman#2"),
@@ -575,4 +580,26 @@ fn titles_line_up_whatever_comes_before_them(cx: &mut TestAppContext) {
         assert!(room.right() < title.left(), "{room:?} runs into {title:?}");
     }
     assert!(titles[5].left() > starts[0], "the wider mark pushes its title");
+}
+
+#[gpui_kit::test]
+fn a_rows_shortcut_is_clear_of_where_the_scrollbar_is_caught(cx: &mut TestAppContext) {
+    let (shell, cx) = open(Kind::Keys, cx);
+    focus(&shell, cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let list = window.find((gpui_kit::ElementId::from("list"), "results")).bounds();
+        let reach = gargouille_ui::tokens::ScrollbarWidth::Reach
+            .rems()
+            .to_pixels(window.rem_size());
+        for row in 0..2 {
+            let row = gpui_kit::ElementId::Name(format!("list-rows-0-{row}").into());
+            let keys = window.find((row, "keys")).bounds();
+            assert!(
+                keys.right() <= list.right() - reach,
+                "the shortcut ends {:?} before the list's edge, the scrollbar is caught {reach:?} wide",
+                list.right() - keys.right()
+            );
+        }
+    });
 }

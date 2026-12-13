@@ -7,7 +7,7 @@
 
 use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ElementId, Keystroke, Window, div, rems, size};
+use gpui_kit::{AnyElement, App, ElementId, Keystroke, TestSupportExt as _, Window, div, rems, size};
 
 use gargouille_model::{ItemState, ItemType};
 
@@ -131,6 +131,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "list-box-scrollbar",
             size: size(rems(30.), rems(20.)),
             render: list_box_scrollbar,
+        },
+        Story {
+            component: "ListBox",
+            name: "list-box-scrollbar-hover",
+            size: size(rems(30.), rems(20.)),
+            render: list_box_scrollbar_hover,
         },
         Story {
             component: "ListBox",
@@ -1123,6 +1129,31 @@ fn document_head_empty(_: &mut Window, _: &mut App) -> AnyElement {
 /// A long virtual list, its scrollbar always shown (as it is while the list scrolls): as long as
 /// the whole list, measured or not, drawn over the rows' end, beside their facts.
 fn list_box_scrollbar(_: &mut Window, _: &mut App) -> AnyElement {
+    scrollbar_list().into_any_element()
+}
+
+/// [`list_box_scrollbar`], the pointer on its scrollbar (`scrollbar-probe`, a mark on its thumb
+/// that takes no pointer): its thumb wider, over the rows' end.
+fn list_box_scrollbar_hover(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .relative()
+        .size_full()
+        .child(scrollbar_list())
+        .child(
+            div()
+                .id("scrollbar-probe")
+                .test_support()
+                .absolute()
+                .top_0()
+                .right_0()
+                .w(Space::Xxs)
+                .h(Space::Xl),
+        )
+        .into_any_element()
+}
+
+/// The long list of [`list_box_scrollbar`].
+fn scrollbar_list() -> ListBox {
     const ROWS: usize = 400;
     ListBox::new("scrollbar-list", "Inbox")
         .size_full()
@@ -1144,7 +1175,6 @@ fn list_box_scrollbar(_: &mut Window, _: &mut App) -> AnyElement {
                 .selected(at == 1),
             )
         })
-        .into_any_element()
 }
 
 /// Options reaching the list's edges, as a palette's do, a key at their end: the scrollbar,

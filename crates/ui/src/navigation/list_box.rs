@@ -14,9 +14,8 @@ use gpui_kit::component::menu::ShowContextMenu;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 
 use super::choosing::{Choice, Choosing, ChosenChange, Cursor, Multi, cursor};
-use crate::ItemSize;
 use crate::keyboard::{self, Move};
-use crate::tokens::{Radius, Space};
+use crate::tokens::{Radius, ScrollbarWidth};
 
 type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App) -> bool>;
@@ -29,14 +28,6 @@ type RowBuilder = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
     reason = "how far the engine measures ahead, not a size drawn: no token for it"
 )]
 const OVERDRAW: Pixels = px(1000.);
-
-/// How wide a virtual list's scrollbar is drawn, at the list's very edge, over its rows' end:
-/// as wide as the side an [`Item`](crate::Item) keeps clear, the narrowest, so it hides none of
-/// what a row shows, and the rows reach both edges of the list whether it shows or not.
-const THUMB: Space = ItemSize::Xs.side();
-
-/// How wide the pointer catches the scrollbar: more than it draws, for a hand to take it.
-const THUMB_REACH: Space = Space::Sm;
 
 /// The menus Shift+F10 opens: per list that has the focus, the handle its selected option's
 /// [`ContextMenu`](crate::ContextMenu) takes Shift+F10 through. A focused list starts its entry
@@ -810,16 +801,20 @@ impl RenderOnce for ListBox {
                         .size_full()
                         .min_h_0(),
                     )
-                    // Over the rows' end, in the theme's colours, in the side a row keeps clear
-                    // (`THUMB`): it hides none of what a row shows.
+                    // Over the rows' end, at the list's edge, in the theme's colours: thin at
+                    // rest, wider under the pointer. The rows keep its reach clear at their end
+                    // ([`ScrollbarWidth`]), so it hides none of what they show.
                     .child(
                         Scrollbar::vertical(&scroll.rows)
                             .id("scrollbar")
                             .styles(|styles| {
-                                let (thumb, reach) = (THUMB.rems().to_pixels(rem), THUMB_REACH.rems().to_pixels(rem));
+                                let width = |width: ScrollbarWidth| width.rems().to_pixels(rem);
+                                let hover = width(ScrollbarWidth::Hover);
                                 styles
-                                    .track(|track| track.width(reach))
-                                    .thumb(|bar| bar.width(thumb).inset(Pixels::ZERO))
+                                    .track(|track| track.width(width(ScrollbarWidth::Reach)))
+                                    .thumb(|bar| bar.width(width(ScrollbarWidth::Rest)).inset(Pixels::ZERO))
+                                    .thumb_hover(|bar| bar.width(hover))
+                                    .thumb_active(|bar| bar.width(hover))
                             })
                             .when_some(scrollbar, Scrollbar::mode),
                     ),
@@ -944,22 +939,6 @@ mod tests {
             changes(&[1, 2], &[1, 1, 2]),
             [(0..1, 2)],
             "a key twice in the new: not found"
-        );
-    }
-
-    #[test]
-    fn the_scrollbar_draws_in_the_room_an_option_leaves_at_its_side() {
-        // Drawn over the rows' end, it hides none of what a row shows: no wider than the side
-        // an item keeps clear, at any size.
-        for size in [ItemSize::Default, ItemSize::Sm, ItemSize::Xs] {
-            assert!(
-                THUMB.rems().0 <= size.side().rems().0,
-                "a thumb within the side of an item of size {size:?}"
-            );
-        }
-        assert!(
-            THUMB.rems().0 <= THUMB_REACH.rems().0,
-            "the hand catches it where it shows"
         );
     }
 

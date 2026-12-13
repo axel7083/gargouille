@@ -848,6 +848,42 @@ fn rows_reach_the_lists_edge_whether_it_scrolls_or_not(cx: &mut TestAppContext) 
     assert_eq!(long_row.size.width, short_row.size.width, "as wide either way");
 }
 
+/// A grouped list's rows, a time at their end.
+struct Timed;
+
+impl Render for Timed {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(GroupedList::new("timed", "Inbox").group(
+            ListGroup::new("needs-you", "Needs you").open(true).rows(2, |at, _, _| {
+                ItemRow::new(format!("timed-{at}"), ItemType::Issue, ItemState::Open, "An issue")
+                    .reference("acme/widget#1")
+                    .time(gargouille_ui::RelativeTime::new(("time", at), "2h", "2 December 2026"))
+            }),
+        ))
+    }
+}
+
+#[gpui_kit::test]
+fn a_rows_last_column_is_clear_of_where_the_scrollbar_is_caught(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Timed);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let list = window.find("timed").bounds();
+        let reach = gargouille_ui::tokens::ScrollbarWidth::Reach
+            .rems()
+            .to_pixels(window.rem_size());
+        for at in 0..2_usize {
+            let time = window.find(("time", at)).bounds();
+            assert!(
+                time.right() <= list.right() - reach,
+                "the time ends {:?} before the list's edge, the scrollbar is caught {reach:?} wide",
+                list.right() - time.right()
+            );
+        }
+    });
+}
+
 #[gpui_kit::test]
 fn a_grouped_lists_rows_keep_as_much_room_on_both_sides(cx: &mut TestAppContext) {
     init(cx);

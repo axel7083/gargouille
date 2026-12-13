@@ -43,17 +43,12 @@ pub enum ItemSize {
 
 impl ItemSize {
     /// Its padding across and down, the gap between its parts, and its corners.
-    const fn room(self) -> (Space, Space, Space, Radius) {
+    fn room(self) -> (Space, Space, Space, Radius) {
         match self {
             Self::Default => (Space::Md, Space::Md, Space::Md, Radius::Lg),
             Self::Sm => (Space::Sm, Space::Sm, Space::Sm, Radius::Md),
             Self::Xs => (Space::Xs, Space::Xxs, Space::Sm, Radius::Md),
         }
-    }
-
-    /// The room it keeps clear at its sides: a list's scrollbar is drawn there, over its end.
-    pub(crate) const fn side(self) -> Space {
-        self.room().0
     }
 }
 

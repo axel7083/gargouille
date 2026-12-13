@@ -91,6 +91,14 @@ pub enum Rest {
 /// the tooltip delay. Every other story has the pointer outside.
 const POINTERS: &[(&str, Pointer)] = &[
     (
+        "list-box-scrollbar-hover",
+        Pointer {
+            id: "scrollbar-probe",
+            part: None,
+            rest: Rest::Hover,
+        },
+    ),
+    (
         "linked-items-hover",
         Pointer {
             id: "hover-20063",

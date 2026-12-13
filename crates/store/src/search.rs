@@ -9,9 +9,9 @@
 use std::ops::Range;
 
 use gargouille_model::{Item, ItemKey, ItemRef, Section};
-use rusqlite::params;
+use rusqlite::{OptionalExtension as _, params};
 
-use crate::read::{ITEM_COLUMNS, item_from};
+use crate::read::{ITEM_COLUMNS, ITEM_WIDTH, item_from};
 use crate::{Reader, Result, Writer};
 
 /// Where an item matched a search, in the order a snippet is taken from: the first field that
@@ -135,40 +135,41 @@ impl Reader<'_> {
         // `ORDER BY rank LIMIT` is sorted by FTS5 itself: the snippets are made for the rows
         // returned only.
         let sql = format!(
-            "SELECT items.key, {snippets} FROM item_search JOIN items ON items.id = item_search.rowid
+            "SELECT {ITEM_COLUMNS}, {snippets} FROM item_search JOIN items ON items.id = item_search.rowid
              WHERE item_search MATCH ?1 ORDER BY rank LIMIT ?2",
             snippets = snippets.join(", ")
         );
         let mut statement = self.connection.prepare_cached(&sql)?;
         let rows = statement
             .query_map(params![query, i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
-                let key: String = row.get(0)?;
                 let mut snippets = Vec::with_capacity(SearchField::ALL.len());
-                for at in 1..=SearchField::ALL.len() {
-                    snippets.push(row.get::<_, Option<String>>(at)?);
+                for at in 0..SearchField::ALL.len() {
+                    snippets.push(row.get::<_, Option<String>>(ITEM_WIDTH + at)?);
                 }
-                Ok((key, snippets))
+                Ok((item_from(row, 0), snippets))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut hits = Vec::with_capacity(rows.len());
-        for (key, snippets) in rows {
-            let key: ItemKey = key
-                .parse()
-                .map_err(|error: gargouille_model::KeyError| crate::Error::Corrupt {
-                    column: "items.key",
-                    reason: error.to_string(),
-                })?;
-            let Some(item) = self.item(&key)? else { continue };
+        for (item, snippets) in rows {
+            // A row FTS5 matched has each phrase in one of its columns, whose snippet marks it.
             let (field, snippet) = SearchField::ALL
                 .iter()
                 .zip(snippets)
                 .find_map(|(field, snippet)| snippet.filter(|said| said.contains(OPEN)).map(|said| (*field, said)))
-                .unwrap_or((SearchField::Title, String::new()));
+                .ok_or_else(|| crate::Error::Corrupt {
+                    column: "item_search",
+                    reason: "a row matched with no field marked".to_owned(),
+                })?;
             hits.push(TextHit {
-                item,
+                item: item?,
                 field,
                 snippet: marks(&snippet),
             });
+        }
+        let mut items: Vec<Item> = hits.iter().map(|hit| hit.item.clone()).collect();
+        self.with_labels_of(&mut items)?;
+        for (hit, item) in hits.iter_mut().zip(items) {
+            hit.item = item;
         }
         Ok(hits)
     }
@@ -193,43 +194,59 @@ impl Reader<'_> {
 impl Writer<'_> {
     /// Writes what item `key` says of itself (its title, reference, author, repository, labels)
     /// into its row of the index, adding the row for a new item: called whenever the item or its
-    /// labels change.
+    /// labels change. Nothing is written when that text is unchanged (a new update time, state or
+    /// picture): FTS5 rewrites a whole row, its description and comments too, on any update.
     pub(crate) fn index_item(&self, key: &str, item: &Item) -> Result<()> {
         let id: i64 = self
             .transaction
             .query_row("SELECT id FROM items WHERE key = ?1", [key], |row| row.get(0))?;
-        let (reference, repository) = match item.key.item() {
-            ItemRef::Issue(number) | ItemRef::Change(number) => (number.to_string(), item.key.path().to_owned()),
-            ItemRef::Ticket(ticket) => (
-                ticket.clone(),
-                ticket.split_once('-').map_or("", |(project, _)| project).to_owned(),
-            ),
+        let reference = match item.key.item() {
+            ItemRef::Issue(number) | ItemRef::Change(number) => number.to_string(),
+            ItemRef::Ticket(ticket) => ticket.clone(),
         };
         let labels: Vec<&str> = item.labels.iter().map(|label| label.name.as_str()).collect();
-        let fields = [
+        let own = [
             clean(&item.title),
             reference,
             clean(item.author.as_deref().unwrap_or_default()),
-            repository,
+            item.key.container().to_owned(),
             clean(&labels.join("\n")),
         ];
-        let updated = self.transaction.execute(
-            "UPDATE item_search SET title = ?2, reference = ?3, author = ?4, repository = ?5, labels = ?6
-             WHERE rowid = ?1",
-            params![id, fields[0], fields[1], fields[2], fields[3], fields[4]],
-        )?;
-        if updated == 0 {
-            self.transaction.execute(
-                "INSERT INTO item_search (rowid, title, reference, author, repository, labels, description, comments)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', '')",
-                params![id, fields[0], fields[1], fields[2], fields[3], fields[4]],
-            )?;
+        let stored: Option<[String; 5]> = self
+            .transaction
+            .query_row(
+                "SELECT title, reference, author, repository, labels FROM item_search WHERE rowid = ?1",
+                [id],
+                |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?]),
+            )
+            .optional()?;
+        match stored {
+            Some(stored) if stored == own => {}
+            Some(_) => {
+                self.transaction.execute(
+                    "UPDATE item_search SET title = ?2, reference = ?3, author = ?4, repository = ?5, labels = ?6
+                     WHERE rowid = ?1",
+                    params![id, own[0], own[1], own[2], own[3], own[4]],
+                )?;
+            }
+            None => {
+                self.transaction.execute(
+                    "INSERT INTO item_search (rowid, title, reference, author, repository, labels, description, comments)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', '')",
+                    params![id, own[0], own[1], own[2], own[3], own[4]],
+                )?;
+            }
         }
         Ok(())
     }
 
-    /// Writes what item `key`'s details say (its description, its comments) into its row of the
-    /// index: called whenever they change. The item is stored, so its row is there.
+    /// Writes what item `key`'s details say (its description; its comments and reviews'
+    /// summaries) into its row of the index: called whenever they change. Nothing is written when
+    /// that text is unchanged (the checks of a running pipeline). The item is stored, so its row
+    /// is there.
+    ///
+    /// The description is indexed whole: a forge caps it (GitHub at 65 536 characters), and the
+    /// comments are the latest the details hold ([`gargouille_model::LATEST_COMMENTS`]).
     pub(crate) fn index_details(&self, key: &str, sections: &[Section]) -> Result<()> {
         let mut description = Vec::new();
         let mut comments = Vec::new();
@@ -239,13 +256,17 @@ impl Writer<'_> {
                 Section::Discussion(discussion) => {
                     comments.extend(discussion.comments.iter().map(|comment| comment.body.as_str()));
                 }
+                Section::Reviews(reviews) => {
+                    comments.extend(reviews.reviewers.iter().filter_map(|review| review.body.as_deref()));
+                }
                 _ => {}
             }
         }
+        let (description, comments) = (clean(&description.join("\n\n")), clean(&comments.join("\n\n")));
         self.transaction.execute(
             "UPDATE item_search SET description = ?2, comments = ?3
-             WHERE rowid = (SELECT id FROM items WHERE key = ?1)",
-            params![key, clean(&description.join("\n\n")), clean(&comments.join("\n\n"))],
+             WHERE rowid = (SELECT id FROM items WHERE key = ?1) AND (description, comments) IS NOT (?2, ?3)",
+            params![key, description, comments],
         )?;
         Ok(())
     }
@@ -257,11 +278,12 @@ fn clean(text: &str) -> String {
 }
 
 /// What the user typed as an FTS5 query: each word a quoted prefix (`"wid"*`), all of them
-/// required; words without a letter or digit left out (FTS5 finds nothing in them, and an empty
-/// phrase is a syntax error). `None` when no word is left.
+/// required. Words are separated by spaces and control characters (FTS5 reads a string only up
+/// to a NUL); those without a letter or digit are left out, as FTS5 would find nothing in them.
+/// `None` when no word is left.
 fn fts_query(text: &str) -> Option<String> {
     let words: Vec<String> = text
-        .split_whitespace()
+        .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|word| word.chars().any(char::is_alphanumeric))
         .map(|word| format!("\"{}\"*", word.replace('"', "\"\"")))
         .collect();

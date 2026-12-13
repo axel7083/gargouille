@@ -89,6 +89,16 @@ impl ItemKey {
         &self.path
     }
 
+    /// What holds it: its path (`acme/widget`), or a ticket's project, its key's prefix
+    /// (`OCPBUGS` of `OCPBUGS-1`; the whole key when it has none).
+    #[must_use]
+    pub fn container(&self) -> &str {
+        match &self.item {
+            ItemRef::Ticket(ticket) => ticket.split('-').next().unwrap_or(ticket),
+            ItemRef::Issue(_) | ItemRef::Change(_) => &self.path,
+        }
+    }
+
     /// Which item in the container.
     #[must_use]
     pub fn item(&self) -> &ItemRef {
@@ -161,6 +171,19 @@ impl<'de> Deserialize<'de> for ItemKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_container_is_the_path_or_a_tickets_project() {
+        assert_eq!(
+            ItemKey::issue("github", "github.com", "acme/widget", 1).container(),
+            "acme/widget"
+        );
+        assert_eq!(
+            ItemKey::ticket("jira", "issues.example.com", "KAFKA-12").container(),
+            "KAFKA"
+        );
+        assert_eq!(ItemKey::ticket("jira", "issues.example.com", "ODD").container(), "ODD");
+    }
 
     #[test]
     fn keys_round_trip_through_text() {

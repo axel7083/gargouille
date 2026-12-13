@@ -236,29 +236,144 @@ fn what_the_query_language_reads_is_plain_text() {
     let dir = TempDir::new();
     let store = open(&dir.db());
     store
-        .write(|w| w.put_item(&titled(1, "Say \"NOT\" AND mean it: col*umn (yes)")))
+        .write(|w| w.put_item(&titled(1, "Say \"NOT\" AND mean it: col*umn (yes) hello")))
         .unwrap();
-    for text in [
-        "\"",
-        "NOT",
-        "AND",
-        "mean OR",
-        "col*",
-        "(yes",
-        "title:say",
-        "-mean",
-        "#",
-        "!",
-        "",
-        "   ",
-        "^say",
-        "NEAR(say mean)",
+    // What each text finds: its words, as words, never as FTS5's syntax.
+    for (text, expected) in [
+        ("\"", vec![]),
+        ("NOT", vec![key(1)]),
+        ("AND", vec![key(1)]),
+        ("mean OR", vec![]),
+        ("NOT and", vec![key(1)]),
+        ("col*", vec![key(1)]),
+        ("(yes", vec![key(1)]),
+        ("title:say", vec![]),
+        ("-mean", vec![key(1)]),
+        ("^say", vec![key(1)]),
+        ("NEAR(say mean)", vec![]),
+        ("#", vec![]),
+        ("!", vec![]),
+        ("", vec![]),
+        ("   ", vec![]),
+        // A control character separates words, as a space does.
+        ("he\0llo", vec![]),
+        ("say\0mean", vec![key(1)]),
+        // A script newer than the tokenizer's Unicode tables: no token, no match, no error.
+        ("\u{1E900}\u{1E901}", vec![]),
     ] {
         let hits = store.read(|r| r.search_text(text, 20));
-        assert!(hits.is_ok(), "{text:?} reads as text: {hits:?}");
+        let hits = hits.unwrap_or_else(|error| panic!("{text:?} reads as text: {error}"));
+        assert_eq!(keys(&hits), expected, "{text:?}");
     }
-    assert_eq!(keys(&search(&store, "NOT and")), [key(1)]);
-    assert!(search(&store, "#").is_empty(), "no word: nothing");
+}
+
+#[test]
+fn accents_and_case_are_folded() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| {
+            w.put_item(&titled(1, "Déjà vu"))?;
+            w.put_item(&titled(2, "Crème brûlée"))
+        })
+        .unwrap();
+    assert_eq!(keys(&search(&store, "deja")), [key(1)]);
+    assert_eq!(keys(&search(&store, "CREME brulee")), [key(2)]);
+    assert_eq!(keys(&search(&store, "DÉJÀ")), [key(1)]);
+}
+
+/// FTS5 segments written so far: a write to the index adds one.
+fn index_writes(dir: &TempDir) -> i64 {
+    rusqlite::Connection::open(dir.db())
+        .unwrap()
+        .query_row("SELECT count(*) FROM item_search_data", [], |row| row.get(0))
+        .unwrap()
+}
+
+/// What an item says of itself or its details' text unchanged, the index is not written: an
+/// update time, a state, the checks of a running pipeline rewrite nothing.
+#[test]
+fn the_index_is_written_only_when_its_text_changes() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let check = |status| {
+        Section::Checks(vec![gargouille_model::Check {
+            name: "ci".into(),
+            status,
+            conclusion: None,
+            url: None,
+            run_id: None,
+            job_id: None,
+            started_at: None,
+            completed_at: None,
+            steps: Vec::new(),
+        }])
+    };
+    let with = |status| {
+        let mut sections = details("A description", &[comment("ada", "A comment")]);
+        sections.push(check(status));
+        sections
+    };
+    store.write(|w| w.put_item(&titled(1, "Title"))).unwrap();
+    store
+        .write(|w| {
+            w.put_details(
+                &key(1),
+                &with(gargouille_model::CheckStatus::Queued),
+                None,
+                Timestamp(100),
+                Timestamp(1),
+            )
+        })
+        .unwrap();
+    let before = index_writes(&dir);
+
+    let mut touched = titled(1, "Title");
+    touched.updated_at = Timestamp(300);
+    touched.state = gargouille_model::ItemState::Closed;
+    touched.author_avatar = Some("https://example.com/a.png".into());
+    store.write(|w| w.put_item(&touched)).unwrap();
+    store
+        .write(|w| {
+            w.put_details(
+                &key(1),
+                &with(gargouille_model::CheckStatus::InProgress),
+                None,
+                Timestamp(300),
+                Timestamp(2),
+            )
+        })
+        .unwrap();
+    assert_eq!(index_writes(&dir), before, "nothing indexed changed");
+
+    store.write(|w| w.put_item(&titled(1, "Another title"))).unwrap();
+    assert!(index_writes(&dir) > before, "a new title is written");
+    assert_eq!(keys(&search(&store, "another")), [key(1)]);
+}
+
+#[test]
+fn a_reviews_summary_is_searched_with_the_comments() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store.write(|w| w.put_item(&titled(1, "Widget"))).unwrap();
+    let reviews = Section::Reviews(gargouille_model::Reviews {
+        reviewers: vec![gargouille_model::Review {
+            reviewer: "ada".into(),
+            state: gargouille_model::ReviewState::ChangesRequested,
+            body: Some("Please split the migration out.".into()),
+            at: None,
+            mine: false,
+            outdated: false,
+            avatar: None,
+        }],
+        rules: Vec::new(),
+    });
+    store
+        .write(|w| w.put_details(&key(1), &[reviews], None, Timestamp(100), Timestamp(1)))
+        .unwrap();
+    let hits = search(&store, "migration");
+    assert_eq!(keys(&hits), [key(1)]);
+    assert_eq!(hits[0].field, SearchField::Comments);
 }
 
 #[test]

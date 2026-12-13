@@ -3,8 +3,9 @@
 //! a source when the user asks for it.
 //!
 //! The store part is a round's ([`RoundQuery::palette`]): what it finds is of one state of the
-//! store. Only a link to an item not stored reads its source ([`fetch::item`]'s bounds); typing
-//! never does.
+//! store. It never reads a source: a link to an item not stored is named
+//! ([`PaletteResults::link`]) and read when the user opens it; a search at a source runs only when
+//! asked ([`forge_search`]).
 
 use std::collections::HashSet;
 
@@ -26,6 +27,9 @@ pub struct PaletteResults {
     /// The items found, the best first: a reference typed or a link pasted, then free text's
     /// matches, ranked.
     pub items: Vec<PaletteItem>,
+    /// A link pasted to an item not stored: nothing was read, the palette offers to open it
+    /// ([`crate::Engine::fetch_item`] reads it when the user chooses it).
+    pub link: Option<ItemKey>,
 }
 
 /// An item the palette found, and how.
@@ -135,6 +139,10 @@ impl Stored {
     /// What the palette shows of it, at `revision`: the item linked to; or the references first
     /// (those whose reference, as their kind writes it, is the text), then the index's matches.
     pub(crate) fn results(self, shared: &Shared, asked: &Asked, revision: Revision) -> PaletteResults {
+        let link = match asked {
+            Asked::Link(key) if self.link.is_none() => Some(key.clone()),
+            _ => None,
+        };
         let mut items: Vec<PaletteItem> = self
             .link
             .into_iter()
@@ -168,7 +176,7 @@ impl Stored {
             );
         }
         items.truncate(PALETTE_ITEMS);
-        PaletteResults { revision, items }
+        PaletteResults { revision, items, link }
     }
 }
 
@@ -188,52 +196,27 @@ fn is_reference(written: &str, typed: &str) -> bool {
     end.eq_ignore_ascii_case(typed) && (typed.starts_with(|c: char| !c.is_alphanumeric()) || before.ends_with('/'))
 }
 
-/// [`crate::Engine::palette_search`]: a round's palette, then a link's item read from its source
-/// when it is not stored.
+/// [`crate::Engine::palette_search`]: a round asking for the palette alone.
 pub(crate) async fn search(shared: &Shared, text: String) -> Result<PaletteResults> {
-    let link = match Asked::read(shared, &text) {
-        Asked::Link(key) => Some(key),
-        Asked::Nothing | Asked::Text { .. } => None,
-    };
     let asked = RoundQuery {
         palette: Some(text),
         ..RoundQuery::default()
     };
     let round = round::read(shared, asked).await?;
-    let results = round.palette.unwrap_or_else(|| {
+    round.palette.unwrap_or_else(|| {
         Ok(PaletteResults {
             revision: round.revision,
             items: Vec::new(),
+            link: None,
         })
-    })?;
-    let Some(link) = link.filter(|_| results.items.is_empty()) else {
-        return Ok(results);
-    };
-    let Some(item) = fetch::item(shared, link).await? else {
-        return Ok(results);
-    };
-    // Stored now, perhaps under its own key (an issue's link to a pull request): read again, of
-    // one state of the store.
-    let asked = RoundQuery {
-        stored_items: vec![item.key],
-        ..RoundQuery::default()
-    };
-    let round = round::read(shared, asked).await?;
-    Ok(PaletteResults {
-        revision: round.revision,
-        items: round
-            .stored_items?
-            .into_iter()
-            .map(|item| PaletteItem {
-                item,
-                found: PaletteMatch::Link,
-            })
-            .collect(),
     })
 }
 
 /// [`crate::Engine::forge_search`].
 pub(crate) async fn forge_search(shared: &Shared, connection: String, text: String) -> Result<Vec<Item>> {
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
     crate::ready(shared).await?;
     fetch::may_ask(shared, &connection)?;
     let connector = shared.connector(&connection)?;

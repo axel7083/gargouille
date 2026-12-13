@@ -649,6 +649,38 @@ impl<'a> Reader<'a> {
         Ok(labels)
     }
 
+    /// `items` with their labels, in one query.
+    pub(crate) fn with_labels_of(&self, items: &mut [Item]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let keys: Vec<String> = items.iter().map(|item| item.key.to_string()).collect();
+        let keys = serde_json::to_string(&keys).map_err(|error| Error::Corrupt {
+            column: "items.key",
+            reason: error.to_string(),
+        })?;
+        let mut statement = self.connection.prepare_cached(
+            "SELECT key, name, color FROM item_labels WHERE key IN (SELECT value FROM json_each(?1)) ORDER BY key, name",
+        )?;
+        let mut labels: HashMap<String, Vec<Label>> = HashMap::new();
+        for row in statement.query_map([keys], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                Label {
+                    name: row.get(1)?,
+                    color: row.get(2)?,
+                },
+            ))
+        })? {
+            let (key, label) = row?;
+            labels.entry(key).or_default().push(label);
+        }
+        for item in items {
+            item.labels = labels.remove(&item.key.to_string()).unwrap_or_default();
+        }
+        Ok(())
+    }
+
     pub(crate) fn with_labels(&self, mut item: Item) -> Result<Item> {
         let mut statement = self
             .connection

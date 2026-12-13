@@ -785,15 +785,16 @@ impl Engine {
     /// and [`PALETTE_ITEMS`] at most:
     ///
     /// - a link (`https://github.com/acme/widget/pull/12`), as a source kind reads it
-    ///   ([`SourceKind::parse_link`]), gives its item alone: stored, or read from its source and
-    ///   stored ([`Engine::fetch_item`]'s bounds), nothing when it cannot be read;
+    ///   ([`SourceKind::parse_link`]), gives its item alone when it is stored; when it is not, it
+    ///   is named in [`PaletteResults::link`], nothing read: [`Engine::fetch_item`] reads it when
+    ///   the user opens it;
     /// - otherwise, the stored items whose reference, as their source writes it, is the text
     ///   (`acme/widget#12`, `!88`, `KEY-12`, whatever the case; a bare `#12` of any repository)
     ///   come first, then those the full-text index finds ([`gargouille_store::Reader::search_text`]):
     ///   each with the field it matched in (title, description, a comment…) and a snippet.
     ///
-    /// Free text and references read the store only, never a source: what is not stored is
-    /// searched at its source with [`Engine::forge_search`], when the user asks. The store part is
+    /// It reads the store only, never a source, so it may run at every key typed: what is not
+    /// stored is searched at its source with [`Engine::forge_search`], when the user asks. The store part is
     /// a round's ([`RoundQuery::palette`]): one state of the store.
     pub fn palette_search(&self, text: String) -> Handle<PaletteResults> {
         self.spawn(move |shared| Box::pin(async move { palette::search(&shared, text).await }))
@@ -801,7 +802,7 @@ impl Engine {
 
     /// Searches `connection`'s source for `text`, in the source's own syntax
     /// ([`Lookup::Search`](gargouille_source::Lookup::Search)): only when called, never while the
-    /// user types. What it finds is stored (in no feed, as [`Engine::fetch_item`] stores) and the
+    /// user types; a blank `text` asks nothing. What it finds is stored (in no feed, as [`Engine::fetch_item`] stores) and the
     /// change published, so it opens like any stored item and the palette finds it next. Refused
     /// without asking while the connection's quota is spent or it cannot be reached
     /// ([`gargouille_source::Error::RateLimited`], [`gargouille_source::Error::Unreachable`]);
@@ -1778,14 +1779,10 @@ fn connection_host(url: &str) -> Option<String> {
 /// The container `key` is in: its path, or for a ticket its key's project (`OCPBUGS`).
 #[must_use]
 pub fn container(key: &ItemKey) -> Container {
-    let path = match key.item() {
-        gargouille_model::ItemRef::Ticket(ticket) => ticket.split('-').next().unwrap_or(ticket).to_owned(),
-        _ => key.path().to_owned(),
-    };
     Container {
         kind: key.kind().to_owned(),
         host: key.host().to_owned(),
-        path,
+        path: key.container().to_owned(),
     }
 }
 

@@ -132,25 +132,25 @@ fn a_pasted_link_opens_its_item_stored_or_not() {
         "stored: read from the store"
     );
 
-    let mut changes = engine.changes();
+    // Not stored: the search names it and reads nothing; opening it reads it.
     let results = search(&engine, "https://example.com/acme/widget/pull/9");
-    assert_eq!(found(&results), [(key(9), PaletteMatch::Link)]);
-    assert_eq!(results.items[0].item.title, "Read from the source");
-    assert_eq!(*script.looked_up.lock().unwrap(), [key(9)]);
-    let commit = block_on(changes.recv()).unwrap();
+    assert_eq!(keys(&results), []);
+    assert_eq!(results.link, Some(key(9)), "named, to open");
     assert!(
-        commit.changes.iter().any(|change| change.key == key(9).to_string()),
-        "stored and published"
+        script.looked_up.lock().unwrap().is_empty(),
+        "typing never reads the source"
     );
+    let opened = block_on(engine.fetch_item(key(9))).unwrap().expect("read when chosen");
+    assert_eq!(opened.title, "Read from the source");
+    let results = search(&engine, "https://example.com/acme/widget/pull/9");
     assert_eq!(
-        block_on(engine.stored_items(vec![key(9)])).unwrap().len(),
-        1,
-        "it opens like any stored item"
+        (found(&results), results.link),
+        (vec![(key(9), PaletteMatch::Link)], None)
     );
 
-    // A link nobody has: nothing, and no free text matched against the link's words.
+    // No free text matched against a link's words.
     let results = search(&engine, "https://example.com/acme/widget/pull/404");
-    assert_eq!(keys(&results), []);
+    assert_eq!((keys(&results), results.link), (vec![], Some(key(404))));
 }
 
 #[test]
@@ -274,6 +274,10 @@ fn a_search_at_the_source_runs_only_when_asked_and_its_items_open_like_stored_on
     let mut found = keys(&search(&engine, "crash"));
     found.sort();
     assert_eq!(found, [key(31), key(32)], "and the palette finds them now");
+
+    // Nothing to search: the source is not asked.
+    assert_eq!(block_on(engine.forge_search("fake".into(), "  ".into())).unwrap(), []);
+    assert_eq!(script.searched.lock().unwrap().len(), 1);
 
     assert!(matches!(
         block_on(engine.forge_search("nowhere".into(), "crash".into())),

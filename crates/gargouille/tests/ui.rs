@@ -17183,6 +17183,54 @@ fn review_states(
     })
 }
 
+/// A file of one added line, `line`, at `path`.
+fn added_line(path: &str, line: &str) -> gargouille_model::ChangedFile {
+    gargouille_model::ChangedFile {
+        path: path.into(),
+        old_path: None,
+        status: gargouille_model::FileStatus::Added,
+        added: 1,
+        removed: 0,
+        patch: Some(format!("@@ -0,0 +1 @@\n+{line}\n")),
+    }
+}
+
+/// A review highlights each file in the language the kit guesses from its path: the app passes
+/// none (#503, #653). A Rust file's keywords are highlighted, `Cargo.lock` is read as TOML, and a
+/// `Dockerfile`, which has no grammar in this build, stays plain.
+#[gpui_kit::test]
+fn a_review_highlights_each_file_as_the_kit_guesses_from_its_path(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let files = vec![
+        added_line("src/lib.rs", "pub fn new() -> Self { Self }"),
+        added_line("Cargo.lock", "version = \"1.0.217\""),
+        added_line("Dockerfile", "FROM alpine:3.21"),
+    ];
+    let (window, workspace) = open_review_of(cx, &dir, &fake, files, Vec::new());
+    let (_, state) = review_states(cx, &workspace);
+    let words = |cx: &mut TestAppContext, path: &str| {
+        cx.update(|cx| {
+            state
+                .read(cx)
+                .highlighted_words(path, gargouille_model::Side::New, 1, cx)
+        })
+    };
+    wait_until(cx, window, |_, cx| {
+        !state
+            .read(cx)
+            .highlighted_words("src/lib.rs", gargouille_model::Side::New, 1, cx)
+            .is_empty()
+    });
+    let rust = words(cx, "src/lib.rs");
+    assert!(
+        rust.iter().any(|word| word == "pub") && rust.iter().any(|word| word == "fn"),
+        "{rust:?}"
+    );
+    let lock = words(cx, "Cargo.lock");
+    assert!(lock.iter().any(|word| word.contains("1.0.217")), "as TOML: {lock:?}");
+    assert_eq!(words(cx, "Dockerfile"), Vec::<String>::new(), "no grammar: plain");
+}
+
 /// Whether the header of the file at `path` (found by its Viewed box) is inside the change.
 fn header_in_view(window: &Window, path: &str) -> bool {
     let shown = window.find("review-changes").bounds();

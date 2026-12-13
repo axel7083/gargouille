@@ -38,6 +38,8 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+# `ReviewDiffState::highlighted_words`: what a review highlights, for its tests.
+gargouille-ui = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

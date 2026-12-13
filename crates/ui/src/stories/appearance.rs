@@ -1,4 +1,5 @@
-//! Stories of the user's appearance settings: the same screens drawn in another code font.
+//! Stories of the user's appearance settings: the same screens drawn in another code font and at
+//! every text size the Appearance page offers, in a window of the same size.
 
 #![expect(
     clippy::disallowed_methods,
@@ -21,7 +22,28 @@ pub(super) fn stories() -> Vec<Story> {
         size: size(rems(40.), rems(25.)),
         render,
     };
-    vec![story("code-font", code_font), story("code-font-changed", code_font)]
+    let screen = |name, render| Story {
+        component: "Mockup",
+        name,
+        size: super::frame::window_size(),
+        render,
+    };
+    vec![
+        story("code-font", code_font),
+        story("code-font-changed", code_font),
+        // The Appearance page, a form in a dialog and a list, at 12, 14 (the default), 16 and 18
+        // px (`APPEARANCES`): nothing is cut.
+        screen("text-size-12", super::settings::appearance),
+        screen("text-size-14", super::settings::appearance),
+        screen("text-size-16", super::settings::appearance),
+        screen("text-size-18", super::settings::appearance),
+        screen("text-size-form-12", super::settings::agent_variable_add),
+        screen("text-size-form-16", super::settings::agent_variable_add),
+        screen("text-size-form-18", super::settings::agent_variable_add),
+        screen("text-size-list-12", super::views::a_list),
+        screen("text-size-list-16", super::views::a_list),
+        screen("text-size-list-18", super::views::a_list),
+    ]
 }
 
 /// The file the diff of [`code_font`] changes, before and after.

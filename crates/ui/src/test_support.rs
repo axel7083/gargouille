@@ -53,7 +53,10 @@ pub fn render_story(cx: &mut HeadlessAppContext, story: &Story, mode: ThemeMode)
         crate::stories::appearance(story.name).apply(cx);
         crate::theme::set_mode(mode, cx);
         cx.set_reduce_motion(!moving);
-        story.size.map(|length| length.to_pixels(cx.theme().font_size))
+        // At the default text size: a window keeps its size when the text size changes.
+        story
+            .size
+            .map(|length| length.to_pixels(crate::tokens::base_font_size()))
     });
     let render = story.render;
     // In a Base `Root`, as `gpui_kit::open_window` opens a window: synchronously here.

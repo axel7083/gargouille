@@ -1498,7 +1498,7 @@ fn variable_dialog(window: &mut Window, cx: &mut App, form: VariableForm, with_k
 }
 
 /// Adding a variable whose name looks like a key: the hint, Secret left for the user to tick.
-fn agent_variable_add(window: &mut Window, cx: &mut App) -> AnyElement {
+pub(super) fn agent_variable_add(window: &mut Window, cx: &mut App) -> AnyElement {
     let form = VariableForm {
         name: "OPENCODE_API_KEY",
         editing: false,
@@ -1719,7 +1719,7 @@ fn theme_card(
         .child(Label::new(name).id(eid(id, "name")))
 }
 
-fn appearance(_: &mut Window, cx: &mut App) -> AnyElement {
+pub(super) fn appearance(_: &mut Window, cx: &mut App) -> AnyElement {
     let theme = section(
         "theme",
         "Theme",

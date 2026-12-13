@@ -4840,12 +4840,28 @@ fn decorate_client_side(cx: &mut TestAppContext, window: AnyWindowHandle) {
 }
 
 #[gpui_kit::test]
-fn the_title_bar_is_drawn_only_where_the_app_decorates_the_window(cx: &mut TestAppContext) {
+fn the_title_bar_is_drawn_in_every_window_slim_where_the_system_decorates_it(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let window = open(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    cx.update_window(window, |_, window, _| {
-        assert!(window.try_find("window-bar").is_none(), "the system draws it");
+    // The test platform's windows are decorated by the system: the bar is a slim strip there
+    // (macOS and Windows draw theirs over the system's, whatever the decorations).
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let bar = window.find("window-bar");
+        assert_eq!(bar.label(), Some("Gargouille"), "named by the title");
+        if cfg!(target_os = "linux") {
+            assert_eq!(bar.role(), Some(Role::Group), "not a second title bar");
+            assert!(
+                window.try_find(child("window-bar", "close")).is_none(),
+                "the system's buttons, not ours"
+            );
+        }
+        let field = window.find(child("palette", "field"));
+        assert!(
+            bar.bounds().top() <= field.bounds().top() && field.bounds().bottom() <= bar.bounds().bottom(),
+            "the palette in its middle"
+        );
     })
     .unwrap();
 
@@ -19572,7 +19588,6 @@ fn the_code_font_is_the_bundled_one_unless_chosen(cx: &mut TestAppContext) {
     .unwrap();
     let window = open(cx, setup(&dir, &fake, SOURCES));
     open_appearance(cx, window);
-    // The installed families are looked for once the page opens (the test platform has none).
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -19629,6 +19644,66 @@ fn the_code_font_is_the_bundled_one_unless_chosen(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(!painted(window).contains("Gone Mono"), "{}", painted(window));
+    })
+    .unwrap();
+}
+
+/// The loading row of the code font's picker, while the installed families are looked for.
+fn fonts_loading(window: &Window) -> bool {
+    window
+        .find_all_by_role(Role::Status)
+        .iter()
+        .any(|status| status.label() == Some("Looking for fonts…"))
+}
+
+#[gpui_kit::test]
+fn the_installed_fonts_are_looked_for_as_the_picker_opens_not_the_page(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(
+        dir.0.join("settings.toml"),
+        "version = 1\n\n[appearance]\ncode_font = \"Gone Mono\"\n",
+    )
+    .unwrap();
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    open_appearance(cx, window);
+    // All the page's work done: had it looked for the families, they would be found by now.
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            select_value(window, "appearance-code-font-select").as_deref(),
+            Some("Gone Mono (not installed)"),
+            "the choice shows before anything is looked for"
+        );
+        // Opened: the families are asked for only now, a loading row while they come.
+        window
+            .within("appearance-code-font-select".to_owned())
+            .click("input", cx);
+        window.render_frame(cx);
+        assert!(fonts_loading(window), "looked for as it opens");
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| !fonts_loading(window));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("appearance-code-font-select").expanded(),
+            Some(true),
+            "still open, the families in it"
+        );
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    // Found once for the app: opening again asks for nothing, nothing to wait for.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .within("appearance-code-font-select".to_owned())
+            .click("input", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("appearance-code-font-select").expanded(), Some(true));
+        assert!(!fonts_loading(window), "found already");
     })
     .unwrap();
 }
@@ -20470,10 +20545,10 @@ fn blocked_send(cx: &mut TestAppContext, window: AnyWindowHandle) -> String {
 
 // ----- the command palette -----
 
-/// The window with the title bar the app draws, where the palette's field sits.
+/// The window with its title bar, where the palette's field sits: in every window, decorated by
+/// the system (as the test platform's are) or by the app.
 fn open_with_palette(cx: &mut TestAppContext, setup: Arc<Setup>) -> AnyWindowHandle {
     let window = open(cx, setup);
-    decorate_client_side(cx, window);
     wait_until(cx, window, |window, _| {
         window.try_find(child("palette", "field")).is_some()
     });
@@ -20753,6 +20828,7 @@ fn a_link_pasted_in_the_palette_opens_its_item_stored_or_not(cx: &mut TestAppCon
         assert!(!palette_open(window), "the palette closed as it opened");
     })
     .unwrap();
+    wait_until(cx, window, |window, _| focus_within(window, "start-composer"));
 }
 
 #[gpui_kit::test]
@@ -20931,7 +21007,6 @@ fn a_forge_s_results_leave_out_the_items_listed_above_them(cx: &mut TestAppConte
 fn the_new_session_command_opens_a_draft_its_field_with_the_keys(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
-    decorate_client_side(cx, window);
     wait_until(cx, window, |window, _| {
         window.try_find(child("palette", "field")).is_some()
     });

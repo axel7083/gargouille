@@ -10,8 +10,9 @@
 //!   searched ([`Engine::forge_search`]) when its row is chosen, and a pasted link to an item not
 //!   stored is read ([`Engine::read_item`]) when it is opened.
 //!
-//! Chosen, an item opens in a tab and a command runs, the palette closing and the focus going
-//! back where it was; a forge's search shows its answer in place, the focus staying in the field.
+//! Chosen, an item opens in a tab, the palette closing and the keys going to its composer; a
+//! command runs, the focus back where it was first; a forge's search shows its answer in place,
+//! the focus staying in the field.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -240,12 +241,20 @@ impl Palette {
         self.state.update(cx, |state, cx| state.dismiss(window, cx));
     }
 
-    /// Opens item `key` in a tab, the palette closed: the keys go to what opened.
+    /// Opens item `key` in a tab, the palette closed: the keys go to what opened, straight from
+    /// the field (back where they were when nothing can take them).
     fn open(&self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
-        self.close(window, cx);
-        let _ = self
+        let opened = self
             .shell
-            .update(cx, |shell, cx| shell.open_item_focused(key, window, cx));
+            .update(cx, |shell, cx| shell.open_item_for_keys(key, window, cx))
+            .ok()
+            .flatten();
+        match opened {
+            Some(composer) => self
+                .state
+                .update(cx, |state, cx| state.dismiss_to(&composer, window, cx)),
+            None => self.close(window, cx),
+        }
     }
 
     /// Reads the linked item `key` from its source, then opens it; says why when it cannot.

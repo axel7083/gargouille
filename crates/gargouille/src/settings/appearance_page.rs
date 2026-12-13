@@ -2,14 +2,15 @@
 //! text and layout (text size, density, code font), then the language and motion. Each change
 //! holds at once in every window and is written to `settings.toml` ([`SharedSettings`]).
 
-use gargouille_ui::theme;
+use gargouille_ui::theme::{self, ThemeMode};
 use gargouille_ui::tokens::{ControlSize, Width};
 use gargouille_ui::{
-    AlertVariant, IndexPath, Item, ItemGroup, ItemSize, Notification, RadioCard, RadioCards, SearchableListItem,
-    SearchableVec, Select, SelectEvent, SelectState, Switch, ThemePreview, Toggle, ToggleGroup, push_notification,
+    AlertVariant, IndexPath, Item, ItemGroup, ItemSize, LazyOptions, LazySelectEvent, LazySelectState, Notification,
+    RadioCard, RadioCards, SearchableListItem, SearchableVec, Select, SelectEvent, SelectState, Switch, ThemePreview,
+    Toggle, ToggleGroup, push_notification,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, Window, WindowAppearance};
+use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, Window};
 
 use super::layout::{file_refused, form_section, page, surface};
 use super::{Settings, SettingsPageView};
@@ -17,12 +18,12 @@ use crate::app_settings::{Appearance, DEFAULT_TEXT_SIZE, Density, TEXT_SIZES, Th
 use crate::shared_settings::SharedSettings;
 use crate::text;
 
-/// The themes, as the cards show them, with the appearance each card's picture is drawn in
-/// (`None`: the system's, half and half).
-const THEMES: [(Theme, &str, Option<WindowAppearance>); 3] = [
+/// The themes, as the cards show them, with the mode each card's picture is drawn in (`None`:
+/// the system's, half and half).
+const THEMES: [(Theme, &str, Option<ThemeMode>); 3] = [
     (Theme::System, "system", None),
-    (Theme::Light, "light", Some(WindowAppearance::Light)),
-    (Theme::Dark, "dark", Some(WindowAppearance::Dark)),
+    (Theme::Light, "light", Some(ThemeMode::Light)),
+    (Theme::Dark, "dark", Some(ThemeMode::Dark)),
 ];
 
 /// The densities, as the toggles show them.
@@ -49,6 +50,9 @@ impl<V: Clone + PartialEq> SearchableListItem for Pick<V> {
 
 /// A select of `V`s.
 type PickState<V> = Entity<SelectState<SearchableVec<Pick<V>>>>;
+
+/// The code font's select: its choices come once it opens, the installed families looked for.
+type FontState = Entity<LazySelectState<SearchableVec<Pick<Option<String>>>>>;
 
 /// The text sizes, smallest first: the default says so.
 fn text_sizes() -> Vec<Pick<u8>> {
@@ -116,11 +120,11 @@ fn row_of<V: PartialEq>(picks: &[Pick<V>], value: &V) -> Option<IndexPath> {
 /// and write a choice through [`SharedSettings`].
 pub(crate) struct AppearanceSelects {
     text_size: PickState<u8>,
-    code_font: PickState<Option<String>>,
+    code_font: FontState,
     /// The code fonts the select was last given.
     code_fonts: Vec<Pick<Option<String>>>,
     language: Entity<SelectState<SearchableVec<SharedString>>>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl std::fmt::Debug for AppearanceSelects {
@@ -131,33 +135,64 @@ impl std::fmt::Debug for AppearanceSelects {
     }
 }
 
-/// The code fonts `shared` offers now; the installed families are looked for on the first call.
-fn code_fonts_of(shared: &Entity<SharedSettings>, cx: &mut App) -> Vec<Pick<Option<String>>> {
+/// The code fonts `shared` offers now, and whether the installed families are among them (found
+/// already): never looked for here.
+fn code_fonts_of(shared: &Entity<SharedSettings>, cx: &App) -> (Vec<Pick<Option<String>>>, bool) {
     let in_use = theme::code_font(cx);
-    shared.update(cx, |shared, cx| {
-        let chosen = shared.settings().appearance.code_font.clone();
-        code_fonts(chosen.as_deref(), shared.monospace_families(cx), &in_use)
-    })
+    let shared = shared.read(cx);
+    let chosen = shared.settings().appearance.code_font.as_deref();
+    let installed = shared.found_monospace_families();
+    (code_fonts(chosen, installed, &in_use), installed.is_some())
 }
 
 impl AppearanceSelects {
-    /// The selects of the Appearance page, as `settings.toml` says; the installed monospace
-    /// families start being looked for (once for the app), the code font's choices. As the page
-    /// opens rather than the picker: the kit's `Select` does not say it opened
-    /// ([#755](https://github.com/axel7083/gargouille/issues/755)).
+    /// The selects of the Appearance page, as `settings.toml` says. The code font's choices are
+    /// the installed monospace families: looked for (once for the app) as its picker first opens,
+    /// a loading row while they come; at once if they were found already.
     pub(super) fn new(settings: &Entity<Settings>, window: &mut Window, cx: &mut Context<SettingsPageView>) -> Self {
         let shared = settings.read(cx).app.clone();
         let appearance = shared.read(cx).settings().appearance.clone();
         let sizes = text_sizes();
         let size_row = row_of(&sizes, &appearance.text_size);
         let text_size = cx.new(|cx| SelectState::new(SearchableVec::new(sizes), size_row, window, cx));
-        let code_fonts = code_fonts_of(&shared, cx);
+        let (code_fonts, found) = code_fonts_of(&shared, cx);
         let font_row = row_of(&code_fonts, &appearance.code_font);
         let code_font = cx.new(|cx| {
-            SelectState::new(SearchableVec::new(code_fonts.clone()), font_row, window, cx)
-                // Machines have dozens of fonts.
-                .searchable(true)
+            let mut state = LazySelectState::new(
+                SearchableVec::new(code_fonts.clone()),
+                text("settings.appearance.code_font.looking"),
+                window,
+                cx,
+                |options, window, cx| {
+                    SelectState::new(options, font_row, window, cx)
+                        // Machines have dozens of fonts.
+                        .searchable(true)
+                },
+            );
+            if found {
+                state.set_options(SearchableVec::new(code_fonts.clone()), window, cx);
+            }
+            state
         });
+        let fonts_wanted = {
+            let shared = shared.clone();
+            cx.subscribe_in(
+                &code_font,
+                window,
+                move |view: &mut SettingsPageView, _, event: &LazySelectEvent, window, cx| {
+                    if *event != LazySelectEvent::Load {
+                        return;
+                    }
+                    // Found already, they are given now; else once found (`follow`).
+                    shared.update(cx, |shared, cx| {
+                        shared.monospace_families(cx);
+                    });
+                    if let Some(selects) = &mut view.appearance {
+                        selects.follow(&shared, window, cx);
+                    }
+                },
+            )
+        };
         let language = cx.new(|cx| {
             SelectState::new(
                 SearchableVec::new(vec![text("settings.appearance.language.value")]),
@@ -181,10 +216,11 @@ impl AppearanceSelects {
         };
         let font_chosen = {
             let shared = shared.clone();
+            let select = code_font.read(cx).select().clone();
             cx.subscribe_in(
-                &code_font,
+                &select,
                 window,
-                move |_, _, event: &SelectEvent<SearchableVec<Pick<Option<String>>>>, window, cx| {
+                move |_, _, event: &SelectEvent<LazyOptions<SearchableVec<Pick<Option<String>>>>>, window, cx| {
                     if let SelectEvent::Confirm(Some(family)) = event {
                         let family = family.clone();
                         change(&shared, |shared, cx| shared.set_code_font(family, cx), window, cx);
@@ -202,7 +238,7 @@ impl AppearanceSelects {
             code_font,
             code_fonts,
             language,
-            _subscriptions: [size_chosen, font_chosen, follow],
+            _subscriptions: [size_chosen, font_chosen, fonts_wanted, follow],
         }
     }
 
@@ -214,22 +250,22 @@ impl AppearanceSelects {
             self.text_size
                 .update(cx, |state, cx| state.set_selected_index(row, window, cx));
         }
-        let fonts = code_fonts_of(shared, cx);
-        let changed = fonts != self.code_fonts;
-        let moved = self.code_font.read(cx).selected_value() != Some(&appearance.code_font);
-        if !changed && !moved {
-            return;
-        }
-        let row = row_of(&fonts, &appearance.code_font);
-        if changed {
+        // Until the installed families are found the choices are those the select was made
+        // with: the bundled family and the one chosen then. A choice made since (in another
+        // window) is among them, unless the families were found, and then they are given.
+        let (fonts, found) = code_fonts_of(shared, cx);
+        let lazy = self.code_font.read(cx);
+        let give = found && (lazy.is_loading() || fonts != self.code_fonts);
+        let select = lazy.select().clone();
+        if give {
             self.code_fonts.clone_from(&fonts);
+            self.code_font
+                .update(cx, |state, cx| state.set_options(SearchableVec::new(fonts), window, cx));
         }
-        self.code_font.update(cx, |state, cx| {
-            if changed {
-                state.set_items(SearchableVec::new(fonts), window, cx);
-            }
-            state.set_selected_index(row, window, cx);
-        });
+        if select.read(cx).selected_value() != Some(&appearance.code_font) {
+            let row = row_of(&self.code_fonts, &appearance.code_font);
+            select.update(cx, |state, cx| state.set_selected_index(row, window, cx));
+        }
     }
 }
 
@@ -279,10 +315,8 @@ fn theme_section(shared: &Entity<SharedSettings>, appearance: &Appearance) -> An
     let cards = THEMES.into_iter().fold(
         RadioCards::new("appearance-themes", label.clone()),
         |cards, (_, id, mode)| {
-            cards.card(
-                RadioCard::new(text(&format!("settings.appearance.theme.{id}")))
-                    .preview(ThemePreview::new(mode.map(Into::into))),
-            )
+            cards
+                .card(RadioCard::new(text(&format!("settings.appearance.theme.{id}"))).preview(ThemePreview::new(mode)))
         },
     );
     let shared = shared.clone();
@@ -365,7 +399,10 @@ fn layout_section(
                 .size(ItemSize::Sm)
                 .title(code_font.clone())
                 .description(text("settings.appearance.code_font.description"))
-                .action(select("appearance-code-font-select", &selects.code_font, code_font)),
+                .action(
+                    Select::lazy("appearance-code-font-select", selects.code_font.read(cx), code_font)
+                        .size(ControlSize::Sm),
+                ),
         );
     form_section(
         "appearance-layout",

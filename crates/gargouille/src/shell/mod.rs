@@ -32,8 +32,8 @@ use gargouille_ui::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action, AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable as _, Pixels, Role, SharedString,
-    Subscription, TestSupportExt as _, WeakEntity, Window, div,
+    Action, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable as _, Pixels, Role,
+    SharedString, Subscription, TestSupportExt as _, WeakEntity, Window, div,
 };
 
 pub(crate) use self::commands::{Command, Run, keys_of};
@@ -438,12 +438,10 @@ impl Shell {
         }
     }
 
-    /// Puts the focus in the command palette, its results open: where the app draws the title bar
-    /// that holds it.
+    /// Puts the focus in the command palette, its results open: in the title bar, in every
+    /// window.
     pub fn focus_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::draws_title_bar(window) {
-            self.palette.update(cx, |palette, cx| palette.focus(window, cx));
-        }
+        self.palette.update(cx, |palette, cx| palette.focus(window, cx));
     }
 
     /// Takes the settings' tabs, to carry them to the next frame.
@@ -723,18 +721,21 @@ impl Shell {
         }
     }
 
-    /// Opens `key` in a tab (or brings its tab forward), the keys in its composer: where its
-    /// conversation starts, or its conversation's.
-    pub(crate) fn open_item_focused(&mut self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens `key` in a tab (or brings its tab forward) and gives the focus of its composer,
+    /// where its conversation starts or its conversation's, for the opener to hand it the keys
+    /// (the palette, as it closes: [`SearchListState::dismiss_to`](gargouille_ui::SearchListState::dismiss_to)).
+    pub(crate) fn open_item_for_keys(
+        &mut self,
+        key: &ItemKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<FocusHandle> {
         self.open_item(key.clone(), window, cx);
         let composer = self.item_tab(key).map(|tab| match &tab.conversation {
             Some(conversation) => conversation.panel.read(cx).composer().clone(),
             None => tab.start.composer.clone(),
-        });
-        if let Some(composer) = composer {
-            let focus = composer.read(cx).input().read(cx).focus_handle(cx);
-            window.focus(&focus, cx);
-        }
+        })?;
+        Some(composer.read(cx).input().read(cx).focus_handle(cx))
     }
 
     /// The conversation of session `key`, when a tab shows it.
@@ -2452,10 +2453,7 @@ impl Render for Shell {
             status
         };
         let frame = frame.center(self.render_center(window, cx)).status(status);
-        match crate::title_bar(window, cx) {
-            Some(bar) => frame.title_bar(bar.center(self.palette.clone())),
-            None => frame,
-        }
+        frame.title_bar(crate::title_bar(cx).center(self.palette.clone()))
     }
 }
 

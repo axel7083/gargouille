@@ -3,9 +3,11 @@
 //! one helper here, built from `gargouille-ui` components, until the catalogue has it.
 
 use gargouille_ui::tokens::{Radius, Space, Width};
-use gargouille_ui::{Item, ItemGroup, ItemVariant, Label, Separator};
+use gargouille_ui::{Alert, AlertVariant, Item, ItemGroup, ItemVariant, Label, Separator};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, ElementId, Role, SharedString, TestSupportExt as _, div};
+
+use crate::toml_file::{Refused, TomlFile};
 
 /// A column, filling its parent.
 pub(super) fn column() -> Div {
@@ -87,4 +89,34 @@ pub(super) fn surface(id: &str, label: impl Into<SharedString>, rows: ItemGroup,
         .gap_0()
         .rounded(Radius::Lg.get(cx))
         .into_any_element()
+}
+
+/// A warning on the page, `said`. The kit's alert says nothing to assistive technology: its
+/// wrapper does.
+pub(super) fn warning(id: &'static str, said: SharedString) -> AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Alert)
+        .aria_label(said.clone())
+        .child(Alert::new(
+            ElementId::Name(format!("{id}-alert").into()),
+            AlertVariant::Warning,
+            said,
+        ))
+        .into_any_element()
+}
+
+/// What a page says of a settings file this version does not read, and so does not write: where
+/// it is and why; the same words on every page showing that file. Nothing when it was read.
+pub(super) fn file_refused<S: crate::toml_file::VersionedFile>(
+    id: &'static str,
+    file: &TomlFile<S>,
+) -> Option<AnyElement> {
+    let path = file.path().display().to_string();
+    let said = match file.refused()? {
+        Refused::Newer(_) => rust_i18n::t!("settings.file_refused.newer", path = path),
+        Refused::Invalid(why) => rust_i18n::t!("settings.file_refused.invalid", path = path, why = why),
+    };
+    Some(warning(id, said.into_owned().into()))
 }

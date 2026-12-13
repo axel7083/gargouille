@@ -272,11 +272,11 @@ impl Background {
         *self.notifications.settings()
     }
 
-    /// Whether changes to `notifications.toml` are written: not when a newer Gargouille wrote it,
-    /// or it could not be read or is not valid (they hold until Gargouille quits).
+    /// `notifications.toml` as read: where it is, and why its changes are not written, when they
+    /// are not (they hold until Gargouille quits).
     #[must_use]
-    pub fn notifications_saved(&self) -> bool {
-        self.notifications.writable()
+    pub fn notifications_file(&self) -> &crate::notifications::NotificationsFile {
+        &self.notifications
     }
 
     /// Changes what `notifications.toml` says; they hold for this run even when the file cannot

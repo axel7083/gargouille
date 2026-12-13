@@ -5405,7 +5405,9 @@ fn a_notifications_file_this_version_may_not_change_is_said(cx: &mut TestAppCont
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     open_notifications(cx, window);
     let said = warned(cx, window, "notifications-file-refused").expect("a warning");
-    assert!(said.contains("notifications.toml"), "{said}");
+    let path = dir.0.join("notifications.toml").display().to_string();
+    assert!(said.contains(&path), "the file, where it is: {said}");
+    assert!(said.contains("newer Gargouille"), "why: {said}");
     assert!(said.contains("until Gargouille quits"), "{said}");
 }
 
@@ -7313,12 +7315,7 @@ fn the_side_panels_sections_open_their_tabs(cx: &mut TestAppContext) {
     ] {
         click(cx, window, format!("settings-section-{id}"));
         cx.update_window(window, |_, window, _| {
-            let shown = if id == "agents" || id == "providers" {
-                window.try_find(format!("{id}-page")).is_some()
-            } else {
-                window.try_find(format!("settings-{id}-later")).is_some()
-            };
-            assert!(shown, "{id}: its page, or that it comes later");
+            assert!(window.try_find(format!("{id}-page")).is_some(), "{id}: its page");
             assert_eq!(window.find(format!("settings-section-{id}")).selected(), Some(true));
             assert_eq!(window.find("settings-section-connections").selected(), Some(false));
         })
@@ -18405,4 +18402,350 @@ fn a_views_filter_keeps_the_rows_chosen(cx: &mut TestAppContext) {
     .unwrap();
     wait_until(cx, window, |window, _| window.try_find(view_row(1)).is_some());
     assert_eq!(chosen(cx), [1, 3]);
+}
+
+// ----- Settings › Appearance -----
+
+/// Opens Settings › Appearance in `window`.
+fn open_appearance(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    click(cx, window, "place-settings");
+    wait_until(cx, window, |window, _| {
+        window.try_find("settings-section-appearance").is_some()
+    });
+    click(cx, window, "settings-section-appearance");
+    wait_until(cx, window, |window, _| window.try_find("appearance-page").is_some());
+}
+
+/// Whether the theme in use is dark.
+fn dark(cx: &mut TestAppContext) -> bool {
+    use gpui_kit::component::ActiveTheme as _;
+    cx.update(|cx| cx.theme().mode.is_dark())
+}
+
+/// The theme card picked, of System, Light and Dark.
+fn theme_picked(window: &Window) -> Vec<bool> {
+    ["system", "light", "dark"]
+        .iter()
+        .map(|id| window.find(format!("appearance-theme-{id}")).selected() == Some(true))
+        .collect()
+}
+
+/// Whether `window`'s last frame painted the theme's background somewhere.
+fn paints_background(window: &Window, cx: &App) -> bool {
+    use gargouille_ui::theme::ActiveColors as _;
+    let background = gpui_kit::Background::from(cx.colors().background);
+    window.painted_quads().iter().any(|quad| quad.background == background)
+}
+
+/// What `settings.toml` says, as this build reads it.
+fn settings_file(dir: &TempDir) -> gargouille::app_settings::AppSettings {
+    let written = std::fs::read_to_string(dir.0.join("settings.toml")).unwrap_or_default();
+    <gargouille::app_settings::AppSettings as gargouille::toml_file::VersionedFile>::parse(&written)
+        .unwrap_or_else(|_| panic!("settings.toml is read back: {written}"))
+        .0
+}
+
+/// A second window, apart from the main one: painted in the theme's background.
+struct Other;
+
+impl gpui_kit::Render for Other {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+        use gargouille_ui::theme::ActiveColors as _;
+        use gpui_kit::{ParentElement as _, Styled as _};
+        gpui_kit::div()
+            .size_full()
+            .bg(cx.colors().background)
+            .child(gpui_kit::div().size_full())
+    }
+}
+
+#[gpui_kit::test]
+fn the_appearance_page_shows_what_settings_toml_says(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(
+        dir.0.join("settings.toml"),
+        "version = 1\n\n[appearance]\ntheme = \"dark\"\ndensity = \"comfortable\"\n",
+    )
+    .unwrap();
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    assert!(dark(cx), "applied at start");
+    open_appearance(cx, window);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("appearance-page").role(), Some(Role::Region));
+        assert_eq!(theme_picked(window), [false, false, true]);
+        assert_eq!(window.find("appearance-theme-dark").role(), Some(Role::RadioButton));
+        assert_eq!(window.find("appearance-theme-dark").label(), Some("Dark"));
+        assert_eq!(window.find(("appearance-density", 0usize)).label(), Some("Comfortable"));
+        assert_eq!(window.find(("appearance-density", 1usize)).label(), Some("Compact"));
+        let pressed = |index: usize| window.find(("appearance-density", index)).checked() == Some(true);
+        assert_eq!((pressed(0), pressed(1)), (true, false), "comfortable");
+        let language = window.find("appearance-language-value");
+        assert_eq!(language.disabled(), Some(true), "English only, for now");
+        assert_eq!(language.label(), Some("Same as the system (English)"));
+        let text = painted(window);
+        for said in [
+            "Theme",
+            "Text and layout",
+            "Compact fits more rows in the lists.",
+            "Language",
+            "More languages will come.",
+        ] {
+            assert!(text.contains(said), "{said}: {text}");
+        }
+        for later in ["Text size", "Code font", "Reduce motion"] {
+            assert!(!text.contains(later), "{later} waits for the kit: {text}");
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn choosing_dark_or_light_applies_to_every_open_window_and_is_kept(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let root = dir.0.join("roots");
+    std::fs::write(
+        dir.0.join("settings.toml"),
+        format!("version = 1\n\n[sessions]\nroot = {:?}\n", root.display().to_string()),
+    )
+    .unwrap();
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    let other: AnyWindowHandle = cx.add_window(|_, _| Other).into();
+    assert!(!dark(cx), "the desktop is light");
+    open_appearance(cx, window);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(theme_picked(window), [true, false, false], "System, by default");
+    })
+    .unwrap();
+
+    for (id, is_dark, picked) in [
+        ("dark", true, [false, false, true]),
+        ("light", false, [false, true, false]),
+    ] {
+        click(cx, window, format!("appearance-theme-{id}"));
+        assert_eq!(dark(cx), is_dark, "{id}");
+        // The other window is not drawn by the test: the frame is the one gpui drew itself,
+        // the theme having refreshed every window.
+        cx.run_until_parked();
+        cx.update_window(other, |_, window, cx| {
+            assert!(paints_background(window, cx), "{id}: every window repaints in it");
+        })
+        .unwrap();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(paints_background(window, cx), "{id}");
+        })
+        .unwrap();
+        cx.update_window(window, |_, window, _| assert_eq!(theme_picked(window), picked))
+            .unwrap();
+        let file = settings_file(&dir);
+        assert_eq!(
+            file.appearance.theme,
+            if is_dark {
+                gargouille::app_settings::Theme::Dark
+            } else {
+                gargouille::app_settings::Theme::Light
+            }
+        );
+        assert_eq!(file.sessions_root.as_deref(), Some(root.as_path()), "the rest stays");
+    }
+}
+
+/// What a window's appearance observer is told when the desktop turns light or dark: gpui's test
+/// platform has no public way to change a window's appearance.
+fn desktop_turns(cx: &mut TestAppContext, appearance: gpui_kit::WindowAppearance) {
+    cx.update(|cx| {
+        let shared = gargouille::shared_settings::SharedSettings::global(cx).expect("installed with the window");
+        shared.update(cx, |shared, cx| shared.desktop_changed(appearance, cx));
+    });
+    cx.run_until_parked();
+}
+
+/// The appearance Gargouille forces on the native windows (their title bar, on macOS); `None`:
+/// the system's.
+fn forced(cx: &mut TestAppContext) -> Option<gpui_kit::WindowAppearance> {
+    cx.update(|cx| {
+        gargouille::shared_settings::SharedSettings::global(cx)
+            .expect("installed with the window")
+            .read(cx)
+            .forced_appearance()
+    })
+}
+
+#[gpui_kit::test]
+fn the_system_theme_follows_the_desktop_while_the_app_runs(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    assert!(!dark(cx));
+    assert_eq!(forced(cx), None, "System forces nothing");
+    desktop_turns(cx, gpui_kit::WindowAppearance::Dark);
+    assert!(dark(cx), "System follows the desktop");
+    desktop_turns(cx, gpui_kit::WindowAppearance::Light);
+    assert!(!dark(cx));
+
+    // Chosen, Light stays whatever the windows say, and the native windows are light too.
+    open_appearance(cx, window);
+    click(cx, window, "appearance-theme-light");
+    assert_eq!(forced(cx), Some(gpui_kit::WindowAppearance::Light));
+    desktop_turns(cx, gpui_kit::WindowAppearance::Dark);
+    assert!(!dark(cx), "chosen");
+    click(cx, window, "appearance-theme-dark");
+    assert!(dark(cx));
+    assert_eq!(forced(cx), Some(gpui_kit::WindowAppearance::Dark));
+
+    // Back to System: nothing forced, and the desktop's as the platform says it now (light, on
+    // the test platform).
+    click(cx, window, "appearance-theme-system");
+    assert_eq!(forced(cx), None);
+    assert!(!dark(cx), "the platform's desktop");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("settings.toml")).unwrap(),
+        "version = 1\n",
+        "System is the default: no key"
+    );
+}
+
+#[gpui_kit::test]
+fn the_system_theme_is_the_desktops_again_when_the_window_opens_again(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(
+        dir.0.join("notifications.toml"),
+        "version = 1\non_close = \"keep-running\"\n",
+    )
+    .unwrap();
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    desktop_turns(cx, gpui_kit::WindowAppearance::Dark);
+    assert!(dark(cx));
+
+    // Closed to the tray: no window says the desktop turned light meanwhile.
+    assert!(close_window(cx, window), "kept running");
+    assert_eq!(main_window(cx), None);
+    cx.update(gargouille::reopen);
+    cx.run_until_parked();
+    assert!(main_window(cx).is_some(), "open again");
+    assert!(!dark(cx), "the new window's appearance (light, on the test platform)");
+}
+
+#[gpui_kit::test]
+fn a_forced_theme_holds_for_a_window_opened_later(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(
+        dir.0.join("notifications.toml"),
+        "version = 1\non_close = \"keep-running\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.0.join("settings.toml"),
+        "version = 1\n\n[appearance]\ntheme = \"dark\"\n",
+    )
+    .unwrap();
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    assert!(dark(cx));
+    assert_eq!(forced(cx), Some(gpui_kit::WindowAppearance::Dark), "set at start");
+    assert!(close_window(cx, window), "kept running");
+    cx.update(gargouille::reopen);
+    cx.run_until_parked();
+    assert!(main_window(cx).is_some(), "open again");
+    assert!(dark(cx), "a light window does not undo the chosen theme");
+    assert_eq!(forced(cx), Some(gpui_kit::WindowAppearance::Dark));
+}
+
+#[gpui_kit::test]
+fn changing_the_sessions_root_keeps_the_appearance(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    open_appearance(cx, window);
+    click(cx, window, "appearance-theme-dark");
+    click(cx, window, "settings-section-agents");
+    wait_until(cx, window, |window, _| window.try_find("sessions-root").is_some());
+    click(cx, window, "sessions-root-edit");
+    let root = dir.0.join("elsewhere");
+    cx.update_window(window, |_, window, cx| {
+        window.click("sessions-root-input", cx);
+        window.press(&format!("{SECONDARY}-a"), cx);
+        window.input(&root.display().to_string(), cx);
+    })
+    .unwrap();
+    click(cx, window, gpui_kit::ElementId::from(("dialog-action", 1usize)));
+    let file = settings_file(&dir);
+    assert_eq!(file.sessions_root.as_deref(), Some(root.as_path()));
+    assert_eq!(file.appearance.theme, gargouille::app_settings::Theme::Dark, "kept");
+}
+
+#[gpui_kit::test]
+fn the_density_changes_the_rows_height_and_is_kept(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    open_appearance(cx, window);
+    let row_height = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find("settings-section-connections").bounds().size.height
+        })
+        .unwrap()
+    };
+    let compact = row_height(cx);
+    click(cx, window, gpui_kit::ElementId::from(("appearance-density", 0usize)));
+    let comfortable = row_height(cx);
+    assert!(comfortable > compact, "{comfortable:?} > {compact:?}");
+    assert_eq!(
+        settings_file(&dir).appearance.density,
+        gargouille::app_settings::Density::Comfortable
+    );
+    click(cx, window, gpui_kit::ElementId::from(("appearance-density", 1usize)));
+    assert_eq!(row_height(cx), compact);
+    assert_eq!(
+        settings_file(&dir).appearance.density,
+        gargouille::app_settings::Density::Compact
+    );
+}
+
+#[gpui_kit::test]
+fn a_newer_settings_toml_is_left_as_it_is_and_a_change_holds_until_quitting(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let newer = "version = 99\n\n[appearance]\ntheme = \"sepia\"\n";
+    std::fs::write(dir.0.join("settings.toml"), newer).unwrap();
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    open_appearance(cx, window);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("appearance-file-refused").role(), Some(Role::Alert));
+        let said = said_by(window, "appearance-file-refused").unwrap_or_default();
+        assert!(
+            said.contains(&dir.0.join("settings.toml").display().to_string()),
+            "{said}"
+        );
+        assert!(said.contains("newer Gargouille"), "{said}");
+        assert_eq!(theme_picked(window), [true, false, false], "the defaults");
+    })
+    .unwrap();
+    click(cx, window, "appearance-theme-dark");
+    assert!(dark(cx), "it holds");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("settings.toml")).unwrap(),
+        newer,
+        "never written over"
+    );
+}
+
+#[gpui_kit::test]
+fn a_settings_toml_it_cannot_read_says_why_on_both_its_pages(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let typo = "version = 1\n\n[appearance]\ntheme = \"drak\"\n";
+    std::fs::write(dir.0.join("settings.toml"), typo).unwrap();
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    let path = dir.0.join("settings.toml").display().to_string();
+    open_appearance(cx, window);
+    let on_appearance = warned(cx, window, "appearance-file-refused").expect("a warning");
+    assert!(on_appearance.contains(&path), "{on_appearance}");
+    assert!(on_appearance.contains("drak"), "what is wrong: {on_appearance}");
+    assert!(!on_appearance.contains("newer"), "{on_appearance}");
+    click(cx, window, "settings-section-agents");
+    wait_until(cx, window, |window, _| window.try_find("sessions-root").is_some());
+    let on_agents = warned(cx, window, "sessions-file-refused").expect("a warning");
+    assert_eq!(on_agents, on_appearance, "one message for one file");
+    assert_eq!(std::fs::read_to_string(dir.0.join("settings.toml")).unwrap(), typo);
 }

@@ -1,6 +1,6 @@
 //! A settings tab's page: the connections, one connection (its account and feeds), the agents
-//! and one agent (in `agents_page`), the notifications (in `notifications_page`), or a section
-//! still to come.
+//! and one agent (in `agents_page`), the appearance (in `appearance_page`), or the notifications
+//! (in `notifications_page`).
 
 use std::rc::Rc;
 
@@ -681,17 +681,7 @@ impl Render for SettingsPageView {
             SettingsPage::Section(Section::Providers) => self.providers(settings, cx),
             SettingsPage::Agent(id) => self.agent(settings, id, cx),
             SettingsPage::Section(Section::Notifications) => super::notifications_page::notifications(cx),
-            SettingsPage::Section(section) => {
-                let id = section.id();
-                div()
-                    .size_full()
-                    .flex()
-                    .child(
-                        Empty::new(format!("settings-{id}-later"), section.icon(), section.name())
-                            .description(text("settings.later")),
-                    )
-                    .into_any_element()
-            }
+            SettingsPage::Section(Section::Appearance) => super::appearance_page::appearance(settings, cx),
         };
         div().size_full().flex().child(content)
     }

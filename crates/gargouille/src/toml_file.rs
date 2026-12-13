@@ -11,8 +11,10 @@ use std::path::{Path, PathBuf};
 pub trait VersionedFile: Clone + Default + PartialEq + Sized {
     /// Its file name: `notifications.toml`.
     const FILE: &'static str;
-    /// The version this build reads and writes. Additive changes keep it; a breaking change
-    /// bumps it.
+    /// The version this build reads and writes. A new key keeps it: an older build warns about
+    /// it and leaves it in the file. A new value of a key (a theme, a mode) or any other change
+    /// bumps it, so that an older build says the file is a newer Gargouille's rather than one it
+    /// cannot read (docs/configuration.md).
     const VERSION: u32;
 
     /// The settings in `table`, a file of a version this build reads (`version` included), and
@@ -101,9 +103,9 @@ pub struct TomlFile<S> {
     saved: S,
     /// What holds for this run: what is on disk, or a change not written yet.
     wanted: S,
-    /// False when a newer Gargouille wrote it, it is not valid, or it could not be read: this one
-    /// leaves the user's file as it is and goes on with the defaults.
-    writable: bool,
+    /// Why it was not read, when a newer Gargouille wrote it, it is not valid, or it could not be
+    /// read: this one leaves the user's file as it is and goes on with the defaults.
+    refused: Option<Refused>,
 }
 
 impl<S: VersionedFile> TomlFile<S> {
@@ -111,32 +113,33 @@ impl<S: VersionedFile> TomlFile<S> {
     /// the defaults too, logged, and never written over: it is the user's.
     #[must_use]
     pub fn load(path: PathBuf) -> Self {
-        let refused = |why: String| {
-            tracing::warn!("{why}; Gargouille goes on with the defaults and leaves the file as it is");
-            (S::default(), toml_edit::DocumentMut::new(), false)
+        let refused = |why: Refused| {
+            let (Refused::Invalid(said) | Refused::Newer(said)) = &why;
+            tracing::warn!("{said}; Gargouille goes on with the defaults and leaves the file as it is");
+            (S::default(), toml_edit::DocumentMut::new(), Some(why))
         };
-        let (saved, document, writable) = match std::fs::read_to_string(&path) {
+        let (saved, document, refused) = match std::fs::read_to_string(&path) {
             Ok(text) => match (S::parse(&text), text.parse::<toml_edit::DocumentMut>()) {
                 (Ok((settings, warnings)), Ok(document)) => {
                     for warning in warnings {
                         tracing::warn!("{warning}");
                     }
-                    (settings, document, true)
+                    (settings, document, None)
                 }
-                (Err(Refused::Invalid(why) | Refused::Newer(why)), _) => refused(why),
-                (Ok(_), Err(error)) => refused(format!("{}: {error}", S::FILE)),
+                (Err(why), _) => refused(why),
+                (Ok(_), Err(error)) => refused(Refused::Invalid(format!("{}: {error}", S::FILE))),
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                (S::default(), toml_edit::DocumentMut::new(), true)
+                (S::default(), toml_edit::DocumentMut::new(), None)
             }
-            Err(error) => refused(format!("cannot read {}: {error}", path.display())),
+            Err(error) => refused(Refused::Invalid(format!("cannot read {}: {error}", path.display()))),
         };
         Self {
             path,
             document,
             wanted: saved.clone(),
             saved,
-            writable,
+            refused,
         }
     }
 
@@ -159,7 +162,7 @@ impl<S: VersionedFile> TomlFile<S> {
         if settings == self.saved {
             return Ok(());
         }
-        if !self.writable {
+        if self.refused.is_some() {
             return Err(std::io::Error::other(format!(
                 "{} is not this version's to write",
                 self.path.display()
@@ -176,7 +179,13 @@ impl<S: VersionedFile> TomlFile<S> {
     /// Whether this build may write it.
     #[must_use]
     pub fn writable(&self) -> bool {
-        self.writable
+        self.refused.is_none()
+    }
+
+    /// Why it was not read, and is not written: `None` when it was read, or is missing.
+    #[must_use]
+    pub fn refused(&self) -> Option<&Refused> {
+        self.refused.as_ref()
     }
 
     /// Where the file is.
@@ -285,6 +294,30 @@ mod tests {
         file.save(red()).unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().contains("color = \"red\""));
         std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn why_a_file_is_refused_is_kept() {
+        let path = scratch("why");
+        assert_eq!(
+            TomlFile::<Colors>::load(path.clone()).refused(),
+            None,
+            "missing: the defaults"
+        );
+        std::fs::write(&path, "version = 2\n").unwrap();
+        assert!(matches!(
+            TomlFile::<Colors>::load(path.clone()).refused(),
+            Some(Refused::Newer(_))
+        ));
+        std::fs::write(&path, "version = 1\ncolor = 3\n").unwrap();
+        let file = TomlFile::<Colors>::load(path.clone());
+        assert!(
+            matches!(file.refused(), Some(Refused::Invalid(why)) if why.contains("color")),
+            "{:?}",
+            file.refused()
+        );
+        assert!(!file.writable());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

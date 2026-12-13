@@ -1,6 +1,7 @@
 //! The theme's colours by role: the theme's own, following its mode.
 
-use gargouille_ui::theme::{ActiveColors as _, set_mode};
+use gargouille_ui::theme::{ActiveColors as _, MAX_TEXT_SIZE, MIN_TEXT_SIZE, set_mode, set_text_size, text_size};
+use gpui_kit::Pixels;
 use gpui_kit::TestAppContext;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::theme::ThemeMode;
@@ -18,6 +19,46 @@ fn the_colours_are_the_themes_and_follow_its_mode(cx: &mut TestAppContext) {
         assert_eq!(dark.foreground, cx.theme().foreground);
         assert_ne!(dark, light, "the dark mode's own");
         assert_ne!(dark.background, light.background);
+    });
+}
+
+/// `value` pixels, as the theme holds them.
+fn px(value: f32) -> Pixels {
+    Pixels::from(value)
+}
+
+#[gpui_kit::test]
+fn the_text_size_scales_the_rem_and_the_code_font_and_outlives_a_mode_change(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        set_mode(ThemeMode::Light, cx);
+        // The defaults, exactly as before the setting existed.
+        let sizes = |cx: &gpui_kit::App| {
+            let theme = cx.theme();
+            (theme.font_size, theme.mono_font_size, theme.radius, theme.radius_lg)
+        };
+        assert_eq!(text_size(cx), px(14.));
+        assert_eq!(sizes(cx), (px(14.), px(13.), px(4.), px(8.)));
+        set_text_size(px(18.), cx);
+        assert_eq!(text_size(cx), px(18.));
+        let (font, mono, radius, radius_lg) = sizes(cx);
+        assert_eq!(font, px(18.));
+        assert!(
+            (f32::from(mono) - 13. * 18. / 14.).abs() < 0.001,
+            "the code font scales: {mono:?}"
+        );
+        // gpui-kit draws some controls in pixels: its radii stay (`theme::set_text_size`).
+        assert_eq!((radius, radius_lg), (px(4.), px(8.)), "gpui-kit's radii stay");
+        set_mode(ThemeMode::Dark, cx);
+        assert_eq!(cx.theme().font_size, px(18.), "a theme change keeps it");
+        set_text_size(px(100.), cx);
+        assert_eq!(text_size(cx), px(MAX_TEXT_SIZE));
+        set_text_size(px(1.), cx);
+        assert_eq!(text_size(cx), px(MIN_TEXT_SIZE));
+        set_text_size(px(f32::NAN), cx);
+        assert_eq!(text_size(cx), px(14.), "not a number: the default");
+        set_text_size(px(14.), cx);
+        assert_eq!(sizes(cx), (px(14.), px(13.), px(4.), px(8.)), "back to the defaults");
     });
 }
 

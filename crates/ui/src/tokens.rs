@@ -18,7 +18,8 @@ use crate::theme;
 /// The base font size: the rem, of which every other size is a multiple.
 const BASE: f32 = 14.;
 
-/// The base font size, set as the theme's font size and so as every window's rem.
+/// The base font size: the default text size ([`theme::text_size`]), at which every token is
+/// written in pixels.
 #[must_use]
 pub fn base_font_size() -> Pixels {
     px(BASE)

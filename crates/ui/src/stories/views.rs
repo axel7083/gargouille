@@ -781,7 +781,7 @@ fn gargouille_head() -> DocumentHead {
 
 /// A: "gargouille" open as a tab: what it reads in its head, its pull requests by author, the
 /// selected one previewed in the margin.
-fn a_list(window: &mut Window, cx: &mut App) -> AnyElement {
+pub(super) fn a_list(window: &mut Window, cx: &mut App) -> AnyElement {
     let page = view_page(
         "gargouille",
         gargouille_head(),

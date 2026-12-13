@@ -17,7 +17,7 @@ use std::sync::Arc;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::highlighter::{HighlightTheme, SyntaxColors};
 use gpui_kit::component::theme::{Theme, ThemeMode};
-use gpui_kit::{App, Global, Hsla, SharedString, Task, TextSystem, font, px, rgb, rgba};
+use gpui_kit::{App, Global, Hsla, Pixels, SharedString, Task, TextSystem, font, px, rgb, rgba};
 
 use crate::tokens::{self, Radius};
 
@@ -96,6 +96,59 @@ fn add_fonts<E: std::fmt::Display>(fonts: &[Bundled], mut add: impl FnMut(&'stat
         }
     }
     added
+}
+
+/// The text size the user chose, kept over theme changes: [`set_mode`] resets gpui-kit's theme.
+struct TextSize(Pixels);
+
+impl Global for TextSize {}
+
+/// The smallest text size [`set_text_size`] takes, in pixels: the smallest the stories draw
+/// (`text-size-12`), two steps under the default, as the Appearance page offers (#683).
+pub const MIN_TEXT_SIZE: f32 = 12.;
+
+/// The largest text size [`set_text_size`] takes, in pixels: the largest the stories draw
+/// (`text-size-18`). The app's least window width grows with it (1090 px at 18), still within a
+/// laptop's screen.
+pub const MAX_TEXT_SIZE: f32 = 18.;
+
+/// The size of body text: the rem, of which every text, space, control and radius token is a
+/// multiple. [`base_font_size`](tokens::base_font_size) (14 px) until [`set_text_size`] changes it.
+#[must_use]
+pub fn text_size(cx: &App) -> Pixels {
+    cx.try_global::<TextSize>()
+        .map_or_else(tokens::base_font_size, |size| size.0)
+}
+
+/// Scales the whole interface from now on, in every window, and keeps it over theme changes: body
+/// text becomes `size` and every token with it (the other text steps and the code font's size,
+/// spaces, controls, rows, the kit's radii), as they are all in rems. Kept between [`MIN_TEXT_SIZE`] and
+/// [`MAX_TEXT_SIZE`].
+/// A size that is not a number (a hand-edited settings file) is the default.
+pub fn set_text_size(size: Pixels, cx: &mut App) {
+    let size = f32::from(size);
+    let size = if size.is_finite() {
+        px(size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE))
+    } else {
+        tokens::base_font_size()
+    };
+    cx.set_global(TextSize(size));
+    // gpui-kit redraws every window when its theme changes; its root sets each window's rem from
+    // the theme's font size.
+    Theme::update(cx, |theme| scale(theme, size));
+}
+
+/// Sets the sizes of gpui-kit's theme for body text of `size`: the rem and the code font's size.
+///
+/// gpui-kit's radii stay at their pixels: its switch is drawn in pixels and takes its pill shape
+/// only from a 4 px radius, so it would lose it below 14 px. The kit's own corners
+/// ([`Radius::get`]) are in rems and scale. Until the switch is sized in rems
+/// ([#711](https://github.com/axel7083/gargouille/issues/711)), when these radii can scale too.
+fn scale(theme: &mut Theme, size: Pixels) {
+    theme.font_size = size;
+    theme.mono_font_size = tokens::Typography::Mono.size().to_pixels(size);
+    theme.radius = Radius::Md.pixels();
+    theme.radius_lg = Radius::Lg.pixels();
 }
 
 /// The code font the user chose, kept over theme changes: [`set_mode`] resets gpui-kit's theme.
@@ -389,7 +442,7 @@ fn highlight_theme(dark: bool) -> Arc<HighlightTheme> {
 }
 
 /// Switches the theme to `mode`, in the Islands colours, then sets what a theme change resets: the
-/// bundled interface font, the code font ([`code_font`]) and the base font size.
+/// bundled interface font, the code font ([`code_font`]) and the text size ([`text_size`]).
 pub fn set_mode(mode: ThemeMode, cx: &mut App) {
     Theme::change(mode, None, cx);
     let dark = mode.is_dark();
@@ -397,15 +450,12 @@ pub fn set_mode(mode: ThemeMode, cx: &mut App) {
     let pick_alpha = |dark_color: u32, light_color: u32| Hsla::from(rgba(if dark { dark_color } else { light_color }));
     let surfaces = Surfaces::of(dark);
     cx.set_global(surfaces);
-    let base = tokens::base_font_size();
+    let size = text_size(cx);
     let code = code_font(cx);
     Theme::update(cx, |theme| {
         theme.font_family = FAMILY.into();
-        theme.font_size = base;
         theme.mono_font_family = code;
-        theme.mono_font_size = tokens::Typography::Mono.size().to_pixels(base);
-        theme.radius = Radius::Md.pixels();
-        theme.radius_lg = Radius::Lg.pixels();
+        scale(theme, size);
         theme.shadow = true;
         theme.highlight_theme = highlight_theme(dark);
 

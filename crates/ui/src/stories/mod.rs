@@ -142,11 +142,13 @@ pub fn moving(name: &str) -> bool {
 
 /// The user's appearance settings a story is drawn in. Every story is drawn in the defaults but
 /// a few, which show a setting ([`appearance()`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Appearance {
     /// The code font ([`set_code_font`](crate::theme::set_code_font)); the bundled one when
     /// `None`.
     pub code_font: Option<&'static str>,
+    /// The text size in pixels ([`set_text_size`](crate::theme::set_text_size)); 14 when `None`.
+    pub text_size: Option<f32>,
 }
 
 impl Appearance {
@@ -154,18 +156,41 @@ impl Appearance {
     /// them.
     pub fn apply(self, cx: &mut App) {
         crate::theme::set_code_font(self.code_font.unwrap_or(crate::theme::MONO_FAMILY), cx);
+        let text_size = self.text_size.map_or_else(crate::tokens::base_font_size, gpui_kit::px);
+        crate::theme::set_text_size(text_size, cx);
     }
 }
 
 /// The stories drawn in other settings than the defaults.
-const APPEARANCES: &[(&str, Appearance)] = &[(
-    "code-font-changed",
+const APPEARANCES: &[(&str, Appearance)] = &[
+    (
+        "code-font-changed",
+        Appearance {
+            // A bundled family, so the image is the same on every machine: the setting takes any
+            // installed family; the app offers the monospace ones (`theme::monospace_families`).
+            code_font: Some(crate::theme::FAMILY),
+            text_size: None,
+        },
+    ),
+    ("text-size-12", text_size(12.)),
+    ("text-size-14", text_size(14.)),
+    ("text-size-16", text_size(16.)),
+    ("text-size-18", text_size(18.)),
+    ("text-size-form-12", text_size(12.)),
+    ("text-size-form-16", text_size(16.)),
+    ("text-size-form-18", text_size(18.)),
+    ("text-size-list-12", text_size(12.)),
+    ("text-size-list-16", text_size(16.)),
+    ("text-size-list-18", text_size(18.)),
+];
+
+/// The defaults, but body text of `size` pixels.
+const fn text_size(size: f32) -> Appearance {
     Appearance {
-        // A bundled family, so the image is the same on every machine: the setting takes any
-        // installed family; the app offers the monospace ones (`theme::monospace_families`).
-        code_font: Some(crate::theme::FAMILY),
-    },
-)];
+        code_font: None,
+        text_size: Some(size),
+    }
+}
 
 /// The settings the story `name` is drawn in.
 #[must_use]

@@ -11,7 +11,7 @@ use gargouille_ui::theme::{self, ReduceMotionPreference};
 use gargouille_ui::tokens::{self, ActiveDensity as _};
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Pixels, SharedString, Task, WindowAppearance};
 
-use crate::app_settings::{AppSettings, AppSettingsFile, Appearance, Density, Theme};
+use crate::app_settings::{AppSettings, AppSettingsFile, Appearance, Density, DiscussionOrder, Theme};
 
 /// `settings.toml`, read once and shared: Settings shows and changes it, the windows look as its
 /// `[appearance]` says.
@@ -144,6 +144,18 @@ impl SharedSettings {
     pub fn set_code_font(&mut self, family: Option<String>, cx: &mut Context<Self>) -> std::io::Result<()> {
         let mut settings = self.file.settings().clone();
         settings.appearance.code_font = family;
+        self.save(settings, cx)
+    }
+
+    /// Makes `order` the order every item's discussion reads in, the rest as it is now, and writes
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// As [`SharedSettings::save`].
+    pub fn set_discussion_order(&mut self, order: DiscussionOrder, cx: &mut Context<Self>) -> std::io::Result<()> {
+        let mut settings = self.file.settings().clone();
+        settings.discussion_order = order;
         self.save(settings, cx)
     }
 

@@ -25,6 +25,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, TestSupportExt as _, div};
 
 use super::actions::{ActionShown, CheckMenu, Entry};
+use crate::app_settings::DiscussionOrder;
 use crate::text;
 
 /// The description lines shown (blank ones aside); the rest is in the browser.
@@ -748,8 +749,12 @@ pub(crate) struct Extras {
     pub(crate) checks: Option<AnyElement>,
     /// A tool at the end of the reviews' title.
     pub(crate) reviews: Option<AnyElement>,
-    /// The comment editor, at the top of the discussion.
+    /// The comment editor, on the side of the discussion's newest comment.
     pub(crate) editor: Option<AnyElement>,
+    /// The order the discussion reads in.
+    pub(crate) order: DiscussionOrder,
+    /// What chooses that order, at the end of the discussion's title.
+    pub(crate) order_menu: Option<AnyElement>,
     /// The newest comment the user saw: the ones said after it came while the discussion was
     /// read, and are not drawn yet. `None`: all are drawn.
     pub(crate) seen: Option<Timestamp>,
@@ -782,11 +787,12 @@ pub(crate) fn render(index: usize, part: &Part, extras: &mut Extras, cx: &App) -
         Part::Rules(rules) => render_rules(rules),
         Part::Discussion(comments) => render_discussion(
             comments,
+            extras.order,
             extras.seen,
             extras.editor.take(),
             extras.reply.as_ref(),
             extras.fold.as_ref(),
-            extras.show_held.take(),
+            [extras.show_held.take(), extras.order_menu.take()],
         ),
         Part::Links(links) => render_links(index, links),
         Part::Facts(facts) => render_facts(index, facts, extras.review.as_ref(), cx),
@@ -977,19 +983,23 @@ fn reviewer_group(id: &'static str, label: &str, prefix: &str, rows: &[ReviewSho
 /// alone when nobody said anything yet.
 pub(crate) fn render_discussion(
     comments: &[CommentShown],
+    order: DiscussionOrder,
     seen: Option<Timestamp>,
     editor: Option<AnyElement>,
     reply: Option<&ReplyHandler>,
     fold: Option<&FoldHandler>,
-    show_held: Option<AnyElement>,
+    tools: [Option<AnyElement>; 2],
 ) -> AnyElement {
     let count = comments.len();
-    let drawn = comments
+    let mut drawn: Vec<(usize, &CommentShown)> = comments
         .iter()
         .enumerate()
-        .rev()
-        .filter(|(_, comment)| seen.is_none_or(|seen| comment.at <= seen));
-    let comments = drawn.map(|(index, comment)| {
+        .filter(|(_, comment)| seen.is_none_or(|seen| comment.at <= seen))
+        .collect();
+    if order == DiscussionOrder::NewestFirst {
+        drawn.reverse();
+    }
+    let comments = drawn.into_iter().map(|(index, comment)| {
         let id = format!("comment-{index}");
         let mut view = gargouille_ui::Comment::new(ElementId::Name(id.clone().into()), comment.author.clone())
             .size(ControlSize::Sm)
@@ -1037,16 +1047,24 @@ pub(crate) fn render_discussion(
             view
         }
     });
-    let section = section(
+    // The editor on the side of the newest comment: above it newest first, under it otherwise.
+    let content = match order {
+        DiscussionOrder::NewestFirst => column(Space::Md).children(editor).children(comments),
+        DiscussionOrder::OldestFirst => column(Space::Md).children(comments).children(editor),
+    };
+    section(
         "item-discussion",
         "section.discussion",
         (count > 0).then_some(count),
-        column(Space::Md).children(editor).children(comments),
-    );
-    match show_held {
-        Some(show) => section.trailing(show),
-        None => section,
-    }
+        content,
+    )
+    .trailing(
+        div()
+            .flex()
+            .items_center()
+            .gap(Space::Xs)
+            .children(tools.into_iter().flatten()),
+    )
     .into_any_element()
 }
 

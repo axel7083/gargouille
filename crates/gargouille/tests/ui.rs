@@ -1904,6 +1904,115 @@ fn the_discussion_reads_newest_first_under_the_editor(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+/// The comments' authors, top to bottom.
+fn comment_authors(window: &Window) -> Vec<String> {
+    window
+        .find_all_by_role(Role::Comment)
+        .iter()
+        .filter_map(|comment| comment.label().map(str::to_owned))
+        .collect()
+}
+
+/// Chooses `order` ("Oldest first", "Newest first") in the discussion's title.
+fn order_discussion(cx: &mut TestAppContext, window: AnyWindowHandle, order: &str) {
+    click(cx, window, "item-discussion-order");
+    wait_until(cx, window, |window, _| !menu_entries(window).is_empty());
+    choose(cx, window, order);
+    wait_until(cx, window, |window, _| menu_entries(window).is_empty());
+}
+
+#[gpui_kit::test]
+fn the_discussions_order_is_chosen_in_its_title_and_kept_in_the_settings(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let order = window.find("item-discussion-order");
+        assert_eq!(order.role(), Some(Role::Button));
+        assert_eq!(order.label(), Some("Newest first"), "the default, as a forge reads now");
+        assert!(
+            order
+                .path()
+                .contains(&gpui_kit::ElementId::from("item-discussion".to_owned())),
+            "in the discussion's title"
+        );
+    })
+    .unwrap();
+    order_discussion(cx, window, "Oldest first");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(comment_authors(window), ["grace", "ci-bot"], "the oldest first");
+        let (oldest, newest, editor) = (
+            window.find("comment-0").bounds(),
+            window.find("comment-1").bounds(),
+            window.find("item-comment").bounds(),
+        );
+        assert!(oldest.bottom() <= newest.top());
+        assert!(newest.bottom() <= editor.top(), "the editor under the newest comment");
+        assert_eq!(window.find("item-discussion-order").label(), Some("Oldest first"));
+    })
+    .unwrap();
+    let written = std::fs::read_to_string(dir.0.join("settings.toml")).unwrap();
+    assert!(
+        written.contains("[discussion]\norder = \"oldest-first\""),
+        "kept: {written}"
+    );
+    // Kept for the next start.
+    let next = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, next, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, next, row_id(1));
+    wait_until(cx, next, |window, _| window.try_find("comment-1").is_some());
+    cx.update_window(next, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(comment_authors(window), ["grace", "ci-bot"]);
+    })
+    .unwrap();
+    // And back: the default is no key.
+    order_discussion(cx, next, "Newest first");
+    cx.update_window(next, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(comment_authors(window), ["ci-bot", "grace"]);
+    })
+    .unwrap();
+    let written = std::fs::read_to_string(dir.0.join("settings.toml")).unwrap();
+    assert!(!written.contains("discussion"), "{written}");
+}
+
+#[gpui_kit::test]
+fn oldest_first_a_comment_arriving_waits_and_moves_nothing_read(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(
+        dir.0.join("settings.toml"),
+        "version = 1\n\n[discussion]\norder = \"oldest-first\"\n",
+    )
+    .unwrap();
+    let window = open_with_actions(cx, &dir, &fake);
+    let (oldest, newest, editor) = (
+        in_discussion(cx, window, "comment-0"),
+        in_discussion(cx, window, "comment-1"),
+        in_discussion(cx, window, "item-comment"),
+    );
+    assert!(oldest < newest && newest < editor);
+    *fake.details.lock().unwrap() = Some(details_with_comment("Merged it locally, works."));
+    let read = fake.details_read.load(Ordering::SeqCst);
+    click(cx, window, "item-action-rerun_failed");
+    wait_until(cx, window, |_, _| fake.details_read.load(Ordering::SeqCst) > read);
+    wait_until(cx, window, |window, _| window.try_find("item-discussion-new").is_some());
+    assert_eq!(in_discussion(cx, window, "comment-0"), oldest);
+    assert_eq!(in_discussion(cx, window, "comment-1"), newest);
+    assert_eq!(in_discussion(cx, window, "item-comment"), editor, "nothing read moves");
+    click(cx, window, "item-discussion-new");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("comment-1").bounds().bottom() <= window.find("comment-2").bounds().top());
+        assert!(
+            window.find("comment-2").bounds().bottom() <= window.find("item-comment").bounds().top(),
+            "the newest last, right above the editor"
+        );
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn a_comment_arriving_waits_above_and_moves_nothing_read(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));

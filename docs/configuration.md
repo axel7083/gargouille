@@ -95,6 +95,9 @@ density = "comfortable"         # "compact" (the default) or "comfortable"
 text_size = 16                  # 12 to 18, in pixels (14, the default)
 code_font = "Red Hat Mono"      # an installed font (the bundled JetBrains Mono, the default)
 reduce_motion = true            # true or false (the system's, the default)
+
+[discussion]
+order = "oldest-first"          # "newest-first" (the default) or "oldest-first"
 ```
 
 A new session (Agents › New session, `+`, or several items chosen together: the inbox's selection, a
@@ -129,9 +132,15 @@ panels from animating; without it, Gargouille follows the system's setting: on L
 changes, on macOS and Windows each time a Gargouille window comes forward. A default is no key (motion following the system included). A Light or Dark theme is forced on the native
 windows too (their title bar, on macOS); System leaves them to the desktop.
 
+`[discussion] order` is the order every item's discussion reads in, chosen in the discussion's
+title: newest first, as a forge's timeline reads now, with the comment editor above the newest
+comment; or oldest first, the editor under the newest. Either way, comments that come while an item
+is read wait behind a "Show new comments" button, so what is being read does not move. It is a key
+of version 1: an older Gargouille logs it and leaves it in the file.
+
 Without the file, the defaults hold. A file without a `version`, with one there is none of, of
-another shape, with a `root` or a `clone_roots` path that is not absolute, a `theme`, `density` or
-`text_size` there is none of, an empty `code_font`, or written by a newer Gargouille (its `version` is read first) is not read: Gargouille goes
+another shape, with a `root` or a `clone_roots` path that is not absolute, a `theme`, `density`,
+`text_size` or discussion `order` there is none of, an empty `code_font`, or written by a newer Gargouille (its `version` is read first) is not read: Gargouille goes
 on with the defaults and never writes over it (Settings › Agents and Settings › Appearance say
 so, and why: changes there hold until it quits). Gargouille changes the file in place: your
 comments and the keys this version does not know (logged) stay.

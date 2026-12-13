@@ -27,6 +27,8 @@ use gpui_kit::{
     Window, div,
 };
 
+use crate::app_settings::DiscussionOrder;
+use crate::shared_settings::SharedSettings;
 use crate::state::{Bridge, ItemModel, LiveQuery};
 use crate::text;
 use crate::ui_state::{BriefsOffDismissed, briefs_off_shown};
@@ -119,6 +121,52 @@ pub fn suggestions(view: &ItemView) -> Vec<&'static str> {
     .into_iter()
     .filter_map(|(shown, key)| shown.then_some(key))
     .collect()
+}
+
+/// The order discussions read in, as `settings.toml` says.
+fn discussion_order(cx: &gpui_kit::App) -> DiscussionOrder {
+    SharedSettings::global(cx).map_or_default(|shared| shared.read(cx).settings().discussion_order)
+}
+
+/// What chooses the order discussions read in, saying the one they read in now: kept in
+/// `settings.toml`, for every item.
+fn order_menu(order: DiscussionOrder) -> AnyElement {
+    let said = |order| match order {
+        DiscussionOrder::NewestFirst => text("discussion.newest_first"),
+        DiscussionOrder::OldestFirst => text("discussion.oldest_first"),
+    };
+    let icon = match order {
+        DiscussionOrder::NewestFirst => IconName::SortDescending,
+        DiscussionOrder::OldestFirst => IconName::SortAscending,
+    };
+    DropdownMenu::new(
+        Button::new("item-discussion-order", said(order))
+            .leading_icon(icon)
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm),
+        move |_, _| {
+            [DiscussionOrder::NewestFirst, DiscussionOrder::OldestFirst]
+                .into_iter()
+                .fold(Menu::new(), |menu, choice| {
+                    menu.item(
+                        MenuItem::new(said(choice))
+                            .checked(choice == order)
+                            .on_click(move |_, _, cx| {
+                                let Some(shared) = SharedSettings::global(cx) else {
+                                    return;
+                                };
+                                shared.update(cx, |shared, cx| {
+                                    // It holds for this run still: the file is left as it was.
+                                    if let Err(error) = shared.set_discussion_order(choice, cx) {
+                                        tracing::warn!("the discussion's order is not kept in settings.toml: {error}");
+                                    }
+                                });
+                            }),
+                    )
+                })
+        },
+    )
+    .into_any_element()
 }
 
 /// What a dialog asking first draws below its question.
@@ -247,6 +295,8 @@ pub struct ItemPanel {
     _status: Subscription,
     _rules_only: Subscription,
     _dismissed: Subscription,
+    /// `settings.toml`, where the discussion's order is kept.
+    _settings: Option<Subscription>,
 }
 
 impl std::fmt::Debug for ItemPanel {
@@ -623,6 +673,7 @@ impl ItemPanel {
             let inbox = panel.bridge.read(cx).inbox().clone();
             panel.set_briefs_off(&inbox, cx);
         });
+        let settings = SharedSettings::global(cx).map(|shared| cx.observe(&shared, |_, _, cx| cx.notify()));
         let (editor, submitted) = Self::new_editor(home, Vec::new(), window, cx);
         let what_was_wrong = cx.new(|cx| TextareaState::new(window, cx).rows(3));
         let mut panel = Self {
@@ -658,6 +709,7 @@ impl ItemPanel {
             _status: status,
             _rules_only: rules_only,
             _dismissed: dismissed,
+            _settings: settings,
         };
         panel.reshow(cx);
         panel.offer_people(window, cx);
@@ -1491,9 +1543,12 @@ impl ItemPanel {
                 }))
                 .into_any_element()
         });
+        let order = discussion_order(cx);
         let mut extras = Extras {
             seen,
             show_held,
+            order,
+            order_menu: Some(order_menu(order)),
             review,
             check_act: Some(std::rc::Rc::new(
                 move |action: &ActionShown, window: &mut Window, cx: &mut App| {
@@ -1853,10 +1908,9 @@ impl Render for ItemPanel {
                     .map(|(index, part)| sections::render(index, part, &mut extras, cx))
                     .collect();
                 // Nobody said anything yet: the discussion is its editor.
-                let editor = extras
-                    .editor
-                    .take()
-                    .map(|editor| sections::render_discussion(&[], None, Some(editor), None, None, None));
+                let editor = extras.editor.take().map(|editor| {
+                    sections::render_discussion(&[], extras.order, None, Some(editor), None, None, [None, None])
+                });
                 div()
                     .flex()
                     .flex_col()

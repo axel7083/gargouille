@@ -4412,7 +4412,7 @@ fn the_keyboard_moves_through_the_groups_and_opens_what_it_is_on(cx: &mut TestAp
 
     // A folded group's rows are passed by.
     toggle_group(cx, window, "needs-me");
-    tab_to(cx, window, &"inbox-rows".into());
+    tab_to_itself(cx, window, &"inbox-rows".into());
     cx.simulate_keystrokes(window, "home");
     assert_eq!(selected(cx), [2], "Home goes to the first open group's first row");
 }
@@ -4435,7 +4435,7 @@ fn an_item_moves_between_needs_me_later_and_done_from_its_menu_and_keys(cx: &mut
     };
 
     // Down selects the first row (Needs me) and opens it; its menu offers the other groups.
-    tab_to(cx, window, &"inbox-rows".into());
+    tab_to_itself(cx, window, &"inbox-rows".into());
     cx.simulate_keystrokes(window, "down");
     wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
     cx.simulate_keystrokes(window, "shift-f10");
@@ -10953,6 +10953,34 @@ fn tab_to(cx: &mut TestAppContext, window: AnyWindowHandle, id: &gpui_kit::Eleme
         cx.run_until_parked();
     }
     panic!("Tab never reached {id:?}");
+}
+
+/// Presses Tab until `id` itself has the focus, not a control in it: a list, from one of its
+/// groups' titles (a click on a title leaves the focus there).
+#[track_caller]
+fn tab_to_itself(cx: &mut TestAppContext, window: AnyWindowHandle, id: &gpui_kit::ElementId) {
+    let itself = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            // What holds the focus is the innermost element said focused (those around it are
+            // too).
+            window
+                .elements()
+                .iter()
+                .filter(|element| element.focused() == Some(true))
+                .max_by_key(|element| element.path().len())
+                .is_some_and(|element| element.path().last() == Some(id))
+        })
+        .unwrap()
+    };
+    for _ in 0..80 {
+        if itself(cx) {
+            return;
+        }
+        cx.update_window(window, |_, window, cx| window.focus_next(cx)).unwrap();
+        cx.run_until_parked();
+    }
+    panic!("Tab never reached {id:?} itself");
 }
 
 /// Presses `key` as a hand does: on a window drawn since the focus last moved, down, then up.

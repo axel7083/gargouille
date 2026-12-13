@@ -63,8 +63,9 @@ pub(crate) fn keys_of(window: &Window, action: &dyn Action) -> Option<Keystroke>
 }
 
 impl Shell {
-    /// The commands, in the palette's order: the app's (the rail's places in its order, a new
-    /// session, the side panel, the tabs while some are open, quitting), then what the open item
+    /// The commands, in the palette's order: the app's (the rail's places in its order, the
+    /// inbox's search while it is shown, a new session, the side panel, the tabs while some are
+    /// open, quitting), then what the open item
     /// can do now. The first is never a write: Enter at once only goes somewhere.
     pub(crate) fn commands(&self, window: &Window, cx: &App) -> Vec<Command> {
         let mut commands = Vec::new();
@@ -78,6 +79,16 @@ impl Shell {
             );
             command.place = Some(place);
             commands.push(command);
+        }
+        // The inbox shown: its search, as its keys do.
+        if self.place == Place::Inbox {
+            commands.push(Command::app(
+                text("command.inbox.search"),
+                text("command.group.inbox"),
+                IconName::Search,
+                &crate::SearchInbox,
+                window,
+            ));
         }
         commands.push(Command::app(
             text("command.new_session"),

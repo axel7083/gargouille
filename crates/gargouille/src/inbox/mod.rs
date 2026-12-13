@@ -389,6 +389,19 @@ impl InboxView {
         cx.notify();
     }
 
+    /// Puts the focus in the search field, opened if it was not, its text selected (#809).
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.searching.is_none() {
+            self.toggle_search(window, cx);
+        }
+        if let Some(searching) = &self.searching {
+            searching.field.update(cx, |field, cx| {
+                field.focus(window, cx);
+                field.select_all(window, cx);
+            });
+        }
+    }
+
     /// Searches the inbox for `said`: the engine reads what it finds, and keeps it current.
     /// Nothing typed (or only a qualifier being typed) shows the whole inbox.
     pub fn search(&mut self, said: &str, cx: &mut Context<Self>) {

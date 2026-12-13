@@ -1209,6 +1209,165 @@ fn the_inbox_is_searched_with_free_text_and_qualifiers(cx: &mut TestAppContext) 
     assert_eq!(inbox_rows(cx, window), all);
 }
 
+/// What the inbox's search field says, when it is open.
+fn inbox_search_value(window: &Window) -> Option<String> {
+    window
+        .try_find("inbox-search-input")
+        .and_then(|field| field.value().map(str::to_owned))
+}
+
+/// Ctrl+F (Cmd+F on macOS) puts the focus in the inbox's search, opened if it was not, its text
+/// selected: from its list, from its own field, from the main window while the inbox is shown
+/// (#809). Elsewhere it is left to what has the focus.
+#[gpui_kit::test]
+fn ctrl_f_puts_the_focus_in_the_inbox_search_its_text_selected(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::Mention), entry(2, Reason::Mention)];
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    let search: gpui_kit::ElementId = "inbox-search-input".into();
+
+    // From the list: the field opens, focused.
+    tab_to(cx, window, &"inbox-rows".into());
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-f"));
+    cx.run_until_parked();
+    assert!(focused(cx, window, &search), "the field opens with the focus");
+    cx.simulate_input(window, "change");
+    cx.run_until_parked();
+
+    // Back in the list, then again: the text is selected, what is typed replaces it.
+    tab_to(cx, window, &"inbox-rows".into());
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-f"));
+    cx.run_until_parked();
+    assert!(focused(cx, window, &search));
+    cx.simulate_input(window, "two");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            inbox_search_value(window).as_deref(),
+            Some("two"),
+            "the text was selected"
+        );
+    })
+    .unwrap();
+
+    // In the field itself: selected again.
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-f"));
+    cx.simulate_input(window, "one");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(inbox_search_value(window).as_deref(), Some("one"));
+    })
+    .unwrap();
+
+    // From an item's tab while the inbox is shown: the search emptied first, every row listed.
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-f backspace"));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
+    tab_to(cx, window, &"item-done".into());
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-f"));
+    cx.run_until_parked();
+    assert!(focused(cx, window, &search), "from the main window, the inbox shown");
+    // From the field where the item's conversation starts, too.
+    tab_to_field(cx, window, "start-composer");
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-f"));
+    cx.run_until_parked();
+    assert!(focused(cx, window, &search), "from a composer");
+
+    // The side panel collapsed: shown again, the field focused, its text selected.
+    cx.simulate_input(window, "change");
+    tab_to(cx, window, &"item-done".into());
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-b"));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("inbox-panel").is_none(), "collapsed");
+    })
+    .unwrap();
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-f"));
+    cx.run_until_parked();
+    assert!(focused(cx, window, &search), "the panel shown, the field focused");
+    cx.simulate_input(window, "two");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            inbox_search_value(window).as_deref(),
+            Some("two"),
+            "the text was selected"
+        );
+    })
+    .unwrap();
+
+    // Another place shown: the keys are left where the focus is.
+    click(cx, window, "place-agents");
+    let rail: gpui_kit::ElementId = "place-agents".into();
+    tab_to(cx, window, &rail);
+    let searching = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            workspace
+                .read(cx)
+                .shell()
+                .unwrap()
+                .read(cx)
+                .inbox()
+                .read(cx)
+                .is_searching()
+        })
+    };
+    let was_searching = searching(cx);
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-f"));
+    cx.run_until_parked();
+    let place = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).place());
+    assert_eq!(place, gargouille::shell::Place::Agents, "it stays where it is");
+    assert!(focused(cx, window, &rail), "the focus stays where it was");
+    assert_eq!(searching(cx), was_searching, "the inbox's search is left as it was");
+}
+
+/// The palette lists "Search the inbox" with its keys while the inbox is shown; chosen, it does
+/// what they do (#809).
+#[gpui_kit::test]
+fn the_palette_lists_searching_the_inbox_with_its_keys(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::Mention)];
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+
+    palette_find(cx, window, "search the inbox");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(palette_rows(window, "commands"), ["Search the inbox"]);
+        let keys = palette_keys(window, "commands");
+        assert!(
+            keys[0].as_deref().is_some_and(|keys| keys.ends_with('F')),
+            "with its keys: {keys:?}"
+        );
+    })
+    .unwrap();
+    cx.simulate_keystrokes(window, "enter");
+    cx.run_until_parked();
+    assert!(
+        focused(cx, window, &"inbox-search-input".into()),
+        "chosen, the search has the focus"
+    );
+
+    cx.simulate_keystrokes(window, "escape");
+    click(cx, window, "place-agents");
+    palette_find(cx, window, "search the inbox");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            palette_rows(window, "commands").is_empty(),
+            "the inbox not shown: not listed"
+        );
+    })
+    .unwrap();
+}
+
 /// The width of the focus ring gpui-component draws outside a control's border
 /// (`gpui_component::styled::FOCUS_RING_WIDTH`, crate-private): an ancestor that clips its content
 /// cuts it unless the control leaves it this much room.

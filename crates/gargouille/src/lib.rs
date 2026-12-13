@@ -74,7 +74,10 @@ gpui_kit::actions!(
         /// Collapses the side panel, or shows it collapsed.
         ToggleSidePanel,
         /// Starts a new session, in the form that asks where and with which agent.
-        NewSession
+        NewSession,
+        /// Puts the focus in the inbox's search, opened if it was not, its text selected: while
+        /// the inbox is shown.
+        SearchInbox
     ]
 );
 
@@ -100,6 +103,11 @@ const CLOSE_TAB_KEYS: &str = "ctrl-w";
 const SIDE_PANEL_KEYS: &str = "cmd-b";
 #[cfg(not(target_os = "macos"))]
 const SIDE_PANEL_KEYS: &str = "ctrl-b";
+/// The inbox search's shortcut (#809).
+#[cfg(target_os = "macos")]
+const SEARCH_INBOX_KEYS: &str = "cmd-f";
+#[cfg(not(target_os = "macos"))]
+const SEARCH_INBOX_KEYS: &str = "ctrl-f";
 /// The command palette's shortcuts: the first is the one its field shows.
 #[cfg(target_os = "macos")]
 const PALETTE_KEYS: [&str; 2] = ["cmd-k", "cmd-shift-p"];
@@ -150,6 +158,7 @@ pub fn init(cx: &mut App) -> anyhow::Result<()> {
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(WORKSPACE)),
         KeyBinding::new(CLOSE_TAB_KEYS, CloseTab, Some(WORKSPACE)),
         KeyBinding::new(SIDE_PANEL_KEYS, ToggleSidePanel, Some(WORKSPACE)),
+        KeyBinding::new(SEARCH_INBOX_KEYS, SearchInbox, Some(WORKSPACE)),
         // The second first: of an action's bindings, the last bound is the one shown.
         KeyBinding::new(PALETTE_KEYS[1], FocusCommandPalette, Some(WORKSPACE)),
         KeyBinding::new(PALETTE_KEYS[0], FocusCommandPalette, Some(WORKSPACE)),
@@ -714,6 +723,15 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|workspace, _: &CloseTab, window, cx| {
                 workspace.with_shell(cx, |shell, cx| shell.close_active(window, cx));
+            }))
+            .on_action(cx.listener(|workspace, _: &SearchInbox, window, cx| {
+                // Only while the inbox is shown: elsewhere the keys are left to what has the focus.
+                match &workspace.content {
+                    Content::Running(shell) if shell.read(cx).place() == Place::Inbox => {
+                        shell.update(cx, |shell, cx| shell.search_inbox(window, cx));
+                    }
+                    Content::Running(_) | Content::Failed(_) | Content::Starting => cx.propagate(),
+                }
             }))
             .on_action(cx.listener(|workspace, _: &NewSession, window, cx| {
                 workspace.with_shell(cx, |shell, cx| shell.new_session(window, cx));

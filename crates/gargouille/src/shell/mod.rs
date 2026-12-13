@@ -794,6 +794,13 @@ impl Shell {
         self.show(place, cx);
     }
 
+    /// Puts the focus in the inbox's search, its text selected: its list shown if it was
+    /// collapsed (#809).
+    pub fn search_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_list(window, cx);
+        self.inbox.update(cx, |inbox, cx| inbox.focus_search(window, cx));
+    }
+
     /// Shows the place's list if it was collapsed. Left out of a window too narrow for it beside
     /// a page and its margin, it stays so, the page keeping its room; its place is selected and
     /// the status bar says why it is hidden.

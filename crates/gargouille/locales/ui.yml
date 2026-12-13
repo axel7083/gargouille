@@ -2614,6 +2614,10 @@ command.place.settings:
   en: Open the settings
 command.group.places:
   en: Places
+command.group.inbox:
+  en: Inbox
+command.inbox.search:
+  en: Search the inbox
 command.group.agents:
   en: Agents
 command.group.window:

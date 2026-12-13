@@ -32,7 +32,7 @@ pub use actions::{Button, ButtonGroup, ButtonVariant, Kbd, Link, TextLink, Toggl
 pub use assets::Assets;
 pub use card::Card;
 pub use display::{
-    Alert, AlertVariant, Avatar, AvatarGroup, Badge, Change, ChangeCounts, DescriptionList, Diff, DiffStat, Empty,
+    Alert, AlertVariant, Avatar, AvatarGroup, Badge, Change, ChangeCounts, Cut, DescriptionList, Diff, DiffStat, Empty,
     Hint, HoverAction, Icon, IconSize, IconTone, Item, ItemGroup, ItemSize, ItemVariant, KeyValueItem, Label, Markdown,
     Progress, SecretLabels, SecretValue, Separator, Skeleton, Spinner, Tag, TagVariant, change, line_changes,
     patch_rows, unified_patch,

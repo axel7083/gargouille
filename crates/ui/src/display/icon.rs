@@ -21,7 +21,8 @@ pub enum IconSize {
 }
 
 impl IconSize {
-    fn space(self) -> Space {
+    /// Its side.
+    pub(crate) fn space(self) -> Space {
         match self {
             Self::Sm => Space::Md,
             Self::Md => Space::Lg,

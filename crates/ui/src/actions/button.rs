@@ -6,6 +6,7 @@ use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, ElementId, FocusHandle, SharedString, StyleRefinement, Window, div};
 
+use crate::Cut;
 use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _, Width};
 
 pub(crate) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -309,15 +310,7 @@ impl Button {
         }
         let label = |button: KitButton, label: SharedString| {
             if let Some(width) = self.cut_middle {
-                button.child(
-                    div()
-                        .min_w_0()
-                        .max_w(width)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis_middle()
-                        .child(label),
-                )
+                button.child(Cut::Middle.apply(div().max_w(width)).child(label))
             } else {
                 button.label(label)
             }

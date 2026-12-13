@@ -5,7 +5,7 @@
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
     AgentState, AgentStatus, Button, ButtonVariant, Composer, ComposerState, ContextChip, ConversationStart, Document,
-    DocumentHead, IconName, Label, SessionSetting, Tab, TabBar,
+    DocumentHead, IconName, ItemMark, Label, LinkedItem, LinkedItems, SessionSetting, Tab, TabBar,
 };
 use gpui_kit::component::Icon;
 use gpui_kit::component::theme::ThemeMode;
@@ -482,7 +482,7 @@ impl Render for Alone {
 }
 
 #[gpui_kit::test]
-fn a_margin_without_a_top_starts_with_its_item(cx: &mut TestAppContext) {
+fn a_margin_without_a_top_keeps_the_room_of_a_list_above_its_item(cx: &mut TestAppContext) {
     init(cx);
     let (_, cx) = cx.add_window_view(|_, _| Alone);
     cx.update(|window, cx| {
@@ -492,13 +492,96 @@ fn a_margin_without_a_top_starts_with_its_item(cx: &mut TestAppContext) {
             .into_iter()
             .find(|element| element.role() == Some(Role::Complementary))
             .expect("the margin is still a named complementary landmark");
+        assert!(
+            window.find_all_by_role(Role::Splitter).is_empty(),
+            "no rule under an empty room"
+        );
         let item = window.find("alone-item").bounds();
         let gap = item.top() - margin.bounds().top();
-        let padding = Space::Md.rems().to_pixels(window.rem_size());
-        // Only the item's own padding above it, to the pixel's rounding.
+        let room = [
+            Space::Md.rems(),
+            LinkedItems::height(LinkedItems::SMALLEST_ROWS, cx),
+            Space::Sm.rems(),
+            Space::Md.rems(),
+        ]
+        .into_iter()
+        .map(|part| part.to_pixels(window.rem_size()))
+        .fold(gpui_kit::Pixels::ZERO, |sum, part| sum + part);
+        // The room of a list's title and two rows, and the paddings around it, to the pixel's
+        // rounding.
         assert!(
-            (f32::from(gap) - f32::from(padding)).abs() < 1.,
-            "no strip nor rule above the item: {gap:?} for {padding:?}"
+            (f32::from(gap) - f32::from(room)).abs() < 1.,
+            "the list's room above the item: {gap:?} for {room:?}"
         );
     });
+}
+
+/// An item's page whose margin's list comes and goes: the item's own row and one it links, or
+/// nothing (the item links nothing).
+struct Comes {
+    listed: bool,
+}
+
+impl Render for Comes {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mark = || {
+            ItemMark::new(
+                gargouille_model::ItemType::PullRequest,
+                gargouille_model::ItemState::Open,
+                gargouille_ui::samples::GITHUB,
+            )
+        };
+        let item = div().id("comes-item").test_support().child(Label::new("Its facts"));
+        let document = Document::new("comes", "acme/widget#42").child(Label::new("The conversation"));
+        div().size_full().child(if self.listed {
+            document.margin(
+                "acme/widget#42",
+                LinkedItems::new("comes-linked", "Linked")
+                    .item(LinkedItem::new("comes-own", mark(), "acme/widget#42", "Add a cache").selected(true))
+                    .item(LinkedItem::new("comes-other", mark(), "acme/widget#7", "Crash on start").relation("fixes")),
+                item,
+            )
+        } else {
+            document.margin_item("acme/widget#42", item)
+        })
+    }
+}
+
+#[gpui_kit::test]
+fn the_margins_item_stays_in_place_when_its_list_comes_or_goes(cx: &mut TestAppContext) {
+    use gargouille_ui::theme::{MAX_TEXT_SIZE, MIN_TEXT_SIZE, set_text_size};
+    use gargouille_ui::tokens::{Density, base_font_size};
+    use gpui_kit::Pixels;
+    for size in [
+        Pixels::from(MIN_TEXT_SIZE),
+        base_font_size(),
+        Pixels::from(MAX_TEXT_SIZE),
+    ] {
+        for density in [Density::Compact, Density::Comfortable] {
+            init(cx);
+            cx.update(|cx| {
+                gargouille_ui::tokens::set_density(density, cx);
+                set_text_size(size, cx);
+            });
+            let (page, window) = cx.add_window_view(|_, _| Comes { listed: false });
+            let mut top = |listed: bool| {
+                window.update(|_, cx| {
+                    page.update(cx, |page, cx| {
+                        page.listed = listed;
+                        cx.notify();
+                    });
+                });
+                window.update(|window, cx| {
+                    window.render_frame(cx);
+                    window.find("comes-item").bounds().top()
+                })
+            };
+            let alone = top(false);
+            let listed = top(true);
+            let gone = top(false);
+            let at = format!("at {size:?}, {density:?}");
+            assert_eq!(alone, listed, "the list comes {at}: the item stays where it was");
+            assert_eq!(listed, gone, "the list goes {at}: the item stays where it was");
+        }
+    }
 }

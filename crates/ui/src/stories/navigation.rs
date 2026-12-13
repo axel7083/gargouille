@@ -79,6 +79,18 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             component: "Document",
+            name: "document-margin-list-gone",
+            size: size(rems(90.), rems(24.)),
+            render: |w, cx| margin_comes(false, w, cx),
+        },
+        Story {
+            component: "Document",
+            name: "document-margin-list-shown",
+            size: size(rems(90.), rems(24.)),
+            render: |w, cx| margin_comes(true, w, cx),
+        },
+        Story {
+            component: "Document",
             name: "document-margin-item",
             size: size(rems(90.), rems(24.)),
             render: document_margin_item,
@@ -850,8 +862,8 @@ fn document(_: &mut Window, _: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-/// A page whose item links nothing: its margin holds only the item, from the margin's top, with
-/// no empty strip nor rule above it.
+/// A page whose item links nothing: its margin holds only the item, under the room a list would
+/// take, without the rule.
 fn document_margin_item(_: &mut Window, _: &mut App) -> AnyElement {
     let tabs = TabBar::new("alone-tabs", "Open items").selected(0).tab(
         Tab::new("acme/widget#42")
@@ -883,10 +895,67 @@ fn document_margin_item(_: &mut Window, _: &mut App) -> AnyElement {
                 .pt(Space::Lg)
                 .child(Label::new("The reading column: the conversation."))
                 .child(Label::secondary(
-                    "The item links nothing: the margin starts with the item itself.",
+                    "The item links nothing: the list's room stays empty above it.",
                 )),
         )
         .into_any_element()
+}
+
+/// An item's page whose margin's list comes (`listed`) or goes: the item under it at the same
+/// top, the list's room kept empty while it links nothing.
+fn margin_comes(listed: bool, _: &mut Window, _: &mut App) -> AnyElement {
+    let tabs = TabBar::new("comes-tabs", "Open items").selected(0).tab(
+        Tab::new("acme/widget#42")
+            .icon(IconName::GitPullRequest)
+            .on_close("Close acme/widget#42", |_, _, _| {}),
+    );
+    let mark = |item_type| crate::ItemMark::new(item_type, ItemState::Open, samples::GITHUB);
+    let item = div()
+        .flex()
+        .flex_col()
+        .gap(Space::Xs)
+        .child(
+            Label::new("Add a cache in front of the notifications reader").font_weight(gpui_kit::FontWeight::SEMIBOLD),
+        )
+        .child(Label::secondary("Ada Lovelace wants to merge 3 commits into main"));
+    let document = crate::Document::new("comes", "acme/widget#42")
+        .head(
+            DocumentHead::new("comes-head", tabs)
+                .part(gpui_kit::component::Icon::new(IconName::FolderGit2), "acme/widget"),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(Space::Sm)
+                .pt(Space::Lg)
+                .child(Label::new("The reading column: the conversation.")),
+        );
+    if listed {
+        document.margin(
+            "Linked to acme/widget#42",
+            div().px(Space::Xs).child(
+                crate::LinkedItems::new("comes-linked", "Linked")
+                    .item(
+                        crate::LinkedItem::new(
+                            "comes-own",
+                            mark(ItemType::PullRequest),
+                            "acme/widget#42",
+                            "Add a cache in front of the notifications reader",
+                        )
+                        .selected(true),
+                    )
+                    .item(
+                        crate::LinkedItem::new("comes-fixes", mark(ItemType::Issue), "acme/widget#7", "Crash on start")
+                            .relation("fixes"),
+                    ),
+            ),
+            item,
+        )
+    } else {
+        document.margin_item("acme/widget#42", item)
+    }
+    .into_any_element()
 }
 
 fn document_head(_: &mut Window, _: &mut App) -> AnyElement {

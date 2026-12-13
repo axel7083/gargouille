@@ -212,8 +212,11 @@ impl std::fmt::Debug for AppFrame {
 /// reading column, and its margin beside it, centred together as one page. The reading column
 /// spreads to [`Width::Reading`] (a view's list or board takes the width: [`Document::wide`]);
 /// the margin is [`Width::Margin`] wide: the items it links on top, always in the same place, so
-/// that choosing one moves nothing, and the chosen one's facts under them, scrolling on their own;
-/// when it links nothing, the item alone ([`Document::margin_item`]).
+/// that choosing one moves nothing, and the chosen one's facts under them, scrolling on their own.
+/// The top keeps the room of the smallest list ([`LinkedItems`](crate::LinkedItems)' title and
+/// two rows) even when it links nothing ([`Document::margin_item`]): the item stays where it is
+/// when that list comes or goes. A taller top (an offer, "Also in", more rows) still moves it by
+/// its extra height.
 ///
 /// To assistive technology the margin is a complementary landmark, named by
 /// [`Document::margin`] or [`Document::margin_item`].
@@ -266,7 +269,8 @@ impl Document {
     }
 
     /// Its margin, beside the reading column: `top` stays in place (the items it links: a
-    /// [`LinkedItems`](crate::LinkedItems)), `item` scrolls under it (the chosen one's facts);
+    /// [`LinkedItems`](crate::LinkedItems)), at least as tall as the smallest list of them;
+    /// `item` scrolls under it (the chosen one's facts);
     /// `label` names it ("Linked to acme/infra!88").
     #[must_use]
     pub fn margin(mut self, label: impl Into<SharedString>, top: impl IntoElement, item: impl IntoElement) -> Self {
@@ -278,8 +282,9 @@ impl Document {
         self
     }
 
-    /// Its margin with nothing on top: only `item`, from the margin's top, without the strip of
-    /// linked items nor the rule under it (an item that links nothing); `label` names it.
+    /// Its margin with nothing on top (an item that links nothing): `item` under the room the
+    /// smallest list of linked items takes, left empty and without the rule under it, so the item
+    /// stays where it is when a list comes; `label` names it.
     #[must_use]
     pub fn margin_item(mut self, label: impl Into<SharedString>, item: impl IntoElement) -> Self {
         self.margin = Some(Margin {
@@ -298,10 +303,14 @@ impl ParentElement for Document {
 }
 
 impl RenderOnce for Document {
-    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
         let id = self.id.clone();
+        // The room of the smallest list on top (its title, the item's own row and one it links):
+        // kept with nothing there, so the item under it doesn't move when that list comes or goes.
+        let room = crate::LinkedItems::height(crate::LinkedItems::SMALLEST_ROWS, cx);
         let margin = self.margin.map(|Margin { label, top, item }| {
+            let ruled = top.is_some();
             div()
                 .id((id.clone(), "margin"))
                 .test_support()
@@ -312,11 +321,15 @@ impl RenderOnce for Document {
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
-                .when_some(top, |margin, top| {
-                    margin
-                        .child(div().flex_shrink_0().pt(Space::Md).pb(Space::Sm).child(top))
-                        .child(Separator::horizontal())
-                })
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .pt(Space::Md)
+                        .pb(Space::Sm)
+                        .child(div().min_h(room).children(top)),
+                )
+                // The rule takes no room: without a list, nothing to set apart.
+                .when(ruled, |margin| margin.child(Separator::horizontal()))
                 .child(
                     div()
                         .id((id.clone(), "margin-item"))

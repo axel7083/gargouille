@@ -46,6 +46,9 @@ struct Fake {
     /// When set, the next poll reports its entries, then waits for it before it ends: a long
     /// first read, held half-way.
     held: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+    /// When set, the next held poll first reports these as the whole feed, as a forge's
+    /// notifications list items before reading them, then its entries once let go.
+    listed: Mutex<Option<Vec<FeedEntry>>>,
     /// How many times details were read.
     details_read: AtomicU32,
     /// The actions it offers on every item; done only when unset.
@@ -219,13 +222,18 @@ impl Connector for FakeConnector {
         let board = self.0.boards.lock().unwrap().get(&feed.id).cloned();
         let entries = board.unwrap_or_else(|| self.0.entries.lock().unwrap().clone());
         let held = self.0.held.lock().unwrap().take();
+        let listed = held.as_ref().and_then(|_| self.0.listed.lock().unwrap().take());
         let state = state.clone();
         Box::pin(async move {
             if let Some(held) = held {
                 let total = u32::try_from(entries.len()).unwrap();
-                report.entries(entries.clone(), true).await;
+                let read = listed.is_some();
+                report.entries(listed.unwrap_or_else(|| entries.clone()), true).await;
                 report.progress(0, total);
                 let _ = held.await;
+                if read {
+                    report.entries(entries.clone(), false).await;
+                }
                 report.progress(total, total);
             }
             Ok(Poll {
@@ -3180,6 +3188,103 @@ fn a_new_item_is_listed_once_its_brief_places_it(cx: &mut TestAppContext) {
         "in Needs you, where its brief put it"
     );
     assert_eq!(inbox(cx), (1, 1));
+}
+
+/// Many new notifications at once while the agent sorts (#798): listed before their items are
+/// read, then read, then briefed. Needs you's count never goes down but for the one item no
+/// longer notified, which leaves at once: nothing is listed to vanish seconds later.
+#[gpui_kit::test]
+fn needs_you_never_counts_down_while_new_notifications_are_read_and_sorted(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(3, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(asked_details());
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+    let held_brief = Arc::new(Mutex::new(None));
+    setup.llm = Arc::new(FakeLlm {
+        held_brief: Arc::clone(&held_brief),
+        ..FakeLlm::default()
+    });
+    let (window, workspace) = open_workspace(cx, Arc::new(setup));
+    let needs_you = |cx: &mut TestAppContext| {
+        cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).inbox().read(cx).needs_me())
+    };
+    wait_until(cx, window, |window, _| {
+        window.try_find(row_id(1)).is_some() && window.try_find(row_id(3)).is_some()
+    });
+    assert_eq!(needs_you(cx), 2);
+
+    // Every count the inbox takes from now on.
+    let counts = Rc::new(RefCell::new(vec![2]));
+    let _counting = cx.update(|cx| {
+        let inbox = workspace.read(cx).shell().unwrap().read(cx).inbox().clone();
+        let counts = Rc::clone(&counts);
+        cx.observe(&inbox, move |inbox, cx| {
+            let count = inbox.read(cx).needs_me();
+            let mut counts = counts.borrow_mut();
+            if counts.last() != Some(&count) {
+                counts.push(count);
+            }
+        })
+    });
+
+    // The next read lists item 1 again, four new items and no longer item 3, holds, then reads
+    // the new items; the first of their briefs holds too.
+    let new = [4, 5, 6, 7];
+    let notified = |number| {
+        let mut listed = entry(number, Reason::ReviewRequested);
+        listed.item.state = ItemState::Unknown;
+        listed.item.author = None;
+        listed.keep_stored_item = true;
+        listed
+    };
+    *fake.listed.lock().unwrap() = Some([1].into_iter().chain(new).map(notified).collect());
+    *fake.entries.lock().unwrap() = [1]
+        .into_iter()
+        .chain(new)
+        .map(|number| entry(number, Reason::ReviewRequested))
+        .collect();
+    let (release_read, read) = futures::channel::oneshot::channel();
+    *fake.held.lock().unwrap() = Some(read);
+    let (release_brief, brief) = futures::channel::oneshot::channel();
+    *held_brief.lock().unwrap() = Some(brief);
+    engine(cx, &workspace).sync_now();
+
+    // Listed, not read yet.
+    wait_until(cx, window, |window, _| window.try_find(row_id(3)).is_none());
+    assert_eq!(
+        needs_you(cx),
+        1,
+        "item 3 left; the new ones are not counted before their briefs"
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("inbox-sorting").label(),
+            Some("Being sorted by the agent: 4"),
+            "they are being sorted"
+        );
+    })
+    .unwrap();
+    release_read.send(()).unwrap();
+    // Read, their briefs are being written: the first one held.
+    wait_until(cx, window, |window, _| {
+        window.try_find(row_id(4)).is_some() || window.try_find(row_id(7)).is_some()
+    });
+    release_brief.send(()).unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("inbox-sorting").is_none()
+            && new.iter().all(|&number| window.try_find(row_id(number)).is_some())
+    });
+
+    assert_eq!(needs_you(cx), 5);
+    assert_eq!(counts.borrow()[..2], [2, 1], "item 3 leaves first, alone");
+    let after = counts.borrow()[1..].to_vec();
+    assert!(
+        after.windows(2).all(|pair| pair[0] < pair[1]),
+        "then only goes up: {after:?}"
+    );
 }
 
 /// An item open in its tab moves to the group its next brief says, even into a folded one: no

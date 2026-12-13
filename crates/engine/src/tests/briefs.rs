@@ -388,6 +388,153 @@ fn a_new_item_is_not_listed_until_its_brief_places_it() {
     assert_eq!(brief.group, Some(BriefGroup::Fyi), "where its brief put it");
 }
 
+/// Item `number` as a notification lists it before its own read (#798): its title and reason,
+/// its state not known yet, the stored item kept.
+fn notified(number: u64) -> gargouille_model::FeedEntry {
+    let mut listed = entry(
+        number,
+        Reason::ReviewRequested,
+        Timestamp(100 + i64::try_from(number).unwrap()),
+    );
+    listed.item.state = gargouille_model::ItemState::Unknown;
+    listed.item.author = None;
+    listed.keep_stored_item = true;
+    listed
+}
+
+/// The items Needs you lists, in order: those that need the user, not done, that their brief
+/// does not put elsewhere.
+fn needs_you(engine: &Engine) -> Vec<u64> {
+    let mut numbers: Vec<u64> = rows(engine)
+        .into_iter()
+        .filter(|row| {
+            !row.done
+                && row.care == gargouille_model::Care::NeedsMe
+                && row
+                    .brief
+                    .as_ref()
+                    .and_then(|brief| brief.group)
+                    .is_none_or(|group| group == BriefGroup::NeedsYou)
+        })
+        .map(|row| match row.item.key.item() {
+            gargouille_model::ItemRef::Change(number) => *number,
+            _ => unreachable!("only changes"),
+        })
+        .collect();
+    numbers.sort_unstable();
+    numbers
+}
+
+/// Items 1 and 2 listed in Needs you; then a read listing item 1 again, items 3 to 6 for the
+/// first time and no longer item 2, held before it reads the new items (once `release` is sent
+/// to, item 6 is read merged). The model puts item 5 in FYI, the others in Needs you; each answer
+/// waits for a permit.
+fn many_new_notifications() -> (HeldRound, futures::channel::oneshot::Sender<()>) {
+    let groups = [
+        (1, "needs_you"),
+        (2, "needs_you"),
+        (3, "needs_you"),
+        (4, "needs_you"),
+        (5, "fyi"),
+    ];
+    let round = held_round_of(script(&[1, 2], failed()), &groups, 0);
+    let (_, _, permits, engine, script) = &round;
+    permits.add_permits(2);
+    super::eventually(|| needs_you(engine) == [1, 2] && engine.status().borrow().briefs == BriefsStatus::default());
+
+    let (release, gate) = futures::channel::oneshot::channel();
+    let mut merged = entry(6, Reason::ReviewRequested, Timestamp(106));
+    merged.item.state = gargouille_model::ItemState::Merged;
+    let read: Vec<_> = (3..=5)
+        .map(|number| {
+            entry(
+                number,
+                Reason::ReviewRequested,
+                Timestamp(100 + i64::try_from(number).unwrap()),
+            )
+        })
+        .chain([merged])
+        .collect();
+    let mut all = vec![entry(1, Reason::ReviewRequested, Timestamp(101))];
+    all.extend(read.clone());
+    *script.staged.lock().unwrap() = Some(super::Staged {
+        listed: vec![notified(1), notified(3), notified(4), notified(5), notified(6)],
+        gate,
+        read,
+        outcome: Ok(poll(all, "e2")),
+    });
+    let syncing = Arc::clone(engine);
+    std::thread::spawn(move || sync(&syncing));
+    // Listed, not read yet.
+    super::eventually(|| super::progress(engine) == Some((0, 5)));
+    (round, release)
+}
+
+/// Many new notifications at once, and one no longer notified (#798): the new ones, listed as
+/// their notifications say before their items are read, are held back while the agent sorts them
+/// like any new item, so Needs you never lists them to drop them once read; one read as merged
+/// goes straight where the rules put it. Only the one no longer notified leaves, at once.
+#[test]
+fn new_notifications_listed_before_their_items_are_read_wait_for_their_briefs() {
+    let ((_dir, _provider, permits, engine, _script), release) = many_new_notifications();
+    assert_eq!(
+        needs_you(&engine),
+        [1],
+        "item 2 left; the new ones are not listed before their briefs"
+    );
+    assert_eq!(list(&engine).sorting, 4, "the agent sorts them");
+
+    // Read: item 6 is merged, the others wait for their briefs.
+    release.send(()).unwrap();
+    briefs_when(&engine, |status| status.writing.len() == 3);
+    assert_eq!(list(&engine).sorting, 3, "still being sorted");
+    assert_eq!(needs_you(&engine), [1], "nothing listed then dropped");
+    assert_eq!(
+        row(&engine, 6).care,
+        gargouille_model::Care::Dismissed,
+        "merged: placed by the rules at once"
+    );
+
+    permits.add_permits(3);
+    briefs_when(&engine, |status| *status == BriefsStatus::default());
+    super::eventually(|| list(&engine).sorting == 0);
+    assert_eq!(needs_you(&engine), [1, 3, 4], "item 5 is for the user's information");
+}
+
+/// A round of briefs while a feed still reads its new items (another feed's read woke it) does
+/// not brief them from what their notifications say: briefed again once read, the model would be
+/// asked twice (#798). They wait for their read.
+#[test]
+fn items_not_read_yet_are_briefed_once_their_feed_has_read_them() {
+    let ((_dir, provider, permits, engine, script), release) = many_new_notifications();
+    // As a forge's: an item whose state is not known has no details read in the background, so
+    // its brief would not wait for them.
+    *script.refresh_every.lock().unwrap() = None;
+    let asked = provider.anthropic.sent().len();
+
+    // A round of its own, as one woken by another feed's read runs.
+    let (done, ended) = std::sync::mpsc::channel();
+    let round = engine.retry_briefs();
+    std::thread::spawn(move || {
+        block_on(round).unwrap();
+        done.send(()).unwrap();
+    });
+    ended
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the round ends: nothing to brief yet");
+    assert_eq!(
+        provider.anthropic.sent().len(),
+        asked,
+        "no call for an item not read yet"
+    );
+    assert_eq!(list(&engine).sorting, 4, "still being sorted");
+
+    release.send(()).unwrap();
+    permits.add_permits(3);
+    super::eventually(|| list(&engine).sorting == 0);
+    assert_eq!(needs_you(&engine), [1, 3, 4]);
+}
+
 #[test]
 fn an_item_queued_behind_others_is_not_listed_before_its_call() {
     let numbers: Vec<u64> = (1..=6).collect();

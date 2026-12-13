@@ -335,9 +335,14 @@ pub fn agent_group(care: Care, moved: bool, brief: Option<Group>, agent: bool) -
     (agent && care == Care::NeedsMe && !moved).then_some(brief).flatten()
 }
 
-/// Whether `row` is briefed: open, not done, it needs the user.
+/// Whether `row` is briefed: open, not done, it needs the user. An item whose state is not known
+/// yet (listed by a notification before its own read) counts as open, as the rules count it
+/// ([`crate::attention::attention`]): it waits for its brief like any other, rather than being listed by the
+/// rules, then held back once read open (#798).
 fn needs_a_brief(row: &inbox::InboxRow) -> bool {
-    row.care == Care::NeedsMe && !row.done && matches!(row.item.state, ItemState::Open | ItemState::Draft)
+    row.care == Care::NeedsMe
+        && !row.done
+        && matches!(row.item.state, ItemState::Open | ItemState::Draft | ItemState::Unknown)
 }
 
 /// The open items that need the user whose latest brief the model failed to write, and whether
@@ -385,6 +390,12 @@ async fn prepare(
     let Ok(connector) = shared.connector(&item.connection) else {
         return Ok(None);
     };
+    // Listed before its own read while its feed reads it: briefed from what its notification says,
+    // it would be briefed again once read (#798). It waits for the read; one whose state stays
+    // unknown once the read ended is briefed as it is.
+    if being_read(shared, row) {
+        return Ok(None);
+    }
     // Details read in the background come first: a brief written without them would be written
     // again once they are. Not when they won't come (refused, failed, the quota kept for the
     // user): briefed from its row, the item is placed, not held back for good (#583).
@@ -434,6 +445,18 @@ async fn prepare(
         prompt,
         offered,
     }))
+}
+
+/// Whether `row` is listed as a feed says before its own read (its state not known yet) while a
+/// feed of it is still reading.
+fn being_read(shared: &Shared, row: &inbox::InboxRow) -> bool {
+    if row.item.state != ItemState::Unknown {
+        return false;
+    }
+    let status = shared.status.borrow();
+    row.feeds
+        .iter()
+        .any(|feed| status.feeds.get(feed).is_some_and(|feed| feed.syncing))
 }
 
 /// Writes `briefs` in one transaction and tells.

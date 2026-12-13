@@ -120,6 +120,25 @@ pub fn pointer(name: &str) -> Option<Pointer> {
         .find_map(|(story, pointer)| (*story == name).then_some(*pointer))
 }
 
+/// The stories drawn with motion on ([`App::reduce_motion`] off), [`MOVING_FOR`] after they
+/// open: a spinner turned. Every other story is drawn with reduced motion: what moves holds still,
+/// a transition at its end. Each draws what the story named without `-moving` does, so the two
+/// images show what reducing motion changes.
+const MOVING: &[&str] = &["spinners-moving"];
+
+/// How long a [`moving`] story runs before it is captured: past every entrance of the kit
+/// (gpui-kit's longest, a notification's, takes 0.4 s), and where a spinner looks turned. Its
+/// `Loader` has 8 rays, so a turn of a whole eighth (as at 1 s: 1.25 turns of 0.8 s, eased to
+/// 0.125) looks still; at 0.94 s it is 0.175 into a turn, eased to about a sixteenth, between
+/// two rays.
+pub const MOVING_FOR: std::time::Duration = std::time::Duration::from_millis(940);
+
+/// Whether the story `name` is drawn with motion on.
+#[must_use]
+pub fn moving(name: &str) -> bool {
+    MOVING.contains(&name)
+}
+
 /// Binds the keys the stories show, once for the app that draws them (the visual tests, the
 /// gallery): a story's render changes nothing in the app.
 pub fn bind_keys(cx: &mut App) {
@@ -328,6 +347,19 @@ mod tests {
         let names: Vec<&str> = stories().iter().map(|story| story.name).collect();
         for (story, _) in POINTERS {
             assert!(names.contains(story), "no story {story}");
+        }
+    }
+
+    #[test]
+    fn every_moving_story_has_a_still_twin() {
+        let all = stories();
+        for name in MOVING {
+            let moving = all.iter().find(|story| story.name == *name);
+            let moving = moving.unwrap_or_else(|| panic!("no story {name}"));
+            let still = name.strip_suffix("-moving").expect("named …-moving");
+            let still = all.iter().find(|story| story.name == still);
+            let still = still.unwrap_or_else(|| panic!("no story beside {name}"));
+            assert_eq!(moving.size, still.size, "{name}: the same size as {}", still.name);
         }
     }
 

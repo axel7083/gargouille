@@ -92,6 +92,11 @@ required-features = ["test-support"]
 name = "multi_select"
 required-features = ["test-support"]
 
+# Reduced motion: what moves holds still, and says the same.
+[[test]]
+name = "motion"
+required-features = ["test-support"]
+
 # The theme's colours, by role, for what the app draws.
 [[test]]
 name = "theme"

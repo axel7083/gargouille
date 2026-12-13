@@ -1236,6 +1236,10 @@ fn a_button_takes_the_focus_its_owner_gives_it(cx: &mut TestAppContext) {
             Some(true),
             "the owner's handle focuses it"
         );
+        assert!(
+            !window.last_input_was_keyboard(),
+            "focused by its owner without a key: no ring"
+        );
     });
     cx.simulate_keystrokes("shift");
     cx.update(|window, cx| {
@@ -1262,10 +1266,9 @@ fn a_tab_menu_entry_moving_the_focus_out_of_the_bar_keeps_it_there(cx: &mut Test
     cx.run_until_parked();
     cx.update(|window, cx| {
         window.render_frame(cx);
-        assert_eq!(
-            window.find("start").focused(),
-            Some(true),
-            "the empty place's action keeps the focus the entry gave it"
+        assert!(
+            window.find("start").focused() == Some(true) && window.last_input_was_keyboard(),
+            "the empty place's action keeps the focus the entry gave it, with its ring: a close by keys"
         );
     });
 }

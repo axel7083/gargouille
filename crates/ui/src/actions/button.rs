@@ -248,7 +248,9 @@ impl Button {
 
     /// Tracks its focus with its owner's `focus` handle, so the owner can give it the focus
     /// (`window.focus(&focus, cx)`): the action of an empty place once what had the focus is
-    /// gone. A tab stop as any button, its ring shown when the last input was a key.
+    /// gone. A tab stop as any button, its ring shown when the last input was a key. A handle
+    /// the button alone tracks, kept in the owner's state: not one made per render (the focus
+    /// goes with it), nor one another element tracks (both would seem focused).
     #[must_use]
     pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
         self.focus = Some(focus.clone());

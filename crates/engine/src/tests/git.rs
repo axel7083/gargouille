@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use gargouille_model::agent::{
-    Entry, LinkFound, LinkState, MessageRole, OpenChange, PushOptions, SessionKey, SnapshotPoint, StartOptions,
-    Workplace, WorktreeAt, WorktreeRequest,
+    Attachment, Entry, FirstMessage, LinkFound, LinkState, ListedRepository, LocalClone, MessageRole, OpenChange,
+    PushOptions, RepositoryChoice, SessionDraft, SessionKey, SnapshotPoint, SourceRepository, StartOptions, Workplace,
+    WorktreeAt, WorktreeRequest,
 };
 use gargouille_model::{Item, ItemKey, ItemState, ItemType, Timestamp};
 use gargouille_source::{
@@ -269,6 +270,7 @@ impl Setup {
                 root: self.root(),
                 program,
                 environment: self.scratch.environment(),
+                clone_roots: vec![self.code(), self.scratch.path("nowhere")],
             },
             avatars: self.dir.0.join("avatars"),
             pictures: Arc::new(super::Offline),
@@ -300,6 +302,22 @@ impl Setup {
 
     fn bare(&self) -> PathBuf {
         self.scratch.path("remote/acme/widget.git")
+    }
+
+    /// Where the user keeps their clones: a root the engine looks for clones under.
+    fn code(&self) -> PathBuf {
+        self.scratch.path("code")
+    }
+
+    /// A repository of the user's at `path` under [`Setup::code`], with `remotes` (name, URL).
+    fn user_repository(&self, path: &str, remotes: &[(&str, &str)]) -> PathBuf {
+        let dir = self.code().join(path);
+        std::fs::create_dir_all(&dir).unwrap();
+        self.git(&dir, &["init", "-q"]);
+        for (name, url) in remotes {
+            self.git(&dir, &["remote", "add", name, url]);
+        }
+        dir
     }
 }
 
@@ -1208,4 +1226,219 @@ fn no_background_snapshot_without_a_known_list_or_a_worktree() {
     assert_eq!(released(&engine), 0);
     assert_eq!(numbers(&engine, v1), Vec::<u64>::new());
     assert_eq!(numbers(&engine, unknown), Vec::<u64>::new());
+}
+
+fn cloned(path: PathBuf, repositories: &[&str], gargouille: bool) -> LocalClone {
+    LocalClone {
+        path,
+        repositories: repositories
+            .iter()
+            .map(|repository| SourceRepository {
+                connection: "forge".into(),
+                repository: (*repository).into(),
+            })
+            .collect(),
+        gargouille,
+    }
+}
+
+/// The user's clones are found under the roots given, within a bounded depth, hidden folders and
+/// what is inside a clone left out; each matched by its remotes to a connection's repository
+/// (`origin` first), or to none. Gargouille's own clones come after them.
+#[test]
+fn the_users_clones_are_found_under_the_roots_and_matched_by_their_remotes() {
+    let setup = Setup::new();
+    let base = setup.forge.base_url.clone();
+    let widget = setup.code().join("acme/widget");
+    std::fs::create_dir_all(widget.parent().unwrap()).unwrap();
+    setup.git(
+        &setup.dir.0,
+        &[
+            "clone",
+            "-q",
+            &format!("{base}acme/widget.git"),
+            widget.to_str().unwrap(),
+        ],
+    );
+    // A fork: its `origin` is elsewhere, its `upstream` the forge's.
+    let api = format!("{base}acme/api.git");
+    let fork = setup.user_repository(
+        "fork",
+        &[
+            ("upstream", api.as_str()),
+            ("origin", "https://elsewhere.test/me/api.git"),
+        ],
+    );
+    let notes = setup.user_repository("notes", &[]);
+    let deep = setup.user_repository("one/two/three", &[("origin", api.as_str())]);
+    setup.user_repository("one/two/three-x/four", &[]);
+    setup.user_repository(".hidden/secret", &[]);
+    setup.user_repository("acme/widget/vendor/inner", &[]);
+    // Gargouille's own clone, under its data directory.
+    let own = setup.root().join("clones/forge/acme/api");
+    std::fs::create_dir_all(&own).unwrap();
+    setup.git(&own, &["init", "-q"]);
+    let engine = setup.engine();
+
+    let clones = block_on(engine.local_clones(false)).unwrap();
+    assert_eq!(
+        clones,
+        [
+            cloned(widget, &["acme/widget"], false),
+            cloned(fork, &["acme/api"], false),
+            cloned(notes, &[], false),
+            cloned(deep, &["acme/api"], false),
+            cloned(own, &["acme/api"], true),
+        ]
+    );
+}
+
+/// A remote's URL is matched whatever its form: `https`, `ssh`, scp-like, with or without
+/// `.git`, a user or a port, the host in any case.
+#[test]
+fn a_remote_is_matched_whatever_the_form_of_its_url() {
+    let base = "https://forge.example/";
+    for url in [
+        "https://forge.example/acme/widget.git",
+        "https://forge.example/acme/widget",
+        "https://me@Forge.Example/acme/widget/",
+        "ssh://git@forge.example:2222/acme/widget.git",
+        "git@forge.example:acme/widget.git",
+        "forge.example:acme/widget",
+    ] {
+        assert_eq!(
+            crate::git::clones::repository_at(base, url).as_deref(),
+            Some("acme/widget"),
+            "{url}"
+        );
+    }
+    for url in [
+        "https://elsewhere.example/acme/widget.git",
+        "https://forge.example/",
+        "https://forge.example/acme/../widget.git",
+        "/home/me/widget",
+    ] {
+        assert_eq!(crate::git::clones::repository_at(base, url), None, "{url}");
+    }
+    assert_eq!(
+        crate::git::clones::repository_at("https://gitlab.example/", "git@gitlab.example:group/sub/app.git").as_deref(),
+        Some("group/sub/app")
+    );
+}
+
+/// The picker's list: the clones first, then the repositories the connections list that no clone
+/// is a remote of. The clones are cached: read again when asked, or in the background once
+/// stale (published as a change), the cached list answering meanwhile.
+#[test]
+fn the_picker_lists_the_clones_then_the_repositories_not_cloned_and_follows_new_clones() {
+    let setup = Setup::new();
+    let base = setup.forge.base_url.clone();
+    let widget = setup.user_repository("widget", &[("origin", &format!("{base}acme/widget.git"))]);
+    let engine = setup.engine();
+    let not_cloned = |path: &str| RepositoryChoice::NotCloned {
+        connection: "forge".into(),
+        repository: ListedRepository {
+            path: path.into(),
+            default_branch: Some("main".into()),
+        },
+    };
+
+    assert_eq!(
+        block_on(engine.repository_choices(false)).unwrap(),
+        [
+            RepositoryChoice::Cloned(cloned(widget.clone(), &["acme/widget"], false)),
+            not_cloned("acme/api"),
+        ]
+    );
+
+    // A new clone of `acme/api`: the cached list answers until asked again.
+    let api = setup.user_repository("api", &[("origin", &format!("{base}acme/api.git"))]);
+    assert_eq!(block_on(engine.local_clones(false)).unwrap().len(), 1, "cached");
+    assert_eq!(
+        block_on(engine.repository_choices(true)).unwrap(),
+        [
+            RepositoryChoice::Cloned(cloned(api.clone(), &["acme/api"], false)),
+            RepositoryChoice::Cloned(cloned(widget.clone(), &["acme/widget"], false)),
+        ],
+        "deduped by remote"
+    );
+
+    // Stale: the cached list answers at once, the new one is published once read.
+    std::fs::remove_dir_all(&api).unwrap();
+    engine.shared.git.age_clones();
+    let mut changes = engine.changes();
+    assert_eq!(
+        block_on(engine.local_clones(false)).unwrap().len(),
+        2,
+        "stale, answered from the cache"
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match changes.try_recv() {
+            Ok(commit)
+                if commit
+                    .changes
+                    .iter()
+                    .any(|change| change.entity == Changed::LocalClones) =>
+            {
+                break;
+            }
+            Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Empty) => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the clones read again were not published"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => panic!("changes not followed: {error}"),
+        }
+    }
+    assert_eq!(
+        block_on(engine.local_clones(false)).unwrap(),
+        [cloned(widget, &["acme/widget"], false)]
+    );
+}
+
+/// A session started by its first message in a worktree that cannot take it (an attachment that
+/// cannot be read) leaves nothing: no worktree, no branch, no session; the message comes back.
+#[test]
+fn a_first_message_refused_in_a_worktree_leaves_no_worktree() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let draft = SessionDraft {
+        agent: "fake".into(),
+        workplace: Workplace::Worktree {
+            clone: setup.clone.clone(),
+            request: WorktreeRequest {
+                connection: "forge".into(),
+                repository: "acme/widget".into(),
+                at: WorktreeAt::DefaultBranch,
+            },
+        },
+        options: StartOptions::default(),
+    };
+    let message = FirstMessage {
+        text: "fix it".into(),
+        attachments: vec![Attachment::File {
+            path: setup.dir.0.join("no-such-file.txt"),
+        }],
+        items: Vec::new(),
+    };
+    let Err(crate::Error::Unsent(unsent)) = block_on(engine.start_with_message(draft, message.clone())) else {
+        panic!("the first message went");
+    };
+    assert_eq!(unsent.message, message, "given back");
+    assert!(matches!(unsent.error, crate::Error::Attachment(_)));
+    assert_eq!(block_on(engine.sessions()).unwrap(), Vec::new());
+    let worktrees = setup.root().join("worktrees");
+    assert_eq!(
+        std::fs::read_dir(&worktrees).map_or(0, Iterator::count),
+        0,
+        "its worktree removed"
+    );
+    assert_eq!(
+        setup.git(&setup.clone, &["branch", "--list", "gargouille/*"]),
+        "",
+        "its branch removed"
+    );
 }

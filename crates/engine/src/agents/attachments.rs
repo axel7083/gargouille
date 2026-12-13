@@ -29,6 +29,18 @@ pub(crate) async fn send(
     text: String,
     attachments: Vec<Attachment>,
 ) -> Result<StopReason> {
+    let prompt = prompt(shared, key, text, attachments).await?;
+    super::prompt(shared, key, prompt).await
+}
+
+/// `text` (left out when blank) then `attachments`, in order, as the blocks session `key`'s agent
+/// takes.
+pub(crate) async fn prompt(
+    shared: &Arc<Shared>,
+    key: SessionKey,
+    text: String,
+    attachments: Vec<Attachment>,
+) -> Result<Vec<PromptContent>> {
     let support = super::prompt_support(shared, key).await?;
     let text = (!text.trim().is_empty()).then_some(text);
     let used = text.as_ref().map_or(0, String::len);
@@ -41,8 +53,7 @@ pub(crate) async fn send(
             }
             Error::Stopped
         })??;
-    let prompt = text.map(PromptContent::Text).into_iter().chain(blocks).collect();
-    super::prompt(shared, key, prompt).await
+    Ok(text.map(PromptContent::Text).into_iter().chain(blocks).collect())
 }
 
 /// `attachments` as blocks, the prompt's text holding `used` bytes before them.

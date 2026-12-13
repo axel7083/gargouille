@@ -59,8 +59,9 @@ use gargouille_agent::{AgentCommand, Connection, SessionSetup};
 use gargouille_model::Timestamp;
 use gargouille_model::agent::{
     AgentDeletion, AgentFailure, AgentSession, CheckedAgent, ConfigOption, ConfigValue, ConfiguredAgent, Event,
-    MAX_SUBAGENTS, PermissionAnswer, PromptContent, PromptSupport, QuestionAnswer, RequestId, SessionEvent, SessionId,
-    SessionKey, SessionStatus, SessionSummary, StartOptions, StopReason, SystemPromptSent, Update, Workplace,
+    FirstMessage, MAX_SUBAGENTS, PermissionAnswer, PromptContent, PromptSupport, QuestionAnswer, RequestId,
+    SessionDraft, SessionEvent, SessionId, SessionKey, SessionStatus, SessionSummary, StartOptions, StopReason,
+    SystemPromptSent, Update, Workplace,
 };
 use gargouille_store::NewSession;
 use tokio::sync::broadcast;
@@ -735,6 +736,51 @@ pub(crate) async fn start(
     }
 }
 
+/// Starts `draft` with `message`, its first: the session started where it works ([`start`]),
+/// the message made (its text, its attachments, then what its items give) and accepted, then the
+/// turn going on by itself. When any of it fails, nothing is left half-made: the session goes
+/// with its agent, the folder or worktree made for it, its row; the message is given back
+/// ([`Error::Unsent`]).
+pub(crate) async fn start_with_message(
+    shared: Arc<Shared>,
+    draft: SessionDraft,
+    message: FirstMessage,
+) -> Result<crate::Started> {
+    let unsent = |error, message| Error::Unsent(Box::new(crate::Unsent { error, message }));
+    let key = match start(Arc::clone(&shared), draft.agent, draft.workplace, draft.options).await {
+        Ok(key) => key,
+        Err(error) => return Err(unsent(error, message)),
+    };
+    match first_turn(&shared, key, &message).await {
+        Ok(turn) => Ok(crate::Started {
+            key,
+            turn: crate::Handle::spawn(&tokio::runtime::Handle::current(), turn),
+        }),
+        Err(error) => {
+            if let Err(cleanup) = delete(Arc::clone(&shared), key).await {
+                tracing::warn!(%key, "cannot remove a session whose first message did not go: {cleanup}");
+            }
+            Err(unsent(error, message))
+        }
+    }
+}
+
+/// Session `key`'s first message, `message`, accepted: its turn.
+async fn first_turn(
+    shared: &Arc<Shared>,
+    key: SessionKey,
+    message: &FirstMessage,
+) -> Result<futures::future::BoxFuture<'static, Result<StopReason>>> {
+    let mut prompt = attachments::prompt(shared, key, message.text.clone(), message.attachments.clone()).await?;
+    if !message.items.is_empty() {
+        match context::items_prompt(shared, key, message.items.clone()).await {
+            Ok(blocks) => prompt.extend(blocks),
+            Err(error) => tracing::warn!(%key, "the first message goes without its items: {error}"),
+        }
+    }
+    accepted(shared, key, prompt).await
+}
+
 /// A new empty folder under `root` (made too when missing), named for now
 /// (`2026-12-12T10-31-04Z`; `-2`, `-3`… after it when that one exists): never one already there.
 async fn new_folder(root: &Path) -> Result<PathBuf> {
@@ -992,6 +1038,16 @@ pub(crate) async fn prompt_support(shared: &Shared, key: SessionKey) -> Result<P
 /// Two prompts at once in a session (the app sends one at a time) may both carry them: told twice
 /// rather than never.
 pub(crate) async fn prompt(shared: &Arc<Shared>, key: SessionKey, prompt: Vec<PromptContent>) -> Result<StopReason> {
+    accepted(shared, key, prompt).await?.await
+}
+
+/// [`prompt`] up to the agent being asked: checked, and the user's message queued for the
+/// transcript; the turn, which resolves when it ends.
+pub(crate) async fn accepted(
+    shared: &Arc<Shared>,
+    key: SessionKey,
+    prompt: Vec<PromptContent>,
+) -> Result<futures::future::BoxFuture<'static, Result<StopReason>>> {
     let running = running(shared, key).await?;
     let support = running.connection.report().prompt;
     support.accepts(&prompt)?;
@@ -1016,18 +1072,21 @@ pub(crate) async fn prompt(shared: &Arc<Shared>, key: SessionKey, prompt: Vec<Pr
     // Before the turn's updates and the events told from now on: in order in the transcript.
     shared.transcripts.user_message(key, Arc::clone(&prompt));
     drop(telling);
-    let stop = running
-        .connection
-        .prompt(&running.agent_session, sent.as_deref().unwrap_or(&prompt))
-        .await;
-    if let Ok(stop) = &stop {
-        delivered(shared, key, *stop, instructed, events.last().map(|event| event.seq)).await;
-    }
-    shared.transcripts.flush().await;
-    // The turn ended (the agent idle, or gone): its worktree snapshotted, what it opened or
-    // pushed offered for linking, in the background.
-    crate::git::turn_ended(shared, key, turn).await;
-    Ok(stop?)
+    let shared = Arc::clone(shared);
+    Ok(Box::pin(async move {
+        let stop = running
+            .connection
+            .prompt(&running.agent_session, sent.as_deref().unwrap_or(&prompt))
+            .await;
+        if let Ok(stop) = &stop {
+            delivered(&shared, key, *stop, instructed, events.last().map(|event| event.seq)).await;
+        }
+        shared.transcripts.flush().await;
+        // The turn ended (the agent idle, or gone): its worktree snapshotted, what it opened or
+        // pushed offered for linking, in the background.
+        crate::git::turn_ended(&shared, key, turn).await;
+        Ok(stop?)
+    }))
 }
 
 /// Session `key`'s turn ended with `stop`, its prompt carrying the session's system prompt

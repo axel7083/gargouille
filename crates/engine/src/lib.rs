@@ -68,9 +68,9 @@ use gargouille_platform::Programs;
 use gargouille_model::SourceIdentity;
 use gargouille_model::agent::{
     AgentDeletion, AgentSession, AnswerError, Attachment, AttachmentError, CheckedAgent, ConfigError, ConfigOption,
-    ConfigValue, ConfiguredAgent, PermissionAnswer, PromptContent, PromptError, PromptSupport, QuestionAnswer,
-    RequestId, SessionEvent, SessionKey, SessionSummary, StartOptions, StopReason, ToolCallContent, Transcript,
-    TranscriptEntry, Window, Workplace,
+    ConfigValue, ConfiguredAgent, FirstMessage, PermissionAnswer, PromptContent, PromptError, PromptSupport,
+    QuestionAnswer, RequestId, SessionDraft, SessionEvent, SessionKey, SessionSummary, StartOptions, StopReason,
+    ToolCallContent, Transcript, TranscriptEntry, Window, Workplace,
 };
 use gargouille_model::{
     Action, Care, ChangeRange, Changes, Item, ItemKey, NewReviewDraft, ReviewDraft, Timestamp, Verdict,
@@ -100,6 +100,7 @@ pub use gargouille_store::{
     Change, CommentFold, Commit, Entity as Changed, LlmCallRow, NewPrice, Origin, OutcomeRow, SearchField, Snippet,
     SpendRow,
 };
+pub use git::clones::{CLONE_DEPTH, CLONE_FOLDERS, CLONES_FRESH, default_clone_roots};
 pub use git::{GitOptions, REPOSITORIES_FRESH};
 pub use handle::Handle;
 pub use inbox::{InboxList, InboxQuery, InboxRow, ItemView};
@@ -286,6 +287,28 @@ pub enum Error {
     /// A line comment without text is not kept.
     #[error("a line comment needs a text")]
     EmptyDraft,
+    /// A session's first message did not start it ([`Engine::start_with_message`]): why, and the
+    /// message, given back. Nothing was left of the session.
+    #[error("{}", .0.error)]
+    Unsent(Box<Unsent>),
+}
+
+/// A session's first message that did not go, and why ([`Error::Unsent`]).
+#[derive(Debug)]
+pub struct Unsent {
+    /// Why.
+    pub error: Error,
+    /// The message, as it was given.
+    pub message: FirstMessage,
+}
+
+/// A session its first message started ([`Engine::start_with_message`]).
+#[derive(Debug)]
+pub struct Started {
+    /// Its key.
+    pub key: SessionKey,
+    /// Its first turn: resolves when it ends, as [`Engine::prompt`] does.
+    pub turn: Handle<StopReason>,
 }
 
 impl From<gargouille_agent::Error> for Error {
@@ -1350,6 +1373,20 @@ impl Engine {
     ) -> Handle<SessionKey> {
         let workplace = workplace.into();
         self.spawn(move |shared| Box::pin(agents::start(shared, agent, workplace, options)))
+    }
+
+    /// Starts `draft` with its first message, `message`: a draft costs nothing until then (no
+    /// agent runs, no folder or worktree is made, nothing is stored). The session is started where
+    /// its workplace says, as [`Engine::start_session`] does; then the message goes, as
+    /// [`Engine::send`] sends a text and its attachments, followed by what its items give as a
+    /// session's first message gives them ([`Engine::items_prompt`]). Resolves once the agent was
+    /// asked: the session's key, and its first turn, which goes on.
+    ///
+    /// When the session does not start or the message cannot go (an attachment refused, say),
+    /// nothing is left of it: no agent runs, no folder or worktree made for it stays, nothing is
+    /// stored; [`Error::Unsent`] says why and gives the message back.
+    pub fn start_with_message(&self, draft: SessionDraft, message: FirstMessage) -> Handle<Started> {
+        self.spawn(move |shared| Box::pin(agents::start_with_message(shared, draft, message)))
     }
 
     /// Every stored session but sub-agents' ([`Engine::subagents`] lists those of a session),

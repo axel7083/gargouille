@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use futures::executor::block_on;
 use gargouille_model::agent::{
-    AgentDeletion, AgentFailure, Entry, MessageRole, SessionKey, SessionStatus, SessionSummary, StartOptions,
-    SystemPromptSent, ToolStatus, Transcript, Workplace,
+    AgentDeletion, AgentFailure, Attachment, Entry, FirstMessage, MessageRole, SessionDraft, SessionKey, SessionStatus,
+    SessionSummary, StartOptions, StopReason, SystemPromptSent, ToolStatus, Transcript, Workplace,
 };
 
 use super::{TempDir, start_with_fake_agent};
@@ -750,4 +750,88 @@ fn a_session_that_does_not_start_leaves_no_new_folder() {
     assert!(refused.is_err());
     assert!(root.is_dir(), "the root was made");
     assert_eq!(folders_in(&root), Vec::<String>::new(), "its folder removed");
+}
+
+fn draft_in(root: &Path, agent: &str) -> SessionDraft {
+    SessionDraft {
+        agent: agent.into(),
+        workplace: Workplace::NewFolderIn(root.to_path_buf()),
+        options: StartOptions::default(),
+    }
+}
+
+/// A draft costs nothing: its first message starts it, in a new folder of its own, the message
+/// sent with the items it names, the turn going on after the start answered.
+#[test]
+fn a_draft_session_is_started_by_its_first_message() {
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &[]);
+    let root = dir.0.join("sessions");
+    let draft = draft_in(&root, "fake");
+    assert!(!root.exists(), "a draft makes nothing");
+    assert_eq!(block_on(engine.sessions()).unwrap(), Vec::new());
+
+    let item = gargouille_model::ItemKey::change("github", "github.com", "acme/widget", 7);
+    let started = block_on(engine.start_with_message(
+        draft,
+        FirstMessage {
+            text: "hello there".into(),
+            attachments: Vec::new(),
+            items: vec![item],
+        },
+    ))
+    .unwrap();
+    assert_eq!(block_on(started.turn).unwrap(), StopReason::EndTurn);
+    let transcript = transcript(&engine, started.key);
+    assert_eq!(
+        transcript.summary.folder.parent(),
+        Some(root.as_path()),
+        "in a new folder"
+    );
+    let said = transcript
+        .entries
+        .iter()
+        .find_map(|entry| match &entry.entry {
+            Entry::Message {
+                role: MessageRole::User,
+                text,
+                ..
+            } => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(said.starts_with("hello there"), "{said}");
+    assert!(said.contains("acme/widget#7"), "the items with it: {said}");
+}
+
+/// A first message that cannot go leaves nothing behind (no folder, no session, no agent
+/// running) and is given back whole; so does an agent that cannot start.
+#[test]
+fn a_first_message_that_cannot_go_leaves_nothing_and_is_given_back() {
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &[]);
+    let root = dir.0.join("sessions");
+    let message = FirstMessage {
+        text: "keep me".into(),
+        attachments: vec![Attachment::File {
+            path: dir.0.join("no-such-file.txt"),
+        }],
+        items: Vec::new(),
+    };
+    let Err(Error::Unsent(unsent)) = block_on(engine.start_with_message(draft_in(&root, "fake"), message.clone()))
+    else {
+        panic!("the first message went");
+    };
+    assert_eq!(unsent.message, message);
+    assert!(matches!(unsent.error, Error::Attachment(_)), "{}", unsent.error);
+    assert_eq!(block_on(engine.sessions()).unwrap(), Vec::new(), "nothing stored");
+    assert_eq!(folders_in(&root), Vec::<String>::new(), "its folder removed");
+    assert_eq!(all_ended(&dir), 1, "its agent stopped");
+
+    let Err(Error::Unsent(unsent)) = block_on(engine.start_with_message(draft_in(&root, "missing"), message.clone()))
+    else {
+        panic!("the session started");
+    };
+    assert_eq!(unsent.message, message);
+    assert_eq!(block_on(engine.sessions()).unwrap(), Vec::new());
 }

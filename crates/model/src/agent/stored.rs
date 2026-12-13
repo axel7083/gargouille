@@ -10,9 +10,9 @@ use std::sync::Arc;
 use crate::{ItemKey, Timestamp};
 
 use super::{
-    BackgroundWork, CloseReason, Command, CompactionStatus, ConfigOption, Cost, MessageRole, NoticeSeverity,
-    PermissionAnswer, PermissionRequest, Plan, PromptBlock, Question, QuestionAnswer, SessionContent, SessionId,
-    Subagent, SummaryContent, Terminal, ToolCall, ToolContent, Update,
+    Attachment, BackgroundWork, CloseReason, Command, CompactionStatus, ConfigOption, Cost, MessageRole,
+    NoticeSeverity, PermissionAnswer, PermissionRequest, Plan, PromptBlock, Question, QuestionAnswer, SessionContent,
+    SessionId, Subagent, SummaryContent, Terminal, ToolCall, ToolContent, Update,
 };
 
 /// A stored session, as Gargouille names it: never reused, even once deleted.
@@ -133,6 +133,32 @@ pub enum Workplace {
         /// Where in it, and through which connection.
         request: super::WorktreeRequest,
     },
+}
+
+/// A session not started yet: what it will start with once its first message is sent
+/// (`Engine::start_with_message`). Until then it costs nothing: no agent runs, no folder or
+/// worktree is made, nothing is stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionDraft {
+    /// Its agent's id in `agents.toml`.
+    pub agent: String,
+    /// Where it will work.
+    pub workplace: Workplace,
+    /// How it will start, beyond its agent and folder.
+    pub options: StartOptions,
+}
+
+/// The message that starts a session ([`SessionDraft`]): the user's text, what they attached,
+/// and the items its agent reads with it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FirstMessage {
+    /// What the user wrote; left out when blank.
+    pub text: String,
+    /// What they attached, in order.
+    pub attachments: Vec<Attachment>,
+    /// The items its agent reads with it, in order (those it was started about, those the text
+    /// mentions): given as a session's first message gives them, after the text and attachments.
+    pub items: Vec<ItemKey>,
 }
 
 /// A folder of the user's.

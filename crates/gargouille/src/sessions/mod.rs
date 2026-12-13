@@ -46,7 +46,7 @@ pub use self::details::SessionDetails;
 pub use self::draft::{DraftEvent, DraftPanel};
 pub use self::links::{Linked, Listed, Margin, OpenHandler};
 pub use self::panel::{SessionPanel, SessionView};
-pub(crate) use self::start::{Reads, conversation_start};
+pub(crate) use self::start::{Reads, conversation_start, start_column};
 use crate::state::{Bridge, SessionList, SessionRow};
 use crate::text;
 

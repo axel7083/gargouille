@@ -2877,6 +2877,31 @@ fn with_no_conversation_the_brief_scrolls_with_where_it_starts(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn with_no_conversation_the_brief_keeps_its_distance_from_where_it_starts(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, _) = open_with_brief(cx, &dir, &fake);
+    // Short: the brief and the start fill the column, no room left to centre the composer in.
+    for height in [320.0, 900.0] {
+        cx.simulate_window_resize(window, gpui_kit::size(Pixels::from(1200.0), Pixels::from(height)));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let gap = gargouille_ui::tokens::Space::Md.rems().to_pixels(window.rem_size());
+            let brief = window.find("brief").bounds().bottom();
+            // Where the conversation starts, whatever it draws first (a context row, the composer).
+            let first = window.find("start").bounds().top();
+            assert!(first <= window.find("start-composer").bounds().top());
+            assert!(
+                first - brief >= gap,
+                "the conversation's gap between the brief and the start, {height} px tall: {:?}",
+                first - brief
+            );
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn the_brief_is_the_first_row_of_the_items_conversation(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     write_agents(&dir, &[]);

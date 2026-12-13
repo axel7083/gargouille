@@ -8,13 +8,18 @@
 use std::rc::Rc;
 
 use gargouille_model::ItemKey;
+use gargouille_ui::tokens::Space;
 use gargouille_ui::{ChipFoldLabels, Composer, ContextChip, ConversationStart};
 use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, Div, Stateful, div};
 use gpui_kit::{App, ClickEvent, ElementId, SharedString, Window};
-use gpui_kit::{Div, Stateful, div};
 
 use crate::state::Bridge;
 use crate::text;
+
+/// The gap between a conversation's rows, as the kit's `Conversation` spaces them (each row's
+/// `pb(Space::Md)`): what leads a start keeps the same pitch.
+const ROW_GAP: Space = Space::Md;
 
 /// What the agent reads where a conversation starts: `items`, each chip `{chips}-{item}`.
 pub(crate) struct Reads<'a> {
@@ -73,13 +78,27 @@ pub(crate) fn items_label(bridge: &Bridge, items: &[ItemKey]) -> SharedString {
 }
 
 /// The column `id` a conversation's `start` fills, scrolled when the window is too short for it:
-/// a session's on its start, a draft's.
-pub(crate) fn start_column(id: &'static str, start: ConversationStart) -> Stateful<Div> {
+/// a session's on its start, a draft's, an item's before its conversation. What `leads` it (an
+/// item's events and brief: the timeline's first rows) is drawn above, its rows and the start
+/// spaced as the conversation's rows are, so the timeline keeps its pitch once the conversation
+/// takes the column.
+pub(crate) fn start_column(id: &'static str, leads: Vec<AnyElement>, start: ConversationStart) -> Stateful<Div> {
+    let lead = (!leads.is_empty()).then(|| {
+        div()
+            .flex_shrink_0()
+            .pt(ROW_GAP)
+            .flex()
+            .flex_col()
+            .gap(ROW_GAP)
+            .children(leads)
+    });
     div()
         .id(id)
         .size_full()
         .overflow_y_scroll()
         .flex()
         .flex_col()
+        .gap(ROW_GAP)
+        .children(lead)
         .child(start.h_auto().flex_grow(1.).flex_shrink_0())
 }

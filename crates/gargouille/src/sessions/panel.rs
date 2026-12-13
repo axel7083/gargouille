@@ -1616,6 +1616,7 @@ impl Render for SessionPanel {
             Some(items) if self.view == SessionView::Conversation => (
                 Some(super::start::start_column(
                     "session-start-column",
+                    Vec::new(),
                     self.render_start(&items, composer, cx),
                 )),
                 None,

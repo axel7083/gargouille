@@ -98,7 +98,7 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             component: "DocumentHead",
             name: "document-head-empty",
-            size: size(rems(52.), rems(6.)),
+            size: size(rems(90.), rems(10.)),
             render: document_head_empty,
         },
         Story {
@@ -927,16 +927,45 @@ fn document_head_heights(_: &mut Window, _: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-/// A head with nothing to say where its tab lives: the rule right under the tabs.
+/// Two heads side by side: an item's tab says where it lives; a Settings tab has nothing to say,
+/// and its row keeps its height, so the content under both starts at the same top.
 fn document_head_empty(_: &mut Window, _: &mut App) -> AnyElement {
-    let tabs = TabBar::new("empty-head-tabs", "Open items").selected(0).tab(
-        Tab::new("Greeting")
-            .icon(IconName::Bot)
-            .on_close("Close Greeting", |_, _, _| {}),
-    );
-    Island::new("empty-head-island", "Open")
+    let page = |id: &'static str, head: DocumentHead, content: &'static str| {
+        Island::new(id, "Open")
+            .flex_1()
+            .h_full()
+            .child(head)
+            .child(div().px(Space::Lg).pt(Space::Lg).child(Label::new(content)))
+    };
+    div()
         .size_full()
-        .child(DocumentHead::new("empty-head", tabs))
+        .flex()
+        .gap(Space::Md)
+        .child(page(
+            "empty-head-item",
+            DocumentHead::new(
+                "item-head",
+                TabBar::new("item-head-tabs", "Open items").selected(0).tab(
+                    Tab::new("acme/widget#42")
+                        .icon(IconName::GitPullRequest)
+                        .on_close("Close acme/widget#42", |_, _, _| {}),
+                ),
+            )
+            .part(gpui_kit::component::Icon::new(IconName::FolderGit2), "acme/widget"),
+            "The item's conversation starts here.",
+        ))
+        .child(page(
+            "empty-head-settings",
+            DocumentHead::new(
+                "empty-head",
+                TabBar::new("empty-head-tabs", "Open items").selected(0).tab(
+                    Tab::new("Connections")
+                        .icon(IconName::Plug)
+                        .on_close("Close Connections", |_, _, _| {}),
+                ),
+            ),
+            "The settings start here, at the same top.",
+        ))
         .into_any_element()
 }
 

@@ -23,7 +23,6 @@ icon_assets!(
         ShieldCheck,
         ShieldQuestionMark,
         SquareSlash,
-        SquareTerminal,
         Trash,
         Wrench,
         CircleCheckBig,
@@ -60,12 +59,14 @@ icon_assets!(
         // A comment on a whole file; adding a reaction to a comment.
         MessageSquarePlus,
         FaceSlightlySmilingPlus,
-        // Where a new session runs: a scratch folder, a new worktree, a repository to clone, and
-        // a search that found nothing.
-        FolderDot,
+        // Where a new session runs: a new worktree, a repository to clone. A scratch folder is
+        // a plain `Folder`, as a session's head shows it, and no match is `Search`, as the other
+        // empty states.
         GitBranchPlus,
         Download,
-        SearchX,
+        // A view shown as a list; a filter on labels.
+        List,
+        Tag,
     ]
 );
 
@@ -126,17 +127,62 @@ mod tests {
         }
     }
 
-    #[test]
-    fn where_a_session_runs_has_its_icons() {
-        use gpui_kit::assets::IconName;
-        for icon in [
-            IconName::FolderDot,
-            IconName::GitBranchPlus,
-            IconName::Download,
-            IconName::SearchX,
-        ] {
-            let path = icon.path();
-            assert!(Assets.load(&path).unwrap().is_some_and(|svg| !svg.is_empty()), "{path}");
+    /// Every icon the workspace's crates name (`IconName::` and a variant), found in their
+    /// sources and tests.
+    fn icons_named() -> std::collections::BTreeSet<String> {
+        fn walk(dir: &std::path::Path, found: &mut std::collections::BTreeSet<String>) {
+            let Ok(entries) = std::fs::read_dir(dir) else { return };
+            for path in entries.flatten().map(|entry| entry.path()) {
+                if path.is_dir() {
+                    walk(&path, found);
+                } else if path.extension().is_some_and(|ext| ext == "rs")
+                    && let Ok(text) = std::fs::read_to_string(&path)
+                {
+                    for (at, _) in text.match_indices("IconName::") {
+                        let name: String = text[at + "IconName::".len()..]
+                            .chars()
+                            .take_while(char::is_ascii_alphanumeric)
+                            .collect();
+                        if name.starts_with(|c: char| c.is_ascii_uppercase()) && name != "ALL" {
+                            found.insert(name);
+                        }
+                    }
+                }
+            }
         }
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the crates directory");
+        let mut found = std::collections::BTreeSet::new();
+        for krate in std::fs::read_dir(crates).expect("the crates").flatten() {
+            walk(&krate.path().join("src"), &mut found);
+            walk(&krate.path().join("tests"), &mut found);
+        }
+        found
+    }
+
+    #[test]
+    fn every_icon_the_crates_name_is_drawn() {
+        use gpui_kit::assets::IconName;
+        let named = icons_named();
+        assert!(named.contains("GitPullRequest"), "the scan finds them: {named:?}");
+        let blank: Vec<_> = named
+            .iter()
+            .filter(|name| {
+                // A name that is no icon is the compiler's to refuse.
+                IconName::ALL
+                    .iter()
+                    .find(|icon| format!("{icon:?}") == **name)
+                    .is_some_and(|icon| {
+                        !Assets
+                            .load(&icon.path())
+                            .is_ok_and(|svg| svg.is_some_and(|svg| !svg.is_empty()))
+                    })
+            })
+            .collect();
+        assert!(
+            blank.is_empty(),
+            "drawn blank: register them in `icon_assets!`: {blank:?}"
+        );
     }
 }

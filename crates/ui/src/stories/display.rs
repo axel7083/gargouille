@@ -651,7 +651,6 @@ fn diff_column(window: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-/// Icons on their own: each tone at each size, then as rows and messages use them.
 /// Where a new session runs: a scratch folder, a new worktree, a repository to clone, a search
 /// that found nothing.
 fn icons_workplace(_: &mut Window, _: &mut App) -> AnyElement {
@@ -667,13 +666,14 @@ fn icons_workplace(_: &mut Window, _: &mut App) -> AnyElement {
         .flex()
         .items_center()
         .gap(Space::Lg)
-        .child(icon(IconName::FolderDot, "Scratch folder"))
+        .child(icon(IconName::Folder, "Scratch folder"))
         .child(icon(IconName::GitBranchPlus, "New worktree"))
         .child(icon(IconName::Download, "Clone"))
-        .child(icon(IconName::SearchX, "No match"))
+        .child(icon(IconName::Search, "No match"))
         .into_any_element()
 }
 
+/// Icons on their own: each tone at each size, then as rows and messages use them.
 fn icons(_: &mut Window, _: &mut App) -> AnyElement {
     let tones = [
         IconTone::Default,

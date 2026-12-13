@@ -181,6 +181,83 @@ fn a_chip_s_button_leaves_it_out_from_the_keyboard_too(cx: &mut TestAppContext) 
     );
 }
 
+/// A start with its settings under the composer: the agent, where it runs, how.
+struct Settled {
+    composer: Entity<ComposerState>,
+}
+
+impl Render for Settled {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let composer = Composer::new("settled-box", &self.composer, "Message to Claude", "Send", "Stop");
+        let setting = |id: &'static str, text: &'static str| {
+            Button::new(id, text)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+        };
+        div().size_full().child(
+            ConversationStart::new("settled", "Start a new session", composer)
+                .setting(setting("agent", "Claude · Opus"))
+                .setting(setting("place", "podman-desktop/podman-desktop"))
+                .setting(setting("worktree", "New worktree"))
+                .suggestion(Button::new("ask", "Sum up the discussion").variant(ButtonVariant::Ghost)),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn the_settings_sit_under_the_composer_before_the_suggestions(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|window, cx| Settled {
+        composer: cx.new(|cx| ComposerState::new("Ask Claude", window, cx)),
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let composer = window.find("settled-box").bounds();
+        let (agent, place, worktree) = (
+            window.find("agent").bounds(),
+            window.find("place").bounds(),
+            window.find("worktree").bounds(),
+        );
+        let ask = window.find("ask").bounds();
+        assert!(agent.top() >= composer.bottom(), "under the composer");
+        assert_eq!(agent.left(), composer.left(), "from its start edge");
+        assert!(
+            agent.right() <= place.left() && place.right() <= worktree.left(),
+            "in a row, in order"
+        );
+        assert_eq!(agent.top(), worktree.top(), "on one line");
+        assert!(ask.top() >= agent.bottom(), "the suggestions after them");
+    });
+}
+
+#[gpui_kit::test]
+fn tab_reaches_the_settings_after_the_composer(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|window, cx| Settled {
+        composer: cx.new(|cx| ComposerState::new("Ask Claude", window, cx)),
+    });
+    let order = cx.update(|window, cx| {
+        window.render_frame(cx);
+        let mut order = Vec::new();
+        for _ in 0..8 {
+            window.focus_next(cx);
+            window.render_frame(cx);
+            for (id, name) in [
+                ("agent", "agent"),
+                ("place", "place"),
+                ("worktree", "worktree"),
+                ("ask", "ask"),
+            ] {
+                if window.find(id).focused() == Some(true) && order.last() != Some(&name) {
+                    order.push(name);
+                }
+            }
+        }
+        order
+    });
+    assert_eq!(order[..4], ["agent", "place", "worktree", "ask"]);
+}
+
 /// A wide document (a view's list), without a margin: the content and its edges.
 struct Wide;
 

@@ -902,6 +902,45 @@ fn conversation_start(window: &mut Window, cx: &mut App) -> AnyElement {
     .into_any_element()
 }
 
+/// A new session, nothing made yet: under the composer, the agent, the repository it runs in and
+/// how (a new worktree), each a menu.
+fn conversation_start_settings(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = window.use_keyed_state("start-settings-state", cx, |window, cx| {
+        ComposerState::new("Ask Claude anything, or @ an item", window, cx)
+    });
+    let setting = |id: &'static str, icon, text: &'static str, menu: fn() -> Menu| {
+        DropdownMenu::new(
+            Button::new(id, text)
+                .leading_icon(icon)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm),
+            move |_, _| menu(),
+        )
+    };
+    crate::ConversationStart::new(
+        "start-settings",
+        "Start a new session",
+        Composer::new("start-settings-composer", &state, "Message to Claude", "Send", "Stop"),
+    )
+    .setting(setting("start-agent", IconName::Bot, "Claude · Opus", || {
+        Menu::new()
+            .item(MenuItem::new("Claude").checked(true))
+            .item(MenuItem::new("OpenCode"))
+    }))
+    .setting(setting(
+        "start-place",
+        IconName::Github,
+        "podman-desktop/podman-desktop",
+        Menu::new,
+    ))
+    .setting(setting("start-worktree", IconName::GitBranch, "New worktree", || {
+        Menu::new()
+            .item(MenuItem::new("New worktree").checked(true))
+            .item(MenuItem::new("Local"))
+    }))
+    .into_any_element()
+}
+
 fn composer(window: &mut Window, cx: &mut App) -> AnyElement {
     let state = composer_with(
         "composer-state",
@@ -1547,6 +1586,12 @@ fn composer_stories() -> Vec<Story> {
             name: "conversation-start",
             size: size(rems(48.), rems(18.)),
             render: conversation_start,
+        },
+        Story {
+            component: "ConversationStart",
+            name: "conversation-start-settings",
+            size: size(rems(48.), rems(14.)),
+            render: conversation_start_settings,
         },
         Story {
             component: "Composer",

@@ -99,8 +99,8 @@ pub struct SessionPanel {
     background: Entity<SessionBackground>,
     /// The last push the user asked for, done.
     pushed: Option<gargouille_model::agent::Pushed>,
-    /// In an item's tab: its brief changing, the row leading the conversation changes.
-    brief_changes: Option<Subscription>,
+    /// In an item's tab: its events or its brief changing, the rows leading the conversation change.
+    lead_changes: Option<Subscription>,
     /// On its start: the items the user removed the chip of, being unlinked
     /// ([`SessionPanel::leave_out`]), until the session no longer lists them.
     unlinking: HashMap<ItemKey, Task<()>>,
@@ -293,7 +293,7 @@ impl SessionPanel {
             changes,
             background,
             pushed: None,
-            brief_changes: None,
+            lead_changes: None,
             unlinking: HashMap::new(),
             left_start: false,
             attachments,
@@ -660,11 +660,16 @@ impl SessionPanel {
         }
     }
 
-    /// In the tab of the item it is about: the brief `item` shows leads the conversation, a row
-    /// before the turns that scrolls with them.
-    pub fn lead_with_brief(&mut self, item: Entity<ItemPanel>, cx: &mut Context<Self>) {
-        self.brief_changes = Some(cx.observe(&item, |panel, item, cx| {
-            if ItemPanel::lead_drawn(&item, cx) != conversation::led_by(&panel.rows) {
+    /// In the tab of the item it is about: what leads `item`'s timeline (its events, then its
+    /// brief) leads the conversation, rows before the turns that scroll with them.
+    pub fn lead_with_item(&mut self, item: Entity<ItemPanel>, cx: &mut Context<Self>) {
+        self.lead_changes = Some(cx.observe(&item, |panel, item, cx| {
+            let led = conversation::untold(
+                ItemPanel::lead_drawn(&item, cx),
+                panel.model.read(cx).entries(),
+                panel.context.home.as_ref(),
+            );
+            if led != conversation::led_by(&panel.rows) {
                 panel.rebuild_rows(cx);
             }
         }));
@@ -700,6 +705,7 @@ impl SessionPanel {
             .brief
             .as_ref()
             .map_or_default(|item| ItemPanel::lead_drawn(item, cx));
+        let led = conversation::untold(led, model.entries(), home);
         let rows = conversation::lead(rows, led);
         let first_seq = model.entries().first().map(|entry| entry.seq);
         let prepended = matches!((self.first_seq, first_seq), (Some(was), Some(now)) if now < was);

@@ -651,25 +651,29 @@ item.event.unassigned.you:
 item.event.unassigned.self:
   en: "%{who} self-unassigned"
 item.event.closed:
-  en: "%{who} closed it"
+  en: "%{who} closed"
 item.event.reopened:
-  en: "%{who} reopened it"
+  en: "%{who} reopened"
 item.event.merged:
-  en: "%{who} merged it"
+  en: "%{who} merged"
 item.event.marked_ready:
-  en: "%{who} marked it ready for review"
+  en: "%{who} marked ready for review"
 item.event.marked_draft:
-  en: "%{who} made it a draft"
+  en: "%{who} marked as draft"
 item.event.renamed:
-  en: "%{who} renamed it to %{to}"
+  en: "%{who} renamed to %{to}"
 item.event.moved:
-  en: "%{who} moved it from %{from} to %{to}"
+  en: "%{who} moved from %{from} to %{to}"
 item.event.moved.to:
-  en: "%{who} moved it to %{to}"
+  en: "%{who} moved to %{to}"
 item.event.changed:
   en: "%{who} set %{field} to %{to}"
 item.event.changed.cleared:
   en: "%{who} cleared %{field}"
+item.event.added:
+  en: "%{who} added %{value} to %{field}"
+item.event.removed:
+  en: "%{who} removed %{value} from %{field}"
 item.more:
   en: "More"
 item.copy_link:

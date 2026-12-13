@@ -122,13 +122,61 @@ pub enum Happened {
         /// The status it reached.
         to: String,
     },
-    /// Another of its fields changed.
+    /// Another of its fields, one holding a single value, changed.
     Changed {
-        /// The field, in the source's words: `priority`, `Fix Version`.
+        /// The field, named as the item's facts name it: `priority`, `type`.
         field: String,
         /// Its new value; empty when cleared.
         to: String,
     },
+    /// A value was added to a field holding several: a fix version, a component.
+    Added {
+        /// The field, named as the item's facts name it: `fix versions`.
+        field: String,
+        /// The value added.
+        value: String,
+    },
+    /// A value was removed from a field holding several.
+    Removed {
+        /// The field, named as the item's facts name it.
+        field: String,
+        /// The value removed.
+        value: String,
+    },
+}
+
+impl Happened {
+    /// Whether it is what the user did in Gargouille as `action` says it: the same act, as its
+    /// source tells it once read again (an approval, a merge, a move to the same status).
+    #[must_use]
+    pub fn is_act(&self, action: &crate::UserAction) -> bool {
+        use crate::UserAction;
+        match (self, action) {
+            (
+                Self::Reviewed {
+                    verdict: ReviewState::Approved,
+                },
+                UserAction::Approved,
+            )
+            | (
+                Self::Reviewed {
+                    verdict: ReviewState::ChangesRequested,
+                },
+                UserAction::RequestedChanges,
+            )
+            | (
+                Self::Reviewed {
+                    verdict: ReviewState::Commented,
+                },
+                UserAction::Reviewed,
+            )
+            | (Self::Merged, UserAction::Merged { .. })
+            | (Self::MarkedReady, UserAction::MarkedReady)
+            | (Self::Closed, UserAction::Closed) => true,
+            (Self::Moved { to, .. }, UserAction::Moved { to: moved }) => to == moved,
+            _ => false,
+        }
+    }
 }
 
 /// A move a ticket's workflow offers.
@@ -759,6 +807,30 @@ mod tests {
         assert_eq!(kept.len(), LATEST_EVENTS);
         assert_eq!(kept.first().map(|event| event.at), Some(Timestamp(10)));
         assert_eq!(kept.last().map(|event| event.at), Some(Timestamp(29)));
+    }
+
+    #[test]
+    fn an_event_is_the_act_the_user_did_in_gargouille_when_it_is_the_same() {
+        use crate::UserAction;
+        let approved = Happened::Reviewed {
+            verdict: ReviewState::Approved,
+        };
+        assert!(approved.is_act(&UserAction::Approved));
+        assert!(!approved.is_act(&UserAction::RequestedChanges));
+        assert!(Happened::Merged.is_act(&UserAction::Merged {
+            into: Some("main".into())
+        }));
+        assert!(Happened::MarkedReady.is_act(&UserAction::MarkedReady));
+        assert!(Happened::Closed.is_act(&UserAction::Closed));
+        let moved = Happened::Moved {
+            from: "To Do".into(),
+            to: "In Progress".into(),
+        };
+        assert!(moved.is_act(&UserAction::Moved {
+            to: "In Progress".into()
+        }));
+        assert!(!moved.is_act(&UserAction::Moved { to: "Done".into() }));
+        assert!(!Happened::Pushed { commits: 1 }.is_act(&UserAction::UpdatedBranch));
     }
 
     #[test]

@@ -528,6 +528,58 @@ fn resource_events_a_gitlab_refuses_leave_the_details() {
 }
 
 #[test]
+fn resource_events_gitlab_fails_to_give_fail_the_read_and_keep_what_was_read() {
+    let (connector, read, _) = connector();
+    let base = "/projects/acme%2Ftools%2Fcli/merge_requests/12";
+    // Recorded before the usual routes: it answers first.
+    read.on(Method::Get, &format!("{base}/resource_state_events"), status(503));
+    merge_request_routes(&read, Ok(r#"{"rules": []}"#));
+
+    assert!(
+        matches!(block_on(connector.details(&request(12), None)), Err(Error::Other(_))),
+        "not an empty history stored over the one read before"
+    );
+}
+
+#[test]
+fn a_title_changed_is_read_from_its_note_without_its_marks() {
+    let notes = serde_json::json!([
+        {"id": 2, "author": {"username": "octo"}, "body": "changed title from **Fix{- the-} crash on start** to **Fix{+ a+} crash on start**", "created_at": "2026-11-30T10:00:00Z", "system": true},
+        {"id": 1, "author": {"username": "octo"}, "body": "changed title from **Draft** to **Ready**", "created_at": "2026-11-30T09:00:00Z", "system": true}
+    ]);
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/projects/acme%2Ftools%2Fcli/merge_requests/12/notes",
+        ok(&notes.to_string(), &[]),
+    );
+    no_resource_events(&read, "/projects/acme%2Ftools%2Fcli/merge_requests/12");
+    merge_request_routes(&read, Ok(r#"{"rules": []}"#));
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    let renamed = |from: &str, to: &str| {
+        (
+            "octo".to_owned(),
+            false,
+            Happened::Renamed {
+                from: from.into(),
+                to: to.into(),
+            },
+        )
+    };
+    assert_eq!(
+        events_in(&sections),
+        [
+            renamed("Draft", "Ready"),
+            renamed("Fix the crash on start", "Fix a crash on start"),
+        ]
+    );
+}
+
+#[test]
 fn approval_rules_a_gitlab_does_not_have_leave_the_reviewers() {
     let (connector, read, _) = connector();
     merge_request_routes(&read, Err(404));

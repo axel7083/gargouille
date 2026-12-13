@@ -129,6 +129,9 @@ pub(crate) struct Named {
 pub(crate) struct User {
     pub account_id: Option<String>,
     pub name: Option<String>,
+    /// Server's key for them (`JIRAUSER10100` on Data Center 8+): what a ticket's changes name
+    /// them by, apart from their name.
+    pub key: Option<String>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub display_name: String,
     /// What kind of account (Cloud): `atlassian` (a person), `app` (an app's: a bot), `customer`.

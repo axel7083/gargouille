@@ -1029,6 +1029,55 @@ fn a_pull_requests_events_come_from_its_timeline_oldest_first() {
 }
 
 #[test]
+fn a_team_asked_is_the_users_only_when_their_teams_say_so() {
+    let teams_asked = r#"[
+        {"event": "review_requested", "actor": {"login": "ada"}, "requested_team": {"slug": "core"},
+         "created_at": "2026-11-25T09:00:00Z"},
+        {"event": "review_requested", "actor": {"login": "ada"}, "requested_team": {"slug": "security"},
+         "created_at": "2026-11-25T09:01:00Z"}]"#;
+    let asked = |sections: &[Section]| -> Vec<(String, bool)> {
+        events_in(sections)
+            .into_iter()
+            .filter_map(|(_, _, what)| match what {
+                Happened::ReviewRequested { reviewer, of_me } => Some((reviewer, of_me)),
+                _ => None,
+            })
+            .collect()
+    };
+    // Their teams known: `core` of Acme is theirs, `security` is not.
+    let (source, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/issues/12/timeline",
+        ok(teams_asked, &[]),
+    );
+    pull_request_routes(&read);
+    let Fetched::Fresh { value, .. } = block_on(source.details(&pull(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+    assert_eq!(
+        asked(&value),
+        [("@core".to_owned(), true), ("@security".to_owned(), false)]
+    );
+    // Their teams unknown (a token that may not list them): no team is said to be theirs.
+    let (source, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/issues/12/timeline",
+        ok(teams_asked, &[]),
+    )
+    .on(Method::Get, "/user/teams", status(404));
+    pull_request_routes(&read);
+    let Fetched::Fresh { value, .. } = block_on(source.details(&pull(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+    assert_eq!(
+        asked(&value),
+        [("@core".to_owned(), false), ("@security".to_owned(), false)]
+    );
+}
+
+#[test]
 fn the_latest_events_of_a_long_timeline_are_read_from_its_last_pages() {
     let (connector, read, _) = connector();
     let last = r#"<https://api.github.com/repositories/1/issues/12/timeline?page=3>; rel="last""#;

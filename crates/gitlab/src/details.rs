@@ -404,7 +404,7 @@ fn is(me: Option<&str>, username: &str) -> bool {
 }
 
 /// What a system note's `body` says happened, as GitLab words it (in English, whatever the
-/// user's language): a push, a review, a review asked, someone assigned. Anything else (labels
+/// user's language): a push, a review, a review asked, someone assigned, a new title. Anything else (labels
 /// and states are resource events) is nothing.
 fn note_events(body: &str, me: Option<&str>) -> Vec<Happened> {
     let line = body.lines().next().unwrap_or_default().trim();
@@ -434,6 +434,18 @@ fn note_events(body: &str, me: Option<&str>) -> Vec<Happened> {
             return vec![Happened::Pushed { commits }];
         }
         return Vec::new();
+    }
+    // `changed title from **Fix{- the-} crash** to **Fix{+ a+} crash**`: each side marks what it
+    // lost or gained.
+    if let Some((from, to)) = line
+        .strip_prefix("changed title from **")
+        .and_then(|rest| rest.strip_suffix("**"))
+        .and_then(|rest| rest.split_once("** to **"))
+    {
+        return vec![Happened::Renamed {
+            from: unmarked(from, "{-", "-}"),
+            to: unmarked(to, "{+", "+}"),
+        }];
     }
     match line {
         "marked this merge request as **ready**" => return vec![Happened::MarkedReady],
@@ -478,6 +490,11 @@ fn note_events(body: &str, me: Option<&str>) -> Vec<Happened> {
     assigned.chain(unassigned).collect()
 }
 
+/// `title` without the marks `open` and `close` put around what changed: what it says.
+fn unmarked(title: &str, open: &str, close: &str) -> String {
+    title.replace(open, "").replace(close, "")
+}
+
 /// The latest changes of state and labels of the item at `base`, as events; none where GitLab
 /// does not keep them or does not let the user read them.
 async fn resource_events(transport: &dyn Transport, base: &str, me: Option<&str>) -> Result<Vec<SourceEvent>> {
@@ -515,17 +532,19 @@ async fn resource_events(transport: &dyn Transport, base: &str, me: Option<&str>
     Ok(states.chain(labels).collect())
 }
 
-/// The latest pages of a list of resource events at `path`; none when GitLab refuses it (an older
-/// GitLab, a project that hides them).
+/// The latest pages of a list of resource events at `path`; none when GitLab does not offer it (an
+/// older GitLab, a project that hides them).
 async fn resource<T: serde::de::DeserializeOwned>(transport: &dyn Transport, path: String) -> Result<Vec<T>> {
     let first = Request::get(path).query("per_page", EVENTS_PAGE.to_string());
     match last_pages(transport, first, EVENTS_PAGE).await {
         Ok(events) => Ok(events),
-        Err(error @ (Error::RateLimited { .. } | Error::Unreachable(_))) => Err(error),
-        Err(error) => {
+        // Not offered here: an older GitLab, a project that hides them.
+        Err(error @ (Error::NotFound | Error::Unauthorized(_))) => {
             tracing::debug!("an item's resource events are not read: {error}");
             Ok(Vec::new())
         }
+        // Anything else fails the read: what was read before stays.
+        Err(error) => Err(error),
     }
 }
 

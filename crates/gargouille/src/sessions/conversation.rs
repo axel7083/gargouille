@@ -210,6 +210,32 @@ pub(crate) fn lead(mut rows: Vec<ConvRow>, lead: Lead) -> Vec<ConvRow> {
     rows
 }
 
+/// `lead` without the source's events the conversation tells already (`entries`): each act of the
+/// user's on `home` it holds (a session's item event: "You approved") is the one source event of
+/// the same act by the user nearest to it in time, told once, among the turns where it happened.
+pub(crate) fn untold(mut lead: Lead, entries: &[TranscriptEntry], home: Option<&ItemKey>) -> Lead {
+    let Some(home) = home else { return lead };
+    for entry in entries {
+        let Entry::ItemEvent(event) = &entry.entry else {
+            continue;
+        };
+        if &event.item != home {
+            continue;
+        }
+        let nearest = lead
+            .events
+            .iter()
+            .enumerate()
+            .filter(|(_, shown)| shown.by_me && shown.what.is_act(&event.action))
+            .min_by_key(|(_, shown)| (shown.at.0 - entry.at.0).abs())
+            .map(|(at, _)| at);
+        if let Some(at) = nearest {
+            lead.events.remove(at);
+        }
+    }
+    lead
+}
+
 /// What leads `rows`, as [`lead`] put it.
 pub(crate) fn led_by(rows: &[ConvRow]) -> Lead {
     let mut led = Lead::default();
@@ -841,7 +867,58 @@ mod tests {
             at: Timestamp(minute * 60_000),
             icon: IconName::Eye,
             text: said.to_owned().into(),
+            by_me: false,
+            what: gargouille_model::Happened::ForcePushed,
         }
+    }
+
+    /// The user's approval, as its source tells it at `minute`.
+    fn approval(minute: i64) -> EventShown {
+        EventShown {
+            by_me: true,
+            what: gargouille_model::Happened::Reviewed {
+                verdict: gargouille_model::ReviewState::Approved,
+            },
+            ..happened(minute, "You approved")
+        }
+    }
+
+    #[test]
+    fn what_the_conversation_tells_the_user_did_is_not_told_again_before_the_brief() {
+        let home = ItemKey::change("github", "github.com", "acme/widget", 12);
+        let approved = |seq, minute: i64, item: &ItemKey| TranscriptEntry {
+            at: Timestamp(minute * 60_000),
+            ..entry(
+                seq,
+                Entry::ItemEvent(gargouille_model::ItemEvent {
+                    item: item.clone(),
+                    action: UserAction::Approved,
+                }),
+            )
+        };
+        let asked = happened(1, "ada requested your review");
+        let lead = Lead {
+            events: vec![asked.clone(), approval(2), approval(40)],
+            brief: None,
+        };
+        // Approved in Gargouille at 41: the source's approval at 40 is that one, told among the
+        // turns; the one at 2 was given elsewhere and stays.
+        let told = untold(lead.clone(), &[approved(1, 41, &home)], Some(&home));
+        assert_eq!(told.events, [asked.clone(), approval(2)]);
+        // On another item, or someone else's approval: nothing is left out.
+        let other = ItemKey::change("github", "github.com", "acme/widget", 13);
+        assert_eq!(untold(lead.clone(), &[approved(1, 41, &other)], Some(&home)), lead);
+        let theirs = Lead {
+            events: vec![EventShown {
+                by_me: false,
+                ..approval(40)
+            }],
+            brief: None,
+        };
+        assert_eq!(untold(theirs.clone(), &[approved(1, 41, &home)], Some(&home)), theirs);
+        // Each act told is one event of the source's: two approvals here leave none.
+        let twice = untold(lead, &[approved(1, 41, &home), approved(2, 3, &home)], Some(&home));
+        assert_eq!(twice.events, [asked]);
     }
 
     #[test]

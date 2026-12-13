@@ -194,7 +194,8 @@ pub trait Transport: Send + Sync {
 }
 
 /// The entries at the end of a list a source keeps oldest first, from its `first` page: the last
-/// page (by the `Link` header), and the page before it when the last holds fewer than `want`.
+/// page (by the `Link` header), and the page before it when the last holds fewer than `want` (the
+/// first page's answer when that is the first, not asked again).
 ///
 /// # Errors
 ///
@@ -209,7 +210,13 @@ pub async fn last_pages<T: DeserializeOwned>(transport: &dyn Transport, first: R
     if page.len() < want
         && let Some(previous) = last.prev_page()
     {
-        let mut before: Vec<T> = transport.send(Request::get(previous)).await?.json()?;
+        // The page before the last is the first, already read: not asked again.
+        let first_again = last.header("link").and_then(|header| link(header, "first")) == Some(previous.clone());
+        let mut before: Vec<T> = if first_again {
+            first.json()?
+        } else {
+            transport.send(Request::get(previous)).await?.json()?
+        };
         before.append(&mut page);
         page = before;
     }
@@ -733,6 +740,21 @@ fn link(header: &str, rel: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_pages_ask_for_the_first_once() {
+        use crate::replay::{Replay, ok};
+        let replay = Replay::default();
+        let base = "https://api.example.com/items";
+        let last = format!(r#"<{base}?page=2>; rel="last", <{base}?page=1>; rel="first""#);
+        let from_last = format!(r#"<{base}?page=1>; rel="prev", <{base}?page=1>; rel="first""#);
+        replay
+            .on(Method::Get, "/items", ok("[1, 2, 3]", &[("link", &last)]))
+            .on(Method::Get, "/items?page=2", ok("[4]", &[("link", &from_last)]));
+        let read: Vec<u32> = futures::executor::block_on(last_pages(&replay, Request::get("/items"), 3)).unwrap();
+        assert_eq!(read, [1, 2, 3, 4]);
+        assert_eq!(replay.sent().len(), 2, "page 1 is not asked twice");
+    }
 
     #[test]
     fn a_picture_is_on_a_connections_host_only_over_https_at_that_host_and_port() {

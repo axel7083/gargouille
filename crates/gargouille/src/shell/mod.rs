@@ -172,7 +172,7 @@ impl ItemTab {
         let item = self.panel.clone();
         conversation
             .panel
-            .update(cx, |panel, cx| panel.lead_with_brief(item, cx));
+            .update(cx, |panel, cx| panel.lead_with_item(item, cx));
         self.conversation = Some(conversation);
     }
 }
@@ -2206,7 +2206,9 @@ impl Shell {
                             .pt(Space::Md)
                             .flex()
                             .flex_col()
-                            .gap(Space::Sm)
+                            // The conversation's rows' gap: the timeline keeps its pitch once
+                            // the conversation takes the column.
+                            .gap(Space::Md)
                             .children(events.iter().enumerate().map(|(n, event)| event.marker(n, now)))
                     })
                 })

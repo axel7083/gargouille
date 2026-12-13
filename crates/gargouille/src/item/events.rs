@@ -16,6 +16,10 @@ pub struct EventShown {
     pub(crate) icon: IconName,
     /// What happened: "ada requested your review".
     pub(crate) text: SharedString,
+    /// The user did it.
+    pub(crate) by_me: bool,
+    /// What happened, as its source told it: what a conversation telling the same act matches.
+    pub(crate) what: Happened,
 }
 
 impl EventShown {
@@ -46,7 +50,7 @@ fn event_shown(event: &SourceEvent) -> EventShown {
         event.actor.clone()
     };
     let (key, icon) = key_and_icon(event);
-    let (mut whom, mut label, mut from, mut to, mut field, mut count) = ("", "", "", "", "", 0);
+    let (mut whom, mut label, mut from, mut to, mut field, mut value, mut count) = ("", "", "", "", "", "", 0);
     match &event.what {
         Happened::ReviewRequested { reviewer: person, .. }
         | Happened::ReviewRequestRemoved { reviewer: person, .. }
@@ -56,6 +60,9 @@ fn event_shown(event: &SourceEvent) -> EventShown {
         Happened::Labelled { label: name } | Happened::Unlabelled { label: name } => label = name,
         Happened::Renamed { from: was, to: is } | Happened::Moved { from: was, to: is } => (from, to) = (was, is),
         Happened::Changed { field: name, to: is } => (field, to) = (name, is),
+        Happened::Added { field: name, value: it } | Happened::Removed { field: name, value: it } => {
+            (field, value) = (name, it);
+        }
         _ => {}
     }
     let said = rust_i18n::t!(
@@ -66,12 +73,15 @@ fn event_shown(event: &SourceEvent) -> EventShown {
         label = label,
         from = from,
         to = to,
-        field = field
+        field = field,
+        value = value
     );
     EventShown {
         at: event.at,
         icon,
         text: said.into_owned().into(),
+        by_me: event.by_me,
+        what: event.what.clone(),
     }
 }
 
@@ -124,6 +134,8 @@ fn key_and_icon(event: &SourceEvent) -> (String, IconName) {
         Happened::Moved { .. } => ("item.event.moved", IconName::ArrowRight),
         Happened::Changed { to, .. } if to.is_empty() => ("item.event.changed.cleared", IconName::Pencil),
         Happened::Changed { .. } => ("item.event.changed", IconName::Pencil),
+        Happened::Added { .. } => ("item.event.added", IconName::Pencil),
+        Happened::Removed { .. } => ("item.event.removed", IconName::Pencil),
     };
     (key.to_owned(), icon)
 }
@@ -212,7 +224,23 @@ mod tests {
                 }
             )
             .0,
-            "Rae moved it from To Do to In Progress"
+            "Rae moved from To Do to In Progress"
+        );
+        // As a conversation says what the user did there (#582).
+        assert_eq!(said("me", true, Happened::Merged).0, "You merged");
+        assert_eq!(said("me", true, Happened::Closed).0, "You closed");
+        assert_eq!(said("me", true, Happened::MarkedReady).0, "You marked ready for review");
+        assert_eq!(
+            said(
+                "Rae",
+                false,
+                Happened::Removed {
+                    field: "fix versions".into(),
+                    value: "4.17".into()
+                }
+            )
+            .0,
+            "Rae removed 4.17 from fix versions"
         );
         assert_eq!(
             said(

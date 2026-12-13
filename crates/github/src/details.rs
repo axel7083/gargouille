@@ -318,7 +318,7 @@ async fn comments(transport: &dyn Transport, base: &str, number: u64) -> Result<
 }
 
 /// The latest events of issue or pull request `number`, oldest first, from its timeline (its end:
-/// the last two pages); the user's (`me`) said so, a team of `owner` asked possibly theirs.
+/// the last two pages); the user's (`me`) said so, a team of `owner` asked theirs when known.
 async fn events(
     transport: &dyn Transport,
     base: &str,
@@ -413,7 +413,8 @@ fn timeline_event(
                 (Some(user), _) => (user.login.clone(), is_me(&user.login)),
                 (None, Some(team)) => (
                     format!("@{}", team.slug),
-                    me.is_some_and(|me| me.may_be_in(owner, &team.slug)),
+                    // What happened says only what is known: a team of theirs, not one that may be.
+                    me.is_some_and(|me| me.in_team(owner, &team.slug)),
                 ),
                 (None, None) => return None,
             };

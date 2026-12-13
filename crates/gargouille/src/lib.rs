@@ -10,7 +10,9 @@ use std::time::Duration;
 use gargouille_engine::Engine;
 use gargouille_platform::instance::{self, Instance};
 use gargouille_platform::{AppIdentity, Paths};
-use gargouille_ui::{AppFrame, SidePanelWidth, TitleBar, WindowControlLabels, theme, tokens::Width};
+use gargouille_ui::{
+    AppFrame, FocusCommandPalette, SidePanelWidth, TitleBar, WindowControlLabels, theme, tokens::Width,
+};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -24,6 +26,7 @@ pub mod inbox;
 pub mod item;
 pub mod live;
 pub mod notifications;
+pub mod palette;
 pub mod review;
 pub mod sessions;
 pub mod settings;
@@ -69,7 +72,9 @@ gpui_kit::actions!(
         /// Closes the active tab.
         CloseTab,
         /// Collapses the side panel, or shows it collapsed.
-        ToggleSidePanel
+        ToggleSidePanel,
+        /// Starts a new session, in the form that asks where and with which agent.
+        NewSession
     ]
 );
 
@@ -95,6 +100,11 @@ const CLOSE_TAB_KEYS: &str = "ctrl-w";
 const SIDE_PANEL_KEYS: &str = "cmd-b";
 #[cfg(not(target_os = "macos"))]
 const SIDE_PANEL_KEYS: &str = "ctrl-b";
+/// The command palette's shortcuts: the first is the one its field shows.
+#[cfg(target_os = "macos")]
+const PALETTE_KEYS: [&str; 2] = ["cmd-k", "cmd-shift-p"];
+#[cfg(not(target_os = "macos"))]
+const PALETTE_KEYS: [&str; 2] = ["ctrl-k", "ctrl-shift-p"];
 /// The key context of the main window, where its shortcuts apply.
 const WORKSPACE: &str = "Workspace";
 /// How long a restart waits, each time, for the old engine to be let go of; and how many times.
@@ -140,6 +150,9 @@ pub fn init(cx: &mut App) -> anyhow::Result<()> {
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(WORKSPACE)),
         KeyBinding::new(CLOSE_TAB_KEYS, CloseTab, Some(WORKSPACE)),
         KeyBinding::new(SIDE_PANEL_KEYS, ToggleSidePanel, Some(WORKSPACE)),
+        // The second first: of an action's bindings, the last bound is the one shown.
+        KeyBinding::new(PALETTE_KEYS[1], FocusCommandPalette, Some(WORKSPACE)),
+        KeyBinding::new(PALETTE_KEYS[0], FocusCommandPalette, Some(WORKSPACE)),
         // On the inbox's row selected, as its menu's entries.
         KeyBinding::new("n", inbox::MoveToNeedsMe, Some(inbox::KEY_CONTEXT)),
         KeyBinding::new("l", inbox::MoveToLater, Some(inbox::KEY_CONTEXT)),
@@ -625,11 +638,17 @@ struct WindowTitle(SharedString);
 
 impl Global for WindowTitle {}
 
-/// The title bar over `window` where the app decorates it (on Linux; GNOME on Wayland leaves it
-/// no choice), none where the system draws its own. Dragging it moves the window, a double click
-/// maximises it; its Close closes as the system's would, so Gargouille may keep running or ask.
+/// Whether the app draws `window`'s title bar: where it decorates the window (on Linux; GNOME on
+/// Wayland leaves it no choice), not where the system draws its own.
+pub(crate) fn draws_title_bar(window: &Window) -> bool {
+    matches!(window.window_decorations(), Decorations::Client { .. })
+}
+
+/// The title bar over `window` where the app decorates it ([`draws_title_bar`]), none where the
+/// system draws its own. Dragging it moves the window, a double click maximises it; its Close
+/// closes as the system's would, so Gargouille may keep running or ask.
 pub(crate) fn title_bar(window: &Window, cx: &App) -> Option<TitleBar> {
-    if !matches!(window.window_decorations(), Decorations::Client { .. }) {
+    if !draws_title_bar(window) {
         return None;
     }
     let title = cx
@@ -709,6 +728,12 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|workspace, _: &CloseTab, _, cx| {
                 workspace.with_shell(cx, Shell::close_active);
+            }))
+            .on_action(cx.listener(|workspace, _: &NewSession, window, cx| {
+                workspace.with_shell(cx, |shell, cx| shell.new_session(window, cx));
+            }))
+            .on_action(cx.listener(|workspace, _: &FocusCommandPalette, window, cx| {
+                workspace.with_shell(cx, |shell, cx| shell.focus_palette(window, cx));
             }))
             .size_full()
             .bg(cx.theme().background)

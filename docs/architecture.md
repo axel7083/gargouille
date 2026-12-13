@@ -76,7 +76,9 @@ engine.agent_events() ──▶ what each agent says it is doing (running, needs
   a `PaletteItem { item, found }`:
   - a link pasted, as a source kind reads it (`SourceKind::parse_link`), gives its item alone
     when it is stored (`PaletteMatch::Link`); when it is not, it is named
-    (`PaletteResults::link`), nothing read: `fetch_item` reads it when the user opens it;
+    (`PaletteResults::link`), nothing read: `read_item` reads it when the user opens it (as
+    `fetch_item` does, but asked whatever failed or was missed lately, and joining a read of the
+    same key in flight rather than refused by it: the user asked);
   - otherwise the stored items whose reference, as their kind writes it, is the text come first
     (`PaletteMatch::Reference`: `acme/widget#12`, `!88`, `KEY-12`, whatever the case; `#12` of
     any repository; a bare `12` is text), then the full-text index's matches

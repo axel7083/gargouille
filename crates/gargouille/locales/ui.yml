@@ -2472,3 +2472,97 @@ review.send.send:
   en: Send to the agent
 review.summary.placeholder:
   en: Leave a summary (optional)
+command.place.inbox:
+  en: Go to the inbox
+command.place.agents:
+  en: Go to the agents
+command.place.views:
+  en: Go to the views
+command.place.settings:
+  en: Open the settings
+command.group.places:
+  en: Places
+command.group.agents:
+  en: Agents
+command.group.window:
+  en: Window
+command.group.tabs:
+  en: Tabs
+command.group.item:
+  en: "The open tab · %{reference}"
+command.new_session:
+  en: Start a new session
+command.side_panel.hide:
+  en: Hide the side panel
+command.side_panel.show:
+  en: Show the side panel
+command.tab.next:
+  en: Next tab
+command.tab.previous:
+  en: Previous tab
+command.tab.close:
+  en: Close the tab
+palette.placeholder:
+  en: Type a command or an item, or paste a link
+palette.label:
+  en: Search commands and items
+palette.results:
+  en: Results
+palette.position:
+  en: "%{at} of %{count}"
+palette.commands:
+  en: Commands
+palette.items:
+  en: Items
+palette.deep:
+  en: In descriptions and comments
+palette.deep.description:
+  en: In the description
+palette.deep.comment:
+  en: In a comment
+palette.link:
+  en: Link
+palette.link.open:
+  en: "Open %{reference}"
+palette.link.detail:
+  en: "%{host} · read from %{source} when you open it"
+palette.link.reading:
+  en: "Reading it from %{source}…"
+palette.link.not_found:
+  en: "%{source} has no such item, or it can't be read now."
+palette.link.failed:
+  en: "%{source} could not be read: %{error}"
+palette.forges:
+  en: Search the forges
+palette.forge.search:
+  en: "Search %{source} for “%{text}”"
+palette.forge.detail:
+  en: "Asks %{source}: nothing is sent before you choose it"
+palette.forge.searching:
+  en: "Searching %{source}…"
+palette.forge.failed:
+  en: "%{source} could not search: %{error}"
+palette.retry:
+  en: Try again
+palette.nothing.title:
+  en: "Nothing matches “%{text}”"
+palette.nothing.description:
+  en: No command, and no title, description or comment in your items.
+palette.status.results.one:
+  en: "%{count} result"
+palette.status.results.other:
+  en: "%{count} results"
+palette.status.nothing.one:
+  en: "No match, %{count} search"
+palette.status.nothing.other:
+  en: "No match, %{count} searches"
+palette.status.searching:
+  en: ", searching %{source}"
+palette.status.failed:
+  en: ", %{source} failed"
+palette.status.reading:
+  en: Reading the link
+palette.forge.count:
+  en: "%{count} · %{above} above"
+palette.status.search_failed:
+  en: "Your items could not be searched: %{error}"

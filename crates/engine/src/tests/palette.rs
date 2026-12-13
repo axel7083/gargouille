@@ -392,3 +392,44 @@ fn a_search_rate_limited_passes_by_searches_only() {
     );
     assert_eq!(*script.searched.lock().unwrap(), ["crash"], "a search still asked");
 }
+
+#[test]
+fn a_link_the_user_opens_is_read_again_whatever_failed_before() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    *script.lookup_error.lock().unwrap() = Some(SourceError::Other("the forge is down".into()));
+    let engine = start_idle(&dir, &script);
+
+    assert!(block_on(engine.read_item(key(9))).is_err(), "the read failed");
+    script.found.lock().unwrap().push(titled(9, "Read from the source"));
+    assert_eq!(
+        block_on(engine.fetch_item(key(9))).unwrap(),
+        None,
+        "what a text names is not asked again so soon"
+    );
+    assert_eq!(script.looked_up.lock().unwrap().len(), 1);
+    let opened = block_on(engine.read_item(key(9)))
+        .unwrap()
+        .expect("asked by the user: read again");
+    assert_eq!(opened.title, "Read from the source");
+    assert_eq!(*script.looked_up.lock().unwrap(), [key(9), key(9)]);
+}
+
+#[test]
+fn a_link_opened_twice_at_once_is_read_for_both() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script.found.lock().unwrap().push(titled(9, "Read from the source"));
+    let engine = start_idle(&dir, &script);
+
+    let (first, second) = block_on(futures::future::join(
+        engine.read_item(key(9)),
+        engine.read_item(key(9)),
+    ));
+    assert_eq!(first.unwrap().map(|item| item.key), Some(key(9)));
+    assert_eq!(
+        second.unwrap().map(|item| item.key),
+        Some(key(9)),
+        "the second waits for the first"
+    );
+}

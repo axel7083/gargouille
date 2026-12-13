@@ -26,9 +26,10 @@ gpui_kit::actions!(
 ///
 /// Escape empties the field, then leaves: the focus goes back where it was before it came in, by
 /// the keys or a click on the field ([`SearchListEvent::Dismiss`](crate::SearchListEvent::Dismiss)
-/// needs nothing from its owner). A result that opens something (an item in a tab) closes it
-/// with [`SearchListState::dismiss_to`], the focus handed to what opened. Its results are no lower than the window: in a low window, at a
-/// large text size, the list scrolls and the count under it stays in sight.
+/// needs nothing from its owner). When a result opens something (an item in a tab), its owner
+/// closes it with [`SearchListState::dismiss_to`], the focus handed to what opened. Its results
+/// are no lower than the window: in a low window, at a large text size, the list scrolls and the
+/// count under it stays in sight.
 #[derive(IntoElement)]
 pub struct CommandPalette {
     id: ElementId,

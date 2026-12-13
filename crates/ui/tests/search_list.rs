@@ -254,12 +254,15 @@ fn a_choice_that_opens_something_hands_it_the_focus_and_escape_still_brings_it_b
         assert_eq!(
             shell.events[shell.events.len() - 2..],
             [SearchListEvent::Confirm(1), SearchListEvent::Query("".into())],
-            "its owner, who closed it, hears the choice and the field emptied, no Dismiss"
+            "its owner, who closed it, hears the choice and the field emptied"
+        );
+        assert!(
+            !shell.events.contains(&SearchListEvent::Dismiss),
+            "nor Dismiss: the focus did not go back"
         );
     });
 
-    // From where the focus was handed, the keys come in again: Escape brings it back there, not
-    // where it was before the earlier choice.
+    // From where the focus was handed, the keys come in again: Escape brings it back there.
     focus(&shell, cx);
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();

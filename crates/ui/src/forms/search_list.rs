@@ -329,6 +329,10 @@ impl SearchListState {
     /// the focus to `focus` rather than back where it was: a choice that opens something (an
     /// item's composer, a tab) gives it the keys. Its owner, who closes it, is not told
     /// [`SearchListEvent::Dismiss`]; Escape and a click elsewhere still behave as before.
+    ///
+    /// For a list its owner closes itself, as the [`CommandPalette`](crate::CommandPalette)'s; a
+    /// picker in a popover ([`SessionSetting::search`](crate::SessionSetting::search)) closes
+    /// through its popover, which brings the focus back to its button.
     pub fn dismiss_to(&mut self, focus: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
         self.back = None;
         self.reset(window, cx);

@@ -1148,7 +1148,7 @@ impl SearchList {
                     count: targets.len(),
                     selected: cursor == Some(place),
                 };
-                match (lines[at], place) {
+                let line = match (lines[at], place) {
                     (Line::Heading(section), _) => heading_line(&sections[section], cx),
                     (Line::Row(section, row), Some(place)) => {
                         let Target::Result { at: result, .. } = targets[place] else {
@@ -1167,7 +1167,11 @@ impl SearchList {
                     },
                     (Line::Waiting, _) => waiting_line(&line_id, cx),
                     _ => div().into_any_element(),
-                }
+                };
+                // Its sides: the room where the list's scrollbar is caught
+                // ([`ScrollbarWidth::Reach`](crate::tokens::ScrollbarWidth)) with an item's own,
+                // and the same at its start.
+                div().px(Space::Xs).child(line).into_any_element()
             })
             .options(options)
             .selected(cursor)
@@ -1228,12 +1232,14 @@ impl SearchList {
         let height = self.list_height(sections, lines, room, window, cx);
         let list = self.list(sections, lines, targets, cursor, height, cx);
         let empty = self.empty.as_ref().map(|empty| empty(window, cx));
+        // Its lines keep their sides themselves (the room where the list's scrollbar is caught);
+        // what is around them, the same.
         div()
             .flex()
             .flex_col()
-            .children(empty)
+            .children(empty.map(|empty| div().px(Space::Xs).child(empty)))
             .when(!lines.is_empty(), |popup| popup.child(list))
-            .child(self.footer(current, cx))
+            .child(div().px(Space::Xs).child(self.footer(current, cx)))
     }
 
     /// How tall its results may be: all its room but what is not the results, which keeps its
@@ -1433,7 +1439,7 @@ impl RenderOnce for SearchList {
                         .test_support()
                         .occlude()
                         .mt(Space::Xs)
-                        .p(Space::Xs)
+                        .py(Space::Xs)
                         .popover_style(cx)
                         .into_any_element()
                 }

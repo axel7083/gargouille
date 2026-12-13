@@ -15,7 +15,7 @@ use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 
 use super::choosing::{Choice, Choosing, ChosenChange, Cursor, Multi, cursor};
 use crate::keyboard::{self, Move};
-use crate::tokens::{Radius, Space};
+use crate::tokens::{Radius, ScrollbarWidth};
 
 type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App) -> bool>;
@@ -736,6 +736,7 @@ impl RenderOnce for ListBox {
             (scroll, build)
         });
         let reveal = rows.as_ref().map(|(scroll, _)| scroll.clone());
+        let rem = window.rem_size();
         let keyed = choosing.clone();
         let clicked = choosing.zip(self.focus.clone());
         let lines = options.clone();
@@ -795,16 +796,26 @@ impl RenderOnce for ListBox {
                                 None => drawn,
                             }
                         })
+                        // Its rows reach both its edges: the scrollbar takes no room of its
+                        // own, so nothing moves as it comes or goes.
                         .size_full()
-                        .min_h_0()
-                        // The scrollbar's room: it hides nothing at the end of the rows.
-                        .pr(Space::Md),
+                        .min_h_0(),
                     )
-                    // At the rows' right, in the theme's colours: as the kit's scroll areas show
-                    // theirs.
+                    // Over the rows' end, at the list's edge, in the theme's colours: thin at
+                    // rest, wider under the pointer. The rows keep its reach clear at their end
+                    // ([`ScrollbarWidth`]), so it hides none of what they show.
                     .child(
                         Scrollbar::vertical(&scroll.rows)
                             .id("scrollbar")
+                            .styles(|styles| {
+                                let width = |width: ScrollbarWidth| width.rems().to_pixels(rem);
+                                let hover = width(ScrollbarWidth::Hover);
+                                styles
+                                    .track(|track| track.width(width(ScrollbarWidth::Reach)))
+                                    .thumb(|bar| bar.width(width(ScrollbarWidth::Rest)).inset(Pixels::ZERO))
+                                    .thumb_hover(|bar| bar.width(hover))
+                                    .thumb_active(|bar| bar.width(hover))
+                            })
                             .when_some(scrollbar, Scrollbar::mode),
                     ),
                 None => list.children(self.children),

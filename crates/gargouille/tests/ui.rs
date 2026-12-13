@@ -21238,13 +21238,22 @@ fn the_open_item_s_actions_are_commands_while_it_is_open(cx: &mut TestAppContext
         .unwrap();
     wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
 
-    // Nothing typed, the first result is no write: the item's commands follow the app's.
+    // Nothing typed, the first result is no write: the item opened lately, then the app's
+    // commands, the item's after them.
     palette_find(cx, window, "");
+    wait_until(cx, window, |window, _| !palette_rows(window, "recent").is_empty());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(palette_rows(window, "recent"), ["acme/widget#1, Change 1"]);
+        let rows = palette_rows(window, "commands");
+        assert_eq!(rows[0], "Go to the inbox", "{rows:?}");
+    })
+    .unwrap();
+    cx.simulate_input(window, "tab");
+    cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         let rows = palette_rows(window, "commands");
-        assert_eq!(rows[0], "Go to the inbox", "{rows:?}");
-        assert!(rows.contains(&"Done, acme/widget#1".to_owned()), "{rows:?}");
         assert!(rows.contains(&"Close the tab".to_owned()), "{rows:?}");
         assert!(
             !rows.contains(&"Next tab".to_owned()),
@@ -21252,6 +21261,9 @@ fn the_open_item_s_actions_are_commands_while_it_is_open(cx: &mut TestAppContext
         );
     })
     .unwrap();
+    for _ in 0.."tab".len() {
+        cx.simulate_keystrokes(window, "backspace");
+    }
     cx.simulate_input(window, "done");
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
@@ -21598,4 +21610,80 @@ fn the_new_session_command_opens_a_draft_its_field_with_the_keys(cx: &mut TestAp
             .unwrap(),
         "not the old form"
     );
+}
+
+#[gpui_kit::test]
+fn nothing_typed_the_palette_lists_the_items_opened_lately_first_and_keeps_them_across_a_restart(
+    cx: &mut TestAppContext,
+) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![
+        entry(1, Reason::ReviewRequested),
+        entry(2, Reason::Mention),
+        entry(3, Reason::Mention),
+    ];
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    decorate_client_side(cx, window);
+    wait_until(cx, window, |window, _| {
+        window.try_find(child("palette", "field")).is_some() && window.try_find(row_id(3)).is_some()
+    });
+    palette_find(cx, window, "");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(palette_rows(window, "recent").is_empty(), "nothing opened yet");
+    })
+    .unwrap();
+    cx.simulate_keystrokes(window, "escape");
+    cx.run_until_parked();
+
+    // Opened, then closed: the latest first.
+    click(cx, window, row_id(2));
+    click(cx, window, row_id(1));
+    for _ in 0..2 {
+        cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
+        cx.run_until_parked();
+    }
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new(), "both closed");
+    palette_find(cx, window, "");
+    wait_until(cx, window, |window, _| palette_rows(window, "recent").len() == 2);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            palette_rows(window, "recent"),
+            ["acme/widget#1, Change 1", "acme/widget#2, Change 2"]
+        );
+        let (recent, commands) = (window.find("palette-recent-0"), window.find("palette-commands-0"));
+        assert!(
+            recent.bounds().bottom() <= commands.bounds().top(),
+            "before the commands"
+        );
+    })
+    .unwrap();
+    // Typed, then emptied: nothing typed again, the same list.
+    cx.simulate_input(window, "a");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(palette_rows(window, "recent").is_empty(), "not while text is typed");
+    })
+    .unwrap();
+    cx.simulate_keystrokes(window, "backspace");
+    wait_until(cx, window, |window, _| palette_rows(window, "recent").len() == 2);
+    // The arrows start on the first: Enter opens it.
+    cx.simulate_keystrokes(window, "enter");
+    cx.run_until_parked();
+    assert_eq!(tabs(cx, window), [("acme/widget#1".to_owned(), true)]);
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
+    cx.run_until_parked();
+
+    // A new engine reads them back.
+    cx.update(|cx| workspace.update(cx, Workspace::restart));
+    cx.run_until_parked();
+    wait_until(cx, window, |window, _| {
+        window.try_find(child("palette", "field")).is_some() && window.try_find(row_id(3)).is_some()
+    });
+    palette_find(cx, window, "");
+    wait_until(cx, window, |window, _| {
+        palette_rows(window, "recent") == ["acme/widget#1, Change 1", "acme/widget#2, Change 2"]
+    });
 }

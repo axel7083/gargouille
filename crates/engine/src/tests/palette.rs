@@ -49,7 +49,7 @@ fn by(results: &PaletteResults) -> Vec<(ItemKey, Option<SearchField>)> {
         .map(|found| {
             let field = match &found.found {
                 PaletteMatch::Text { field, .. } => Some(*field),
-                PaletteMatch::Reference | PaletteMatch::Link => None,
+                PaletteMatch::Reference | PaletteMatch::Link | PaletteMatch::Recent => None,
             };
             (found.item.key.clone(), field)
         })
@@ -432,4 +432,54 @@ fn a_link_opened_twice_at_once_is_read_for_both() {
         Some(key(9)),
         "the second waits for the first"
     );
+}
+
+#[test]
+fn nothing_typed_lists_the_items_opened_lately_the_latest_first_across_restarts() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    {
+        let engine = start_idle(&dir, &script);
+        store(&engine, &[titled(1, "First"), titled(2, "Second"), titled(3, "Third")]);
+        assert!(search(&engine, "").items.is_empty(), "nothing opened yet");
+        for number in [2, 1, 3, 1] {
+            block_on(engine.item_opened(key(number))).unwrap();
+        }
+        let results = search(&engine, "");
+        assert_eq!(
+            found(&results),
+            [
+                (key(1), PaletteMatch::Recent),
+                (key(3), PaletteMatch::Recent),
+                (key(2), PaletteMatch::Recent)
+            ],
+            "the latest first, each once"
+        );
+        assert_eq!(
+            found(&search(&engine, "  ")),
+            found(&results),
+            "blanks are nothing typed"
+        );
+    }
+    let engine = start_idle(&dir, &script);
+    assert_eq!(
+        keys(&search(&engine, "")),
+        [key(1), key(3), key(2)],
+        "kept across a restart"
+    );
+}
+
+#[test]
+fn the_items_opened_lately_are_a_short_list() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let engine = start_idle(&dir, &script);
+    let items: Vec<Item> = (1..=10).map(|number| titled(number, "An item")).collect();
+    store(&engine, &items);
+    for number in 1..=10 {
+        block_on(engine.item_opened(key(number))).unwrap();
+    }
+    let listed = keys(&search(&engine, ""));
+    assert_eq!(listed.len(), crate::PALETTE_RECENT);
+    assert_eq!(listed[0], key(10), "the latest first");
 }

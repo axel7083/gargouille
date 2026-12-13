@@ -107,7 +107,7 @@ pub use handle::Handle;
 pub use inbox::{InboxList, InboxQuery, InboxRow, ItemView};
 pub use live::DetailsWatch;
 pub use login_cli::{FoundLoginCli, LoginCliError, LoginClis};
-pub use palette::{PALETTE_ITEMS, PaletteItem, PaletteMatch, PaletteResults};
+pub use palette::{PALETTE_ITEMS, PALETTE_RECENT, PaletteItem, PaletteMatch, PaletteResults};
 pub use providers::{ConfiguredProvider, KeyChange};
 pub use round::{Round, RoundQuery, SessionWindow};
 pub use search::{Filter as SearchFilter, Is as SearchIs, Search, Term as SearchTerm};
@@ -883,6 +883,8 @@ impl Engine {
     ///   ([`SourceKind::parse_link`]), gives its item alone when it is stored; when it is not, it
     ///   is named in [`PaletteResults::link`], nothing read: [`Engine::fetch_item`] reads it when
     ///   the user opens it;
+    /// - nothing typed (blanks), the items the user opened lately ([`Engine::item_opened`]), the
+    ///   latest first and [`PALETTE_RECENT`] at most, kept across restarts;
     /// - otherwise, the stored items whose reference, as their source writes it, is the text
     ///   (`acme/widget#12`, `!88`, `KEY-12`, whatever the case; a bare `#12` of any repository)
     ///   come first, then those the full-text index finds ([`gargouille_store::Reader::search_text`]):
@@ -893,6 +895,21 @@ impl Engine {
     /// a round's ([`RoundQuery::palette`]): one state of the store.
     pub fn palette_search(&self, text: String) -> Handle<PaletteResults> {
         self.spawn(move |shared| Box::pin(async move { palette::search(&shared, text).await }))
+    }
+
+    /// The user opened item `key` (a tab shows it): kept, user data, so the palette lists it
+    /// among the items opened lately ([`Engine::palette_search`] with nothing typed). Nothing is
+    /// published: no list shows it, and the palette reads it as it opens.
+    pub fn item_opened(&self, key: ItemKey) -> Handle<()> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                let now = Timestamp::now();
+                let ((), _unpublished) = shared
+                    .store(move |store| store.write(|w| w.mark_opened(&key, now)))
+                    .await?;
+                Ok(())
+            })
+        })
     }
 
     /// Searches `connection`'s source for `text`, in the source's own syntax

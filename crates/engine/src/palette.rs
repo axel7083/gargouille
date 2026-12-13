@@ -1,6 +1,6 @@
-//! The command palette's search over items (#686): a link pasted, a reference typed, free text
-//! over the full-text index of stored items (`gargouille_store`'s `item_search`), and a search at
-//! a source when the user asks for it.
+//! The command palette's search over items (#686): the items opened lately when nothing is typed
+//! (#759), a link pasted, a reference typed, free text over the full-text index of stored items
+//! (`gargouille_store`'s `item_search`), and a search at a source when the user asks for it.
 //!
 //! The store part is a round's ([`RoundQuery::palette`]): what it finds is of one state of the
 //! store. It never reads a source: a link to an item not stored is named
@@ -18,6 +18,9 @@ use crate::{Result, Shared, fetch};
 
 /// How many items the palette's search lists at most.
 pub const PALETTE_ITEMS: usize = 20;
+
+/// How many items opened lately the palette lists at most, nothing typed: a short list.
+pub const PALETTE_RECENT: usize = 4;
 
 /// What the palette found for a text, read from one state of the store.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +51,8 @@ pub enum PaletteMatch {
     Reference,
     /// The text is a link to it.
     Link,
+    /// Nothing is typed: the user opened it lately.
+    Recent,
     /// The text's words are in it.
     Text {
         /// The first field they matched in.
@@ -109,13 +114,18 @@ pub(crate) struct Stored {
     numbered: Vec<Item>,
     /// What the full-text index found.
     hits: Vec<TextHit>,
+    /// Nothing typed: the items opened lately, the latest first.
+    recent: Vec<Item>,
 }
 
 impl Stored {
     /// What `r` holds of `asked`.
     pub(crate) fn read_in(r: &gargouille_store::Reader<'_>, asked: &Asked) -> gargouille_store::Result<Self> {
         match asked {
-            Asked::Nothing => Ok(Self::default()),
+            Asked::Nothing => Ok(Self {
+                recent: r.items_opened_lately(PALETTE_RECENT)?,
+                ..Self::default()
+            }),
             Asked::Link(key) => Ok(Self {
                 link: r.item(key)?,
                 ..Self::default()
@@ -131,13 +141,15 @@ impl Stored {
                     link: None,
                     numbered,
                     hits,
+                    recent: Vec::new(),
                 })
             }
         }
     }
 
-    /// What the palette shows of it, at `revision`: the item linked to; or the references first
-    /// (those whose reference, as their kind writes it, is the text), then the index's matches.
+    /// What the palette shows of it, at `revision`: the items opened lately, nothing typed; the
+    /// item linked to; or the references first (those whose reference, as their kind writes it,
+    /// is the text), then the index's matches.
     pub(crate) fn results(self, shared: &Shared, asked: &Asked, revision: Revision) -> PaletteResults {
         let link = match asked {
             Asked::Link(key) if self.link.is_none() => Some(key.clone()),
@@ -150,6 +162,10 @@ impl Stored {
                 item,
                 found: PaletteMatch::Link,
             })
+            .chain(self.recent.into_iter().map(|item| PaletteItem {
+                item,
+                found: PaletteMatch::Recent,
+            }))
             .collect();
         if let Asked::Text { text, .. } = asked {
             items.extend(

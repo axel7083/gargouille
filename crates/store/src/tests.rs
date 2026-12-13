@@ -345,8 +345,8 @@ fn a_cache_version_change_wipes_the_cache_but_keeps_user_data() {
 fn changes_are_read_back_in_order_and_can_be_pruned() {
     let dir = TempDir::new();
     let store = open(&dir.db());
-    store.write(|w| w.mark_read(&key(1), Timestamp(1))).unwrap();
-    store.write(|w| w.mark_read(&key(2), Timestamp(2))).unwrap();
+    store.write(|w| w.mark_done(&key(1), Timestamp(1))).unwrap();
+    store.write(|w| w.mark_done(&key(2), Timestamp(2))).unwrap();
     let changes = store.read(|r| r.changes_since(Revision(0))).unwrap();
     let keys: Vec<_> = changes
         .iter()

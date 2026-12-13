@@ -1,6 +1,7 @@
-//! The command palette in the title bar, in every state: closed, its results open with nothing
-//! typed, typing, a pasted link looked up then found, a match deep in a comment, GitHub searched
-//! (coming, answered, failing), nothing found, and in the narrowest window. Real public items, as
+//! The command palette in the title bar, over a window's content, in every state: closed, its
+//! results open with nothing typed, typing, a pasted link (to an item not stored: nothing read
+//! until it is opened, then read; to one stored), a match deep in a comment, GitHub searched
+//! (coming, answered, failing), nothing found, and in the narrowest and the lowest window. Real public items, as
 //! GitHub listed them on 13 December 2026 (containers/podman is now podman-container-tools/podman).
 
 #![expect(
@@ -12,6 +13,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gargouille_model::{ItemState, ItemType, SourceIdentity};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Keystroke, SharedString, Window, div, rems, size};
 
@@ -19,10 +21,10 @@ use super::Story;
 use super::navigation::window_control_labels;
 use crate::samples;
 use crate::theme::ActiveSurfaces as _;
-use crate::tokens::Width;
+use crate::tokens::{Space, Width};
 use crate::{
-    CommandPalette, Empty, IconName, ItemMark, SearchListLabels, SearchListRow, SearchListSection, SearchListState,
-    SourceMark, TitleBar,
+    CommandPalette, Empty, IconName, ItemMark, Label, SearchListLabels, SearchListRow, SearchListSection,
+    SearchListState, SourceMark, TitleBar,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -30,8 +32,9 @@ enum State {
     Closed,
     Empty,
     Typing,
-    LinkLookingUp,
-    LinkFound,
+    LinkPasted,
+    LinkOpening,
+    LinkStored,
     Deep,
     GithubSearching,
     GithubResults,
@@ -40,34 +43,39 @@ enum State {
 }
 
 macro_rules! palette_stories {
-    ($($name:literal => $state:ident, $width:expr;)*) => {
+    ($($name:literal => $state:ident, $width:expr, $height:expr;)*) => {
         vec![$(Story {
             component: "CommandPalette",
             name: $name,
-            size: size(rems($width), rems(44.)),
+            size: size(rems($width), rems($height)),
             render: |window, cx| draw(State::$state, window, cx),
         }),*]
     };
 }
 
-/// A wide window, and the narrowest the app opens (848 px: a page beside its margin).
+/// A wide window, and the narrowest the app opens (848 px: a page beside its margin); a tall one,
+/// and the lowest the app opens (480 px: a dialog's width).
 const WIDE: f32 = 110.;
 const NARROW: f32 = 848. / 14.;
+const TALL: f32 = 44.;
+const LOW: f32 = 480. / 14.;
 
 pub(super) fn stories() -> Vec<Story> {
     palette_stories! {
-        "command-palette-closed" => Closed, WIDE;
-        "command-palette-empty" => Empty, WIDE;
-        "command-palette-typing" => Typing, WIDE;
-        "command-palette-link-looking-up" => LinkLookingUp, WIDE;
-        "command-palette-link-found" => LinkFound, WIDE;
-        "command-palette-deep" => Deep, WIDE;
-        "command-palette-github-searching" => GithubSearching, WIDE;
-        "command-palette-github-results" => GithubResults, WIDE;
-        "command-palette-no-results" => NoResults, WIDE;
-        "command-palette-github-failed" => GithubFailed, WIDE;
-        "command-palette-narrow" => Typing, NARROW;
-        "command-palette-narrow-closed" => Closed, NARROW;
+        "command-palette-closed" => Closed, WIDE, TALL;
+        "command-palette-empty" => Empty, WIDE, TALL;
+        "command-palette-typing" => Typing, WIDE, TALL;
+        "command-palette-link-pasted" => LinkPasted, WIDE, TALL;
+        "command-palette-link-opening" => LinkOpening, WIDE, TALL;
+        "command-palette-link-stored" => LinkStored, WIDE, TALL;
+        "command-palette-deep" => Deep, WIDE, TALL;
+        "command-palette-github-searching" => GithubSearching, WIDE, TALL;
+        "command-palette-github-results" => GithubResults, WIDE, TALL;
+        "command-palette-no-results" => NoResults, WIDE, TALL;
+        "command-palette-github-failed" => GithubFailed, WIDE, TALL;
+        "command-palette-narrow" => Typing, NARROW, TALL;
+        "command-palette-least" => Typing, NARROW, LOW;
+        "command-palette-narrow-closed" => Closed, NARROW, TALL;
     }
 }
 
@@ -294,7 +302,7 @@ fn query(state: State) -> &'static str {
     match state {
         State::Closed | State::Empty => "",
         State::Typing => "start",
-        State::LinkLookingUp | State::LinkFound => PASTED,
+        State::LinkPasted | State::LinkOpening | State::LinkStored => PASTED,
         State::Deep => "systemd restart",
         State::GithubSearching | State::GithubResults | State::GithubFailed => "kind cluster",
         State::NoResults => "tray icon on wayland",
@@ -418,23 +426,15 @@ fn groups(state: State) -> (Vec<SearchListSection>, &'static str, usize) {
             "10 results",
             0,
         ),
-        State::LinkLookingUp => (
-            vec![
-                SearchListSection::new("link").title("Link").row(
-                    SearchListRow::new("Open podman-container-tools/podman#30499")
-                        .icon(IconName::Link)
-                        .detail("github.com")
-                        .waiting("Looking it up on GitHub…"),
-                ),
-            ],
-            "Looking up the link",
-            0,
-        ),
-        State::LinkFound => (
+        // Not stored: nothing is read before it is opened.
+        State::LinkPasted => (vec![link(None)], "1 result", 0),
+        // Opened (Enter): read from GitHub now.
+        State::LinkOpening => (vec![link(Some("Reading it from GitHub…"))], "Reading the link", 0),
+        State::LinkStored => (
             vec![
                 SearchListSection::new("link")
                     .title("Link")
-                    .row(item(ISSUE_30499, q, Some("not in your inbox"))),
+                    .row(item(ISSUE_30499, q, None)),
             ],
             "1 result",
             0,
@@ -443,6 +443,19 @@ fn groups(state: State) -> (Vec<SearchListSection>, &'static str, usize) {
         State::GithubSearching | State::GithubResults | State::GithubFailed => github(state, q),
         State::NoResults => (vec![forges(q)], "No match, 3 searches", 0),
     }
+}
+
+/// A pasted link to an item not stored: what it points to, read from its forge only once it is
+/// opened, `waiting` while it is.
+fn link(waiting: Option<&'static str>) -> SearchListSection {
+    let row = SearchListRow::new("Open podman-container-tools/podman#30499")
+        .icon(IconName::Link)
+        .detail("github.com · read from GitHub when you open it");
+    let row = match waiting {
+        Some(text) => row.waiting(text),
+        None => row,
+    };
+    SearchListSection::new("link").title("Link").row(row)
 }
 
 /// A match deep in descriptions and comments, under an item's.
@@ -487,10 +500,13 @@ fn github(state: State, q: &str) -> (Vec<SearchListSection>, &'static str, usize
     let (github, status, selected) = match state {
         State::GithubSearching => (github.waiting("Searching GitHub…", 3), "1 result, searching GitHub", 0),
         State::GithubResults => (
-            KIND_GITHUB.iter().fold(github.count("133"), |group, it| {
-                group.row(item(*it, q, Some("not in your inbox")))
-            }),
-            "6 results, 133 on GitHub",
+            KIND_GITHUB
+                .iter()
+                .fold(github.count("133"), |group, it| {
+                    group.row(item(*it, q, Some("not in your inbox")))
+                })
+                .row(SearchListRow::new("See all 133 on GitHub").icon(IconName::ExternalLink)),
+            "7 results, 133 on GitHub",
             1,
         ),
         _ => (
@@ -504,6 +520,24 @@ fn github(state: State, q: &str) -> (Vec<SearchListSection>, &'static str, usize
         ),
     };
     (vec![local, github], status, selected)
+}
+
+/// The window's content under the bar, which the results hang over: an inbox's rows.
+fn content(cx: &App) -> impl IntoElement {
+    let rows = RECENT.iter().chain(START.iter()).map(|it| {
+        div()
+            .flex()
+            .items_center()
+            .gap(Space::Sm)
+            .px(Space::Md)
+            .py(Space::Sm)
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(ItemMark::new(it.kind, it.state, GH))
+            .child(Label::new(it.title))
+            .child(Label::secondary(it.short))
+    });
+    div().flex_1().bg(cx.theme().background).children(rows)
 }
 
 fn labels() -> SearchListLabels {
@@ -547,7 +581,10 @@ fn draw(state: State, window: &mut Window, cx: &mut App) -> AnyElement {
         .max_w_full();
     div()
         .size_full()
+        .flex()
+        .flex_col()
         .bg(cx.surfaces().canvas)
         .child(TitleBar::new("window-bar", "Gargouille", window_control_labels()).center(palette))
+        .child(content(cx))
         .into_any_element()
 }

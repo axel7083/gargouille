@@ -13,8 +13,9 @@ use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState, MoveDown
 use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, FontWeight, HighlightStyle, Keystroke,
-    Pixels, Role, SharedString, StyledText, Subscription, TestSupportExt as _, WeakFocusHandle, Window, deferred, div,
+    AnyElement, App, AvailableSpace, Bounds, Context, Div, Element, ElementId, Entity, EventEmitter, FocusHandle,
+    FontWeight, GlobalElementId, HighlightStyle, InspectorElementId, Keystroke, LayoutId, Pixels, Role, SharedString,
+    Size, Style, StyledText, Subscription, TestSupportExt as _, WeakFocusHandle, Window, deferred, div, relative,
 };
 
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, TypographyExt as _, Width};
@@ -65,9 +66,8 @@ impl Target {
 ///
 /// Its results open as the field takes the focus or its text changes, and close as the focus
 /// leaves the list (the focus stays where it went) or with Escape. The first Escape empties a
-/// field that is not; the next leaves, the focus back where it was before
-/// [`focus`](Self::focus). A field the pointer put the focus in has no such place: its owner
-/// puts the focus where it belongs on [`SearchListEvent::Dismiss`].
+/// field that is not; the next leaves, the focus back where it was before it came in, by
+/// [`focus`](Self::focus) (the keys) or a press on the field.
 pub struct SearchListState {
     input: Entity<InputState>,
     /// The whole list's: its results and their buttons are within, the field too.
@@ -156,13 +156,19 @@ impl SearchListState {
 
     /// Puts the focus in the field, its results open; Escape brings it back where it is now.
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.root.contains_focused(window, cx) {
-            self.back = window.focused(cx).map(|now| now.downgrade());
-        }
+        self.coming_in(window, cx);
         self.input.update(cx, |input, cx| input.focus(window, cx));
         self.open = true;
         self.cursor = self.cursor.or(Some(0));
         cx.notify();
+    }
+
+    /// The focus is about to come in (the keys, a press): where it is now is where Escape brings
+    /// it back, unless it is already in.
+    fn coming_in(&mut self, window: &Window, cx: &App) {
+        if !self.root.contains_focused(window, cx) {
+            self.back = window.focused(cx).map(|now| now.downgrade());
+        }
     }
 
     /// The focus handle of the field.
@@ -953,22 +959,16 @@ fn problem_line(id: &ElementId, problem: &Problem, press: &Press, place: Place, 
 }
 
 impl SearchList {
-    /// The results as a list box, drawn only as far as they show: as tall as they are, up to
-    /// `max_rows` two-line rows.
+    /// The results as a list box `height` tall, drawn only as far as they show.
     fn list(
         &self,
         sections: &Rc<Vec<SearchListSection>>,
         lines: &Rc<[Line]>,
         targets: &Rc<[Target]>,
         cursor: Option<usize>,
-        window: &Window,
+        height: Pixels,
         cx: &App,
     ) -> ListBox {
-        let height: Pixels = lines.iter().map(|line| height(*line, sections, window, cx)).sum();
-        let most = cx
-            .density()
-            .rows_height(Row::TwoLines, self.max_rows)
-            .to_pixels(window.rem_size());
         let state = self.state.clone();
         let scroll = self.state.read(cx).scroll.clone();
         let options: Rc<[usize]> = targets.iter().map(Target::line).collect();
@@ -1008,7 +1008,68 @@ impl SearchList {
             .options(options)
             .selected(cursor)
             .track_scroll(&scroll)
-            .h(height.min(most))
+            .h(height)
+    }
+
+    /// How tall the results are: as tall as their lines, up to `max_rows` two-line rows and to
+    /// `room`. Cut short, half a row of the next shows, so there is plainly more under it.
+    fn list_height(
+        &self,
+        sections: &[SearchListSection],
+        lines: &[Line],
+        room: Pixels,
+        window: &Window,
+        cx: &App,
+    ) -> Pixels {
+        let rem = window.rem_size();
+        let all: Pixels = lines.iter().map(|line| height(*line, sections, window, cx)).sum();
+        let rows = cx.density().rows_height(Row::TwoLines, self.max_rows).to_pixels(rem);
+        let most = rows.min(room);
+        if all <= most {
+            return all;
+        }
+        let half = cx.density().row_height(Row::TwoLines).to_pixels(rem) / 2.;
+        // On a line's edge the cut hides what follows: half a row lower, or higher.
+        let mut at = Pixels::ZERO;
+        for line in lines {
+            let next = at + height(*line, sections, window, cx);
+            if next > most {
+                break;
+            }
+            at = next;
+        }
+        if most - at >= half {
+            at + half
+        } else if at >= half {
+            at - half
+        } else {
+            most
+        }
+    }
+
+    /// The results, the empty element over them and the count under them, the list no taller
+    /// than `room`.
+    #[expect(clippy::too_many_arguments, reason = "what the results are, read together")]
+    fn results(
+        &self,
+        sections: &Rc<Vec<SearchListSection>>,
+        lines: &Rc<[Line]>,
+        targets: &Rc<[Target]>,
+        cursor: Option<usize>,
+        current: Option<SharedString>,
+        room: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
+        let height = self.list_height(sections, lines, room, window, cx);
+        let list = self.list(sections, lines, targets, cursor, height, cx);
+        let empty = self.empty.as_ref().map(|empty| empty(window, cx));
+        div()
+            .flex()
+            .flex_col()
+            .children(empty)
+            .when(!lines.is_empty(), |popup| popup.child(list))
+            .child(self.footer(current, cx))
     }
 
     /// How many there are, said as it changes, and the result the arrows are on, said only.
@@ -1033,6 +1094,91 @@ impl SearchList {
                     .size_0()
                     .overflow_hidden(),
             )
+    }
+}
+
+/// What builds the hanging results, given the room the list has.
+type Build = Box<dyn Fn(Pixels, &mut Window, &mut App) -> AnyElement>;
+
+/// The results hanging under the field, laid out where they hang: the list no taller than the
+/// room left down to the window's edge, so the count under it stays in sight in a low window, at
+/// a large text size.
+struct Hanging {
+    build: Build,
+    content: Option<AnyElement>,
+}
+
+impl Element for Hanging {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        // As wide as the field, right under it; the results are laid out in prepaint.
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        &mut (): &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let edge = Space::Sm.rems().to_pixels(window.rem_size());
+        let room = (window.viewport_size().height - bounds.top() - edge).max(Pixels::ZERO);
+        let width = bounds.size.width;
+        let space = Size {
+            width: AvailableSpace::Definite(width),
+            height: AvailableSpace::MinContent,
+        };
+        // As wide as the field: laid out on its own, it would be as narrow as its content.
+        let build = |room: Pixels, window: &mut Window, cx: &mut App| {
+            div().w(width).child((self.build)(room, window, cx)).into_any_element()
+        };
+        let mut content = build(Pixels::MAX, window, cx);
+        let tall = content.layout_as_root(space, window, cx).height;
+        if tall > room {
+            // What is not the list (the field's gap, the count, the empty element) keeps its
+            // height; the list gives up the rest.
+            let natural = build(Pixels::ZERO, window, cx).layout_as_root(space, window, cx).height;
+            content = build((room - natural).max(Pixels::ZERO), window, cx);
+            content.layout_as_root(space, window, cx);
+        }
+        content.prepaint_at(bounds.origin, window, cx);
+        self.content = Some(content);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        &mut (): &mut Self::RequestLayoutState,
+        &mut (): &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(content) = self.content.as_mut() {
+            content.paint(window, cx);
+        }
     }
 }
 
@@ -1070,45 +1216,50 @@ impl RenderOnce for SearchList {
             .w_full()
             .when_some(self.trailing.take(), Input::trailing);
 
-        let results = (open || !self.hanging).then(|| {
-            let list = self.list(&sections, &lines, &targets, cursor, window, cx);
-            let empty = self.empty.as_ref().map(|empty| empty(window, cx));
-            let results = div()
-                .id((id.clone(), "popup"))
-                .flex()
-                .flex_col()
-                .children(empty)
-                .when(!lines.is_empty(), |popup| popup.child(list))
-                .child(self.footer(current, cx));
-            if self.hanging {
-                deferred(
-                    results
+        let state = self.state.clone();
+        let results = if !self.hanging {
+            let results = self.results(&sections, &lines, &targets, cursor, current, Pixels::MAX, window, cx);
+            Some(
+                results
+                    .id((id.clone(), "popup"))
+                    .test_support()
+                    .mt(Space::Xs)
+                    .into_any_element(),
+            )
+        } else if open {
+            // Over what is below, no lower than the window: laid out once it is known where.
+            let this = Rc::new(self);
+            let build = {
+                let this = this.clone();
+                move |room: Pixels, window: &mut Window, cx: &mut App| {
+                    this.results(&sections, &lines, &targets, cursor, current.clone(), room, window, cx)
+                        .id((this.id.clone(), "popup"))
+                        .test_support()
                         .occlude()
-                        .absolute()
-                        .top_full()
-                        .left_0()
-                        .right_0()
                         .mt(Space::Xs)
                         .p(Space::Xs)
-                        .popover_style(cx),
-                )
-                .with_priority(1)
-                .into_any_element()
-            } else {
-                results.mt(Space::Xs).into_any_element()
-            }
-        });
+                        .popover_style(cx)
+                        .into_any_element()
+                }
+            };
+            let hanging = div().absolute().top_full().left_0().right_0().child(Hanging {
+                build: Box::new(build),
+                content: None,
+            });
+            Some(deferred(hanging).with_priority(1).into_any_element())
+        } else {
+            None
+        };
 
-        let (up, down, enter, escape) = (
-            self.state.clone(),
-            self.state.clone(),
-            self.state.clone(),
-            self.state.clone(),
-        );
+        let (up, down, enter, escape, press) = (state.clone(), state.clone(), state.clone(), state.clone(), state);
         div()
             .id(id.clone())
             .test_support()
             .track_focus(&root)
+            // Before the press moves the focus in: where it was is where Escape goes back.
+            .capture_any_mouse_down(move |_, window, cx| {
+                press.update(cx, |state, cx| state.coming_in(window, cx));
+            })
             .relative()
             .flex()
             .flex_col()

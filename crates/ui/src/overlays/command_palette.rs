@@ -23,6 +23,11 @@ gpui_kit::actions!(
 /// it is closed, Escape's while it is open. Its owner binds the keys to [`FocusCommandPalette`],
 /// finds the results ([`SearchListEvent::Query`](crate::SearchListEvent::Query)) and runs or
 /// opens the one chosen ([`SearchListEvent::Confirm`](crate::SearchListEvent::Confirm)).
+///
+/// Escape empties the field, then leaves: the focus goes back where it was before it came in, by
+/// the keys or a click on the field ([`SearchListEvent::Dismiss`](crate::SearchListEvent::Dismiss)
+/// needs nothing from its owner). Its results are no lower than the window: in a low window, at a
+/// large text size, the list scrolls and the count under it stays in sight.
 #[derive(IntoElement)]
 pub struct CommandPalette {
     id: ElementId,
@@ -69,6 +74,13 @@ impl CommandPalette {
     #[must_use]
     pub fn status(mut self, status: impl Into<gpui_kit::SharedString>) -> Self {
         self.list = self.list.status(status);
+        self
+    }
+
+    /// How many two-line rows show before the results scroll: 10 unless told.
+    #[must_use]
+    pub fn max_rows(mut self, rows: u16) -> Self {
+        self.list = self.list.max_rows(rows);
         self
     }
 

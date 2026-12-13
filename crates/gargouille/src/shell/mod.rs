@@ -948,8 +948,12 @@ impl Shell {
     }
 
     /// Opens `key` in a tab, or brings its tab forward when it is open. Its conversation shows
-    /// in the reading column: the latest session about it, or where one starts.
+    /// in the reading column: the latest session about it, or where one starts. It is kept as
+    /// opened lately, first among the palette's items with nothing typed.
     pub fn open_item(&mut self, key: ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+        // Kept as opened lately, for the palette: one-shot, the change comes back through the
+        // bridge.
+        drop(self.bridge.read(cx).engine().item_opened(key.clone()));
         if let Some(index) = self.tabs.find(|tab| tab.item() == Some(&key)) {
             self.activate(index, cx);
             return;

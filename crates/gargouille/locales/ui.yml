@@ -2588,6 +2588,8 @@ palette.position:
   en: "%{at} of %{count}"
 palette.commands:
   en: Commands
+palette.recent:
+  en: Recent
 palette.items:
   en: Items
 palette.deep:

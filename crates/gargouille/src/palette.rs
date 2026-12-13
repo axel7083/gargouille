@@ -1,8 +1,10 @@
 //! The command palette (#686): the field in the middle of the title bar that runs the app's
 //! commands and finds items, its results hanging under it ([`CommandPalette`]).
 //!
-//! - Nothing typed, it lists the commands: what the open item can do now, then the app's, each
-//!   with the keys bound to it (the shell's commands, the list the centre's shortcuts come from).
+//! - Nothing typed, it lists the items opened lately (the latest first, kept across restarts:
+//!   [`Engine::item_opened`]), then the commands: what the open item can do now, then the app's,
+//!   each with the keys bound to it (the shell's commands, the list the centre's shortcuts come
+//!   from).
 //! - Typing, the commands whose words match, then the stored items the engine finds
 //!   ([`Engine::palette_search`]: a reference first, then by text, a match in a description or a
 //!   comment apart), and a row per connection to search its forge for the text.
@@ -59,7 +61,10 @@ pub struct Palette {
     forges: Vec<Forge>,
     /// The pasted link being read, or why it could not be.
     link: Option<LinkRead>,
-    _events: Subscription,
+    /// Whether its results were open, last it looked: as they open with nothing typed, the items
+    /// opened lately are read again.
+    open: bool,
+    _events: [Subscription; 2],
 }
 
 impl std::fmt::Debug for Palette {
@@ -130,6 +135,13 @@ impl Palette {
                 SearchListEvent::Dismiss => {}
             }
         });
+        let opened = cx.observe_in(&state, window, |palette, state, window, cx| {
+            let open = state.read(cx).is_open();
+            if open && !palette.open && palette.query.is_empty() {
+                palette.ask(String::new(), window, cx);
+            }
+            palette.open = open;
+        });
         Self {
             shell,
             engine,
@@ -143,7 +155,8 @@ impl Palette {
             pending: None,
             forges: Vec::new(),
             link: None,
-            _events: events,
+            open: false,
+            _events: [events, opened],
         }
     }
 
@@ -170,12 +183,18 @@ impl Palette {
         self.failed = None;
         self.pending = None;
         if query.is_empty() {
+            // The items opened lately are read as the results open.
             self.found = None;
             self.searching = None;
             cx.notify();
             return;
         }
-        let asked = query.to_owned();
+        self.ask(query.to_owned(), window, cx);
+    }
+
+    /// Asks the engine what it finds for `asked` (the items opened lately, nothing typed): what
+    /// it found for the text before stays shown until it answers.
+    fn ask(&mut self, asked: String, window: &mut Window, cx: &mut Context<Self>) {
         let search = self.engine.palette_search(asked.clone());
         self.searching = Some(cx.spawn_in(window, async move |palette, cx| {
             let found = search.await;
@@ -378,6 +397,9 @@ impl Palette {
             found.link.is_some() || found.items.iter().any(|item| item.found == PaletteMatch::Link)
         });
         if let Some(found) = found {
+            if words.is_empty() {
+                self.recent_section(found, now, &mut results);
+            }
             self.link_section(found, now, &mut results, cx);
         }
         let matched: Vec<(Command, Vec<Range<usize>>)> = commands
@@ -441,6 +463,26 @@ impl Palette {
         results
     }
 
+    /// Nothing typed: the items opened lately, the latest first, as their own section.
+    fn recent_section(&self, found: &PaletteResults, now: Timestamp, results: &mut Results) {
+        let recent: Vec<&PaletteItem> = found
+            .items
+            .iter()
+            .filter(|item| item.found == PaletteMatch::Recent)
+            .collect();
+        if recent.is_empty() {
+            return;
+        }
+        let section = recent.iter().fold(
+            SearchListSection::new("palette-recent").title(text("palette.recent")),
+            |section, found| section.row(self.item_row(&found.item, now)),
+        );
+        results.sections.push(section);
+        results
+            .targets
+            .extend(recent.iter().map(|found| Target::Open(found.item.key.clone())));
+    }
+
     /// The pasted link's section, when the engine found one: its item when it is stored; else
     /// the offer to read it, being read, or why it could not be.
     fn link_section(&self, found: &PaletteResults, now: Timestamp, results: &mut Results, cx: &mut Context<Self>) {
@@ -483,7 +525,7 @@ impl Palette {
         let (deep, own): (Vec<&PaletteItem>, Vec<&PaletteItem>) = found
             .items
             .iter()
-            .filter(|item| item.found != PaletteMatch::Link)
+            .filter(|item| !matches!(item.found, PaletteMatch::Link | PaletteMatch::Recent))
             .partition(|item| {
                 matches!(&item.found, PaletteMatch::Text { field, .. }
                     if matches!(field, SearchField::Description | SearchField::Comments))

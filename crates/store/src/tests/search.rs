@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use gargouille_model::{Comment, Discussion, Item, ItemKey, ItemType, Label, Section, Timestamp};
 
+use super::sessions::{assert_uses, plan};
 use super::{TempDir, item, key, open};
 use crate::{CACHE_VERSION, SearchField, Store, TextHit};
 
@@ -405,9 +406,95 @@ fn items_are_found_by_their_number_whatever_the_case() {
     assert_eq!(numbered("13"), []);
 }
 
-/// One query over 10 000 items with their descriptions and comments answers well within a frame
-/// (16 ms): the best of a few runs, so that a busy machine does not fail it.
+/// The index's queries search their indexes and sort nothing: a search is FTS5's own match, sorted
+/// by FTS5 itself by rank (`ORDER BY rank LIMIT`: no temporary B-tree over the matches), each row
+/// returned joined to its item by its id; a reference's candidates walk `items_number` in order;
+/// the writer reaches its row by its rowid.
 #[test]
+fn the_index_queries_search_their_indexes_and_sort_nothing() {
+    let dir = TempDir::new();
+    drop(open(&dir.db()));
+    let db = dir.db();
+    let ranked = plan(&db, &crate::search::sql::RANKED);
+    assert_eq!(ranked.len(), 2, "the match, then each row's item: {ranked:?}");
+    // FTS5's plan: its index number holds FTS5_BI_ORDER_RANK (32), its string an `M` (a MATCH).
+    let fts = &ranked[0];
+    let (number, string) = fts
+        .strip_prefix("SCAN item_search VIRTUAL TABLE INDEX ")
+        .and_then(|index| index.split_once(':'))
+        .unwrap_or_else(|| panic!("not FTS5's match: {fts}"));
+    assert_ne!(number.parse::<i32>().unwrap() & 32, 0, "sorted by FTS5 by rank: {fts}");
+    assert!(string.starts_with('M'), "a MATCH: {fts}");
+    assert_eq!(ranked[1], "SEARCH items USING INTEGER PRIMARY KEY (rowid=?)");
+
+    assert_uses(&db, &crate::search::sql::NUMBERED, "items_number");
+    assert_uses(&db, crate::search::sql::ITEM_ID, "sqlite_autoindex_items_1");
+    assert!(
+        plan(&db, crate::search::sql::UPDATE_DEEP)
+            .contains(&"SEARCH items USING COVERING INDEX sqlite_autoindex_items_1 (key=?)".to_owned()),
+        "the item's id by its key"
+    );
+    // The hits' labels: each key of the list given (the hits, 40 at most) searched, in order.
+    assert_eq!(
+        plan(&db, crate::read::LABELS_OF),
+        [
+            "SEARCH item_labels USING INDEX sqlite_autoindex_item_labels_1 (key=?)",
+            "LIST SUBQUERY 1",
+            "SCAN json_each VIRTUAL TABLE INDEX 1:"
+        ]
+    );
+    // The writer's row, by its rowid.
+    for sql in [
+        crate::search::sql::INDEXED_OWN,
+        crate::search::sql::UPDATE_OWN,
+        crate::search::sql::UPDATE_DEEP,
+    ] {
+        assert_eq!(
+            plan(&db, sql)[0],
+            "SCAN item_search VIRTUAL TABLE INDEX 0:=",
+            "{sql} reads its row by its rowid"
+        );
+    }
+}
+
+/// However many items match, a search returns its limit, and what the items say of themselves
+/// filling it, their descriptions and comments are not searched.
+#[test]
+fn a_search_returns_its_limit_however_many_items_match() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| {
+            for number in 1..=200 {
+                w.put_item(&titled(number, "Parser fails"))?;
+                w.put_details(
+                    &key(number),
+                    &details("", &[comment("ada", "The parser again")]),
+                    None,
+                    Timestamp(100),
+                    Timestamp(1),
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let hits = store.read(|r| r.search_text("parser", 20)).unwrap();
+    assert_eq!(hits.len(), 20);
+    assert!(
+        hits.iter().all(|hit| hit.field == SearchField::Title),
+        "the titles filled it"
+    );
+    assert_eq!(store.read(|r| r.search_text("again", 7)).unwrap().len(), 7, "deep too");
+}
+
+/// How long one search over 10 000 items with their descriptions and comments takes: a
+/// measure, run on demand (`cargo test -p gargouille-store --release -- --ignored`), never in CI,
+/// whose shared runners make any wall-clock bound flaky. What holds the speed in every run is
+/// [`the_index_queries_search_their_indexes_and_sort_nothing`] and
+/// [`a_search_returns_its_limit_however_many_items_match`]. The best of a few runs; every word in
+/// every item, the worst case.
+#[test]
+#[ignore = "a measure, run on demand: wall-clock bounds are flaky on shared runners"]
 fn one_search_over_ten_thousand_items_answers_within_a_frame() {
     const ITEMS: u64 = 10_000;
     let words = [
@@ -468,6 +555,7 @@ fn one_search_over_ten_thousand_items_answers_within_a_frame() {
             best = best.min(start.elapsed());
             assert!(!hits.is_empty(), "{text:?} finds something");
         }
+        eprintln!("{text:?}: {best:?}");
         assert!(best < Duration::from_millis(16), "{text:?} took {best:?}");
     }
 }

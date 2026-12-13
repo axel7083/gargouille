@@ -11,7 +11,7 @@ use std::ops::Range;
 use gargouille_model::{Item, ItemKey, ItemRef, Section};
 use rusqlite::{OptionalExtension as _, params};
 
-use crate::read::{ITEM_COLUMNS, ITEM_WIDTH, item_from};
+use crate::read::{ITEM_WIDTH, item_from};
 use crate::{Reader, Result, Writer};
 
 /// Where an item matched a search, in the order a snippet is taken from: the first field that
@@ -123,23 +123,7 @@ impl Reader<'_> {
     /// The stored items FTS5 query `query` matches, the best first (`rank`), `limit` at most,
     /// each with the first field it matched in and its snippet.
     fn ranked(&self, query: &str, limit: usize) -> Result<Vec<TextHit>> {
-        let snippets: Vec<String> = SearchField::ALL
-            .iter()
-            .map(|field| {
-                format!(
-                    "snippet(item_search, {}, char(2), char(3), '…', {SNIPPET_WORDS})",
-                    field.column()
-                )
-            })
-            .collect();
-        // `ORDER BY rank LIMIT` is sorted by FTS5 itself: the snippets are made for the rows
-        // returned only.
-        let sql = format!(
-            "SELECT {ITEM_COLUMNS}, {snippets} FROM item_search JOIN items ON items.id = item_search.rowid
-             WHERE item_search MATCH ?1 ORDER BY rank LIMIT ?2",
-            snippets = snippets.join(", ")
-        );
-        let mut statement = self.connection.prepare_cached(&sql)?;
+        let mut statement = self.connection.prepare_cached(&sql::RANKED)?;
         let rows = statement
             .query_map(params![query, i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
                 let mut snippets = Vec::with_capacity(SearchField::ALL.len());
@@ -181,9 +165,7 @@ impl Reader<'_> {
     ///
     /// When the query fails or a stored value is corrupt.
     pub fn items_numbered(&self, number: &str) -> Result<Vec<Item>> {
-        let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {ITEM_COLUMNS} FROM items WHERE number = ?1 COLLATE NOCASE ORDER BY updated_at DESC, key"
-        ))?;
+        let mut statement = self.connection.prepare_cached(&sql::NUMBERED)?;
         let items = statement
             .query_map([number], |row| Ok(item_from(row, 0)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -197,9 +179,7 @@ impl Writer<'_> {
     /// labels change. Nothing is written when that text is unchanged (a new update time, state or
     /// picture): FTS5 rewrites a whole row, its description and comments too, on any update.
     pub(crate) fn index_item(&self, key: &str, item: &Item) -> Result<()> {
-        let id: i64 = self
-            .transaction
-            .query_row("SELECT id FROM items WHERE key = ?1", [key], |row| row.get(0))?;
+        let id: i64 = self.transaction.query_row(sql::ITEM_ID, [key], |row| row.get(0))?;
         let reference = match item.key.item() {
             ItemRef::Issue(number) | ItemRef::Change(number) => number.to_string(),
             ItemRef::Ticket(ticket) => ticket.clone(),
@@ -214,20 +194,15 @@ impl Writer<'_> {
         ];
         let stored: Option<[String; 5]> = self
             .transaction
-            .query_row(
-                "SELECT title, reference, author, repository, labels FROM item_search WHERE rowid = ?1",
-                [id],
-                |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?]),
-            )
+            .query_row(sql::INDEXED_OWN, [id], |row| {
+                Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?])
+            })
             .optional()?;
         match stored {
             Some(stored) if stored == own => {}
             Some(_) => {
-                self.transaction.execute(
-                    "UPDATE item_search SET title = ?2, reference = ?3, author = ?4, repository = ?5, labels = ?6
-                     WHERE rowid = ?1",
-                    params![id, own[0], own[1], own[2], own[3], own[4]],
-                )?;
+                self.transaction
+                    .execute(sql::UPDATE_OWN, params![id, own[0], own[1], own[2], own[3], own[4]])?;
             }
             None => {
                 self.transaction.execute(
@@ -263,13 +238,62 @@ impl Writer<'_> {
             }
         }
         let (description, comments) = (clean(&description.join("\n\n")), clean(&comments.join("\n\n")));
-        self.transaction.execute(
-            "UPDATE item_search SET description = ?2, comments = ?3
-             WHERE rowid = (SELECT id FROM items WHERE key = ?1) AND (description, comments) IS NOT (?2, ?3)",
-            params![key, description, comments],
-        )?;
+        self.transaction
+            .execute(sql::UPDATE_DEEP, params![key, description, comments])?;
         Ok(())
     }
+}
+
+/// The index's queries, apart so that tests check their plans.
+pub(crate) mod sql {
+    use std::sync::LazyLock;
+
+    use super::{SNIPPET_WORDS, SearchField};
+    use crate::read::ITEM_COLUMNS;
+
+    /// The rows an FTS5 query (`?1`) matches, the best first, `?2` at most: the items, then each
+    /// field's snippet ([`SearchField::ALL`]'s order). `ORDER BY rank LIMIT` is FTS5's own: it
+    /// sorts the matches itself and the snippets are made for the rows returned only.
+    pub(crate) static RANKED: LazyLock<String> = LazyLock::new(|| {
+        let snippets: Vec<String> = SearchField::ALL
+            .iter()
+            .map(|field| {
+                format!(
+                    "snippet(item_search, {}, char(2), char(3), '…', {SNIPPET_WORDS})",
+                    field.column()
+                )
+            })
+            .collect();
+        format!(
+            "SELECT {ITEM_COLUMNS}, {snippets} FROM item_search JOIN items ON items.id = item_search.rowid
+             WHERE item_search MATCH ?1 ORDER BY rank LIMIT ?2",
+            snippets = snippets.join(", ")
+        )
+    });
+
+    /// The items numbered `?1`, whatever its case, the latest updated first.
+    pub(crate) static NUMBERED: LazyLock<String> = LazyLock::new(|| {
+        format!(
+            "SELECT {ITEM_COLUMNS} FROM items WHERE number = ?1 COLLATE NOCASE
+             ORDER BY updated_at DESC, key"
+        )
+    });
+
+    /// An item's id, by its key.
+    pub(crate) const ITEM_ID: &str = "SELECT id FROM items WHERE key = ?1";
+
+    /// What an item's row of the index holds of what it says of itself.
+    pub(crate) const INDEXED_OWN: &str =
+        "SELECT title, reference, author, repository, labels FROM item_search WHERE rowid = ?1";
+
+    /// Writes what an item says of itself into its row.
+    pub(crate) const UPDATE_OWN: &str =
+        "UPDATE item_search SET title = ?2, reference = ?3, author = ?4, repository = ?5,
+         labels = ?6 WHERE rowid = ?1";
+
+    /// Writes what an item's details say into its row, when it differs.
+    pub(crate) const UPDATE_DEEP: &str = "UPDATE item_search SET description = ?2, comments = ?3
+         WHERE rowid = (SELECT id FROM items WHERE key = ?1) AND (description, comments) IS NOT (?2, ?3)";
 }
 
 /// `text` as it is indexed: without the characters marking a snippet's matches.

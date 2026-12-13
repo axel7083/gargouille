@@ -169,6 +169,10 @@ pub(crate) const ITEM_COLUMNS: &str =
 /// How many columns [`ITEM_COLUMNS`] holds: what a query reads after them starts there.
 pub(crate) const ITEM_WIDTH: usize = 12;
 
+/// The labels of the items whose keys `?1` lists (a JSON array).
+pub(crate) const LABELS_OF: &str =
+    "SELECT key, name, color FROM item_labels WHERE key IN (SELECT value FROM json_each(?1)) ORDER BY key, name";
+
 const BOARD_COLUMNS: &str = "feed_items.position, feed_items.board_status, feed_items.board_color";
 
 /// An entry's place on its board, from [`BOARD_COLUMNS`] at `at`: its position, column and
@@ -659,9 +663,7 @@ impl<'a> Reader<'a> {
             column: "items.key",
             reason: error.to_string(),
         })?;
-        let mut statement = self.connection.prepare_cached(
-            "SELECT key, name, color FROM item_labels WHERE key IN (SELECT value FROM json_each(?1)) ORDER BY key, name",
-        )?;
+        let mut statement = self.connection.prepare_cached(LABELS_OF)?;
         let mut labels: HashMap<String, Vec<Label>> = HashMap::new();
         for row in statement.query_map([keys], |row| {
             Ok((

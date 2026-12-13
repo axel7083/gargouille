@@ -89,9 +89,12 @@ engine.agent_events() ──▶ what each agent says it is doing (running, needs
   start a word, never read as FTS5's syntax. What items say of themselves (title, reference,
   repository, author, labels) is searched first and ranked by bm25, the title weighing most; only
   when that does not fill the list, their descriptions and comments too: a word in every comment
-  costs nothing while titles hold it. One search over 10 000 items with five comments each takes
-  a few milliseconds (a store test holds it under a frame, 16 ms; SQLite is optimised in debug
-  builds too). It is a round's part (`RoundQuery::palette`): of one state of the store, never a
+  costs nothing while titles hold it. Tests hold the plans: FTS5's match sorted by FTS5 itself
+  (`ORDER BY rank LIMIT`, no temporary B-tree, snippets for the rows returned only), each row's
+  item by its id, a reference's candidates walking `items_number` in order; and a search returns
+  its limit however many items match. One search over 10 000 items with five comments each takes
+  about 1-5 ms in a release build: an ignored test measures it on demand
+  (`cargo test -p gargouille-store --release -- --ignored`), never in CI. It is a round's part (`RoundQuery::palette`): of one state of the store, never a
   source, so it may run at every key typed. `Engine::forge_search(connection, text)` asks the source
   (`Lookup::Search`, in its own syntax) when the user chooses it, refused without asking while
   its quota is spent or it cannot be reached (a rate limit met passes it by until it resets).

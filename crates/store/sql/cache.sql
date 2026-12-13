@@ -27,7 +27,7 @@ CREATE TABLE items (
 CREATE INDEX items_updated   ON items (updated_at DESC);
 CREATE INDEX items_container ON items (kind, host, container);
 CREATE INDEX items_rev       ON items (rev);
-CREATE INDEX items_number    ON items (number COLLATE NOCASE);
+CREATE INDEX items_number    ON items (number COLLATE NOCASE, updated_at DESC, key);
 
 -- The full-text index of the items (the command palette's search), one row per item, its rowid
 -- the item's id. The writer keeps it in step with items, item_labels and details, in the same

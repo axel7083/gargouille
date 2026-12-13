@@ -80,6 +80,9 @@ pub struct SearchListState {
     targets: Rc<[Target]>,
     /// Whether the result the arrows are on is said: once they moved, not while typing.
     announce: bool,
+    /// The results just opened, nothing typed or chosen yet: the arrows go to the checked
+    /// result (a picker's current choice) as the list draws, or stay on the first.
+    land: bool,
     back: Option<WeakFocusHandle>,
     scroll: ListScroll,
     _subscriptions: Vec<Subscription>,
@@ -109,7 +112,7 @@ impl SearchListState {
             }
             InputEvent::Focus => {
                 this.open = true;
-                this.cursor = this.cursor.or(Some(0));
+                this.opening();
                 cx.notify();
             }
             InputEvent::Blur | InputEvent::PressEnter { .. } => {}
@@ -140,15 +143,25 @@ impl SearchListState {
             cursor: None,
             targets: Rc::from([]),
             announce: false,
+            land: false,
             back: None,
             scroll: ListScroll::new(),
             _subscriptions: vec![subscription, inside, left],
         }
     }
 
+    /// The results open: the arrows where they were, or, first, on the checked result.
+    fn opening(&mut self) {
+        if self.cursor.is_none() {
+            self.cursor = Some(0);
+            self.land = true;
+        }
+    }
+
     /// The text changed: the arrows back on the first result, its owner told.
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.cursor = Some(0);
+        self.land = false;
         self.announce = false;
         self.scroll.reveal(0);
         cx.emit(SearchListEvent::Query(self.query(cx)));
@@ -160,7 +173,7 @@ impl SearchListState {
         self.coming_in(window, cx);
         self.input.update(cx, |input, cx| input.focus(window, cx));
         self.open = true;
-        self.cursor = self.cursor.or(Some(0));
+        self.opening();
         cx.notify();
     }
 
@@ -220,7 +233,7 @@ impl SearchListState {
         }
         self.open = open;
         if open {
-            self.cursor = self.cursor.or(Some(0));
+            self.opening();
         }
         cx.notify();
     }
@@ -233,6 +246,7 @@ impl SearchListState {
             .position(|target| matches!(target, Target::Result { at: result, .. } if *result == at));
         // Before the list drew: on the result's place, put right as it draws.
         let cursor = found.unwrap_or(at);
+        self.land = false;
         if self.cursor == Some(cursor) {
             return;
         }
@@ -243,9 +257,16 @@ impl SearchListState {
         cx.notify();
     }
 
-    /// What the list drew: the arrows stay among its targets.
-    fn drew(&mut self, targets: Rc<[Target]>) {
+    /// What the list drew: the arrows stay among its targets, on `checked` if the results just
+    /// opened.
+    fn drew(&mut self, targets: Rc<[Target]>, checked: Option<usize>) {
         self.targets = targets;
+        if std::mem::take(&mut self.land)
+            && let Some(at) = checked
+        {
+            self.cursor = Some(at);
+            self.scroll.reveal(self.targets[at].line());
+        }
     }
 
     /// Moves the arrows by `by`, opening the results if they were closed.
@@ -280,9 +301,9 @@ impl SearchListState {
         true
     }
 
-    /// Escape: empties the field first, then leaves.
-    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.query(cx).is_empty() {
+    /// Escape: empties the field first, then leaves; or leaves at once.
+    fn escape(&mut self, leaves: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if leaves || self.query(cx).is_empty() {
             self.dismiss(window, cx);
         } else {
             self.input.update(cx, |input, cx| input.set_value("", window, cx));
@@ -294,16 +315,26 @@ impl SearchListState {
     /// [`focus`](Self::focus).
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let back = self.back.take().and_then(|back| back.upgrade());
-        self.open = false;
-        self.cursor = None;
-        if !self.query(cx).is_empty() {
-            self.input.update(cx, |input, cx| input.set_value("", window, cx));
-            cx.emit(SearchListEvent::Query(SharedString::default()));
-        }
+        self.reset(window, cx);
         if let Some(back) = back {
             window.focus(&back, cx);
         }
         cx.emit(SearchListEvent::Dismiss);
+        cx.notify();
+    }
+
+    /// Back as it was before it was used, whatever closed it (a choice, a click elsewhere): its
+    /// results closed, the field empty (its owner told, to find everything again), the arrows
+    /// to go to the checked result as it next opens. The focus stays where it is.
+    pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = false;
+        self.cursor = None;
+        self.land = false;
+        self.announce = false;
+        if !self.query(cx).is_empty() {
+            self.input.update(cx, |input, cx| input.set_value("", window, cx));
+            cx.emit(SearchListEvent::Query(SharedString::default()));
+        }
         cx.notify();
     }
 }
@@ -313,12 +344,14 @@ impl SearchListState {
 /// containers/podman", "Search GitHub for …") is a result like any other.
 pub struct SearchListRow {
     label: SharedString,
+    prefix: Option<SharedString>,
     title: SharedString,
     title_matches: Vec<Range<usize>>,
     detail: Option<SharedString>,
     detail_matches: Vec<Range<usize>>,
     detail_icon: Option<IconName>,
     detail_cut: Cut,
+    inline: bool,
     media: Option<Draw>,
     shortcut: Option<Keystroke>,
     waiting: Option<SharedString>,
@@ -339,12 +372,14 @@ impl SearchListRow {
         let title = title.into();
         Self {
             label: title.clone(),
+            prefix: None,
             title,
             title_matches: Vec::new(),
             detail: None,
             detail_matches: Vec::new(),
             detail_icon: None,
             detail_cut: Cut::End,
+            inline: false,
             media: None,
             shortcut: None,
             waiting: None,
@@ -386,6 +421,27 @@ impl SearchListRow {
     #[must_use]
     pub fn detail_cut(mut self, cut: Cut) -> Self {
         self.detail_cut = cut;
+        self
+    }
+
+    /// A word before its title, dimmed: what choosing it does ("Clone", before the `owner/name`
+    /// it clones). Its name starts with it too, unless given one.
+    #[must_use]
+    pub fn prefix(mut self, prefix: impl Into<SharedString>) -> Self {
+        let prefix = prefix.into();
+        if self.label == self.title {
+            self.label = format!("{prefix} {}", self.title).into();
+        }
+        self.prefix = Some(prefix);
+        self
+    }
+
+    /// Its detail on its title's line, after it and dimmed, rather than under it: one line, so
+    /// twice as many show (a picker's clones, each with its path). The title stays whole as long
+    /// as it can; the detail gives way first.
+    #[must_use]
+    pub fn inline(mut self) -> Self {
+        self.inline = true;
         self
     }
 
@@ -437,7 +493,7 @@ impl SearchListRow {
 
     /// Its height: two lines with a line under its title, one without.
     fn height(&self) -> Row {
-        if self.detail.is_some() {
+        if self.detail.is_some() && !self.inline {
             Row::TwoLines
         } else {
             Row::OneLine
@@ -592,6 +648,9 @@ pub struct SearchList {
     trailing: Option<AnyElement>,
     hanging: bool,
     max_rows: u16,
+    escape_leaves: bool,
+    within: Option<Pixels>,
+    hint: Option<SharedString>,
 }
 
 impl std::fmt::Debug for SearchList {
@@ -617,6 +676,9 @@ impl SearchList {
             trailing: None,
             hanging: false,
             max_rows: MAX_ROWS,
+            escape_leaves: false,
+            within: None,
+            hint: None,
         }
     }
 
@@ -653,6 +715,14 @@ impl SearchList {
         self
     }
 
+    /// What the keys do and where it searches, at the end of the count's line: "Type to search
+    /// GitHub too · ↑↓ to move · Enter to pick · Esc to close". Seen, not said as it changes.
+    #[must_use]
+    pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
     /// What sits at the field's end: the keys that reach it, a [`Kbd`].
     #[must_use]
     pub fn trailing(mut self, trailing: impl IntoElement) -> Self {
@@ -668,12 +738,39 @@ impl SearchList {
         self
     }
 
+    /// Escape leaves at once, the field emptied with it, rather than empty the field first: a
+    /// picker in a popover, where what was typed goes with it, as every popup closes on Escape.
+    #[must_use]
+    pub fn escape_leaves(mut self) -> Self {
+        self.escape_leaves = true;
+        self
+    }
+
+    /// The most it may be tall, its field and count included: the room its popover has on the
+    /// side it opens. Its results give up what does not fit, and scroll. Hanging, it measures its
+    /// own room.
+    #[must_use]
+    pub fn within(mut self, room: Pixels) -> Self {
+        self.within = Some(room);
+        self
+    }
+
     /// How many two-line rows show before the results scroll: 10 unless told.
     #[must_use]
     pub fn max_rows(mut self, rows: u16) -> Self {
         self.max_rows = rows;
         self
     }
+}
+
+/// Which of `targets` is checked, the first: a picker's current choice.
+fn checked_target(sections: &[SearchListSection], lines: &[Line], targets: &[Target]) -> Option<usize> {
+    targets
+        .iter()
+        .position(|target| match (target, lines.get(target.line())) {
+            (Target::Result { .. }, Some(Line::Row(section, row))) => sections[*section].rows[*row].checked,
+            _ => false,
+        })
 }
 
 /// `text` with `matches` in the primary colour and bold.
@@ -839,6 +936,12 @@ fn row_line(
     let title = Cut::End
         .apply(div().id("title").test_support())
         .typography(Typography::Sm)
+        .children(
+            row.prefix
+                .clone()
+                .map(|prefix| div().flex_none().mr(Space::Xs).text_color(muted).child(prefix)),
+        )
+        .when(row.prefix.is_some(), |title| title.flex().items_center())
         .child(highlighted(row.title.clone(), &row.title_matches, cx));
     let detail = row.detail.clone().map(|detail| {
         div()
@@ -855,6 +958,20 @@ fn row_line(
                     .child(highlighted(detail, &row.detail_matches, cx)),
             )
     });
+    // Inline, the detail follows the title on its line: the title whole as long as it can be.
+    let (title, detail) = if row.inline {
+        let title = div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(Space::Sm)
+            .child(title.flex_shrink_0().max_w(relative(0.7)))
+            .children(detail.map(|detail| detail.flex_1()))
+            .into_any_element();
+        (title, None)
+    } else {
+        (title.into_any_element(), detail.map(IntoElement::into_any_element))
+    };
     let trailing = match (&row.waiting, row.checked, &row.shortcut) {
         (Some(text), _, _) => Some(
             div()
@@ -1103,6 +1220,33 @@ impl SearchList {
             .child(self.footer(current, cx))
     }
 
+    /// How tall its results may be: all its room but what is not the results, which keeps its
+    /// height, and a row at least.
+    fn list_room(&self, window: &Window, cx: &App) -> Pixels {
+        self.within.map_or(Pixels::MAX, |within| {
+            let row = cx.density().row_height(Row::OneLine).to_pixels(window.rem_size());
+            (within - chrome(window)).max(row)
+        })
+    }
+}
+
+/// How tall what is not a flat list's results is: the field, the gap under it, the count and its
+/// rule.
+fn chrome(window: &Window) -> Pixels {
+    let rem = window.rem_size();
+    let mut tall = ControlSize::Sm.height();
+    for part in [
+        Space::Xs.rems(),
+        Space::Xs.rems(),
+        Space::Xs.rems(),
+        Typography::Sm.line_height(),
+    ] {
+        tall += part;
+    }
+    tall.to_pixels(rem) + Pixels::from(1.)
+}
+
+impl SearchList {
     /// How many there are, said as it changes, and the result the arrows are on, said only.
     fn footer(&self, current: Option<SharedString>, cx: &App) -> impl IntoElement {
         div()
@@ -1113,11 +1257,13 @@ impl SearchList {
                     .px(Space::Sm)
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .child(
-                        LiveRegion::new((self.id.clone(), "status"), self.status.clone())
-                            .text_color(cx.theme().muted_foreground)
-                            .typography(Typography::Sm),
-                    ),
+                    .flex()
+                    .justify_between()
+                    .gap(Space::Md)
+                    .text_color(cx.theme().muted_foreground)
+                    .typography(Typography::Sm)
+                    .child(LiveRegion::new((self.id.clone(), "status"), self.status.clone()))
+                    .children(self.hint.clone().map(|hint| Cut::End.apply(div()).child(hint))),
             )
             .child(
                 LiveRegion::new((self.id.clone(), "current"), current.unwrap_or_default())
@@ -1221,8 +1367,9 @@ impl RenderOnce for SearchList {
         let lines: Rc<[Line]> = lines(&sections).into();
         let field_focus = self.state.read(cx).focus_handle(cx);
         let targets: Rc<[Target]> = targets(&sections, &lines, Some(&field_focus)).into();
-        // What the list draws: the arrows stay among it.
-        self.state.update(cx, |state, _| state.drew(targets.clone()));
+        // What the list draws: the arrows stay among it, on the checked result as it opens.
+        let checked = checked_target(&sections, &lines, &targets);
+        self.state.update(cx, |state, _| state.drew(targets.clone(), checked));
         let (open, cursor, announce, input, root) = {
             let state = self.state.read(cx);
             let cursor = state.current().map(|(at, _)| at);
@@ -1248,8 +1395,10 @@ impl RenderOnce for SearchList {
             .when_some(self.trailing.take(), Input::trailing);
 
         let state = self.state.clone();
+        let escape_leaves = self.escape_leaves;
         let results = if !self.hanging {
-            let results = self.results(&sections, &lines, &targets, cursor, current, Pixels::MAX, window, cx);
+            let list_room = self.list_room(window, cx);
+            let results = self.results(&sections, &lines, &targets, cursor, current, list_room, window, cx);
             Some(
                 results
                     .id((id.clone(), "popup"))
@@ -1311,7 +1460,7 @@ impl RenderOnce for SearchList {
                 }
             })
             .capture_action(move |_: &Escape, window, cx| {
-                escape.update(cx, |state, cx| state.escape(window, cx));
+                escape.update(cx, |state, cx| state.escape(escape_leaves, window, cx));
                 cx.stop_propagation();
             })
             .child(field)

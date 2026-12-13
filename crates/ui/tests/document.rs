@@ -559,7 +559,9 @@ fn the_margins_item_is_at_its_top_alone_and_under_a_list_that_comes(cx: &mut Tes
                 set_text_size(size, cx);
             });
             let (page, window) = cx.add_window_view(|_, _| Comes { listed: false });
-            // The margin's top, the list's bottom (none without one) and the item's top.
+            // The margin's top, the list's bottom and the rule's bounds under it (none without a
+            // list), the item's top, and the paddings: under the list (`Sm`) and above the item
+            // (`Md`).
             let mut place = |listed: bool| {
                 window.update(|_, cx| {
                     page.update(cx, |page, cx| {
@@ -577,29 +579,45 @@ fn the_margins_item_is_at_its_top_alone_and_under_a_list_that_comes(cx: &mut Tes
                         .bounds()
                         .top();
                     let list = window.try_find("comes-list").map(|list| list.bounds().bottom());
-                    let padding = Space::Md.rems().to_pixels(window.rem_size());
-                    (margin, list, window.find("comes-item").bounds().top(), padding)
+                    let rule = window
+                        .find_all_by_role(Role::Splitter)
+                        .into_iter()
+                        .next()
+                        .map(|rule| rule.bounds());
+                    let [sm, md] = [Space::Sm, Space::Md].map(|space| space.rems().to_pixels(window.rem_size()));
+                    (margin, list, rule, window.find("comes-item").bounds().top(), sm, md)
                 })
             };
             let at = format!("at {size:?}, {density:?}");
             for (moment, listed) in [("before the list", false), ("with the list", true), ("after it", false)] {
-                let (margin, list, item, padding) = place(listed);
-                match list {
-                    None => {
-                        assert!(!listed, "{moment} {at}: the list is drawn");
-                        // Only the item's own padding above it, to the pixel's rounding.
+                let (margin, list, rule, item, sm, md) = place(listed);
+                // To the pixel's rounding.
+                let near = |a: gpui_kit::Pixels, b: gpui_kit::Pixels| (f32::from(a) - f32::from(b)).abs() < 1.;
+                match (list, rule) {
+                    (None, None) => {
+                        assert!(!listed, "{moment} {at}: the list is missing");
+                        // Only the item's own padding above it.
                         let gap = item - margin;
                         assert!(
-                            (f32::from(gap) - f32::from(padding)).abs() < 1.,
-                            "{moment} {at}: the item at the margin's top, {gap:?} for {padding:?}"
+                            near(gap, md),
+                            "{moment} {at}: the item at the margin's top, {gap:?} for {md:?}"
                         );
                     }
-                    Some(bottom) => {
-                        assert!(listed, "{moment} {at}: no list is drawn");
+                    (Some(bottom), Some(rule)) => {
+                        assert!(listed, "{moment} {at}: a list is drawn though it links nothing");
+                        // Pushed down by exactly the list's room: the list, its padding, the rule,
+                        // the item's padding.
                         assert!(
-                            item >= bottom + padding,
-                            "{moment} {at}: the item under the list, {item:?} below {bottom:?}"
+                            near(rule.top(), bottom + sm),
+                            "{moment} {at}: the rule right under the list, {rule:?} under {bottom:?}"
                         );
+                        assert!(
+                            near(item, rule.bottom() + md),
+                            "{moment} {at}: the item right under the rule, {item:?} under {rule:?}"
+                        );
+                    }
+                    (list, rule) => {
+                        panic!("{moment} {at}: a list without its rule or the other way round: {list:?}, {rule:?}")
                     }
                 }
             }

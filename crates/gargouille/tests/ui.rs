@@ -17183,6 +17183,65 @@ fn review_states(
     })
 }
 
+/// A file of one added line, `line`, at `path`.
+fn added_line(path: &str, line: &str) -> gargouille_model::ChangedFile {
+    gargouille_model::ChangedFile {
+        path: path.into(),
+        old_path: None,
+        status: gargouille_model::FileStatus::Added,
+        added: 1,
+        removed: 0,
+        patch: Some(format!("@@ -0,0 +1 @@\n+{line}\n")),
+    }
+}
+
+/// A review highlights each file in the language the kit guesses from its path: the app passes
+/// none (#503, #653). A Rust file's keywords are highlighted, `Cargo.lock` is read as TOML (the
+/// kit's name table: gpui-kit alone says `text`), and a `Dockerfile`, in the change but named for
+/// no language (nor is there a grammar for one), stays plain.
+#[gpui_kit::test]
+fn a_review_highlights_each_file_as_the_kit_guesses_from_its_path(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let files = vec![
+        added_line("src/lib.rs", "pub fn new() -> Self { Self }"),
+        added_line("Cargo.lock", "version = \"1.0.217\""),
+        added_line("Dockerfile", "FROM alpine:3.21"),
+    ];
+    let (window, workspace) = open_review_of(cx, &dir, &fake, files, Vec::new());
+    let (_, state) = review_states(cx, &workspace);
+    let words = |cx: &mut TestAppContext, path: &str| {
+        cx.update(|cx| {
+            state
+                .read(cx)
+                .highlighted_words(path, gargouille_model::Side::New, 1, cx)
+        })
+    };
+    // The files are parsed, and a line highlighted, as they are set: nothing to wait for.
+    let rust = words(cx, "src/lib.rs");
+    assert!(
+        rust.iter().any(|word| word == "pub") && rust.iter().any(|word| word == "fn"),
+        "{rust:?}"
+    );
+    let lock = words(cx, "Cargo.lock");
+    assert!(lock.iter().any(|word| word.contains("1.0.217")), "as TOML: {lock:?}");
+    // Empty words also mean "not in the change": it is, its header drawn.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(review_part("review-changes", "viewed-Dockerfile"))
+                .is_some(),
+            "the Dockerfile is in the change"
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        words(cx, "Dockerfile"),
+        Vec::<String>::new(),
+        "no language guessed for it: plain"
+    );
+}
+
 /// Whether the header of the file at `path` (found by its Viewed box) is inside the change.
 fn header_in_view(window: &Window, path: &str) -> bool {
     let shown = window.find("review-changes").bounds();

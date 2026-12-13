@@ -2,7 +2,7 @@
 //! a scratch folder (the default), one of the clones on this machine, or a repository a
 //! connection lists that is not cloned yet; and, in a repository, a new worktree of the clone
 //! (the default) or the clone itself ("Local"). The places come from the bridge
-//! ([`RepositoryChoices`](crate::state::RepositoryChoices)); they are found by name ([`found`]): the scratch folder and the clones
+//! ([`RepositoryChoices`]); they are found by name ([`found`]): the scratch folder and the clones
 //! with nothing typed, the clones then the repositories to clone once something is.
 //!
 //! Nothing is made while the user chooses: the first message starts the session where they chose
@@ -13,16 +13,20 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use std::sync::Arc;
+
 use gargouille_engine::Engine;
 use gargouille_model::SourceIdentity;
 use gargouille_model::agent::{LocalClone, RepositoryChoice, Workplace, WorktreeAt, WorktreeRequest};
 use gargouille_ui::{
-    Cut, Empty, IconName, Menu, MenuItem, SearchList, SearchListLabels, SearchListRow, SearchListSection,
-    SearchListState, SessionSetting, SourceMark,
+    ConversationStart, Cut, DocumentHead, Empty, IconName, Menu, MenuItem, SearchList, SearchListEvent,
+    SearchListLabels, SearchListRow, SearchListSection, SearchListState, SessionSetting, SourceMark,
 };
-use gpui_kit::{App, SharedString, Window};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window};
 
-use crate::state::ChoicesRead;
+use crate::settings::Settings;
+use crate::state::{Bridge, ChoicesRead, RepositoryChoices};
 use crate::text;
 
 /// Where a new session works.
@@ -97,15 +101,71 @@ pub(crate) enum Checkout {
     NewWorktree,
     /// The clone itself, its branch and files as they are.
     Local,
+    /// A worktree of its own at the head of the item's pull or merge request, on a new branch:
+    /// offered in the item's own repository.
+    ChangeHead,
+}
+
+/// What a session about an item starts with, of its repository: the connection, the repository,
+/// and the item's pull or merge request when it is one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ItemRepository {
+    /// The connection Gargouille's git reaches it through.
+    pub(crate) connection: String,
+    /// The repository: `acme/widget`.
+    pub(crate) repository: String,
+    /// The pull or merge request's number, when the item is one.
+    pub(crate) change: Option<u64>,
+}
+
+impl ItemRepository {
+    /// The item's change, when `place` is its repository: a worktree at its head is offered.
+    pub(crate) fn change_in(&self, place: &Place) -> Option<u64> {
+        let (connection, repository) = place.in_git()?;
+        (connection == self.connection && repository.eq_ignore_ascii_case(&self.repository))
+            .then_some(self.change)
+            .flatten()
+    }
+}
+
+/// Where a session about `item` starts until the user says, among `choices`: its clone on this
+/// machine (the user's first, as listed), else its repository to clone; none when not listed
+/// (its destination is then asked of the engine).
+pub(crate) fn preselected(choices: &[RepositoryChoice], item: &ItemRepository) -> Option<Place> {
+    let same = |connection: &str, repository: &str| {
+        connection == item.connection && repository.eq_ignore_ascii_case(&item.repository)
+    };
+    choices.iter().find_map(|choice| match choice {
+        RepositoryChoice::Cloned(clone) => clone
+            .repositories
+            .iter()
+            .position(|found| same(&found.connection, &found.repository))
+            .map(|at| Place::Cloned {
+                clone: clone.clone(),
+                at,
+            }),
+        RepositoryChoice::NotCloned {
+            connection,
+            repository,
+            destination,
+        } if same(connection, &repository.path) => Some(Place::NotCloned {
+            connection: connection.clone(),
+            repository: repository.path.clone(),
+            destination: destination.clone(),
+        }),
+        RepositoryChoice::NotCloned { .. } => None,
+    })
 }
 
 /// How a session in `place` works, the user having chosen `checkout`: none for a scratch folder,
 /// always the clone itself for a clone of no connection's repository (no worktree can be made
-/// of it).
-pub(crate) fn checkout_in(place: &Place, checkout: Checkout) -> Option<Checkout> {
+/// of it); at a pull or merge request's head only in its own repository (`change`), a new
+/// worktree elsewhere.
+pub(crate) fn checkout_in(place: &Place, checkout: Checkout, change: Option<u64>) -> Option<Checkout> {
     match place {
         Place::Scratch => None,
         place if place.in_git().is_none() => Some(Checkout::Local),
+        _ if checkout == Checkout::ChangeHead && change.is_none() => Some(Checkout::NewWorktree),
         _ => Some(checkout),
     }
 }
@@ -178,10 +238,11 @@ pub(crate) enum WorkIn {
 /// scratch folder; in a clone of a connection's repository, a new worktree from its default
 /// branch, or the clone itself (in git all the same: its changes are followed and pushed); in a
 /// clone of no connection's repository, its folder; a repository not cloned, once cloned.
-pub(crate) fn work_in(place: &Place, checkout: Checkout, root: PathBuf) -> WorkIn {
-    let at = match checkout_in(place, checkout) {
-        Some(Checkout::Local) => WorktreeAt::Clone,
-        Some(Checkout::NewWorktree) | None => WorktreeAt::DefaultBranch,
+pub(crate) fn work_in(place: &Place, checkout: Checkout, change: Option<u64>, root: PathBuf) -> WorkIn {
+    let at = match (checkout_in(place, checkout, change), change) {
+        (Some(Checkout::Local), _) => WorktreeAt::Clone,
+        (Some(Checkout::ChangeHead), Some(number)) => WorktreeAt::Change(number),
+        _ => WorktreeAt::DefaultBranch,
     };
     match place {
         Place::Scratch => WorkIn::Now(Workplace::NewFolderIn(root)),
@@ -429,11 +490,18 @@ pub(crate) fn checkout_setting(
     id: &'static str,
     checkout: Checkout,
     worktree_possible: bool,
+    change: Option<u64>,
     choose: impl Fn(Checkout, &mut Window, &mut App) + 'static,
 ) -> SessionSetting {
-    let (icon, value) = match checkout {
-        Checkout::NewWorktree => (IconName::GitBranchPlus, text("workplace.worktree.new")),
-        Checkout::Local => (IconName::GitBranch, text("workplace.worktree.local")),
+    let at_change = |number: u64| -> SharedString {
+        rust_i18n::t!("workplace.worktree.change", number = number)
+            .into_owned()
+            .into()
+    };
+    let (icon, value) = match (checkout, change) {
+        (Checkout::ChangeHead, Some(number)) => (IconName::GitPullRequest, at_change(number)),
+        (Checkout::NewWorktree | Checkout::ChangeHead, _) => (IconName::GitBranchPlus, text("workplace.worktree.new")),
+        (Checkout::Local, _) => (IconName::GitBranch, text("workplace.worktree.local")),
     };
     let choose = Rc::new(choose);
     SessionSetting::new(id, text("workplace.worktree"), icon, value).menu(move |_, _| {
@@ -450,19 +518,330 @@ pub(crate) fn checkout_setting(
                 .description(text("workplace.worktree.new.impossible.detail"))
                 .disabled(true)
         };
-        Menu::new()
-            .item(
-                new.checked(checkout == Checkout::NewWorktree)
-                    .on_click(item(Checkout::NewWorktree)),
-            )
-            .item(
-                MenuItem::new(text("workplace.worktree.local"))
-                    .description(text("workplace.worktree.local.detail"))
-                    .checked(checkout == Checkout::Local)
-                    .on_click(item(Checkout::Local)),
-            )
+        let menu = match change {
+            Some(number) => Menu::new().item(
+                MenuItem::new(at_change(number))
+                    .description(text("workplace.worktree.change.detail"))
+                    .checked(checkout == Checkout::ChangeHead)
+                    .on_click(item(Checkout::ChangeHead)),
+            ),
+            None => Menu::new(),
+        };
+        menu.item(
+            new.checked(checkout == Checkout::NewWorktree)
+                .on_click(item(Checkout::NewWorktree)),
+        )
+        .item(
+            MenuItem::new(text("workplace.worktree.local"))
+                .description(text("workplace.worktree.local.detail"))
+                .checked(checkout == Checkout::Local)
+                .on_click(item(Checkout::Local)),
+        )
     })
 }
+
+/// Where a session not started yet will run, chosen under its composer: the place (a scratch
+/// folder until the user, or the item it is about, says another) and how it works there. One
+/// for a new session's draft, one for an item's start: both draw it ([`WhereItRuns::settings`])
+/// and start the session where it says ([`WhereItRuns::work_in`]). Its choices hold while the
+/// session starts ([`WhereItRuns::hold`]).
+pub struct WhereItRuns {
+    engine: Arc<Engine>,
+    settings: Entity<Settings>,
+    place: Place,
+    checkout: Checkout,
+    /// The field its places are found in, and what is typed there.
+    places: Entity<SearchListState>,
+    query: SharedString,
+    /// The places it can work in, as the bridge reads them.
+    choices: Entity<RepositoryChoices>,
+    /// The item's repository, preselected once the choices are read, unless the user chose.
+    item: Option<ItemRepository>,
+    /// The user chose where (or the item's repository was found): nothing preselects any more.
+    decided: bool,
+    /// Asking the engine where the item's repository would be cloned, when not listed.
+    resolving: Option<Task<()>>,
+    /// The session starts: nothing changes.
+    held: bool,
+    /// The user chose where: an item read later preselects nothing.
+    chose: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl std::fmt::Debug for WhereItRuns {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WhereItRuns")
+            .field("place", &self.place)
+            .field("checkout", &self.checkout)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WhereItRuns {
+    /// A scratch folder until the user says, or `item`'s repository once found (at its pull or
+    /// merge request's head, when it is one).
+    pub fn new(
+        bridge: &Entity<Bridge>,
+        settings: Entity<Settings>,
+        item: Option<ItemRepository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let engine = Arc::clone(bridge.read(cx).engine());
+        let choices = bridge.update(cx, |bridge, cx| bridge.repository_choices(cx));
+        let places = cx.new(|cx| SearchListState::new(text("workplace.placeholder"), window, cx));
+        let subscriptions = vec![
+            cx.subscribe(&places, |this, _, event: &SearchListEvent, cx| match event {
+                SearchListEvent::Query(query) => {
+                    this.query = query.clone();
+                    cx.notify();
+                }
+                SearchListEvent::Confirm(at) => this.choose_place(*at, cx),
+                SearchListEvent::Dismiss => {}
+            }),
+            cx.observe(&choices, |this, _, cx| {
+                this.preselect(cx);
+                cx.notify();
+            }),
+        ];
+        let checkout = if item.as_ref().is_some_and(|item| item.change.is_some()) {
+            Checkout::ChangeHead
+        } else {
+            Checkout::default()
+        };
+        let mut this = Self {
+            engine,
+            settings,
+            place: Place::Scratch,
+            checkout,
+            places,
+            query: SharedString::default(),
+            choices,
+            decided: item.is_none(),
+            item,
+            resolving: None,
+            held: false,
+            chose: false,
+            _subscriptions: subscriptions,
+        };
+        this.preselect(cx);
+        this
+    }
+
+    /// About `item`, read once its tab knew its connection: its repository is preselected, unless
+    /// the user chose where already.
+    pub fn about(&mut self, item: ItemRepository, cx: &mut Context<Self>) {
+        if self.item.as_ref() == Some(&item) || self.chose {
+            return;
+        }
+        if item.change.is_some() {
+            self.checkout = Checkout::ChangeHead;
+        }
+        self.item = Some(item);
+        self.decided = false;
+        self.resolving = None;
+        self.preselect(cx);
+        cx.notify();
+    }
+
+    /// Where it runs.
+    #[must_use]
+    pub fn place(&self) -> &Place {
+        &self.place
+    }
+
+    /// Whether where it runs is known: an item's repository found, or none to find.
+    #[must_use]
+    pub fn ready(&self) -> bool {
+        self.decided
+    }
+
+    /// Nothing changes while `held`: the session starts where it said.
+    pub fn hold(&mut self, held: bool, cx: &mut Context<Self>) {
+        self.held = held;
+        cx.notify();
+    }
+
+    /// The item's change, where it runs now: a worktree at its head is offered.
+    fn change(&self) -> Option<u64> {
+        self.item.as_ref().and_then(|item| item.change_in(&self.place))
+    }
+
+    /// How it works where it runs, as shown.
+    #[must_use]
+    pub fn checkout(&self) -> Option<Checkout> {
+        checkout_in(&self.place, self.checkout, self.change())
+    }
+
+    /// Where the session starts: under `root` for a scratch folder ([`work_in`]).
+    #[must_use]
+    pub fn work_in(&self, root: PathBuf) -> WorkIn {
+        work_in(&self.place, self.checkout, self.change(), root)
+    }
+
+    /// The item's repository, once the choices are read: its clone, else to clone (where, asked
+    /// of the engine when no connection lists it).
+    fn preselect(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = self.item.clone().filter(|_| !self.decided) else {
+            return;
+        };
+        let read = match self.choices.read(cx).read() {
+            ChoicesRead::Reading => return,
+            ChoicesRead::Read(choices) => preselected(choices, &item),
+            ChoicesRead::Failed(_) => None,
+        };
+        if let Some(place) = read {
+            self.place = place;
+            self.decided = true;
+            cx.notify();
+            return;
+        }
+        if self.resolving.is_some() {
+            return;
+        }
+        let asked = self
+            .engine
+            .clone_destination(item.connection.clone(), item.repository.clone());
+        self.resolving = Some(cx.spawn(async move |this, cx| {
+            let destination = asked.await;
+            let _ = this.update(cx, |this, cx| {
+                this.resolving = None;
+                if this.decided {
+                    return;
+                }
+                this.decided = true;
+                match destination {
+                    Ok(destination) => {
+                        this.place = Place::NotCloned {
+                            connection: item.connection,
+                            repository: item.repository,
+                            destination,
+                        };
+                    }
+                    Err(error) => tracing::warn!("where the item's repository would be cloned: {error}"),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The places found for what is typed in its picker, in its order; with nothing typed, a
+    /// repository to clone that is the current place too, last (an item's, preselected).
+    fn found(&self, cx: &App) -> Vec<Place> {
+        let mut places = match self.choices.read(cx).read() {
+            ChoicesRead::Read(choices) => found(choices, &self.query),
+            ChoicesRead::Reading | ChoicesRead::Failed(_) => found(&[], &self.query),
+        };
+        if matches!(self.place, Place::NotCloned { .. })
+            && !places.contains(&self.place)
+            && self.query.trim().is_empty()
+        {
+            places.push(self.place.clone());
+        }
+        places
+    }
+
+    /// Where it runs: the place at `at` among those found, chosen in its picker.
+    fn choose_place(&mut self, at: usize, cx: &mut Context<Self>) {
+        if self.held {
+            return;
+        }
+        if let Some(place) = self.found(cx).into_iter().nth(at) {
+            self.place = place;
+            self.decided = true;
+            self.chose = true;
+            cx.emit(Chose);
+            cx.notify();
+        }
+    }
+
+    /// How it works in a repository: `checkout`, chosen under its composer.
+    fn choose_checkout(&mut self, checkout: Checkout, cx: &mut Context<Self>) {
+        if self.held {
+            return;
+        }
+        self.checkout = checkout;
+        cx.emit(Chose);
+        cx.notify();
+    }
+
+    /// Says where it runs and how in `head`, after its agent: as a session's head will.
+    #[must_use]
+    pub fn head(&self, head: DocumentHead) -> DocumentHead {
+        let head = match &self.place {
+            Place::Scratch => head.part(IconName::Folder, self.place.name()),
+            place => head.part(IconName::FolderGit2, place.name()),
+        };
+        match (self.checkout(), self.change()) {
+            (Some(Checkout::ChangeHead), Some(number)) => head.part(
+                IconName::GitPullRequest,
+                rust_i18n::t!("workplace.worktree.change", number = number).into_owned(),
+            ),
+            (Some(Checkout::NewWorktree | Checkout::ChangeHead), _) => {
+                head.part(IconName::GitBranchPlus, text("workplace.worktree.new"))
+            }
+            // As the session's head says it once started.
+            (Some(Checkout::Local), _) => head.part(IconName::GitBranch, text("session.details.in_clone")),
+            (None, _) => head,
+        }
+    }
+
+    /// Adds to `start`, after its agent, where `this` runs (setting `ids.0`) and, in a
+    /// repository, how (`ids.1`).
+    pub fn settings(
+        this: &Entity<Self>,
+        start: ConversationStart,
+        ids: (&'static str, &'static str),
+        cx: &App,
+    ) -> ConversationStart {
+        let state = this.read(cx);
+        let found = state.found(cx);
+        let retrying = state.choices.clone();
+        let settings = state.settings.read(cx);
+        let setup = settings.setup();
+        let source = |connection: &str| {
+            settings
+                .connection(connection)
+                .and_then(|connection| setup.kind(&connection.kind))
+                .map(|kind| kind.identity())
+        };
+        let shown = Shown {
+            home: setup.home.as_deref(),
+            source: &source,
+        };
+        let place = place_setting(
+            ids.0,
+            &state.place,
+            &state.places,
+            (&found, &state.query),
+            state.choices.read(cx).read(),
+            move |_, cx| retrying.update(cx, |choices, cx| choices.refresh(cx)),
+            &shown,
+        );
+        let start = start.setting(place);
+        match state.checkout() {
+            Some(checkout) => {
+                let this = this.downgrade();
+                start.setting(checkout_setting(
+                    ids.1,
+                    checkout,
+                    worktree_possible(&state.place),
+                    state.change(),
+                    move |chosen, _, cx| {
+                        let _ = this.update(cx, |this, cx| this.choose_checkout(chosen, cx));
+                    },
+                ))
+            }
+            None => start,
+        }
+    }
+}
+
+/// The user chose where a session runs, or how.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chose;
+
+impl EventEmitter<Chose> for WhereItRuns {}
 
 #[cfg(test)]
 mod tests {
@@ -548,7 +927,7 @@ mod tests {
         let places = found(&choices, "acme/");
         assert_eq!(names(&places), ["acme/widget"]);
         let WorkIn::Now(Workplace::Worktree { request, .. }) =
-            work_in(&places[0], Checkout::NewWorktree, PathBuf::from("/root"))
+            work_in(&places[0], Checkout::NewWorktree, None, PathBuf::from("/root"))
         else {
             panic!("in git");
         };
@@ -560,10 +939,10 @@ mod tests {
     #[test]
     fn a_scratch_folder_starts_in_a_new_folder_under_the_root() {
         assert_eq!(
-            work_in(&Place::Scratch, Checkout::NewWorktree, PathBuf::from("/root")),
+            work_in(&Place::Scratch, Checkout::NewWorktree, None, PathBuf::from("/root")),
             WorkIn::Now(Workplace::NewFolderIn(PathBuf::from("/root")))
         );
-        assert_eq!(checkout_in(&Place::Scratch, Checkout::Local), None);
+        assert_eq!(checkout_in(&Place::Scratch, Checkout::Local, None), None);
     }
 
     #[test]
@@ -581,11 +960,11 @@ mod tests {
             })
         };
         assert_eq!(
-            work_in(place, Checkout::NewWorktree, PathBuf::from("/root")),
+            work_in(place, Checkout::NewWorktree, None, PathBuf::from("/root")),
             worktree(WorktreeAt::DefaultBranch)
         );
         assert_eq!(
-            work_in(place, Checkout::Local, PathBuf::from("/root")),
+            work_in(place, Checkout::Local, None, PathBuf::from("/root")),
             worktree(WorktreeAt::Clone)
         );
     }
@@ -594,9 +973,9 @@ mod tests {
     fn a_clone_of_no_connections_repository_starts_in_its_folder() {
         let places = found(&choices(), "notes");
         let place = places.first().unwrap();
-        assert_eq!(checkout_in(place, Checkout::NewWorktree), Some(Checkout::Local));
+        assert_eq!(checkout_in(place, Checkout::NewWorktree, None), Some(Checkout::Local));
         assert_eq!(
-            work_in(place, Checkout::NewWorktree, PathBuf::from("/root")),
+            work_in(place, Checkout::NewWorktree, None, PathBuf::from("/root")),
             WorkIn::Now(Workplace::Folder(PathBuf::from("/src/notes")))
         );
     }
@@ -605,7 +984,7 @@ mod tests {
     fn a_repository_not_cloned_starts_once_cloned() {
         let places = found(&choices(), "gadget");
         assert_eq!(
-            work_in(&places[0], Checkout::NewWorktree, PathBuf::from("/root")),
+            work_in(&places[0], Checkout::NewWorktree, None, PathBuf::from("/root")),
             WorkIn::AfterCloning {
                 connection: "fake".into(),
                 repository: "acme/gadget".into(),
@@ -613,7 +992,7 @@ mod tests {
             }
         );
         assert_eq!(
-            work_in(&places[0], Checkout::Local, PathBuf::from("/root")),
+            work_in(&places[0], Checkout::Local, None, PathBuf::from("/root")),
             WorkIn::AfterCloning {
                 connection: "fake".into(),
                 repository: "acme/gadget".into(),
@@ -640,5 +1019,63 @@ mod tests {
         let found: Vec<Range<usize>> = vec![Range { start: 5, end: 9 }];
         assert_eq!(matches("acme/Widget", "widg"), found);
         assert_eq!(matches("acme/widget", ""), Vec::<Range<usize>>::new());
+    }
+
+    fn item(change: Option<u64>) -> ItemRepository {
+        ItemRepository {
+            connection: "fake".into(),
+            repository: "ACME/widget".into(),
+            change,
+        }
+    }
+
+    #[test]
+    fn an_items_repository_is_preselected_its_clone_else_to_clone() {
+        let preselected_name =
+            |choices: &[RepositoryChoice]| preselected(choices, &item(None)).map(|place| place.name().to_string());
+        assert_eq!(preselected_name(&choices()).as_deref(), Some("acme/widget"));
+        assert!(matches!(
+            preselected(&choices(), &item(None)),
+            Some(Place::Cloned { .. })
+        ));
+        let to_clone = [not_cloned("acme/widget")];
+        assert!(matches!(
+            preselected(&to_clone, &item(None)),
+            Some(Place::NotCloned { .. })
+        ));
+        assert_eq!(
+            preselected(&[not_cloned("acme/gadget")], &item(None)),
+            None,
+            "not listed: asked"
+        );
+    }
+
+    #[test]
+    fn a_pull_requests_head_is_offered_in_its_own_repository_only() {
+        let places = found(&choices(), "acme/widget");
+        let own = &places[0];
+        let change = item(Some(7)).change_in(own);
+        assert_eq!(change, Some(7));
+        assert_eq!(
+            checkout_in(own, Checkout::ChangeHead, change),
+            Some(Checkout::ChangeHead)
+        );
+        let WorkIn::Now(Workplace::Worktree { request, .. }) =
+            work_in(own, Checkout::ChangeHead, change, PathBuf::from("/root"))
+        else {
+            panic!("in git");
+        };
+        assert_eq!(request.at, WorktreeAt::Change(7));
+        // Elsewhere: a new worktree.
+        let other = Place::NotCloned {
+            connection: "fake".into(),
+            repository: "acme/gadget".into(),
+            destination: PathBuf::from("/src/gadget"),
+        };
+        assert_eq!(item(Some(7)).change_in(&other), None);
+        assert_eq!(
+            checkout_in(&other, Checkout::ChangeHead, None),
+            Some(Checkout::NewWorktree)
+        );
     }
 }

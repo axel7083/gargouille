@@ -18,22 +18,22 @@ mod tabs;
 
 use std::sync::Arc;
 
-use gargouille_model::agent::SessionKey;
-use gargouille_model::{ItemKey, ItemState, ItemType, SourceIdentity, Timestamp};
+use gargouille_model::agent::{SessionAbout, SessionKey, StartOptions};
+use gargouille_model::{ItemKey, ItemRef, ItemState, ItemType, SourceIdentity, Timestamp};
 use std::rc::Rc;
 
 use gargouille_engine::{Display, GroupBy, ViewDefinition, ViewId, ViewInfo, ViewQuery};
 use gargouille_ui::{
     AlertDialog, AlertVariant, AppFrame, Button, ButtonVariant, Collapsible, Composer, ComposerEvent, ComposerState,
-    ConversationStart, Document, DocumentHead, DropdownMenu, Empty, Hint, IconName, Item, ItemIcon, ItemMark, ItemSize,
-    Menu, MenuItem, Notification, PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark, Spinner, Tab, TabBar,
-    TabVariant, open_alert_dialog, push_notification,
+    ComposerStatus, ConversationStart, Document, DocumentHead, DropdownMenu, Empty, Hint, IconName, Item, ItemIcon,
+    ItemMark, ItemSize, Menu, MenuItem, Notification, PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark,
+    Spinner, Tab, TabBar, TabVariant, open_alert_dialog, push_notification,
     tokens::{ControlSize, Space, Width},
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable as _, Pixels, Role,
-    SharedString, Subscription, TestSupportExt as _, WeakEntity, Window, div,
+    SharedString, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div,
 };
 
 pub(crate) use self::commands::{Command, Run, keys_of};
@@ -44,8 +44,9 @@ use crate::item::{ItemPanel, Placement};
 use crate::palette::Palette;
 use crate::review::{ReviewPage, SendToAgent};
 use crate::sessions::{
-    About, DraftEvent, DraftPanel, Listed, Margin, OpenHandler, OpenSession, Reads, SessionDetails, SessionPanel,
-    SessionsView, StartSession, StartedSession, conversation_start, new_session,
+    Chose, DraftEvent, DraftPanel, ItemRepository, Listed, Margin, OpenHandler, OpenSession, Reads, SessionDetails,
+    SessionPanel, SessionsView, StartSession, StartedSession, WhereItRuns, WorkIn, agent_to_start, conversation_start,
+    workplace_of,
 };
 use crate::settings::{OpenPage, Section, Settings, SettingsPage, SettingsTab, add_connection, sections_panel};
 use crate::state::{Bridge, ItemModel, SessionModel, session_title};
@@ -146,7 +147,18 @@ struct Start {
     left_out: Vec<ItemKey>,
     /// The agent the user chose in its picker; the default one until they do.
     agent: Option<String>,
-    _send: Subscription,
+    /// Where it runs, under the composer: the item's repository once found, preselected.
+    where_it_runs: Entity<WhereItRuns>,
+    /// The session starting, until it answers.
+    starting: Option<Task<()>>,
+    /// The repository being cloned for it, while it is.
+    cloning: Option<String>,
+    /// Why the session did not start.
+    error: Option<SharedString>,
+    /// A first message waiting for where it runs to be known (the item's repository looked
+    /// for): it starts then.
+    pending: Option<First>,
+    _subscriptions: [Subscription; 3],
 }
 
 /// An open item: its conversation in the reading column (or where it starts), the item in the
@@ -990,8 +1002,46 @@ impl Shell {
                 }
             })
         };
-        // Its tab shows the item as it is now.
-        let observe = cx.observe(&model, |_, _, cx| cx.notify());
+        let item = self.item_repository(&key, cx);
+        let (bridge, settings) = (self.bridge.clone(), self.settings.clone());
+        let where_it_runs = cx.new(|cx| WhereItRuns::new(&bridge, settings, item, window, cx));
+        // A first message waiting for where it runs goes once it is known.
+        let follow = {
+            let key = key.clone();
+            cx.observe_in(&where_it_runs, window, move |shell, where_it_runs, window, cx| {
+                let pending = where_it_runs
+                    .read(cx)
+                    .ready()
+                    .then(|| shell.item_tab(&key).and_then(|tab| tab.start.pending.take()))
+                    .flatten();
+                if let Some(first) = pending {
+                    shell.start_item_session(&key, first, window, cx);
+                }
+                cx.notify();
+            })
+        };
+        let chose = {
+            let key = key.clone();
+            cx.subscribe(&where_it_runs, move |shell, _, Chose, cx| {
+                if let Some(tab) = shell.item_tab(&key) {
+                    tab.start.error = None;
+                }
+                cx.notify();
+            })
+        };
+        // Its tab shows the item as it is now; where a session about it runs follows once it is
+        // read (its connection).
+        let observe = {
+            let key = key.clone();
+            cx.observe(&model, move |shell, _, cx| {
+                let item = shell.item_repository(&key, cx);
+                if let (Some(item), Some(tab)) = (item, shell.item_tab(&key)) {
+                    let where_it_runs = tab.start.where_it_runs.clone();
+                    where_it_runs.update(cx, |where_it_runs, cx| where_it_runs.about(item, cx));
+                }
+                cx.notify();
+            })
+        };
         // A session about it, once there is one, shows in its column; the agents, once read, are
         // named where it starts.
         let sessions = {
@@ -1012,7 +1062,12 @@ impl Shell {
                 composer,
                 left_out: Vec::new(),
                 agent: None,
-                _send: send,
+                where_it_runs,
+                starting: None,
+                cloning: None,
+                error: None,
+                pending: None,
+                _subscriptions: [send, follow, chose],
             },
             page: Page::default(),
             _model: observe,
@@ -1044,14 +1099,120 @@ impl Shell {
         }
     }
 
-    /// The user wrote the first message about item `key`: the session about it starts (the
-    /// agent and the folder chosen as for any session), then the message goes, with the items
-    /// the agent reads. Until then the message stays in the field (the composer keeps what it
-    /// sends); the form dismissed, nothing waits.
+    /// The user wrote the first message about item `key`: the session about it starts as its
+    /// start says (the agent, where it runs), then the message goes, with the items the agent
+    /// reads. Until then the message stays in the field (the composer keeps what it sends).
     fn start_about(&mut self, key: &ItemKey, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_item_session(key, First::Written(prompt), window, cx);
+    }
+
+    /// What a session about item `key` starts with of its repository, when Gargouille's git
+    /// reaches it: its connection (as the item was read), its repository, its pull or merge
+    /// request.
+    fn item_repository(&self, key: &ItemKey, cx: &App) -> Option<ItemRepository> {
+        let connection = self
+            .bridge
+            .read(cx)
+            .item_model(key)
+            .and_then(|model| model.read(cx).view().map(|view| view.row.item.connection.clone()))?;
+        let engine = self.bridge.read(cx).engine();
+        if !engine.reaches_with_git(&connection) {
+            return None;
+        }
+        let change = match key.item() {
+            ItemRef::Change(number) => Some(*number),
+            ItemRef::Issue(_) => None,
+            ItemRef::Ticket(_) => return None,
+        };
+        Some(ItemRepository {
+            connection,
+            repository: key.path().to_owned(),
+            change,
+        })
+    }
+
+    /// Starts the session about item `key` with its tab's start: the agent and where it runs
+    /// chosen under its composer (its repository found first, when it is looked for: `first`
+    /// waits until then). A repository not cloned is cloned first. Once it started, its tab
+    /// shows it and `first` goes; refused, why is said there and what was written stays.
+    fn start_item_session(&mut self, key: &ItemKey, first: First, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.settings.read(cx).sessions_root(cx);
+        let engine = Arc::clone(self.bridge.read(cx).engine());
+        let agents = self.bridge.read(cx).sessions().read(cx).agents().to_vec();
         let Some(tab) = self.item_tab(key) else { return };
-        let agent = tab.start.agent.clone();
-        self.start_session(key, Some(First::Written(prompt)), agent, window, cx);
+        if tab.start.starting.is_some() {
+            return;
+        }
+        let where_it_runs = tab.start.where_it_runs.clone();
+        if !where_it_runs.read(cx).ready() {
+            tab.start.pending = Some(first);
+            cx.notify();
+            return;
+        }
+        let agent = match agent_to_start(&agents, tab.start.agent.as_deref()) {
+            Ok(agent) => agent.clone(),
+            Err(said) => {
+                tab.start.error = Some(said);
+                cx.notify();
+                return;
+            }
+        };
+        let work = where_it_runs.read(cx).work_in(root);
+        tab.start.cloning = match &work {
+            WorkIn::AfterCloning { repository, .. } => Some(repository.clone()),
+            WorkIn::Now(_) => None,
+        };
+        tab.start.error = None;
+        let options = StartOptions {
+            about: Some(SessionAbout::Item(key.clone())),
+            ..StartOptions::default()
+        };
+        let (about, name) = (key.clone(), SharedString::from(agent.name));
+        let task = cx.spawn_in(window, async move |shell, cx| {
+            let workplace = workplace_of(&engine, work).await;
+            let _ = shell.update(cx, |shell, cx| {
+                if let Some(tab) = shell.item_tab(&about) {
+                    tab.start.cloning = None;
+                }
+                cx.notify();
+            });
+            let outcome = match workplace {
+                Ok(workplace) => engine
+                    .start_session(agent.id, workplace, options)
+                    .await
+                    .map_err(|error| crate::sessions::explain(&error)),
+                Err(why) => Err(why),
+            };
+            let _ = shell.update_in(cx, |shell, window, cx| {
+                if let Some(tab) = shell.item_tab(&about) {
+                    tab.start.starting = None;
+                    let where_it_runs = tab.start.where_it_runs.clone();
+                    where_it_runs.update(cx, |where_it_runs, cx| where_it_runs.hold(false, cx));
+                }
+                match outcome {
+                    Ok(session) => {
+                        let started = StartedSession {
+                            key: session,
+                            agent: name,
+                            about: Some(about.clone()),
+                        };
+                        shell.open_tab_of(session, Some(started), Some(first), window, cx);
+                    }
+                    // Refused: what was written stays where it was.
+                    Err(why) => {
+                        if let Some(tab) = shell.item_tab(&about) {
+                            tab.start.error = Some(why);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        });
+        where_it_runs.update(cx, |where_it_runs, cx| where_it_runs.hold(true, cx));
+        if let Some(tab) = self.item_tab(key) {
+            tab.start.starting = Some(task);
+        }
+        cx.notify();
     }
 
     /// The user picked suggestion `prompt` about item `key`: it is written in the field, before
@@ -1252,16 +1413,20 @@ impl Shell {
     }
 
     /// Review comments picked to give the agent of the item's session: into its session (one
-    /// per item: the latest about it), its tab brought forward; without one, the form starting
-    /// one about the item opens (the default agent chosen), and they go once it started.
+    /// per item: the latest about it), its tab brought forward; without one, the item's tab
+    /// comes forward and a session starts as its start says (its repository preselected), the
+    /// comments its first message.
     pub fn send_to_agent(&mut self, review: SendToAgent, window: &mut Window, cx: &mut Context<Self>) {
         let latest = self.bridge.read(cx).sessions().read(cx).latest_about(&review.item);
         if let Some(session) = latest {
             self.show_session(session, window, cx);
             self.send_review(session, review, false, window, cx);
         } else {
+            // Its item's tab, where a session about it starts as it says (its repository
+            // preselected): the comments are its first message.
             let item = review.item.clone();
-            self.start_session(&item, Some(First::Review(review)), None, window, cx);
+            self.open_item(item.clone(), window, cx);
+            self.start_item_session(&item, First::Review(review), window, cx);
         }
     }
 
@@ -1444,7 +1609,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Some(index) = self.tabs.find(|tab| tab.session() == Some(key)) {
-            // Shown already: the list said so before the form did.
+            // Shown already: the list said so before its start did.
             let item = self.tabs.iter().nth(index).and_then(OpenTab::item).cloned();
             if let Some(first) = first {
                 self.send_first(key, item.as_ref(), first, window, cx);
@@ -1497,44 +1662,6 @@ impl Shell {
     /// Opens a new session's draft, about no item ([`Shell::open_draft`]).
     pub fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_draft(Vec::new(), window, cx);
-    }
-
-    /// Opens the form starting a session (about `about`, with `agent` chosen in it: the default
-    /// one when none is), whose first message, once it started, is `first`: only this form's,
-    /// nothing kept once it is dismissed.
-    fn start_session(
-        &mut self,
-        about: &ItemKey,
-        first: Option<First>,
-        agent: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let shell: WeakEntity<Self> = cx.entity().downgrade();
-        // In git when its connection's repositories are reached: as the item was read, wherever
-        // it shows (its tab, a margin).
-        let connection = self
-            .bridge
-            .read(cx)
-            .item_model(about)
-            .and_then(|model| model.read(cx).view().map(|view| view.row.item.connection.clone()));
-        let engine = self.bridge.read(cx).engine();
-        let about = About {
-            key: about.clone(),
-            git: connection.filter(|connection| engine.reaches_with_git(connection)),
-        };
-        new_session(
-            &self.bridge,
-            &about,
-            agent,
-            move |started, window, cx| {
-                let _ = shell.update(cx, |shell, cx| {
-                    shell.open_tab_of(started.key, Some(started), first.clone(), window, cx);
-                });
-            },
-            window,
-            cx,
-        );
     }
 
     /// The name of the agent of `model`'s session.
@@ -2230,7 +2357,36 @@ impl Shell {
             .map(|(n, event)| event.marker(n, now).into_any_element())
             .chain(ItemPanel::brief(&tab.panel, cx))
             .collect();
-        crate::sessions::start_column("item-timeline", leads, self.render_start(tab, cx)).into_any_element()
+        let column = crate::sessions::start_column("item-timeline", leads, self.render_start(tab, cx));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().child(column))
+            // Why its session did not start: found by its id and named by its words (the design
+            // system's alert is neither), as a draft's.
+            .children(tab.start.error.clone().map(|problem| {
+                div()
+                    .w_full()
+                    .max_w(Width::Reading)
+                    .mx_auto()
+                    .px(Space::Xl)
+                    .pb(Space::Md)
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .id("start-problem")
+                            .test_support()
+                            .role(Role::Alert)
+                            .aria_label(problem.clone())
+                            .child(gargouille_ui::Alert::new(
+                                "start-problem-alert",
+                                AlertVariant::Destructive,
+                                problem,
+                            )),
+                    )
+            }))
+            .into_any_element()
     }
 
     /// Where an item's conversation starts: the composer in the middle of the column, what the
@@ -2253,10 +2409,18 @@ impl Shell {
             text("session.composer.stop"),
         )
         .hint(text("session.composer.hint"))
-        .agent(self.agent_picker(tab, cx));
+        .status(match (&tab.start.cloning, &tab.start.starting) {
+            (Some(repository), _) => ComposerStatus::Progress(
+                rust_i18n::t!("session.draft.cloning", repository = repository)
+                    .into_owned()
+                    .into(),
+            ),
+            (None, Some(_)) => ComposerStatus::Progress(text("session.draft.starting")),
+            (None, None) => ComposerStatus::Ready,
+        });
         let item = tab.key.clone();
         let reads = Self::reads(tab, cx);
-        let mut start = conversation_start(
+        let start = conversation_start(
             "start",
             rust_i18n::t!("start.label", item = name).into_owned(),
             composer,
@@ -2270,7 +2434,10 @@ impl Shell {
                 cx.listener(move |shell, _: &ClickEvent, _, cx| shell.leave_out(&item, left.clone(), cx))
             },
             cx,
-        );
+        )
+        .settings_label(text("session.draft.settings"))
+        .setting(self.agent_setting(tab, cx));
+        let mut start = WhereItRuns::settings(&tab.start.where_it_runs, start, ("start-place", "start-worktree"), cx);
         let suggestions = tab.model.read(cx).view().map_or_default(crate::item::suggestions);
         for (index, said) in suggestions.into_iter().enumerate() {
             let item = tab.key.clone();
@@ -2288,12 +2455,12 @@ impl Shell {
         start.pb(Space::Xl)
     }
 
-    /// The agent picker where item `tab`'s conversation starts ([`crate::sessions::agent_picker`]).
-    fn agent_picker(&self, tab: &ItemTab, cx: &mut Context<Self>) -> DropdownMenu {
+    /// The agent setting where item `tab`'s conversation starts ([`crate::sessions::agent_setting`]).
+    fn agent_setting(&self, tab: &ItemTab, cx: &mut Context<Self>) -> gargouille_ui::SessionSetting {
         let list = self.bridge.read(cx).sessions().clone();
         let (shell, key) = (cx.entity().downgrade(), tab.key.clone());
         let to_settings = shell.clone();
-        crate::sessions::agent_picker(
+        crate::sessions::agent_setting(
             "start-agent",
             list,
             tab.start.agent.clone(),

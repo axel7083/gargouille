@@ -2136,8 +2136,6 @@ session.delete.unpushed.other:
   en: "%{count} commits not pushed"
 session.new.title:
   en: New session
-session.new.title_about:
-  en: "Work on %{item} with an agent"
 session.draft.tab:
   en: New session
 session.draft.panel:
@@ -2200,54 +2198,10 @@ workplace.worktree.local.detail:
   en: "In your clone, its branch and files as they are"
 session.also_in:
   en: Also in
-session.new.description:
-  en: The agent works in the folder you choose.
-session.new.agent:
-  en: Agent
 session.new.not_installed:
   en: "%{agent} (not installed)"
-session.new.folder:
-  en: Folder
-session.new.folder.description:
-  en: The full path of a folder on this computer.
-session.new.start:
-  en: Start
-session.new.starting:
-  en: Starting…
 session.new.no_agent:
   en: Choose an agent.
-session.new.no_folder:
-  en: This folder doesn't exist.
-session.new.where:
-  en: Where the agent works
-session.new.where.change:
-  en: In a worktree at its head
-session.new.where.default_branch:
-  en: In a worktree at the default branch
-session.new.where.clone:
-  en: In the clone itself
-session.new.where.folder:
-  en: In the folder, without git
-session.new.folder.worktree:
-  en: "The full path of your clone of the repository. Gargouille makes the worktree from it and leaves the clone as it is."
-session.new.folder.worktree_or_clone:
-  en: "The full path of your clone of the repository, or empty for Gargouille's own clone. Gargouille makes the worktree from it and leaves the clone as it is."
-session.new.repository:
-  en: Repository
-session.new.repository.checking:
-  en: Looking for its clone…
-session.new.repository.cloned:
-  en: "Cloned in %{path}."
-session.new.repository.missing:
-  en: Not cloned yet. Gargouille clones it when the session starts, or now.
-session.new.repository.cloning:
-  en: "Cloning %{repository}…"
-session.new.repository.clone:
-  en: Clone
-session.new.repository.refresh:
-  en: Read the list of repositories again
-session.new.folder.clone:
-  en: "The full path of your clone of the repository. The agent works in it, on its branch."
 session.view.conversation:
   en: Conversation
 session.view.changes:
@@ -2704,3 +2658,7 @@ palette.forge.count:
   en: "%{count} · %{above} above"
 palette.status.search_failed:
   en: "Your items could not be searched: %{error}"
+workplace.worktree.change:
+  en: "At #%{number}"
+workplace.worktree.change.detail:
+  en: "A worktree of its own at the pull or merge request's head, on a new branch"

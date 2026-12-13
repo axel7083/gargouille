@@ -3078,7 +3078,7 @@ fn the_brief_is_the_first_row_of_the_items_conversation(cx: &mut TestAppContext)
         !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
     write_first_message(cx, window, "what does it fix?");
-    start_in_form(cx, window, &dir.0);
+    session_starts(cx, window);
     wait_until(cx, window, |window, _| {
         painted(window).contains("Hello, world") && window.try_find("brief").is_some()
     });
@@ -3129,7 +3129,7 @@ fn a_brief_written_while_the_conversation_is_open_leads_it(cx: &mut TestAppConte
             && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
     write_first_message(cx, window, "what does it fix?");
-    start_in_form(cx, window, &dir.0);
+    session_starts(cx, window);
     wait_until(cx, window, |window, _| painted(window).contains("Hello, world"));
     cx.update_window(window, |_, window, _| assert!(window.try_find("brief").is_none()))
         .unwrap();
@@ -3247,7 +3247,7 @@ fn an_items_events_lead_its_conversation_before_the_brief(cx: &mut TestAppContex
         window.try_find("brief").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
     write_first_message(cx, window, "what does it fix?");
-    start_in_form(cx, window, &dir.0);
+    session_starts(cx, window);
     wait_until(cx, window, |window, _| {
         painted(window).contains("Hello, world") && window.try_find(child("item-event-0", "marker")).is_some()
     });
@@ -3294,7 +3294,7 @@ fn a_pending_brief_leads_the_conversation_until_the_brief_replaces_it(cx: &mut T
         window.try_find("brief-pending").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
     write_first_message(cx, window, "what does it fix?");
-    start_in_form(cx, window, &dir.0);
+    session_starts(cx, window);
     wait_until(cx, window, |window, _| painted(window).contains("Hello, world"));
     let first_message = |window: &Window| {
         (0..10)
@@ -6415,13 +6415,6 @@ fn a_click_on_what_a_session_about_an_item_asks_opens_the_items_tab(cx: &mut Tes
         !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
     write_first_message(cx, window, "hello");
-    cx.update_window(window, |_, window, cx| {
-        window.click("new-session-folder-input", cx);
-        window.press(&format!("{SECONDARY}-a"), cx);
-        window.input(&dir.0.display().to_string(), cx);
-        window.click(gpui_kit::ElementId::from(("dialog-action", 1usize)), cx);
-    })
-    .unwrap();
     wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
     let key = cx
         .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
@@ -11799,16 +11792,6 @@ fn an_item_starts_a_session_about_it(cx: &mut TestAppContext) {
         !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
     write_first_message(cx, window, "hello");
-    wait_until(cx, window, |window, _| {
-        painted(window).contains("Work on acme/widget#1 with an agent")
-    });
-    cx.update_window(window, |_, window, cx| {
-        window.click("new-session-folder-input", cx);
-        window.press(&format!("{SECONDARY}-a"), cx);
-        window.input(&dir.0.display().to_string(), cx);
-        window.click(gpui_kit::ElementId::from(("dialog-action", 1usize)), cx);
-    })
-    .unwrap();
     wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
     // Its composer names the agent and the item from the start: it cannot change them later.
     cx.update_window(window, |_, window, cx| {
@@ -14090,10 +14073,8 @@ fn links_of(
         .collect()
 }
 
-#[gpui_kit::test]
-fn a_session_from_a_pull_request_works_in_a_worktree_at_its_head(cx: &mut TestAppContext) {
-    let forge = Forge::new();
-    let (_dir, _fake, window, workspace) = open_on_forge(cx, &forge, vec![entry(1, Reason::ReviewRequested)], &[]);
+/// Opens pull request 1's tab from the inbox, once the agents are read.
+fn open_pull_request_tab(cx: &mut TestAppContext, window: AnyWindowHandle, workspace: &gpui_kit::Entity<Workspace>) {
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
     cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
         .unwrap();
@@ -14101,87 +14082,217 @@ fn a_session_from_a_pull_request_works_in_a_worktree_at_its_head(cx: &mut TestAp
         let shell = workspace.read(cx).shell().unwrap().read(cx);
         window.try_find("start-composer").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
-    // Its first message, sent once it started, asks where it runs.
-    write_first_message(cx, window, "run git rev-parse --show-toplevel");
-    wait_until(cx, window, |window, _| window.try_find("new-session-where").is_some());
-    // Where it works: at the pull request's head, unless the user says otherwise.
-    cx.update_window(window, |_, window, _| {
-        let choice = window.find("new-session-where");
-        assert_eq!(choice.role(), Some(Role::RadioGroup));
-        assert_eq!(choice.label(), Some("Where the agent works"));
-        let group = gpui_kit::ElementId::from("new-session-where");
-        let options: Vec<(String, Option<bool>)> = window
-            .elements()
-            .iter()
-            .filter(|element| element.path().contains(&group) && element.role() == Some(Role::RadioButton))
-            .map(|option| (option.label().unwrap_or_default().to_owned(), option.checked()))
-            .collect();
-        assert_eq!(
-            options,
-            [
-                ("In a worktree at its head".to_owned(), Some(true)),
-                ("In a worktree at the default branch".to_owned(), Some(false)),
-                ("In the clone itself".to_owned(), Some(false)),
-                ("In the folder, without git".to_owned(), Some(false)),
-            ]
+}
+
+/// Writes `message` where the item's conversation starts, and sends it: no form asks anything.
+fn send_from_start(cx: &mut TestAppContext, window: AnyWindowHandle, message: &str) {
+    tab_to_field(cx, window, "start-composer");
+    cx.update_window(window, |_, window, cx| {
+        window.input(message, cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(gpui_kit::ElementId::from(("dialog-action", 0usize)))
+                .is_none(),
+            "no form asks where"
         );
     })
     .unwrap();
-    write_in(
-        cx,
-        window,
-        "new-session-folder-input",
-        &forge.clone().display().to_string(),
+}
+
+#[gpui_kit::test]
+fn an_items_start_has_the_drafts_settings_its_clone_preselected_at_its_pull_requests_head(cx: &mut TestAppContext) {
+    let forge = Forge::new();
+    let roots = TempDir::new();
+    forge.run(
+        &roots.0,
+        &["clone", "-q", &format!("{}acme/widget.git", forge.base_url()), "widget"],
     );
-    cx.update_window(window, |_, window, cx| {
-        window.click(gpui_kit::ElementId::from(("dialog-action", 1usize)), cx);
-    })
-    .unwrap();
+    let (_dir, _fake, window, workspace) =
+        open_on_forge_with(cx, &forge, vec![entry(1, Reason::ReviewRequested)], &[], |dir, _| {
+            write_clone_roots(dir, &[&roots.0]);
+            None
+        });
+    open_pull_request_tab(cx, window, &workspace);
+    // The agent once, as the first setting; the item's clone, at the pull request's head.
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find("start-place")
+            .and_then(|place| place.label().map(str::to_owned))
+            == Some("Where it runs: acme/widget".to_owned())
+    });
+    assert_eq!(setting_label(cx, window, "start-agent").as_deref(), Some("Agent: Fake"));
+    assert_eq!(
+        setting_label(cx, window, "start-worktree").as_deref(),
+        Some("Worktree: At #1"),
+        "a pull request: at its head, unless the user says"
+    );
+    let agent_buttons = cx
+        .update_window(window, |_, window, _| {
+            window
+                .find_all_by_role(Role::Button)
+                .into_iter()
+                .filter(|button| button.label().is_some_and(|label| label.contains("Fake")))
+                .count()
+        })
+        .unwrap();
+    assert_eq!(agent_buttons, 1, "no agent picker in the composer");
+    let items = menu_items(cx, window, "start-worktree");
+    assert_eq!(labels(&items), ["At #1", "New worktree", "Local"]);
+    close_menu(cx, window);
+
+    send_from_start(cx, window, "run git rev-parse --show-toplevel");
     wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
     let key = cx
         .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
-        .unwrap();
-
+        .expect("the item's tab shows its session");
     let worktree = futures::executor::block_on(engine(cx, &workspace).worktree(key))
         .unwrap()
-        .expect("it works in a worktree");
+        .expect("it works in git");
+    assert!(
+        same_folder(&worktree.clone, &roots.0.join("widget")),
+        "a worktree of the user's clone"
+    );
     assert!(worktree.created);
-    assert_ne!(worktree.path, worktree.clone);
     assert_eq!(
         forge.run(&worktree.path, &["rev-parse", "HEAD"]),
         forge.run(&forge.bare(), &["rev-parse", "refs/pull/1/head"]),
         "at the pull request's head"
     );
-    // Its details say where: the worktree, its branch, the clone.
-    let branch = worktree.branch.clone().unwrap();
-    wait_until(cx, window, |window, _| painted(window).contains(&branch));
-    cx.update_window(window, |_, window, _| {
-        let text = painted(window);
-        assert!(text.contains(&worktree.clone.display().to_string()), "{text}");
-        assert!(text.contains("acme/widget · fake"), "{text}");
-    })
-    .unwrap();
-
-    // The agent runs there.
-    let model = session_model(cx, &workspace, key);
-    wait_until(cx, window, |_, cx| {
-        let model = model.read(cx);
-        model
-            .entries()
-            .iter()
-            .any(|entry| matches!(entry.entry, gargouille_model::agent::Entry::ToolCall(_)))
-            && matches!(model.state(), Some(gargouille_model::agent::SessionState::Idle { .. }))
-    });
-    let (seq, ()) = find_entry(cx, &model, |entry| match entry {
-        gargouille_model::agent::Entry::ToolCall(_) => Some(()),
-        _ => None,
-    })
-    .unwrap();
-    let said = futures::executor::block_on(engine(cx, &workspace).tool_call_content(key, seq))
+    let summary = futures::executor::block_on(engine(cx, &workspace).sessions())
         .unwrap()
+        .into_iter()
+        .find(|summary| summary.key == key)
         .unwrap();
-    let name = worktree.path.file_name().unwrap().to_string_lossy().into_owned();
-    assert!(format!("{said:?}").contains(&name), "{said:?}");
+    assert_eq!(
+        summary.about,
+        Some(gargouille_model::agent::SessionAbout::Item(self::key(1))),
+        "about the item"
+    );
+}
+
+#[gpui_kit::test]
+fn an_items_repository_not_cloned_is_preselected_to_clone_and_cloned_when_its_first_message_goes(
+    cx: &mut TestAppContext,
+) {
+    let forge = Forge::new();
+    let roots = TempDir::new();
+    let (_dir, _fake, window, workspace) =
+        open_on_forge_with(cx, &forge, vec![entry(1, Reason::ReviewRequested)], &[], |dir, _| {
+            write_clone_roots(dir, &[&roots.0]);
+            None
+        });
+    open_pull_request_tab(cx, window, &workspace);
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find("start-place")
+            .and_then(|place| place.label().map(str::to_owned))
+            == Some("Where it runs: acme/widget".to_owned())
+    });
+    let destination = roots.0.join("fake").join("acme").join("widget");
+    // The picker says it is to clone, and where.
+    tab_until(cx, window, "start-place", false);
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        !window.find_all_by_role(Role::ListBoxOption).is_empty()
+    });
+    let checked = cx
+        .update_window(window, |_, window, _| {
+            window
+                .find_all_by_role(Role::ListBoxOption)
+                .into_iter()
+                .filter_map(|option| option.label().map(str::to_owned))
+                .find(|label| label.ends_with(", current"))
+        })
+        .unwrap();
+    assert_eq!(
+        checked,
+        Some(format!("Clone acme/widget into {}, current", destination.display()))
+    );
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    assert!(!destination.exists(), "nothing cloned before the first message");
+
+    send_from_start(cx, window, "hello");
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    let key = cx
+        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .expect("the item's tab shows its session");
+    let worktree = futures::executor::block_on(engine(cx, &workspace).worktree(key))
+        .unwrap()
+        .expect("it works in git");
+    assert!(
+        same_folder(&worktree.clone, &destination),
+        "cloned under the clone root"
+    );
+    assert_eq!(
+        forge.run(&worktree.path, &["rev-parse", "HEAD"]),
+        forge.run(&forge.bare(), &["rev-parse", "refs/pull/1/head"]),
+        "at the pull request's head"
+    );
+}
+
+#[gpui_kit::test]
+fn an_item_gargouilles_git_does_not_reach_starts_in_a_scratch_folder_from_its_start(cx: &mut TestAppContext) {
+    let (dir, window, workspace) = open_items(&[1])(cx);
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        window.try_find("start-place").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    assert_eq!(
+        setting_label(cx, window, "start-place").as_deref(),
+        Some("Where it runs: Scratch folder")
+    );
+    assert_eq!(setting_label(cx, window, "start-worktree"), None);
+    send_from_start(cx, window, "hello");
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    let key = cx
+        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .expect("the item's tab shows its session");
+    let summary = futures::executor::block_on(engine(cx, &workspace).sessions())
+        .unwrap()
+        .into_iter()
+        .find(|summary| summary.key == key)
+        .unwrap();
+    assert_eq!(
+        summary.folder.parent(),
+        Some(dir.0.join("sessions").as_path()),
+        "a new scratch folder"
+    );
+}
+
+#[gpui_kit::test]
+fn an_items_session_that_cannot_start_says_why_and_keeps_the_message(cx: &mut TestAppContext) {
+    // The agent starts, then fails before any session.
+    let (_dir, window, workspace) = open_items_with(&[1], |dir| write_agents(dir, &["--fail-initialize"]))(cx);
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        window.try_find("start-place").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    send_from_start(cx, window, "keep this");
+    wait_until(cx, window, |window, _| {
+        window.try_find(gpui_kit::ElementId::from("start-problem")).is_some()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("session-panel").is_none(), "still the item's start");
+        assert_eq!(
+            window.find(gpui_kit::ElementId::from("start-problem")).role(),
+            Some(Role::Alert)
+        );
+    })
+    .unwrap();
+    let written = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            field_value(window, "start-composer")
+        })
+        .unwrap();
+    assert_eq!(written, "keep this", "the text stays");
+    let sessions = futures::executor::block_on(engine(cx, &workspace).sessions()).unwrap();
+    assert_eq!(sessions.len(), 0, "no session stored");
 }
 
 #[gpui_kit::test]
@@ -14697,13 +14808,6 @@ fn a_sessions_item_alone_in_its_margin_keeps_its_reference(cx: &mut TestAppConte
         !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
     write_first_message(cx, window, "hello");
-    cx.update_window(window, |_, window, cx| {
-        window.click("new-session-folder-input", cx);
-        window.press(&format!("{SECONDARY}-a"), cx);
-        window.input(&dir.0.display().to_string(), cx);
-        window.click(gpui_kit::ElementId::from(("dialog-action", 1usize)), cx);
-    })
-    .unwrap();
     wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
     let key = cx
         .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
@@ -14730,96 +14834,13 @@ fn a_sessions_item_alone_in_its_margin_keeps_its_reference(cx: &mut TestAppConte
     .unwrap();
 }
 
-/// The form about pull request 1 on `forge`, with the agents `open` wrote, opened from its row:
-/// a first message written where its conversation starts.
-fn open_work_form(cx: &mut TestAppContext, window: AnyWindowHandle) {
-    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
-    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
-        .unwrap();
-    wait_until(cx, window, |window, _| window.try_find("start-composer").is_some());
-    write_first_message(cx, window, "hello");
-    wait_until(cx, window, |window, _| {
-        window.try_find("new-session-repository").is_some()
-    });
-}
-
-/// Whether `a` and `b` are the same folder, however each is written: git writes `C:/…`, a
-/// temporary folder may be named by its short name (`RUNNER~1`) on Windows.
-fn same_place(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
-}
-
 /// Where Gargouille clones `acme/widget` of the fake connection, under `dir`.
 fn own_clone(dir: &TempDir) -> PathBuf {
     dir.0.join("clones").join("fake").join("acme").join("widget")
 }
 
-/// The folder left empty with Gargouille's clone there already: the session starts in it,
-/// nothing cloned again.
-#[gpui_kit::test]
-fn an_empty_folder_starts_in_the_clone_already_there(cx: &mut TestAppContext) {
-    let forge = Forge::new();
-    let (dir, _fake, window, workspace) = open_on_forge(cx, &forge, vec![entry(1, Reason::ReviewRequested)], &[]);
-    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
-    futures::executor::block_on(engine(cx, &workspace).clone_repository("fake".into(), "acme/widget".into())).unwrap();
-    wait_until(cx, window, |_, cx| {
-        !workspace
-            .read(cx)
-            .shell()
-            .unwrap()
-            .read(cx)
-            .sessions()
-            .read(cx)
-            .list()
-            .read(cx)
-            .agents()
-            .is_empty()
-    });
-    open_work_form(cx, window);
-    wait_until(cx, window, |window, _| painted(window).contains("Cloned in"));
-    cx.update_window(window, |_, window, cx| {
-        window.click("new-session-folder-input", cx);
-        window.press(&format!("{SECONDARY}-a"), cx);
-        window.press("backspace", cx);
-    })
-    .unwrap();
-    cx.update_window(window, |_, window, _| {
-        assert_eq!(value_in(window, "new-session-folder-input"), "");
-    })
-    .unwrap();
-    cx.update_window(window, |_, window, cx| {
-        window.click(gpui_kit::ElementId::from(("dialog-action", 1usize)), cx);
-    })
-    .unwrap();
-    wait_until(cx, window, |window, _| {
-        window.try_find("session-panel").is_some() || window.try_find(child("new-session-folder", "error")).is_some()
-    });
-    cx.update_window(window, |_, window, _| {
-        assert!(
-            window.try_find(child("new-session-folder", "error")).is_none(),
-            "{}",
-            painted(window)
-        );
-    })
-    .unwrap();
-    let key = cx
-        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
-        .unwrap();
-    let worktree = futures::executor::block_on(engine(cx, &workspace).worktree(key))
-        .unwrap()
-        .unwrap();
-    assert!(
-        same_place(&worktree.clone, &own_clone(&dir)),
-        "{}",
-        worktree.clone.display()
-    );
-}
-
 /// Start with no agent that can start (none configured but the built-in ones, none installed)
-/// says so on the agent, and clones nothing.
+/// says so, and clones nothing.
 #[gpui_kit::test]
 fn starting_without_an_agent_clones_nothing(cx: &mut TestAppContext) {
     let forge = Forge::new();
@@ -14829,187 +14850,23 @@ fn starting_without_an_agent_clones_nothing(cx: &mut TestAppContext) {
     // An agents file adding none to the built-in ones, which are not installed here.
     let file = gargouille_engine::AgentsFile::open(&dir.0.join("agents.toml")).unwrap();
     file.save().unwrap();
-    let (window, _workspace) = open_workspace(cx, setup_with_git(&dir, &fake, SOURCES, forge.environment()));
-    open_work_form(cx, window);
-    wait_until(cx, window, |window, _| window.try_find("new-session-clone").is_some());
-    cx.update_window(window, |_, window, cx| {
-        window.click(gpui_kit::ElementId::from(("dialog-action", 1usize)), cx);
-    })
-    .unwrap();
+    let (window, workspace) = open_workspace(cx, setup_with_git(&dir, &fake, SOURCES, forge.environment()));
+    open_pull_request_tab(cx, window, &workspace);
     wait_until(cx, window, |window, _| {
-        window.try_find(child("new-session-agent", "error")).is_some()
+        window
+            .try_find("start-place")
+            .and_then(|place| place.label().map(str::to_owned))
+            == Some("Where it runs: acme/widget".to_owned())
+    });
+    send_from_start(cx, window, "hello");
+    wait_until(cx, window, |window, _| {
+        window.try_find(gpui_kit::ElementId::from("start-problem")).is_some()
     });
     for _ in 0..20 {
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(!own_clone(&dir).exists(), "nothing cloned");
-}
-
-/// A clone started while its clone is still looked for: what the look finds after does not say
-/// it is missing while it is cloned, nor after.
-#[gpui_kit::test]
-fn a_clone_started_while_looking_for_it_is_not_said_missing(cx: &mut TestAppContext) {
-    let forge = Forge::new();
-    let (_dir, _fake, window, workspace) = open_on_forge(cx, &forge, vec![entry(1, Reason::ReviewRequested)], &[]);
-    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
-    wait_until(cx, window, |_, cx| {
-        !workspace
-            .read(cx)
-            .shell()
-            .unwrap()
-            .read(cx)
-            .sessions()
-            .read(cx)
-            .list()
-            .read(cx)
-            .agents()
-            .is_empty()
-    });
-    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
-        .unwrap();
-    wait_until(cx, window, |window, _| window.try_find("start-composer").is_some());
-    tab_to_field(cx, window, "start-composer");
-    // The form opens, its clone looked for; at once, the folder emptied and Start: it clones.
-    cx.update_window(window, |_, window, cx| {
-        window.input("hello", cx);
-        window.press("enter", cx);
-    })
-    .unwrap();
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        window.click("new-session-folder-input", cx);
-        window.press(&format!("{SECONDARY}-a"), cx);
-        window.press("backspace", cx);
-        window.click(gpui_kit::ElementId::from(("dialog-action", 1usize)), cx);
-    })
-    .unwrap();
-    for _ in 0..500 {
-        cx.run_until_parked();
-        let (done, missing) = cx
-            .update_window(window, |_, window, cx| {
-                window.render_frame(cx);
-                (
-                    window.try_find("session-panel").is_some(),
-                    window.try_find("new-session-clone").is_some(),
-                )
-            })
-            .unwrap();
-        assert!(!missing, "said not cloned while it is being cloned");
-        if done {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    panic!("the session never started");
-}
-
-/// Clone, clicked: a folder the user wrote meanwhile stays theirs.
-#[gpui_kit::test]
-fn a_clone_clicked_keeps_the_folder_the_user_wrote(cx: &mut TestAppContext) {
-    let forge = Forge::new();
-    let (_dir, _fake, window, workspace) = open_on_forge(cx, &forge, vec![entry(1, Reason::ReviewRequested)], &[]);
-    wait_until(cx, window, |_, cx| {
-        !workspace
-            .read(cx)
-            .shell()
-            .unwrap()
-            .read(cx)
-            .sessions()
-            .read(cx)
-            .list()
-            .read(cx)
-            .agents()
-            .is_empty()
-    });
-    open_work_form(cx, window);
-    wait_until(cx, window, |window, _| window.try_find("new-session-clone").is_some());
-    let mine = forge.clone().display().to_string();
-    write_in(cx, window, "new-session-folder-input", &mine);
-    cx.update_window(window, |_, window, cx| window.click("new-session-clone", cx))
-        .unwrap();
-    wait_until(cx, window, |window, _| painted(window).contains("Cloned in"));
-    cx.update_window(window, |_, window, _| {
-        assert_eq!(value_in(window, "new-session-folder-input"), mine);
-    })
-    .unwrap();
-}
-
-/// A session about an item whose repository Gargouille has not cloned: the form offers the
-/// connection's repositories (the item's first, searchable) and says it is not cloned; starting
-/// with no folder written clones it into Gargouille's own clones first, then starts there. Next
-/// time, the form finds the clone.
-#[gpui_kit::test]
-fn a_new_session_clones_its_repository_on_demand(cx: &mut TestAppContext) {
-    let forge = Forge::new();
-    let (dir, fake, window, workspace) = open_on_forge(cx, &forge, vec![entry(1, Reason::ReviewRequested)], &[]);
-    *fake.repositories.lock().unwrap() = vec!["acme/api".into(), "acme/widget".into()];
-    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
-    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
-        .unwrap();
-    wait_until(cx, window, |window, cx| {
-        let shell = workspace.read(cx).shell().unwrap().read(cx);
-        window.try_find("start-composer").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
-    });
-    write_first_message(cx, window, "hello");
-    wait_until(cx, window, |window, _| {
-        window.try_find("new-session-repository").is_some()
-    });
-    wait_until(cx, window, |window, _| window.try_find("new-session-clone").is_some());
-    cx.update_window(window, |_, window, _| {
-        let text = painted(window);
-        assert!(text.contains("Not cloned yet."), "{text}");
-        assert!(text.contains("acme/widget"), "{text}");
-        assert_eq!(
-            value_in(window, "new-session-folder-input"),
-            "",
-            "Gargouille's own clone"
-        );
-        assert_eq!(window.find("new-session-repository-select").label(), Some("Repository"));
-    })
-    .unwrap();
-    // The connection's repositories were listed once, for the picker, and cached.
-    let listed = futures::executor::block_on(engine(cx, &workspace).repositories("fake".into(), false)).unwrap();
-    let paths: Vec<&str> = listed.repositories.iter().map(|r| r.path.as_str()).collect();
-    assert_eq!(paths, ["acme/api", "acme/widget"]);
-
-    cx.update_window(window, |_, window, cx| {
-        window.click(gpui_kit::ElementId::from(("dialog-action", 1usize)), cx);
-    })
-    .unwrap();
-    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
-    let key = cx
-        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
-        .unwrap();
-    let worktree = futures::executor::block_on(engine(cx, &workspace).worktree(key))
-        .unwrap()
-        .expect("it works in a worktree");
-    assert!(
-        same_place(&worktree.clone, &own_clone(&dir)),
-        "{}",
-        worktree.clone.display()
-    );
-    assert!(worktree.clone.join("README.md").exists());
-    assert_eq!(
-        forge.run(&worktree.path, &["rev-parse", "HEAD"]),
-        forge.run(&forge.bare(), &["rev-parse", "refs/pull/1/head"])
-    );
-
-    // Next time, its conversation starting again once the session is deleted (the clone stays):
-    // found.
-    futures::executor::block_on(engine(cx, &workspace).delete_session(key)).unwrap();
-    wait_until(cx, window, |window, _| window.try_find("start-composer").is_some());
-    write_first_message(cx, window, "hello again");
-    wait_until(cx, window, |window, _| {
-        window.try_find("new-session-repository").is_some()
-    });
-    wait_until(cx, window, |window, _| painted(window).contains("Cloned in"));
-    cx.update_window(window, |_, window, _| {
-        let shown = value_in(window, "new-session-folder-input");
-        assert!(same_place(Path::new(&shown), &worktree.clone), "{shown}");
-        assert!(window.try_find("new-session-clone").is_none());
-    })
-    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -15767,7 +15624,7 @@ fn an_item_linking_nothing_lists_what_its_agent_offers_and_drops_the_list_once_d
     })
     .unwrap();
     write_first_message(cx, window, "tool opened https://example.com/acme/widget/pull/2");
-    start_in_form(cx, window, &dir.0);
+    session_starts(cx, window);
     let dismiss = child_of(&link_row(2), "dismiss");
     wait_until(cx, window, |window, _| window.try_find(dismiss.clone()).is_some());
     cx.update_window(window, |_, window, cx| {
@@ -15945,7 +15802,7 @@ fn a_linked_item_outside_the_inbox_has_its_menu_and_opens_only_a_web_page(cx: &m
 /// a tab showing a session has its composer.
 #[gpui_kit::test]
 fn an_items_head_never_starts_a_session(cx: &mut TestAppContext) {
-    let (dir, window, workspace) = open_items(&[1])(cx);
+    let (_dir, window, workspace) = open_items(&[1])(cx);
     wait_until(cx, window, |window, cx| {
         let shell = workspace.read(cx).shell().unwrap().read(cx);
         head_drawn(window)
@@ -15974,7 +15831,7 @@ fn an_items_head_never_starts_a_session(cx: &mut TestAppContext) {
         .unwrap();
     // Its tab shows a session: still nothing in its head.
     write_first_message(cx, window, "what does it fix?");
-    start_in_form(cx, window, &dir.0);
+    session_starts(cx, window);
     let session = cx
         .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
         .unwrap();
@@ -16191,7 +16048,7 @@ fn an_item_with_no_session_starts_with_what_the_agent_reads(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn the_first_message_starts_a_session_and_the_item_stays_in_the_margin(cx: &mut TestAppContext) {
-    let (dir, window, workspace) = open_items(&[1])(cx);
+    let (_dir, window, workspace) = open_items(&[1])(cx);
     wait_until(cx, window, |window, cx| {
         let shell = workspace.read(cx).shell().unwrap().read(cx);
         window.try_find(chip_id(2)).is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
@@ -16217,16 +16074,7 @@ fn the_first_message_starts_a_session_and_the_item_stays_in_the_margin(cx: &mut 
         window.press("enter", cx);
     })
     .unwrap();
-    // The existing way to start a session about it: the agent and the folder.
-    wait_until(cx, window, |window, _| {
-        window.try_find("new-session-folder-input").is_some()
-            && painted(window).contains("Work on acme/widget#1 with an agent")
-    });
-    write_in(cx, window, "new-session-folder-input", &dir.0.display().to_string());
-    cx.update_window(window, |_, window, cx| {
-        window.click(gpui_kit::ElementId::from(("dialog-action", 1usize)), cx);
-    })
-    .unwrap();
+    // No form: it starts where its start says.
     wait_until(cx, window, |window, _| painted(window).contains("Hello, world"));
     assert_eq!(
         tabs(cx, window),
@@ -16265,8 +16113,20 @@ fn the_first_message_starts_a_session_and_the_item_stays_in_the_margin(cx: &mut 
 }
 
 #[gpui_kit::test]
+#[cfg(unix)]
 fn a_written_first_message_goes_to_the_session_it_started(cx: &mut TestAppContext) {
-    let (dir, window, workspace) = open_items(&[1])(cx);
+    // The default agent is slow to start: another session starts meanwhile.
+    let (dir, window, workspace) = open_items_with(&[1], |dir| {
+        let slow = slow_agent(dir, &dir.0.join("agent-pids"), "2");
+        write_named_agents(
+            dir,
+            &[
+                ("fake", "Fake", &slow),
+                ("plain", "Plain", &fake_agent().display().to_string()),
+            ],
+            "fake",
+        );
+    })(cx);
     wait_until(cx, window, |_, cx| {
         let shell = workspace.read(cx).shell().unwrap().read(cx);
         !shell.sessions().read(cx).list().read(cx).agents().is_empty()
@@ -16277,9 +16137,6 @@ fn a_written_first_message_goes_to_the_session_it_started(cx: &mut TestAppContex
         window.press("enter", cx);
     })
     .unwrap();
-    wait_until(cx, window, |window, _| {
-        window.try_find("new-session-folder-input").is_some()
-    });
     // Meanwhile another session about the item starts: the item's tab shows it.
     let engine = engine(cx, &workspace);
     let options = gargouille_model::agent::StartOptions {
@@ -16291,12 +16148,7 @@ fn a_written_first_message_goes_to_the_session_it_started(cx: &mut TestAppContex
         let shell = workspace.read(cx).shell().unwrap().read(cx);
         shell.session_panel(other).is_some()
     });
-    write_in(cx, window, "new-session-folder-input", &dir.0.display().to_string());
-    cx.update_window(window, |_, window, cx| {
-        window.click(gpui_kit::ElementId::from(("dialog-action", 1usize)), cx);
-    })
-    .unwrap();
-    // The message goes to the session the form started, in its own tab; not to the other.
+    // The message goes to the session its start started, in its own tab; not to the other.
     let mut started = None;
     wait_until(cx, window, |_, cx| {
         let shell = workspace.read(cx).shell().unwrap().read(cx);
@@ -16337,7 +16189,8 @@ fn start_agent_once_read(
             .unwrap_or_default();
         read && !label.is_empty()
     });
-    label
+    // What the setting's value is: its name says what it sets first.
+    label.strip_prefix("Agent: ").unwrap_or(&label).to_owned()
 }
 
 /// The placeholder of the composer `id`.
@@ -16370,7 +16223,7 @@ fn checked_items(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String
 
 #[gpui_kit::test]
 fn the_agent_chosen_where_a_conversation_starts_starts_it(cx: &mut TestAppContext) {
-    let (dir, window, workspace) = open_items(&[1])(cx);
+    let (_dir, window, workspace) = open_items(&[1])(cx);
     // The default agent, preselected.
     assert_eq!(start_agent_once_read(cx, window, &workspace), "Fake");
     assert_eq!(
@@ -16385,7 +16238,7 @@ fn the_agent_chosen_where_a_conversation_starts_starts_it(cx: &mut TestAppContex
     // Another chosen: the start says it.
     choose_in_menu(cx, window, &items, "Plain");
     wait_until(cx, window, |window, _| {
-        window.find("start-agent").label() == Some("Plain")
+        window.find("start-agent").label() == Some("Agent: Plain")
     });
     cx.update_window(window, |_, window, _| {
         assert_eq!(window.find("start-composer").label(), Some("Message to Plain"));
@@ -16405,7 +16258,7 @@ fn the_agent_chosen_where_a_conversation_starts_starts_it(cx: &mut TestAppContex
     close_menu(cx, window);
     // The session starts with it.
     write_first_message(cx, window, "what does it fix?");
-    start_in_form(cx, window, &dir.0);
+    session_starts(cx, window);
     let key = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session());
     let agent = futures::executor::block_on(engine(cx, &workspace).sessions())
         .unwrap()
@@ -16657,116 +16510,25 @@ fn tab_goes_through_the_column_then_the_linked_items_then_the_item(cx: &mut Test
     assert_eq!(seen, [0, 1, 2], "the column, the linked items, the item");
 }
 
-/// Writes `message` in the open item's start composer and sends it: the form starting a session
-/// opens.
+/// Writes `message` in the open item's start composer and sends it: the session starts.
 fn write_first_message(cx: &mut TestAppContext, window: AnyWindowHandle, message: &str) {
-    tab_to_field(cx, window, "start-composer");
-    cx.update_window(window, |_, window, cx| {
-        window.input(message, cx);
-        window.press("enter", cx);
-    })
-    .unwrap();
-    wait_until(cx, window, |window, _| {
-        window.try_find("new-session-folder-input").is_some()
-    });
+    send_from_start(cx, window, message);
 }
 
-/// Starts the session in the open form, in `folder`; waits for its conversation.
-fn start_in_form(cx: &mut TestAppContext, window: AnyWindowHandle, folder: &std::path::Path) {
-    write_in(cx, window, "new-session-folder-input", &folder.display().to_string());
-    cx.update_window(window, |_, window, cx| {
-        window.click(gpui_kit::ElementId::from(("dialog-action", 1usize)), cx);
-    })
-    .unwrap();
+/// Waits for the session the first message started: its conversation shows.
+fn session_starts(cx: &mut TestAppContext, window: AnyWindowHandle) {
     wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
-}
-
-/// Cancels the open form.
-fn cancel_form(cx: &mut TestAppContext, window: AnyWindowHandle) {
-    cx.update_window(window, |_, window, cx| {
-        window.click(gpui_kit::ElementId::from(("dialog-action", 0usize)), cx);
-    })
-    .unwrap();
-    wait_until(cx, window, |window, _| {
-        window.try_find("new-session-folder-input").is_none()
-    });
-}
-
-#[gpui_kit::test]
-fn a_cancelled_start_leaves_nothing_waiting_a_session_started_elsewhere_shows(cx: &mut TestAppContext) {
-    let (dir, window, workspace) = open_items(&[1])(cx);
-    wait_until(cx, window, |window, cx| {
-        let shell = workspace.read(cx).shell().unwrap().read(cx);
-        window.try_find(chip_id(1)).is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
-    });
-    write_first_message(cx, window, "never sent");
-    cancel_form(cx, window);
-    // A session about the item, started elsewhere: it shows in the item's tab.
-    let engine = engine(cx, &workspace);
-    futures::executor::block_on(engine.start_session(
-        "fake".into(),
-        dir.0.clone(),
-        gargouille_model::agent::StartOptions {
-            about: Some(gargouille_model::agent::SessionAbout::Item(key(1))),
-            ..Default::default()
-        },
-    ))
-    .unwrap();
-    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
-    cx.update_window(window, |_, window, _| {
-        assert!(
-            !painted(window).contains("never sent"),
-            "the cancelled message is not sent"
-        );
-    })
-    .unwrap();
-}
-
-#[gpui_kit::test]
-fn a_cancelled_start_is_not_sent_by_a_later_one(cx: &mut TestAppContext) {
-    let (dir, window, workspace) = open_items(&[1])(cx);
-    wait_until(cx, window, |window, cx| {
-        let shell = workspace.read(cx).shell().unwrap().read(cx);
-        window.try_find(chip_id(1)).is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
-    });
-    write_first_message(cx, window, "never sent");
-    cancel_form(cx, window);
-    // Started again by a thing to ask, which is its first message.
-    cx.update_window(window, |_, window, cx| {
-        window.click(gpui_kit::ElementId::from(("start-suggestion", 0usize)), cx);
-    })
-    .unwrap();
-    wait_until(cx, window, |window, _| {
-        window.try_find("new-session-folder-input").is_some()
-    });
-    start_in_form(cx, window, &dir.0);
-    let session = cx
-        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
-        .unwrap();
-    // Time for anything sent on its own to go; then a message of the user's own, after it.
-    for _ in 0..50 {
-        cx.run_until_parked();
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    send(cx, window, &workspace, session, "afterwards");
-    let model = session_model(cx, &workspace, session);
-    wait_until(cx, window, |_, cx| {
-        format!("{:?}", model.read(cx).entries()).contains("afterwards")
-    });
-    let said = cx.update(|cx| format!("{:?}", model.read(cx).entries()));
-    assert!(said.contains("afterwards"), "{said}");
-    assert!(!said.contains("never sent"), "{said}");
 }
 
 #[gpui_kit::test]
 fn an_item_the_agent_suggests_that_is_already_listed_is_listed_once(cx: &mut TestAppContext) {
-    let (dir, window, workspace) = open_items(&[1])(cx);
+    let (_dir, window, workspace) = open_items(&[1])(cx);
     wait_until(cx, window, |window, cx| {
         let shell = workspace.read(cx).shell().unwrap().read(cx);
         window.try_find(link_of(2)).is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
     write_first_message(cx, window, "tool opened https://example.com/acme/widget/pull/2");
-    start_in_form(cx, window, &dir.0);
+    session_starts(cx, window);
     let session = cx
         .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
         .unwrap();
@@ -16811,13 +16573,13 @@ fn an_item_the_agent_suggests_that_is_already_listed_is_listed_once(cx: &mut Tes
 
 #[gpui_kit::test]
 fn the_first_message_gives_the_items_without_writing_them_in_the_bubble(cx: &mut TestAppContext) {
-    let (dir, window, workspace) = open_items(&[1])(cx);
+    let (_dir, window, workspace) = open_items(&[1])(cx);
     wait_until(cx, window, |window, cx| {
         let shell = workspace.read(cx).shell().unwrap().read(cx);
         window.try_find(chip_id(2)).is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
     write_first_message(cx, window, "what does it fix?");
-    start_in_form(cx, window, &dir.0);
+    session_starts(cx, window);
     wait_until(cx, window, |window, _| painted(window).contains("Hello, world"));
     let session = cx
         .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
@@ -16849,7 +16611,7 @@ fn the_head_says_where_the_agent_stands_and_no_folder_line(cx: &mut TestAppConte
         window.try_find(chip_id(1)).is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
     write_first_message(cx, window, "hello");
-    start_in_form(cx, window, &dir.0);
+    session_starts(cx, window);
     wait_until(cx, window, |window, _| painted(window).contains("Hello, world"));
     let head = gpui_kit::ElementId::from("head");
     cx.update_window(window, |_, window, _| {
@@ -16876,13 +16638,13 @@ fn the_head_says_where_the_agent_stands_and_no_folder_line(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 fn a_deleted_sessions_item_starts_again_with_an_empty_composer(cx: &mut TestAppContext) {
-    let (dir, window, workspace) = open_items(&[1])(cx);
+    let (_dir, window, workspace) = open_items(&[1])(cx);
     wait_until(cx, window, |window, cx| {
         let shell = workspace.read(cx).shell().unwrap().read(cx);
         window.try_find(chip_id(1)).is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
     write_first_message(cx, window, "already sent");
-    start_in_form(cx, window, &dir.0);
+    session_starts(cx, window);
     wait_until(cx, window, |window, _| painted(window).contains("Hello, world"));
     let session = cx
         .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
@@ -18765,14 +18527,8 @@ fn without_a_session_the_picked_comments_start_one_about_the_item(cx: &mut TestA
 
     open_send_to_agent(cx, window, &workspace);
     click(cx, window, dialog_action(1));
-    // The existing way to start a session about it, the default agent chosen.
-    wait_until(cx, window, |window, _| {
-        window.try_find("new-session-folder-input").is_some()
-            && painted(window).contains("Work on acme/widget#1 with an agent")
-    });
-    assert!(prompts_received(&recorded).is_empty(), "nothing sent before it starts");
-    write_in(cx, window, "new-session-folder-input", &dir.0.display().to_string());
-    click(cx, window, dialog_action(1));
+    // No form: the item's tab comes forward and its session starts as its start says (the
+    // default agent), the comments its first message.
 
     wait_until(cx, window, |_, _| !prompts_received(&recorded).is_empty());
     let prompt = prompts_received(&recorded).remove(0);

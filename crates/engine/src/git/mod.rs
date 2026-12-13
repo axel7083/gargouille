@@ -938,6 +938,13 @@ impl Engine {
         self.spawn(move |shared| Box::pin(async move { clone_repository(&shared, &connection, &repository).await }))
     }
 
+    /// Where [`Engine::clone_for_session`] would clone `repository` of `connection`, listed by
+    /// the connection or not (an item's repository): under the first clone root there is, by its
+    /// forge's host.
+    pub fn clone_destination(&self, connection: String, repository: String) -> Handle<PathBuf> {
+        self.spawn(move |shared| Box::pin(async move { clones::destination(&shared, &connection, &repository) }))
+    }
+
     /// Clones `repository` of `connection` for a new session to work in, where the picker said
     /// ([`RepositoryChoice::NotCloned`]'s `destination`: under the first clone root there is, by
     /// its forge's host), with the connection's read token (never written anywhere): its path.

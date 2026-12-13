@@ -701,6 +701,12 @@ fn a_repository_picked_for_a_session_is_cloned_under_the_first_clone_root_by_its
     std::fs::create_dir_all(setup.code()).unwrap();
     let destination = destination_of(&engine, "acme/widget");
     assert_eq!(destination, setup.code().join("forge/acme/widget"));
+    // Said for any repository of the connection, listed or not (an item's).
+    assert_eq!(
+        block_on(engine.clone_destination("forge".into(), "acme/widget".into())).unwrap(),
+        destination
+    );
+    assert!(block_on(engine.clone_destination("forge".into(), "acme/../x".into())).is_err());
     assert!(!destination.exists(), "nothing cloned before it is asked");
 
     let path = block_on(engine.clone_for_session("forge".into(), "acme/widget".into())).unwrap();

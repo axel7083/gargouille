@@ -171,7 +171,10 @@ fn is_image_type(mime: &str) -> bool {
     IMAGE_TYPES.iter().any(|(_, known)| known.eq_ignore_ascii_case(essence))
 }
 
-fn is_image_file(path: &Path) -> bool {
+/// Whether the file at `path` is named as an image of a type models commonly take (`.png`,
+/// `.jpg`, `.jpeg`, `.gif`, `.webp`, any case): it goes as an image when its bytes are one.
+#[must_use]
+pub fn is_image_file(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {

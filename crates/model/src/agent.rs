@@ -31,6 +31,7 @@ use std::path::PathBuf;
 
 pub use attachment::{
     Attachment, AttachmentError, Delivery, MAX_ATTACHMENT_BYTES, Undeliverable, file_mime_type, image_type,
+    is_image_file,
 };
 pub use background::{
     BackgroundWork, ExitStatus, MAX_BACKGROUND, Terminal, TerminalCapabilities, TerminalSize, TerminalUpdate,
@@ -42,7 +43,7 @@ pub use config::{
 pub use info::{Command, CompactionStatus, Cost, NoticeSeverity, Patch, SummaryContent};
 pub use prompt::{
     Data, MAX_BLOCK_BYTES, MAX_PROMPT_BYTES, PromptBlock, PromptContent, PromptError, PromptKind, PromptProblem,
-    ResourceBody, Unsupported, file_uri,
+    ResourceBody, Unsupported, file_uri, uri_name,
 };
 pub use provider::{
     AgentProvider, HeaderValue, ModelAccess, ProviderAccess, ProviderForm, ProviderRoute, ProviderSetting,

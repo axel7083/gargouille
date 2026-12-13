@@ -397,3 +397,93 @@ fn a_named_pipe_is_refused_without_waiting_for_a_writer() {
     }
     block_on(engine.close_session(key)).unwrap();
 }
+
+#[test]
+fn blocks_given_with_the_text_go_between_it_and_the_attachments_and_count_in_the_prompt() {
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &["--embedded-context"]);
+    let key = start(&engine, &dir);
+    // What a first message gives about its items: a link to the item's page.
+    let item = PromptContent::ResourceLink {
+        uri: "https://github.com/acme/widget/issues/1".into(),
+        name: "acme/widget#1".into(),
+        mime_type: None,
+        title: None,
+        description: None,
+        size: None,
+    };
+
+    block_on(engine.send_with(
+        key,
+        "content".into(),
+        vec![item],
+        vec![file(&dir, "notes.md", b"# Bug")],
+    ))
+    .unwrap();
+
+    let types: Vec<Value> = said(&engine, key).iter().map(|block| block["type"].clone()).collect();
+    assert_eq!(types, ["text", "resource_link", "resource"]);
+
+    // The blocks given take room in the prompt: an attachment past it is refused.
+    let large = PromptContent::Text("a".repeat(MAX_PROMPT_BYTES - 16));
+    let refused = block_on(engine.send_with(
+        key,
+        "look".into(),
+        vec![large],
+        vec![file(&dir, "more.md", &[b'a'; 64])],
+    ))
+    .unwrap_err();
+    assert!(
+        matches!(
+            &refused,
+            Error::Attachment(AttachmentError::PromptTooLarge { index: 0, .. })
+        ),
+        "{refused:?}"
+    );
+    block_on(engine.close_session(key)).unwrap();
+}
+
+#[test]
+fn a_file_is_looked_at_without_being_read_whole_or_waited_on() {
+    let dir = TempDir::new();
+    let Attachment::File { path: shot } = file(&dir, "shot.png", &picture()) else {
+        unreachable!()
+    };
+    let looked = crate::look_at_file(&shot).unwrap();
+    assert_eq!(
+        (looked.bytes, looked.image),
+        (picture().len() as u64, Some("image/png"))
+    );
+
+    // Named as an image, holding none: a file like any other.
+    let Attachment::File { path: fake } = file(&dir, "fake.png", b"not an image") else {
+        unreachable!()
+    };
+    assert_eq!(crate::look_at_file(&fake).unwrap().image, None);
+    let Attachment::File { path: notes } = file(&dir, "notes.md", b"\x89PNG\r\n\x1a\n") else {
+        unreachable!()
+    };
+    assert_eq!(
+        crate::look_at_file(&notes).unwrap().image,
+        None,
+        "only an image's name is sniffed"
+    );
+
+    assert!(crate::look_at_file(&dir.0).is_err(), "a folder is no file");
+    assert!(crate::look_at_file(&dir.0.join("gone.png")).is_err());
+    #[cfg(unix)]
+    {
+        let pipe = dir.0.join("attached").join("pipe.png");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            crate::look_at_file(&pipe).is_err(),
+            "a named pipe is refused, not waited on"
+        );
+    }
+}

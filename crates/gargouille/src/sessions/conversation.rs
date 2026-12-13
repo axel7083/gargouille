@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gargouille_model::agent::{
     CloseReason, CompactionStatus, Entry, MessageRole, NoticeSeverity, PermissionAnswer, PermissionRequest, Plan,
@@ -14,14 +15,16 @@ use gargouille_model::agent::{
 };
 use gargouille_model::{ItemKey, Timestamp, UserAction};
 use gargouille_ui::{
-    Author, Confirmation, ContextChip, IconName, ItemMark, LineStatus, Markdown, Marker, Message, QuestionForm,
-    QuestionFormState, QuestionLabels, Trace, TraceLine, tool_icon,
+    AttachmentChip, Author, Confirmation, ContextChip, IconName, ItemMark, LineStatus, Markdown, Marker, Message,
+    QuestionForm, QuestionFormState, QuestionLabels, Trace, TraceLine, tool_icon,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ElementId, Entity, ListOffset, Pixels, SharedString, TestSupportExt as _, WeakEntity, Window,
+    AnyElement, App, ElementId, Entity, Image, ListOffset, Pixels, SharedString, TestSupportExt as _, WeakEntity,
+    Window,
 };
 
+use super::attachments::{self, SentAttachment};
 use super::panel::SessionPanel;
 use crate::item::{BriefCard, ItemPanel};
 use crate::text;
@@ -34,12 +37,13 @@ pub(crate) enum ConvRow {
         /// They are being read.
         loading: bool,
     },
-    /// The user's message, and the items it gave the agent (links to their pages: each one's
-    /// name and address).
+    /// The user's message, the items it gave the agent (links to their pages: each one's name
+    /// and address), and what it attached.
     User {
         seq: i64,
         text: SharedString,
         links: Vec<(SharedString, SharedString)>,
+        attachments: Vec<SentAttachment>,
     },
     /// The agent's message.
     Agent { seq: i64, text: SharedString },
@@ -282,29 +286,37 @@ fn row_of(
     }
 }
 
-/// The row of message `seq`, by `role`: its `text`, and the items its prompt's `content` gave
-/// (chips) or named.
+/// The row of message `seq`, by `role`: its `text`, the items its prompt's `content` gave
+/// (chips), what the user attached (chips) and anything else it held, named.
 fn message_row(seq: i64, role: MessageRole, text: &str, content: &[PromptBlock]) -> ConvRow {
     let mut shown = text.to_owned();
-    // The items given, as chips under it (an item embedded with its link is that chip);
-    // what else a prompt held besides text, named: its payload is read apart.
+    // The items given, as chips under it (an item embedded with its link is that chip); a link
+    // to a file is an attachment.
     let links: Vec<(SharedString, SharedString)> = content
         .iter()
         .filter_map(|block| match block {
-            PromptBlock::ResourceLink { name, uri, .. } => {
+            PromptBlock::ResourceLink { name, uri, .. } if !attachments::is_file_uri(uri) => {
                 Some((SharedString::from(name.clone()), SharedString::from(uri.clone())))
             }
             _ => None,
         })
         .collect();
+    let pages: Vec<&str> = links.iter().map(|(_, uri)| uri.as_ref()).collect();
+    // What the user attached, as chips under it: images, files embedded or linked.
+    let attached = match role {
+        MessageRole::User => attachments::sent(content, &pages),
+        _ => Vec::new(),
+    };
+    // Anything else a prompt held besides text, named: its payload is read apart.
     for named in content
         .iter()
-        .filter(|block| match block {
+        .enumerate()
+        .filter(|(index, block)| match block {
             PromptBlock::ResourceLink { .. } => false,
-            PromptBlock::Resource { uri, .. } => !links.iter().any(|(_, link)| link.as_ref() == uri.as_str()),
-            _ => true,
+            PromptBlock::Resource { uri, .. } if pages.contains(&uri.as_str()) => false,
+            _ => !attached.iter().any(|sent| sent.index == *index),
         })
-        .filter_map(block_name)
+        .filter_map(|(_, block)| block_name(block))
     {
         shown.push_str("\n\n_");
         shown.push_str(&named);
@@ -315,6 +327,7 @@ fn message_row(seq: i64, role: MessageRole, text: &str, content: &[PromptBlock])
             seq,
             text: shown.into(),
             links,
+            attachments: attached,
         },
         _ => ConvRow::Agent {
             seq,
@@ -344,6 +357,28 @@ fn given(seq: i64, links: &[(SharedString, SharedString)], cx: &mut App) -> impl
                 Some(item) => chip.leading(ItemMark::new(item.item_type, item.state, item.source)),
                 None => chip,
             }
+        })
+        .collect();
+    gpui_kit::div()
+        .flex()
+        .flex_wrap()
+        .gap(gargouille_ui::tokens::Space::Xs)
+        .pt(gargouille_ui::tokens::Space::Xs)
+        .children(chips)
+}
+
+/// What a message attached, as the chips the composer showed: an image as its thumbnail once
+/// read.
+fn sent(seq: i64, attached: &[SentAttachment], context: &Context) -> impl IntoElement + use<> {
+    let chips: Vec<AttachmentChip> = attached
+        .iter()
+        .map(|sent| {
+            let id = ElementId::Name(format!("sent-{seq}-{}", sent.index).into());
+            match context.images.get(&(seq, sent.index)) {
+                Some(image) if sent.image => AttachmentChip::image(id, sent.name.clone(), Arc::clone(image)),
+                _ => AttachmentChip::file(id, sent.name.clone()),
+            }
+            .detail(sent.detail.clone())
         })
         .collect();
     gpui_kit::div()
@@ -414,6 +449,8 @@ pub(crate) struct Context {
     pub(crate) refused: HashMap<RequestId, SharedString>,
     /// The item panel whose brief leads the conversation, in an item's tab.
     pub(crate) brief: Option<Entity<ItemPanel>>,
+    /// The images the user's messages sent, read so far, by entry and block.
+    pub(crate) images: HashMap<(i64, usize), Arc<Image>>,
 }
 
 /// Draws `row`.
@@ -428,14 +465,21 @@ pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, _window: &mut Window,
             }),
         )
         .into_any_element(),
-        ConvRow::User { seq, text: said, links } => {
-            let message = Message::new(entry_id("message", *seq), Author::You, text("session.you"))
+        ConvRow::User {
+            seq,
+            text: said,
+            links,
+            attachments,
+        } => {
+            let mut message = Message::new(entry_id("message", *seq), Author::You, text("session.you"))
                 .body(markdown(*seq, said, context));
-            if links.is_empty() {
-                message.into_any_element()
-            } else {
-                message.body(given(*seq, links, cx)).into_any_element()
+            if !links.is_empty() {
+                message = message.body(given(*seq, links, cx));
             }
+            if !attachments.is_empty() {
+                message = message.body(sent(*seq, attachments, context));
+            }
+            message.into_any_element()
         }
         ConvRow::Agent { seq, text: said } => {
             Message::new(entry_id("message", *seq), Author::Agent, context.agent.clone())
@@ -896,7 +940,7 @@ mod tests {
     }
 
     #[test]
-    fn an_item_embedded_with_its_link_is_its_chip_and_another_resource_is_named() {
+    fn an_item_embedded_with_its_link_is_its_chip_and_a_file_embedded_is_an_attachment() {
         let page = "https://example.com/acme/widget/pull/1";
         let resource = |uri: &str| PromptBlock::Resource {
             uri: uri.into(),
@@ -926,12 +970,55 @@ mod tests {
             },
         );
         let rows = rows(&[sent], false, false, false, &HashMap::new(), &|_| None);
-        let ConvRow::User { text, links, .. } = &rows[0] else {
+        let ConvRow::User {
+            text,
+            links,
+            attachments,
+            ..
+        } = &rows[0]
+        else {
             panic!("{rows:?}");
         };
         assert_eq!(links.len(), 1);
         assert!(!text.contains(page), "{text}");
-        assert!(text.contains("file:///notes.md"), "{text}");
+        // The file embedded is what the user attached: a chip, not words.
+        assert!(!text.contains("notes.md"), "{text}");
+        let names: Vec<&str> = attachments.iter().map(|sent| sent.name.as_ref()).collect();
+        assert_eq!(names, ["notes.md"]);
+    }
+
+    #[test]
+    fn review_comments_show_the_files_they_link_as_files_sent_as_links() {
+        // What "Send to agent" gives: the comments as text, a link to each file commented on.
+        let sent = entry(
+            1,
+            Entry::Message {
+                role: MessageRole::User,
+                id: None,
+                text: "## Comment 1".into(),
+                content: vec![
+                    PromptBlock::Text("## Comment 1".into()),
+                    PromptBlock::ResourceLink {
+                        uri: "file:///work/src/lib.rs".into(),
+                        name: "src/lib.rs".into(),
+                        mime_type: None,
+                        title: None,
+                        description: None,
+                        size: Some(120),
+                    },
+                ],
+            },
+        );
+        let rows = rows(&[sent], false, false, false, &HashMap::new(), &|_| None);
+        let ConvRow::User { links, attachments, .. } = &rows[0] else {
+            panic!("{rows:?}");
+        };
+        assert!(links.is_empty(), "a file is no item: {links:?}");
+        let said: Vec<(&str, &str)> = attachments
+            .iter()
+            .map(|sent| (sent.name.as_ref(), sent.detail.as_ref()))
+            .collect();
+        assert_eq!(said, [("src/lib.rs", "RS · 120 B · as a link")]);
     }
 
     #[test]
@@ -954,6 +1041,7 @@ mod tests {
             seq: 1,
             text: "a".into(),
             links: Vec::new(),
+            attachments: Vec::new(),
         };
         let b = ConvRow::Agent {
             seq: 2,
@@ -984,6 +1072,7 @@ mod tests {
             seq,
             text: "a".into(),
             links: Vec::new(),
+            attachments: Vec::new(),
         };
         let brief = Some(BriefCard::Written { id: 7, actions: 1 });
         let old = lead(vec![ConvRow::Earlier { loading: false }, user(10), user(11)], brief);
@@ -1019,6 +1108,7 @@ mod tests {
             seq,
             text: "a".into(),
             links: Vec::new(),
+            attachments: Vec::new(),
         };
         let earlier = ConvRow::Earlier { loading: false };
         let old = [earlier.clone(), user(10), user(11)];

@@ -1834,6 +1834,40 @@ session.composer.stop:
   en: Stop
 session.composer.hint:
   en: "Enter to insert · Esc to close"
+session.composer.attach:
+  en: Attach files
+session.attachment.choose:
+  en: Attach
+session.attachment.chooser_failed:
+  en: "The file chooser didn't open: %{why}"
+session.attachment.pasted:
+  en: Pasted image
+session.attachment.file:
+  en: File
+session.attachment.remove:
+  en: "Remove %{name}"
+session.attachment.as_image:
+  en: as an image
+session.attachment.embedded:
+  en: embedded
+session.attachment.as_link:
+  en: as a link
+session.attachment.no_images:
+  en: This agent doesn't take images
+session.attachment.image_type:
+  en: "This agent takes PNG, JPEG, GIF or WebP images, not %{kind}"
+session.attachment.too_large:
+  en: "Too large to send: %{size}, up to %{limit}"
+session.attachment.message_too_large:
+  en: "Too much for one message: %{size} with what comes before, up to %{limit}"
+session.attachment.not_a_file:
+  en: Only files can be sent, not a folder
+session.attachment.unreadable:
+  en: "Can't be read: %{why}"
+session.attachment.refused:
+  en: "%{name} can't go. %{why}. Remove it to send your message."
+session.error.attachment:
+  en: "Not sent: %{why}"
 session.config.agent_model:
   en: "%{agent} · %{model}"
 session.config.settings:

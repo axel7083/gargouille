@@ -81,8 +81,9 @@ use serde_json::Value;
 use tokio::sync::{broadcast, watch};
 
 pub use agents::{
-    AGENTS_VERSION, AgentConfig, AgentsConfig, AgentsFile, DETAILS_WAIT, EnvValue, MAX_CONTEXT_BYTES,
-    MAX_ITEMS_EMBEDDED, MAX_REVIEW_COMMENTS_BYTES, NewAgent, agent_route, secret_account, valid_variable_name,
+    AGENTS_VERSION, AgentConfig, AgentsConfig, AgentsFile, DETAILS_WAIT, EnvValue, LookedAt, MAX_CONTEXT_BYTES,
+    MAX_ITEMS_EMBEDDED, MAX_REVIEW_COMMENTS_BYTES, NewAgent, agent_route, look_at_file, secret_account,
+    valid_variable_name,
 };
 pub use attention::{Attention, Facts, ReviewFacts, Why, attention, care};
 pub use briefs::{BriefText, BriefsStatus, ItemBrief, agent_group};
@@ -1617,7 +1618,22 @@ impl Engine {
     ///
     /// [`MAX_ATTACHMENT_BYTES`]: gargouille_model::agent::MAX_ATTACHMENT_BYTES
     pub fn send(&self, session: SessionKey, text: String, attachments: Vec<Attachment>) -> Handle<StopReason> {
-        self.spawn(move |shared| Box::pin(async move { agents::send(&shared, session, text, attachments).await }))
+        self.send_with(session, text, Vec::new(), attachments)
+    }
+
+    /// Sends `text`, then `context`, then `attachments` to `session`, as [`Engine::send`]: the
+    /// blocks given (what a first message gives about its items, review comments) go between
+    /// the text and the attachments, and take room in the prompt before them.
+    pub fn send_with(
+        &self,
+        session: SessionKey,
+        text: String,
+        context: Vec<PromptContent>,
+        attachments: Vec<Attachment>,
+    ) -> Handle<StopReason> {
+        self.spawn(move |shared| {
+            Box::pin(async move { agents::send(&shared, session, text, context, attachments).await })
+        })
     }
 
     /// What `session`'s agent is given about `items`, in a prompt: for each item read (in order;

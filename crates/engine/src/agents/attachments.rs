@@ -14,36 +14,44 @@ use std::sync::Arc;
 
 use gargouille_model::agent::{
     Attachment, AttachmentError, Delivery, MAX_ATTACHMENT_BYTES, MAX_PROMPT_BYTES, PromptContent, PromptProblem,
-    PromptSupport, ResourceBody, SessionKey, StopReason, file_mime_type, file_uri, image_type,
+    PromptSupport, ResourceBody, SessionKey, StopReason, file_mime_type, file_uri, image_type, is_image_file,
 };
 
 use crate::{Error, Result, Shared};
 
 type Refused<T> = std::result::Result<T, AttachmentError>;
 
-/// Sends `text` (left out when blank) then `attachments`, in order, to session `key`'s agent, as
-/// [`super::prompt`] does once each is a block.
+/// Sends `text` (left out when blank), then `context` (blocks given with it: what a first message
+/// gives about its items), then `attachments`, in order, to session `key`'s agent, as
+/// [`super::prompt`] does once each is a block. The blocks given take room in the prompt before
+/// the attachments.
 pub(crate) async fn send(
     shared: &Arc<Shared>,
     key: SessionKey,
     text: String,
+    context: Vec<PromptContent>,
     attachments: Vec<Attachment>,
 ) -> Result<StopReason> {
-    let prompt = prompt(shared, key, text, attachments).await?;
+    let prompt = prompt(shared, key, text, context, attachments).await?;
     super::prompt(shared, key, prompt).await
 }
 
-/// `text` (left out when blank) then `attachments`, in order, as the blocks session `key`'s agent
-/// takes.
+/// `text` (left out when blank), then `context`, then `attachments`, in order, as the blocks
+/// session `key`'s agent takes: the blocks given take room in the prompt before the attachments.
 pub(crate) async fn prompt(
     shared: &Arc<Shared>,
     key: SessionKey,
     text: String,
+    context: Vec<PromptContent>,
     attachments: Vec<Attachment>,
 ) -> Result<Vec<PromptContent>> {
     let support = super::prompt_support(shared, key).await?;
-    let text = (!text.trim().is_empty()).then_some(text);
-    let used = text.as_ref().map_or(0, String::len);
+    let given: Vec<PromptContent> = (!text.trim().is_empty())
+        .then_some(PromptContent::Text(text))
+        .into_iter()
+        .chain(context)
+        .collect();
+    let used = given.iter().map(PromptContent::counted_bytes).sum();
     let blocks = tokio::task::spawn_blocking(move || blocks(support, used, attachments))
         .await
         .map_err(|error| {
@@ -53,7 +61,7 @@ pub(crate) async fn prompt(
             }
             Error::Stopped
         })??;
-    Ok(text.map(PromptContent::Text).into_iter().chain(blocks).collect())
+    Ok(given.into_iter().chain(blocks).collect())
 }
 
 /// What can be told of `attachments` before any agent: each file's path absolute, and a regular
@@ -189,8 +197,46 @@ fn file(index: usize, path: &Path, support: PromptSupport, delivery: Delivery, u
     })
 }
 
+/// What a file attached is, as far as it can be told before it is sent: its size, and the image
+/// type its first bytes hold when it is named as an image ([`is_image_file`]) and small enough to
+/// go whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LookedAt {
+    /// Its size, in bytes.
+    pub bytes: u64,
+    /// The image type its bytes hold ([`image_type`]); `None` for any other file.
+    pub image: Option<&'static str>,
+}
+
+/// Looks at the file at `path` as [`Engine::send`](crate::Engine::send) will read it, without reading it whole: a regular
+/// file only (never a folder, a named pipe or a device), opened without waiting; its size, and for
+/// a file named as an image of at most [`MAX_ATTACHMENT_BYTES`], whether its first bytes are one.
+/// Blocking: call it off the UI thread.
+///
+/// # Errors
+///
+/// Why it cannot be read, in words.
+pub fn look_at_file(path: &Path) -> std::result::Result<LookedAt, String> {
+    let unreadable = |reason: String| reason;
+    let bytes = regular_file(path, &unreadable)?.len();
+    let image = if is_image_file(path) && bytes <= MAX_ATTACHMENT_BYTES as u64 {
+        let file = open(path).map_err(|error| error.to_string())?;
+        if !file.metadata().map_err(|error| error.to_string())?.is_file() {
+            return Err("it is not a file".into());
+        }
+        let mut head = Vec::with_capacity(12);
+        file.take(12)
+            .read_to_end(&mut head)
+            .map_err(|error| error.to_string())?;
+        image_type(&head)
+    } else {
+        None
+    };
+    Ok(LookedAt { bytes, image })
+}
+
 /// The metadata of `path`, a regular file (not a directory, a named pipe, a device).
-fn regular_file(path: &Path, unreadable: &impl Fn(String) -> AttachmentError) -> Refused<std::fs::Metadata> {
+fn regular_file<E>(path: &Path, unreadable: &impl Fn(String) -> E) -> std::result::Result<std::fs::Metadata, E> {
     let metadata = std::fs::metadata(path).map_err(|error| unreadable(error.to_string()))?;
     if metadata.is_file() {
         Ok(metadata)

@@ -49,7 +49,7 @@ where
 }
 
 /// The words of the composer's folded chips.
-fn fold_labels() -> ChipFoldLabels {
+pub(crate) fn fold_labels() -> ChipFoldLabels {
     ChipFoldLabels {
         more: Rc::new(|hidden| rust_i18n::t!("start.more", count = hidden).into_owned().into()),
         fewer: text("start.fewer"),

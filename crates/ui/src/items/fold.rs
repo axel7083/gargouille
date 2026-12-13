@@ -6,13 +6,120 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, Entity, GlobalElementId, InspectorElementId, LayoutId,
-    Pixels, Point, SharedString, Style, Window, div, point, relative, size,
+    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, Entity, FocusHandle, GlobalElementId,
+    InspectorElementId, LayoutId, Pixels, Point, SharedString, Style, Window, div, point, relative, size,
 };
 
 use crate::measure::{natural, natural_width};
 use crate::tokens::{ControlSize, Space, Width};
-use crate::{Button, ButtonVariant};
+use crate::{AttachmentChip, Button, ButtonVariant, ContextChip};
+
+/// The words of a row of chips folded past two lines, translated by its owner: the count too, so
+/// each language says it its own way.
+#[derive(Clone)]
+pub struct ChipFoldLabels {
+    /// The button that shows the chips folded away, given how many: "+25 more".
+    pub more: Rc<dyn Fn(usize) -> SharedString>,
+    /// The button that folds them back: "Show fewer".
+    pub fewer: SharedString,
+}
+
+impl std::fmt::Debug for ChipFoldLabels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChipFoldLabels")
+            .field("fewer", &self.fewer)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A chip attached to a [`Composer`](crate::Composer): a [`ContextChip`] or an
+/// [`AttachmentChip`]. The composer owns its ×'s focus: when a chip goes with the focus on its ×,
+/// the focus goes to the previous chip's ×, else the next one's, else the field.
+pub struct ComposerChip(Chip);
+
+enum Chip {
+    Context(ContextChip),
+    Attachment(AttachmentChip),
+}
+
+impl From<ContextChip> for ComposerChip {
+    fn from(chip: ContextChip) -> Self {
+        Self(Chip::Context(chip))
+    }
+}
+
+impl From<AttachmentChip> for ComposerChip {
+    fn from(chip: AttachmentChip) -> Self {
+        Self(Chip::Attachment(chip))
+    }
+}
+
+impl std::fmt::Debug for ComposerChip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ComposerChip").field(self.id()).finish()
+    }
+}
+
+impl ComposerChip {
+    /// The chip's id.
+    pub(crate) fn id(&self) -> &ElementId {
+        match &self.0 {
+            Chip::Context(chip) => chip.id(),
+            Chip::Attachment(chip) => chip.id(),
+        }
+    }
+
+    /// The chip, its × focused through `remove`.
+    pub(crate) fn into_element(self, remove: FocusHandle) -> AnyElement {
+        match self.0 {
+            Chip::Context(chip) => chip.remove_focus(remove).into_any_element(),
+            Chip::Attachment(chip) => chip.remove_focus(remove).into_any_element(),
+        }
+    }
+}
+
+/// The focus of the × of the chips `ids` of the row `id`, in their order, each kept while its chip
+/// is: as the row was last drawn, the focus on a × whose chip is gone goes to the previous chip
+/// still there, else the next one, else to `field`: a chip removed from the keyboard. A click on a
+/// × doesn't focus it, so the focus stays where it was.
+pub(crate) fn remove_focus(
+    id: &ElementId,
+    ids: &[ElementId],
+    field: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<FocusHandle> {
+    let kept = window.use_keyed_state((id.clone(), "remove-focus"), cx, |_, _| {
+        Vec::<(ElementId, FocusHandle)>::new()
+    });
+    let before = kept.read(cx).clone();
+    let handles: Vec<FocusHandle> = ids
+        .iter()
+        .map(|chip| {
+            before
+                .iter()
+                .find(|(was, _)| was == chip)
+                .map_or_else(|| cx.focus_handle(), |(_, focus)| focus.clone())
+        })
+        .collect();
+    let still = |(was, _): &(ElementId, FocusHandle)| ids.iter().position(|chip| chip == was);
+    if let Some(gone) = before
+        .iter()
+        .position(|entry| still(entry).is_none() && entry.1.is_focused(window))
+    {
+        let target = before[..gone]
+            .iter()
+            .rev()
+            .find_map(still)
+            .or_else(|| before[gone + 1..].iter().find_map(still))
+            .map_or_else(|| field.clone(), |index| handles[index].clone());
+        window.focus(&target, cx);
+    }
+    kept.update(cx, |kept, _| {
+        *kept = ids.iter().cloned().zip(handles.iter().cloned()).collect();
+    });
+    handles
+}
 
 /// How many lines the chips take at most, folded.
 const LINES: usize = 2;
@@ -30,15 +137,17 @@ const LINES: usize = 2;
 pub(crate) struct ChipFold {
     id: ElementId,
     chips: Vec<AnyElement>,
+    labels: ChipFoldLabels,
     unfolded: bool,
 }
 
 impl ChipFold {
-    /// The row `id` of `chips`.
-    pub(crate) fn new(id: impl Into<ElementId>, chips: Vec<AnyElement>) -> Self {
+    /// The row `id` of `chips`, its button saying `labels`.
+    pub(crate) fn new(id: impl Into<ElementId>, chips: Vec<AnyElement>, labels: ChipFoldLabels) -> Self {
         Self {
             id: id.into(),
             chips,
+            labels,
             unfolded: false,
         }
     }
@@ -58,12 +167,14 @@ fn button(id: &ElementId, label: SharedString, unfolded: bool) -> Button {
         .aria_expanded(unfolded)
 }
 
-/// The label of the fold's button with `hidden` chips folded away, or to fold them back.
-fn label(hidden: usize, unfolded: bool) -> SharedString {
-    if unfolded {
-        "Show fewer".into()
-    } else {
-        format!("+{hidden} more").into()
+impl ChipFoldLabels {
+    /// The label of the fold's button with `hidden` chips folded away, or to fold them back.
+    fn label(&self, hidden: usize, unfolded: bool) -> SharedString {
+        if unfolded {
+            self.fewer.clone()
+        } else {
+            (self.more)(hidden)
+        }
     }
 }
 
@@ -86,10 +197,11 @@ impl RenderOnce for ChipFold {
                 cx,
             )
         };
-        let more = width("more-width", self::label(count, false), false);
-        let fewer = width("fewer-width", self::label(count, true), true);
+        let more = width("more-width", self.labels.label(count, false), false);
+        let fewer = width("fewer-width", self.labels.label(count, true), true);
         let id = self.id.clone();
         let toggle = expanded.clone();
+        let labels = self.labels;
         let build = move |hidden: usize, unfolded: bool| {
             let expanded = toggle.clone();
             // In the middle of its line's height.
@@ -98,7 +210,7 @@ impl RenderOnce for ChipFold {
                 .items_center()
                 .h_full()
                 .child(
-                    button(&id, label(hidden, unfolded), unfolded).on_click(move |_, _, cx| {
+                    button(&id, labels.label(hidden, unfolded), unfolded).on_click(move |_, _, cx| {
                         expanded.update(cx, |expanded, cx| {
                             *expanded = !*expanded;
                             cx.notify();

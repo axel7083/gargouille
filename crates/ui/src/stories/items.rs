@@ -1013,10 +1013,11 @@ fn composer(window: &mut Window, cx: &mut App) -> AnyElement {
         cx,
     );
     Composer::new("composer", &state, "Message to Claude", "Send", "Stop")
-        .attachment(
-            AttachmentChip::file("file", "release.yaml")
+        .attachments(
+            super::fake::fold_labels(),
+            [AttachmentChip::file("file", "release.yaml")
                 .detail("YAML · 2 KB")
-                .on_remove("Remove release.yaml", |_, _, _| {}),
+                .on_remove("Remove release.yaml", |_, _, _| {})],
         )
         .agent(agent_menu())
         .setting(model_picker())
@@ -1042,20 +1043,19 @@ fn composer_attachments(window: &mut Window, cx: &mut App) -> AnyElement {
     };
     Composer::new("composer-attachments", &state, "Message to Claude", "Send", "Stop")
         .takes_attachments(true)
-        .attachment(
-            AttachmentChip::image("attached-shot", "screenshot.png", screenshot())
-                .detail("PNG · 240 KB")
-                .on_remove("Remove screenshot.png", |_, _, _| {}),
-        )
-        .attachment(
-            AttachmentChip::file("attached-file", "release.yaml")
-                .detail("YAML · 2 KB")
-                .on_remove("Remove release.yaml", |_, _, _| {}),
-        )
-        .attachment(
-            AttachmentChip::image("attached-refused", "before-the-fix.png", screenshot())
-                .problem("This agent doesn't take images")
-                .on_remove("Remove before-the-fix.png", |_, _, _| {}),
+        .attachments(
+            super::fake::fold_labels(),
+            [
+                AttachmentChip::image("attached-shot", "screenshot.png", screenshot())
+                    .detail("PNG · 240 KB")
+                    .on_remove("Remove screenshot.png", |_, _, _| {}),
+                AttachmentChip::file("attached-file", "release.yaml")
+                    .detail("YAML · 2 KB")
+                    .on_remove("Remove release.yaml", |_, _, _| {}),
+                AttachmentChip::image("attached-refused", "before-the-fix.png", screenshot())
+                    .problem("This agent doesn't take images")
+                    .on_remove("Remove before-the-fix.png", |_, _, _| {}),
+            ],
         )
         .attach_button(
             Button::icon("attach", IconName::Plus, "Attach files")

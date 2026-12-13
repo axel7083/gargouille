@@ -81,18 +81,17 @@ fn composer(count: usize, unfolded: bool, tip: Option<usize>, window: &mut Windo
     });
     let composer = Composer::new(("composer-items", count), &state, "Message to Claude", "Send", "Stop");
     let composer = if unfolded { composer.unfolded() } else { composer };
-    ITEMS[..count]
+    let chips = ITEMS[..count]
         .iter()
         .enumerate()
-        .fold(composer, |composer, (index, (repo, number, kind, item_state))| {
+        .map(|(index, (repo, number, kind, item_state))| {
             let reference = format!("{repo}#{number}");
-            composer.attachment(
-                ContextChip::new(("item", index), reference.clone())
-                    .leading(ItemMark::new(*kind, *item_state, samples::GITHUB))
-                    .on_remove(format!("Leave out {reference}"), |_, _, _| {})
-                    .show_tip(tip == Some(index)),
-            )
-        })
+            ContextChip::new(("item", index), reference.clone())
+                .leading(ItemMark::new(*kind, *item_state, samples::GITHUB))
+                .on_remove(format!("Leave out {reference}"), |_, _, _| {})
+                .show_tip(tip == Some(index))
+        });
+    composer.attachments(super::fake::fold_labels(), chips)
 }
 
 fn one(window: &mut Window, cx: &mut App) -> AnyElement {

@@ -34,6 +34,7 @@ pub use details::{ItemHeader, LinkedItems, MergeBox, ReviewState, Reviewer};
 pub use facts::{
     CheckRow, CheckState, ChecksStatus, Comment, CommentCount, LabelTag, RelativeTime, Segment, TimelineEvent,
 };
+pub use fold::{ChipFoldLabels, ComposerChip};
 pub use icon::{ItemIcon, StateTag};
 pub use linked::{ItemMark, LinkedItem};
 pub use question::{QuestionEvent, QuestionForm, QuestionFormState, QuestionLabels};

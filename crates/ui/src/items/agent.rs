@@ -1066,6 +1066,7 @@ pub struct ContextChip {
     label: SharedString,
     leading: Option<AnyElement>,
     remove: Option<(SharedString, ClickHandler)>,
+    remove_focus: Option<FocusHandle>,
     show_tip: bool,
 }
 
@@ -1078,14 +1079,27 @@ impl ContextChip {
             label: label.into(),
             leading: None,
             remove: None,
+            remove_focus: None,
             show_tip: false,
         }
     }
 
+    /// Its id.
+    pub(crate) fn id(&self) -> &ElementId {
+        &self.id
+    }
+
+    /// Its ×'s focus, given by the [`Composer`](crate::Composer) it is in, which moves the focus
+    /// when it goes.
+    pub(crate) fn remove_focus(mut self, focus: FocusHandle) -> Self {
+        self.remove_focus = Some(focus);
+        self
+    }
+
     /// A × that removes it, named `label` ("Leave out KEY-1288"), its tooltip too, and what it
-    /// does: Enter, Space, Backspace or Delete on it removes it too. The owner should move the
-    /// focus to the previous chip's × (the next one's for the first), so the keyboard keeps its
-    /// place: in a composer's folded row, those still show.
+    /// does: Enter, Space, Backspace or Delete on it removes it too. In a
+    /// [`Composer`](crate::Composer), the focus then goes to the previous chip's × (else the
+    /// next one's, else the field), so the keyboard keeps its place; elsewhere its owner moves it.
     #[must_use]
     pub fn on_remove(
         mut self,
@@ -1123,10 +1137,13 @@ impl RenderOnce for ContextChip {
         // The keys are on it while its × has the focus from the keyboard: it shows its tooltip,
         // and its Escape hides it. The chip itself takes no focus, so a click on it leaves the
         // focus where it is.
-        let remove_focus = window
-            .use_keyed_state((id.clone(), "remove-focus"), cx, |_, cx| cx.focus_handle())
-            .read(cx)
-            .clone();
+        let remove_focus = match self.remove_focus.take() {
+            Some(focus) => focus,
+            None => window
+                .use_keyed_state((id.clone(), "remove-focus"), cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone(),
+        };
         let keyboard = remove_focus.is_focused(window) && window.last_input_was_keyboard();
         let escape = window
             .use_keyed_state((id.clone(), "escape"), cx, |_, _| Escape::default())

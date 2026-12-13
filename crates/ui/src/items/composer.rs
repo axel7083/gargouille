@@ -23,6 +23,7 @@ use super::ItemChip;
 use super::field_suggestions::{
     Hang, anchored_list, item_suggestion, measure, room, token, tokenize_references, trigger_at,
 };
+use super::fold::{ChipFoldLabels, ComposerChip};
 use crate::forms::typeahead::{Trigger, Typeahead};
 use crate::live;
 use crate::theme::ActiveSurfaces as _;
@@ -406,7 +407,7 @@ pub struct Composer {
     send: SharedString,
     stop: SharedString,
     status: ComposerStatus,
-    attachments: Vec<AnyElement>,
+    attachments: Option<(ChipFoldLabels, Vec<ComposerChip>)>,
     attach: Option<AnyElement>,
     takes_attachments: bool,
     agent: Option<AnyElement>,
@@ -435,7 +436,7 @@ impl Composer {
             send: send.into(),
             stop: stop.into(),
             status: ComposerStatus::Ready,
-            attachments: Vec::new(),
+            attachments: None,
             attach: None,
             takes_attachments: false,
             agent: None,
@@ -476,11 +477,19 @@ impl Composer {
         self
     }
 
-    /// Adds what is attached to the message, above the text: an
-    /// [`AttachmentChip`](crate::AttachmentChip) (an image, a file), with its remove button.
+    /// What is attached to the message, above the text, in their order: each an
+    /// [`AttachmentChip`](crate::AttachmentChip) (an image, a file) or a
+    /// [`ContextChip`](crate::ContextChip) (an item), with its remove button. On two lines at
+    /// most, the rest folded behind a button that says `labels`. The composer keeps the
+    /// keyboard's place: when a chip goes with the focus on its ×, the focus goes to the previous
+    /// chip's ×, else the next one's, else the field.
     #[must_use]
-    pub fn attachment(mut self, attachment: impl IntoElement) -> Self {
-        self.attachments.push(attachment.into_any_element());
+    pub fn attachments<C: Into<ComposerChip>>(
+        mut self,
+        labels: ChipFoldLabels,
+        chips: impl IntoIterator<Item = C>,
+    ) -> Self {
+        self.attachments = Some((labels, chips.into_iter().map(Into::into).collect()));
         self
     }
 
@@ -495,7 +504,7 @@ impl Composer {
     }
 
     /// The button that attaches files, first under the text: a ghost icon [`Button`] opening the
-    /// system's file picker. What it picks goes back through [`Composer::attachment`], as what is
+    /// system's file picker. What it picks goes back through [`Composer::attachments`], as what is
     /// pasted or dropped does through [`ComposerEvent::Attach`]
     /// ([`Composer::takes_attachments`]).
     #[must_use]
@@ -612,9 +621,7 @@ impl RenderOnce for Composer {
             .border_color(border)
             .map(|composer| keyboard(composer, &self.state, working))
             .when(takes_drops, |composer| file_drop(composer, &self.state, cx))
-            .when(!self.attachments.is_empty(), |composer| {
-                composer.child(attachments(&id, self.attachments, self.unfolded))
-            })
+            .children(attachments(&id, self.attachments, self.unfolded, &focus, window, cx))
             .map(|composer| match self.status {
                 ComposerStatus::Unavailable { reason, action } => {
                     composer.child(unavailable_line(&id, reason, action, warning))
@@ -892,7 +899,28 @@ fn suggestion_list(
     }
 }
 
-/// What is attached to the composer `id`, on two lines at most, the rest behind "+N more".
-fn attachments(id: &ElementId, attachments: Vec<AnyElement>, unfolded: bool) -> impl IntoElement {
-    super::fold::ChipFold::new((id.clone(), "attachments"), attachments).unfolded(unfolded)
+/// What is attached to the composer `id`, on two lines at most, the rest behind "+N more"; none
+/// when nothing is. Its ×'s focus is kept even then, so the last chip removed gives the focus to
+/// the `field`.
+fn attachments(
+    id: &ElementId,
+    attachments: Option<(ChipFoldLabels, Vec<ComposerChip>)>,
+    unfolded: bool,
+    field: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<impl IntoElement> {
+    let row: ElementId = (id.clone(), "attachments").into();
+    let (labels, chips) = attachments.unzip();
+    let chips = chips.unwrap_or_default();
+    let ids: Vec<ElementId> = chips.iter().map(|chip| chip.id().clone()).collect();
+    let focus = super::fold::remove_focus(&row, &ids, field, window, cx);
+    labels.filter(|_| !chips.is_empty()).map(|labels| {
+        let chips = chips
+            .into_iter()
+            .zip(focus)
+            .map(|(chip, focus)| chip.into_element(focus))
+            .collect();
+        super::fold::ChipFold::new(row, chips, labels).unfolded(unfolded)
+    })
 }

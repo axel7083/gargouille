@@ -55,13 +55,13 @@ pub use gpui_kit::component::select::{SelectEvent, SelectGroup, SelectState};
 pub use island::{ISLAND_GROUP, Island};
 pub use items::{
     AgentState, AgentStatus, Attached, AttachmentChip, Author, BackgroundTask, BackgroundTasks, Brief, BriefFailed,
-    BriefOff, CheckRow, CheckState, ChecksStatus, Comment, CommentCount, CommentEditor, CommentEditorEvent,
-    CommentEditorState, Composer, ComposerEvent, ComposerState, ComposerStatus, ConfigMenu, ConfigPicker, Confirmation,
-    ContextChip, ContextUsage, Conversation, ConversationStart, ItemCard, ItemChip, ItemHeader, ItemIcon, ItemMark,
-    ItemRow, LabelTag, LineStatus, LinkedItem, LinkedItems, Marker, MergeBox, Message, PendingBrief, Person, Plan,
-    Prompt, QuestionEvent, QuestionForm, QuestionFormState, QuestionLabels, Questionnaire, RelativeTime, ReviewState,
-    Reviewer, Segment, SessionRow, SessionSetting, SourceMark, StateTag, TimelineEvent, Trace, TraceLine, WhatWasWrong,
-    WhatWasWrongLabels, tool_icon,
+    BriefOff, CheckRow, CheckState, ChecksStatus, ChipFoldLabels, Comment, CommentCount, CommentEditor,
+    CommentEditorEvent, CommentEditorState, Composer, ComposerChip, ComposerEvent, ComposerState, ComposerStatus,
+    ConfigMenu, ConfigPicker, Confirmation, ContextChip, ContextUsage, Conversation, ConversationStart, ItemCard,
+    ItemChip, ItemHeader, ItemIcon, ItemMark, ItemRow, LabelTag, LineStatus, LinkedItem, LinkedItems, Marker, MergeBox,
+    Message, PendingBrief, Person, Plan, Prompt, QuestionEvent, QuestionForm, QuestionFormState, QuestionLabels,
+    Questionnaire, RelativeTime, ReviewState, Reviewer, Segment, SessionRow, SessionSetting, SourceMark, StateTag,
+    TimelineEvent, Trace, TraceLine, WhatWasWrong, WhatWasWrongLabels, tool_icon,
 };
 pub use navigation::{
     AppFrame, Breadcrumb, Choice, ChosenChange, Collapsible, Document, DocumentHead, GroupedList, ListBox, ListGroup,

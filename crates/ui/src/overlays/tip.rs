@@ -87,12 +87,14 @@ struct TipState {
 /// then. Built with [`Tip::new`], put on its trigger with [`Tip::wrap`]; the tooltip is
 /// `{id}-tip`.
 ///
-/// It only shows what the trigger is already named: its owner names it with `text`, or with a
-/// name holding it.
+/// It only shows what the trigger is already named or described: its owner names it with
+/// `text`, or with a name holding it, or describes it with `text` (a [`Button`](crate::Button)'s
+/// tooltip, which is its accessible description).
 pub(crate) struct Tip {
     id: ElementId,
     text: SharedString,
     whole: Option<Pixels>,
+    pointer: bool,
     keyboard: bool,
     shown: bool,
     over: Option<Drawn>,
@@ -106,6 +108,7 @@ impl Tip {
             id: id.into(),
             text: text.into(),
             whole: None,
+            pointer: true,
             keyboard: false,
             shown: false,
             over: None,
@@ -117,6 +120,14 @@ impl Tip {
     /// it cuts (a label shortened): measured as it is drawn, it shows from the frame after.
     pub(crate) fn when_narrower_than(mut self, whole: Pixels) -> Self {
         self.whole = Some(whole);
+        self
+    }
+
+    /// Whether it shows to the pointer too (the default): not when the trigger shows its own
+    /// tooltip saying `text` on hover (a [`Button`](crate::Button)'s), so that one shows at a
+    /// time.
+    pub(crate) fn pointer(mut self, pointer: bool) -> Self {
+        self.pointer = pointer;
         self
     }
 
@@ -149,6 +160,7 @@ impl Tip {
             id,
             text,
             whole,
+            pointer,
             keyboard,
             shown,
             over,
@@ -196,7 +208,7 @@ impl Tip {
             .relative()
             .child(measure)
             // One tooltip at a time: the keyboard's, or the pointer's.
-            .when(cut && !open, |trigger| {
+            .when(pointer && cut && !open, |trigger| {
                 let text = text.clone();
                 trigger.tooltip(move |window, cx| tooltip(&text).build(window, cx))
             })

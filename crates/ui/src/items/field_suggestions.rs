@@ -21,10 +21,12 @@ pub(super) fn token(key: &ItemKey, text: &str) -> InlineToken {
     InlineToken::new(key.to_string(), text.to_owned())
 }
 
-/// Turns the references the user has finished typing in `input` into items.
+/// Turns the references the user has finished typing in `input` into items; with `ended`, the
+/// text is finished (sent), so a reference at its very end is too.
 pub(super) fn tokenize_references(
     input: &Entity<TextareaState>,
     home: Option<&ItemKey>,
+    ended: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -35,7 +37,7 @@ pub(super) fn tokenize_references(
     };
     let found = live::find_references(&text, home, cx);
     // From the end, so the ranges before stay where they are.
-    for (range, key) in finished(&text, found, &tokens).into_iter().rev() {
+    for (range, key) in finished(&text, found, &tokens, ended).into_iter().rev() {
         let token = token(&key, &text[range.clone()]);
         input.update(cx, |input, cx| {
             let _ = input.replace_range_with_token(range, token, window, cx);
@@ -43,16 +45,20 @@ pub(super) fn tokenize_references(
     }
 }
 
-/// The references of `found` the user has finished typing (a space follows) and that are not
-/// already items.
+/// The references of `found` the user has finished typing (a space follows, or the text ends
+/// when it is `ended`) and that are not already items.
 pub(super) fn finished(
     text: &str,
     found: Vec<(Range<usize>, ItemKey)>,
     tokens: &[Range<usize>],
+    ended: bool,
 ) -> Vec<(Range<usize>, ItemKey)> {
     found
         .into_iter()
-        .filter(|(range, _)| text[range.end..].starts_with(char::is_whitespace))
+        .filter(|(range, _)| {
+            let after = &text[range.end..];
+            after.starts_with(char::is_whitespace) || (ended && after.is_empty())
+        })
         .filter(|(range, _)| {
             tokens
                 .iter()
@@ -153,8 +159,16 @@ mod tests {
         let key: ItemKey = "github:github.com/acme/widget#7".parse().unwrap();
         let text = "see #7 and #7";
         let found = vec![(4..6, key.clone()), (11..13, key.clone())];
-        assert_eq!(finished(text, found.clone(), &[]), vec![(4..6, key.clone())]);
+        assert_eq!(finished(text, found.clone(), &[], false), vec![(4..6, key.clone())]);
         let typed = [4..6, 11..11];
-        assert_eq!(finished(text, found, &typed), vec![]);
+        assert_eq!(finished(text, found, &typed, false), vec![]);
+    }
+
+    #[test]
+    fn a_reference_ending_a_sent_text_is_finished() {
+        let key: ItemKey = "github:github.com/acme/widget#7".parse().unwrap();
+        let found = vec![(4..6, key.clone())];
+        assert_eq!(finished("see #7", found.clone(), &[], false), vec![]);
+        assert_eq!(finished("see #7", found, &[], true), vec![(4..6, key)]);
     }
 }

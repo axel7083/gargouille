@@ -32,6 +32,7 @@ pub(super) fn stories() -> Vec<Story> {
     stories.extend(agent_stories());
     stories.extend(turn_stories());
     stories.extend(composer_stories());
+    stories.extend(composer_sending_stories());
     stories
 }
 
@@ -1066,6 +1067,51 @@ fn composer_attachments(window: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// Send blocked while an image the agent doesn't take is attached: why shows over Send, as
+/// Enter in the field shows it.
+fn composer_send_blocked(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = composer_with(
+        "composer-send-blocked-state",
+        "Why does the button overflow here?",
+        window,
+        cx,
+    );
+    let screenshot = gpui_kit::ImageSource::Image(std::sync::Arc::new(gpui_kit::Image::from_bytes(
+        gpui_kit::ImageFormat::Png,
+        include_bytes!("../../assets/samples/screenshot.png").to_vec(),
+    )));
+    div()
+        .child(
+            Composer::new("composer-send-blocked", &state, "Message to Claude", "Send", "Stop")
+                .takes_attachments(true)
+                .attachments(
+                    super::fake::fold_labels(),
+                    [AttachmentChip::image("blocked-shot", "before-the-fix.png", screenshot)
+                        .problem("This agent doesn't take images")
+                        .on_remove("Remove before-the-fix.png", |_, _, _| {})],
+                )
+                .send_blocked("An image can't be sent: this agent doesn't take images")
+                .show_blocked()
+                .agent(agent_menu()),
+        )
+        .into_any_element()
+}
+
+/// The first message written while its session starts: it waits in the field, said quietly
+/// with a spinner, nothing to stop.
+fn composer_progress(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = composer_with(
+        "composer-progress-state",
+        "Find why the release files are missing",
+        window,
+        cx,
+    );
+    Composer::new("composer-progress", &state, "Message to Claude", "Send", "Stop")
+        .status(ComposerStatus::Progress("Starting the session…".into()))
+        .agent(agent_menu())
+        .into_any_element()
+}
+
 /// The model, in groups, as an agent offers it.
 fn model_picker() -> ConfigPicker {
     let choice = |value: &str, name: &str| ConfigChoice {
@@ -1577,6 +1623,24 @@ fn linked_items_long_tip(_: &mut Window, _: &mut App) -> AnyElement {
 }
 
 /// Where the user writes to the agent.
+/// What a composer's owner says about sending: Send blocked, a message waiting for its session.
+fn composer_sending_stories() -> Vec<Story> {
+    vec![
+        Story {
+            component: "Composer",
+            name: "composer-send-blocked",
+            size: size(rems(48.), rems(14.)),
+            render: composer_send_blocked,
+        },
+        Story {
+            component: "Composer",
+            name: "composer-progress",
+            size: size(rems(48.), rems(9.)),
+            render: composer_progress,
+        },
+    ]
+}
+
 fn composer_stories() -> Vec<Story> {
     vec![
         Story {

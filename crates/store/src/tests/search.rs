@@ -597,4 +597,8 @@ fn the_items_opened_lately_come_the_latest_first_change_nothing_and_outlive_a_re
     }
     let store = open(&dir.db());
     assert_eq!(keys_read(&store, 10), [key(2), key(1), key(3)], "kept across a restart");
+    // Opened within the same millisecond: still in the order they were opened.
+    store.write(|w| w.mark_opened(&key(3), Timestamp(60))).unwrap();
+    store.write(|w| w.mark_opened(&key(4), Timestamp(60))).unwrap();
+    assert_eq!(keys_read(&store, 3), [key(4), key(3), key(2)], "the last opened first");
 }

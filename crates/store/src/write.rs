@@ -413,15 +413,17 @@ impl<'a> Writer<'a> {
     /// ([`UserState::read_at`](crate::UserState::read_at)): what the command palette lists as
     /// opened lately ([`Reader::items_opened_lately`](crate::Reader::items_opened_lately)).
     /// Never the source's read state. No change is recorded: no list shows it, so no round is
-    /// woken; the palette reads it as it opens.
+    /// woken; the palette reads it as it opens. Never earlier than the last item opened: items
+    /// opened within one millisecond keep the order they were opened in.
     ///
     /// # Errors
     ///
     /// When a statement fails.
     pub fn mark_opened(&mut self, key: &ItemKey, now: Timestamp) -> Result<()> {
         self.transaction.execute(
-            "INSERT INTO item_state (key, read_at, rev) VALUES (?1, ?2, ?3)
-             ON CONFLICT (key) DO UPDATE SET read_at = ?2",
+            "INSERT INTO item_state (key, read_at, rev)
+               VALUES (?1, max(?2, (SELECT coalesce(max(read_at), 0) + 1 FROM item_state)), ?3)
+             ON CONFLICT (key) DO UPDATE SET read_at = excluded.read_at",
             params![key.to_string(), now.0, self.revision.0],
         )?;
         Ok(())

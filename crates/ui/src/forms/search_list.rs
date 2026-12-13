@@ -14,8 +14,9 @@ use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, Context, Div, Element, ElementId, Entity, EventEmitter, FocusHandle,
-    FontWeight, GlobalElementId, HighlightStyle, InspectorElementId, Keystroke, LayoutId, Pixels, Role, SharedString,
-    Size, Style, StyledText, Subscription, TestSupportExt as _, WeakFocusHandle, Window, deferred, div, relative,
+    FontWeight, GlobalElementId, HighlightStyle, InspectorElementId, Keystroke, LayoutId, Pixels, Rems, Role,
+    SharedString, Size, Style, StyledText, Subscription, TestSupportExt as _, WeakFocusHandle, Window, deferred, div,
+    relative,
 };
 
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, TypographyExt as _, Width};
@@ -389,8 +390,9 @@ impl SearchListRow {
     }
 
     /// What it is, before it: an [`ItemMark`](crate::ItemMark), a source's mark. It sits in the
-    /// same room as an [`icon`](Self::icon), centred, so the titles of a list line up whatever
-    /// leads them.
+    /// same room as an [`icon`](Self::icon), centred, so the titles of a list line up: the room
+    /// holds an item's mark and the corner its source overhangs. Wider (a mark beside its
+    /// item's icon, an avatar), the room grows with it and pushes its title, never under it.
     #[must_use]
     pub fn media<E: IntoElement>(mut self, media: impl Fn(&mut Window, &mut App) -> E + 'static) -> Self {
         self.media = Some(Rc::new(move |window, cx| media(window, cx).into_any_element()));
@@ -815,6 +817,14 @@ struct Place {
     selected: bool,
 }
 
+/// The room before every title: an icon wide, and the corner an [`ItemMark`](crate::ItemMark)'s
+/// source overhangs, so an icon, a source's mark and an item's mark all fit it, centred.
+fn leading_room() -> Rems {
+    let mut room = IconSize::Md.space().rems();
+    room += Space::Xxs.rems();
+    room
+}
+
 /// One result, the `result`-th, at `place`.
 fn row_line(
     id: &ElementId,
@@ -826,11 +836,8 @@ fn row_line(
     cx: &mut App,
 ) -> AnyElement {
     let muted = cx.theme().muted_foreground;
-    let title = div()
-        .id("title")
-        .test_support()
-        .min_w_0()
-        .truncate()
+    let title = Cut::End
+        .apply(div().id("title").test_support())
         .typography(Typography::Sm)
         .child(highlighted(row.title.clone(), &row.title_matches, cx));
     let detail = row.detail.clone().map(|detail| {
@@ -874,12 +881,13 @@ fn row_line(
         .label(row.label.clone())
         .title_element(title)
         .when_some(detail, Item::description_element)
-        // One room before every title, an icon's: a smaller mark is centred in it.
         .when_some(row.media.as_ref(), |item, media| {
             item.media(
                 div()
+                    .id("leading")
+                    .test_support()
                     .flex_shrink_0()
-                    .w(IconSize::Md.space())
+                    .min_w(leading_room())
                     .flex()
                     .justify_center()
                     .child(media(window, cx)),

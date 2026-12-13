@@ -7,9 +7,10 @@
 
 use std::rc::Rc;
 
+use gargouille_model::{ItemState, ItemType};
 use gargouille_ui::{
-    Button, Icon, IconName, IconSize, SearchList, SearchListEvent, SearchListLabels, SearchListRow, SearchListSection,
-    SearchListState,
+    Button, Icon, IconName, IconSize, ItemMark, SearchList, SearchListEvent, SearchListLabels, SearchListRow,
+    SearchListSection, SearchListState, SourceMark, samples,
 };
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
@@ -32,7 +33,8 @@ enum Kind {
     Failed,
     /// Flat: two results with the same title.
     Twins,
-    /// Flat: rows led by an icon and by a smaller mark.
+    /// Flat: rows led by an icon, a smaller icon, a source's mark, an item's mark, and an item's
+    /// mark beside its icon, wider than an icon.
     Mixed,
 }
 
@@ -119,7 +121,13 @@ impl Render for Shell {
                 SearchListRow::new("podman-desktop/podman-desktop")
                     .media(|_, _| Icon::new(IconName::Github).size(IconSize::Sm))
                     .detail("~/src/podman-desktop"),
+                SearchListRow::new("containers/crun").media(|_, _| SourceMark::new("crun", samples::GITHUB)),
+                SearchListRow::new("podman auto-update stuck forever")
+                    .media(|_, _| ItemMark::new(ItemType::Issue, ItemState::Open, samples::GITHUB)),
                 SearchListRow::new("Clone containers/crun").icon(IconName::Download),
+                // Wider than the room: it takes more, and pushes its title.
+                SearchListRow::new("podman machine init hangs")
+                    .media(|_, _| ItemMark::new(ItemType::Issue, ItemState::Open, samples::GITHUB).beside()),
             ]),
             Kind::Twins => list.rows([
                 SearchListRow::new("Bump dependencies").detail("podman-desktop#1"),
@@ -473,16 +481,29 @@ fn hanging_its_results_are_no_lower_than_the_window(cx: &mut TestAppContext) {
 fn titles_line_up_whatever_comes_before_them(cx: &mut TestAppContext) {
     let (shell, cx) = open(Kind::Mixed, cx);
     focus(&shell, cx);
-    let starts: Vec<_> = cx.update(|window, _| {
-        window
-            .find_all("title")
-            .iter()
-            .map(|title| title.bounds().left())
-            .collect()
+    let (titles, rooms) = cx.update(|window, _| {
+        let bounds = |id: &'static str| {
+            window
+                .find_all(id)
+                .iter()
+                .map(|found| found.bounds())
+                .collect::<Vec<_>>()
+        };
+        (bounds("title"), bounds("leading"))
     });
-    assert_eq!(starts.len(), 3, "a title per row");
+    assert_eq!((titles.len(), rooms.len()), (6, 6), "a title and a room per row");
+    // Up to an item's mark wide, every title starts at the same place: to the pixel, since at a
+    // rem other than the base the layout rounds an item's mark and its margin each on its own.
+    let starts: Vec<_> = titles[..5].iter().map(|title| title.left()).collect();
     assert!(
-        starts.iter().all(|start| *start == starts[0]),
-        "an icon, a smaller mark: the titles start at the same place {starts:?}"
+        starts
+            .iter()
+            .all(|start| (*start - starts[0]).abs() < gpui_kit::Pixels::from(1.)),
+        "an icon, smaller marks, an item's mark: the titles start at the same place {starts:?}"
     );
+    // Wider, the room grows: what leads the row never runs into its title.
+    for (title, room) in titles.iter().zip(&rooms) {
+        assert!(room.right() < title.left(), "{room:?} runs into {title:?}");
+    }
+    assert!(titles[5].left() > starts[0], "the wider mark pushes its title");
 }

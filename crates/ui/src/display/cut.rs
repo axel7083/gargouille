@@ -25,3 +25,13 @@ impl Cut {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Cut;
+
+    #[test]
+    fn a_text_is_cut_at_its_end_unless_told_otherwise() {
+        assert_eq!(Cut::default(), Cut::End);
+    }
+}

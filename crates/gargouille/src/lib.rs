@@ -434,7 +434,7 @@ impl Workspace {
             }
             Err(error) => {
                 let settings = self.settings.clone();
-                self.content = Content::Failed(cx.new(|cx| Stopped::new(error, settings, carry, cx)));
+                self.content = Content::Failed(cx.new(|cx| Stopped::new(error, settings, carry, window, cx)));
                 self.show_count(None, window, cx);
             }
         }
@@ -726,8 +726,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|workspace, _: &PreviousTab, _, cx| {
                 workspace.with_shell(cx, |shell, cx| shell.step(false, cx));
             }))
-            .on_action(cx.listener(|workspace, _: &CloseTab, _, cx| {
-                workspace.with_shell(cx, Shell::close_active);
+            .on_action(cx.listener(|workspace, _: &CloseTab, window, cx| {
+                workspace.with_shell(cx, |shell, cx| shell.close_active(window, cx));
             }))
             .on_action(cx.listener(|workspace, _: &NewSession, window, cx| {
                 workspace.with_shell(cx, |shell, cx| shell.new_session(window, cx));

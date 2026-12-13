@@ -38,7 +38,7 @@ use gpui_kit::{
 
 pub(crate) use self::commands::{Command, Run, keys_of};
 pub use self::stopped::Stopped;
-use self::tabs::{TabId, Tabs};
+use self::tabs::{CenterFocus, TabId, Tabs};
 use crate::inbox::{AddConnection, InboxView, OpenItem, StartWith};
 use crate::item::{ItemPanel, Placement};
 use crate::palette::Palette;
@@ -332,6 +332,8 @@ pub struct Shell {
     list_wanted: bool,
     /// The command palette, in the title bar.
     palette: Entity<Palette>,
+    /// Where the focus goes once the last tab closes: "New session".
+    focus: CenterFocus,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -377,11 +379,11 @@ impl Shell {
                 shell.open_draft(items.clone(), window, cx);
             }),
             // A connection removed takes its tab with it; the tabs say what the settings say.
-            cx.observe(&settings, |shell, settings, cx| {
+            cx.observe_in(&settings, window, |shell, settings, window, cx| {
                 let gone = settings.read(cx).gone(shell.tabs.iter().map(OpenTab::settings));
-                for index in gone.into_iter().rev() {
-                    shell.close(index, cx);
-                }
+                shell.close_with(window, cx, |tabs| {
+                    gone.into_iter().rev().filter_map(|index| tabs.close(index)).count() > 0
+                });
                 cx.notify();
             }),
             cx.subscribe_in(&sessions, window, |shell, _, OpenSession(key), window, cx| {
@@ -431,6 +433,7 @@ impl Shell {
             pending_view: None,
             list_wanted: false,
             palette,
+            focus: CenterFocus::new(cx),
             _subscriptions: subscriptions,
         }
     }
@@ -593,9 +596,9 @@ impl Shell {
                 _ => None,
             })
             .collect();
-        for index in gone.into_iter().rev() {
-            self.close(index, cx);
-        }
+        self.close_with(window, cx, |tabs| {
+            gone.into_iter().rev().filter_map(|index| tabs.close(index)).count() > 0
+        });
     }
 
     /// Makes a view in the dialog, filled in as `start` says when given; or edits view
@@ -1374,9 +1377,9 @@ impl Shell {
         ];
         // Its tab shows the session as it is now; a session deleted closes its tab, or leaves
         // its item's.
-        let observe = cx.observe(&model, |shell, model, cx| {
+        let observe = cx.observe_in(&model, window, |shell, model, window, cx| {
             if model.read(cx).deleted() {
-                shell.forget(model.read(cx).key(), cx);
+                shell.forget(model.read(cx).key(), window, cx);
                 return;
             }
             shell.mark_read(cx);
@@ -1395,7 +1398,7 @@ impl Shell {
     }
 
     /// Session `key` was deleted: its tab closes, an item's tab showing it starts again.
-    fn forget(&mut self, key: SessionKey, cx: &mut Context<Self>) {
+    fn forget(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
         for tab in self.tabs.iter_mut() {
             if let OpenTab::Item(tab) = tab
                 && tab
@@ -1411,7 +1414,7 @@ impl Shell {
             .tabs
             .find(|tab| matches!(tab, OpenTab::Session(tab) if tab.conversation.key == key));
         if let Some(index) = session_tab {
-            self.close(index, cx);
+            self.close(index, window, cx);
         }
         cx.notify();
     }
@@ -1590,47 +1593,55 @@ impl Shell {
     }
 
     /// Closes the tab at `index`.
-    pub fn close(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.tabs.close(index).is_some() {
+    pub fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_with(window, cx, |tabs| tabs.close(index).is_some());
+    }
+
+    /// Closes tabs with `close`, saying whether one closed: every close goes through here, so
+    /// the focus the centre had goes to its action once none is left ([`CenterFocus::close`]).
+    fn close_with(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        close: impl FnOnce(&mut Tabs<OpenTab>) -> bool,
+    ) {
+        if self.focus.close(&mut self.tabs, window, cx, close) {
             self.follow_active(cx);
         }
     }
 
     /// Closes the tab `id`, where it is now: nothing once it closed.
-    fn close_tab(&mut self, id: TabId, cx: &mut Context<Self>) {
-        if let Some(index) = self.tabs.index_of(id) {
-            self.close(index, cx);
-        }
+    fn close_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_with(window, cx, |tabs| {
+            tabs.index_of(id).is_some_and(|index| tabs.close(index).is_some())
+        });
     }
 
     /// Closes every tab but `id`, each as its close button does.
-    fn close_others(&mut self, id: TabId, cx: &mut Context<Self>) {
-        let index = self.tabs.index_of(id);
-        if index.is_some_and(|index| self.tabs.close_others(index) > 0) {
-            self.follow_active(cx);
-        }
+    fn close_others(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_with(window, cx, |tabs| {
+            tabs.index_of(id).is_some_and(|index| tabs.close_others(index) > 0)
+        });
     }
 
     /// Closes the tabs to the right of `id`, each as its close button does.
-    fn close_to_the_right(&mut self, id: TabId, cx: &mut Context<Self>) {
-        let index = self.tabs.index_of(id);
-        if index.is_some_and(|index| self.tabs.close_to_the_right(index) > 0) {
-            self.follow_active(cx);
-        }
+    fn close_to_the_right(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_with(window, cx, |tabs| {
+            tabs.index_of(id)
+                .is_some_and(|index| tabs.close_to_the_right(index) > 0)
+        });
     }
 
     /// Closes every tab, each as its close button does.
-    fn close_all(&mut self, cx: &mut Context<Self>) {
-        if self.tabs.close_all() > 0 {
-            self.follow_active(cx);
-        }
+    fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_with(window, cx, |tabs| tabs.close_all() > 0);
     }
 
     /// Closes the active tab.
-    pub fn close_active(&mut self, cx: &mut Context<Self>) {
-        if let Some(index) = self.tabs.active_index() {
-            self.close(index, cx);
-        }
+    pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_with(window, cx, |tabs| {
+            tabs.active_index().is_some_and(|index| tabs.close(index).is_some())
+        });
     }
 
     /// Activates the next tab (`forward`) or the previous one, round from the ends.
@@ -1811,7 +1822,7 @@ impl Shell {
         for (index, tab) in self.tabs.iter().enumerate() {
             // The tab itself, wherever it is when its button or menu is used.
             let Some(id) = self.tabs.id(index) else { continue };
-            let on_close = cx.listener(move |shell, _: &ClickEvent, _, cx| shell.close_tab(id, cx));
+            let on_close = cx.listener(move |shell, _: &ClickEvent, window, cx| shell.close_tab(id, window, cx));
             let view = match tab {
                 OpenTab::Item(tab) => {
                     let name = self.bridge.read(cx).engine().reference(&tab.key);
@@ -1873,6 +1884,7 @@ impl Shell {
                 .action(
                     Button::new("center-none-start", text("session.new.title"))
                         .leading_icon(IconName::Plus)
+                        .track_focus(&self.focus.action)
                         .on_click(start),
                 );
             let empty = commands::main_shortcuts(&self.commands(window, cx))
@@ -1883,6 +1895,7 @@ impl Shell {
         div()
             .id("center")
             .test_support()
+            .track_focus(&self.focus.center)
             .role(Role::Main)
             .aria_label(text("center.label"))
             .size_full()
@@ -2457,11 +2470,13 @@ fn tab_menu(shell: WeakEntity<Shell>, id: TabId) -> impl Fn(&mut Window, &mut Ap
         }) else {
             return Menu::new();
         };
-        let entry = |label: &str, enabled: bool, close: fn(&mut Shell, TabId, &mut Context<Shell>)| {
+        let entry = |label: &str, enabled: bool, close: fn(&mut Shell, TabId, &mut Window, &mut Context<Shell>)| {
             let shell = shell.clone();
-            MenuItem::new(text(label)).disabled(!enabled).on_click(move |_, _, cx| {
-                let _ = shell.update(cx, |shell, cx| close(shell, id, cx));
-            })
+            MenuItem::new(text(label))
+                .disabled(!enabled)
+                .on_click(move |_, window, cx| {
+                    let _ = shell.update(cx, |shell, cx| close(shell, id, window, cx));
+                })
         };
         Menu::new()
             .item(entry("tabs.menu.close", true, Shell::close_tab))
@@ -2471,7 +2486,9 @@ fn tab_menu(shell: WeakEntity<Shell>, id: TabId) -> impl Fn(&mut Window, &mut Ap
                 index + 1 < count,
                 Shell::close_to_the_right,
             ))
-            .item(entry("tabs.menu.close_all", true, |shell, _, cx| shell.close_all(cx)))
+            .item(entry("tabs.menu.close_all", true, |shell, _, window, cx| {
+                shell.close_all(window, cx);
+            }))
     }
 }
 
@@ -2491,7 +2508,7 @@ fn hide_view(
                 settings.set_view_hidden(&connection, view, true, window, cx)
             });
             if hidden {
-                let _ = shell.update(cx, |shell, cx| shell.close_active(cx));
+                let _ = shell.update(cx, |shell, cx| shell.close_active(window, cx));
             }
         })
 }

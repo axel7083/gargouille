@@ -6507,7 +6507,8 @@ fn a_tabs_menu_closes_it_the_others_those_to_its_right_or_all(cx: &mut TestAppCo
 }
 
 /// "Close all tabs", from any tab's menu, closes every tab as its close button does: nothing is
-/// open then, and the list selects nothing.
+/// open then, and the list selects nothing. From the keyboard, the empty centre's action takes
+/// the focus the bar had, with its ring (#625).
 #[gpui_kit::test]
 fn a_tabs_menu_closes_every_tab(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
@@ -6535,6 +6536,76 @@ fn a_tabs_menu_closes_every_tab(cx: &mut TestAppContext) {
         }
     })
     .unwrap();
+
+    // The keyboard: Shift+F10 on the focused tab (the active one), "Close all tabs" chosen with
+    // the keys (past "Close tabs to the right", disabled on the last tab).
+    for number in 1..=2 {
+        click(cx, window, row_id(number));
+    }
+    tab_to(cx, window, &"tabs-tab-1".into());
+    cx.simulate_keystrokes(window, "shift-f10");
+    wait_until(cx, window, |window, _| !menu_entries(window).is_empty());
+    cx.simulate_keystrokes(window, "down down down enter");
+    cx.run_until_parked();
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+    assert!(
+        focused(cx, window, &"center-none-start".into()),
+        "the empty centre's action has the focus the bar had"
+    );
+    cx.update_window(window, |_, window, _| {
+        assert!(window.last_input_was_keyboard(), "a close by keys: its ring shows");
+    })
+    .unwrap();
+}
+
+/// Ctrl+W on the last tab gives the focus the bar had to the empty centre's action; a focus
+/// elsewhere, in the side panel's list, stays there (#625).
+#[gpui_kit::test]
+fn closing_the_last_tab_gives_the_focus_to_the_empty_centre(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::Mention)];
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        window.try_find(row_id(1)).is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+
+    // From the tab bar.
+    click(cx, window, row_id(1));
+    tab_to(cx, window, &"tabs-tab-0".into());
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+    assert!(
+        focused(cx, window, &"center-none-start".into()),
+        "the empty centre's action has the focus the bar had"
+    );
+
+    // Enter on it starts a draft, its field focused.
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        field_focused(cx, window, "draft-composer"),
+        "the action starts a session"
+    );
+
+    // The draft's × clicked: the focus goes to the action too, without its ring.
+    click(cx, window, "tabs-close-0");
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+    assert!(focused(cx, window, &"center-none-start".into()));
+    cx.update_window(window, |_, window, _| {
+        assert!(!window.last_input_was_keyboard(), "a close by the mouse: no ring");
+    })
+    .unwrap();
+
+    // From the list, its row clicked: the focus stays in it.
+    click(cx, window, row_id(1));
+    assert!(focused(cx, window, &"inbox-rows".into()));
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+    assert!(focused(cx, window, &"inbox-rows".into()), "the list keeps the focus");
+    assert!(!focused(cx, window, &"center-none-start".into()));
 }
 
 /// A tab's menu acts on its tab, though another tab closed on its own while the menu was open
@@ -6552,10 +6623,11 @@ fn a_tabs_menu_acts_on_its_tab_though_another_closed_while_it_was_open(cx: &mut 
 
     // The menu of #3, then #1 closes under it: #3 is now the second tab.
     check_menu(cx, window, "tabs-tab-2");
-    cx.update(|cx| {
+    cx.update_window(window, |_, window, cx| {
         let shell = workspace.read(cx).shell().cloned().unwrap();
-        shell.update(cx, |shell, cx| shell.close(0, cx));
-    });
+        shell.update(cx, |shell, cx| shell.close(0, window, cx));
+    })
+    .unwrap();
     assert_eq!(tabs(cx, window), [(name(2), false), (name(3), false), (name(4), true)]);
     choose(cx, window, "Close tabs to the right");
     assert_eq!(
@@ -7292,6 +7364,15 @@ fn settings_open_from_a_failed_start(cx: &mut TestAppContext) {
     })
     .unwrap();
     assert_eq!(tabs(cx, window), [("Connections".to_owned(), true)]);
+
+    // Its tab closed with the keys (Delete on it): the failed start's action takes the focus (#625).
+    tab_to(cx, window, &"tabs-tab-0".into());
+    cx.simulate_keystrokes(window, "delete");
+    wait_until(cx, window, |window, _| window.try_find("engine-failed").is_some());
+    assert!(
+        focused(cx, window, &"engine-failed-settings".into()),
+        "the failed start's action has the focus the bar had"
+    );
 }
 
 #[gpui_kit::test]
@@ -10758,6 +10839,28 @@ fn the_session_list_follows_the_engine(cx: &mut TestAppContext) {
         .unwrap();
     wait_until(cx, window, |window, _| window.try_find("agents-empty").is_some());
     assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+}
+
+/// The only open tab's session deleted while the focus is in its tab: its tab closes and the
+/// empty centre's action takes the focus (#625). Every close moves it, not only the tab bar's.
+#[gpui_kit::test]
+fn deleting_the_last_tabs_session_gives_the_focus_to_the_empty_centre(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
+    wait_until(cx, window, |window, _| window.try_find("session-delete").is_some());
+    assert_eq!(tabs(cx, window).len(), 1);
+
+    tab_to(cx, window, &"session-delete".into());
+    futures::executor::block_on(engine(cx, &workspace).delete_session(key)).unwrap();
+    wait_until(cx, window, |window, _| window.try_find("center-none").is_some());
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+    assert!(
+        focused(cx, window, &"center-none-start".into()),
+        "the empty centre's action has the focus the tab had"
+    );
 }
 
 #[gpui_kit::test]

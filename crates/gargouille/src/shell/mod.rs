@@ -1002,7 +1002,7 @@ impl Shell {
     fn start_about(&mut self, key: &ItemKey, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.item_tab(key) else { return };
         let agent = tab.start.agent.clone();
-        self.start_session(Some(key), Some(First::Written(prompt)), agent, window, cx);
+        self.start_session(key, Some(First::Written(prompt)), agent, window, cx);
     }
 
     /// The user picked suggestion `prompt` about item `key`: it is written in the field, before
@@ -1099,9 +1099,18 @@ impl Shell {
     /// starts it in a new scratch folder under the root Settings names. Nothing exists until
     /// then; closed before, it leaves nothing.
     pub fn open_draft(&mut self, items: Vec<ItemKey>, window: &mut Window, cx: &mut Context<Self>) {
-        let root = self.settings.read(cx).sessions_root(cx);
-        let bridge = self.bridge.clone();
-        let panel = cx.new(|cx| DraftPanel::new(&bridge, items, root, window, cx));
+        // An untouched draft about nothing is brought forward rather than another opened.
+        let untouched = items.is_empty().then(|| {
+            self.tabs
+                .find(|tab| matches!(tab, OpenTab::Draft(draft) if draft.panel.read(cx).untouched(cx)))
+        });
+        if let Some(index) = untouched.flatten() {
+            self.activate(index, cx);
+            self.focus_draft(window, cx);
+            return;
+        }
+        let (bridge, settings) = (self.bridge.clone(), self.settings.clone());
+        let panel = cx.new(|cx| DraftPanel::new(&bridge, settings, items, window, cx));
         let events = cx.subscribe_in(
             &panel,
             window,
@@ -1116,6 +1125,24 @@ impl Shell {
             _subscriptions: [events, shown],
         }));
         self.follow_active(cx);
+        self.focus_draft(window, cx);
+    }
+
+    /// Gives the focus to the field of the draft the active tab shows: what is written next is
+    /// its message.
+    fn focus_draft(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(OpenTab::Draft(draft)) = self.tabs.active() else {
+            return;
+        };
+        let focus = draft
+            .panel
+            .read(cx)
+            .composer()
+            .read(cx)
+            .input()
+            .read(cx)
+            .focus_handle(cx);
+        window.focus(&focus, cx);
     }
 
     /// The first message of the draft `panel` started its session: its tab shows the session,
@@ -1132,6 +1159,15 @@ impl Shell {
             return;
         };
         let (key, turn) = started.started.keep();
+        // The field written in had the focus: the session's takes it.
+        let had_focus = panel
+            .read(cx)
+            .composer()
+            .read(cx)
+            .input()
+            .read(cx)
+            .focus_handle(cx)
+            .contains_focused(window, cx);
         let session = StartedSession {
             key,
             agent: started.agent,
@@ -1141,6 +1177,7 @@ impl Shell {
         conversation
             .panel
             .update(cx, |panel, cx| panel.follow_turn(turn, window, cx));
+        let field = conversation.panel.read(cx).composer().read(cx).input().clone();
         self.tabs.replace(
             id,
             OpenTab::Session(Box::new(SessionTab {
@@ -1149,8 +1186,15 @@ impl Shell {
                 page: Page::default(),
             })),
         );
-        self.show(Place::Agents, cx);
+        // The list follows only the tab the user looks at: one in the background does not move it.
+        if index == self.tabs.active_index() {
+            self.show(Place::Agents, cx);
+        }
         self.follow_active(cx);
+        if had_focus {
+            let focus = field.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        }
     }
 
     /// Review comments picked to give the agent of the item's session: into its session (one
@@ -1163,7 +1207,7 @@ impl Shell {
             self.send_review(session, review, false, window, cx);
         } else {
             let item = review.item.clone();
-            self.start_session(Some(&item), Some(First::Review(review)), None, window, cx);
+            self.start_session(&item, Some(First::Review(review)), None, window, cx);
         }
     }
 
@@ -1406,7 +1450,7 @@ impl Shell {
     /// nothing kept once it is dismissed.
     fn start_session(
         &mut self,
-        about: Option<&ItemKey>,
+        about: &ItemKey,
         first: Option<First>,
         agent: Option<String>,
         window: &mut Window,
@@ -1415,21 +1459,19 @@ impl Shell {
         let shell: WeakEntity<Self> = cx.entity().downgrade();
         // In git when its connection's repositories are reached: as the item was read, wherever
         // it shows (its tab, a margin).
-        let about = about.map(|key| {
-            let connection = self
-                .bridge
-                .read(cx)
-                .item_model(key)
-                .and_then(|model| model.read(cx).view().map(|view| view.row.item.connection.clone()));
-            let engine = self.bridge.read(cx).engine();
-            About {
-                key: key.clone(),
-                git: connection.filter(|connection| engine.reaches_with_git(connection)),
-            }
-        });
+        let connection = self
+            .bridge
+            .read(cx)
+            .item_model(about)
+            .and_then(|model| model.read(cx).view().map(|view| view.row.item.connection.clone()));
+        let engine = self.bridge.read(cx).engine();
+        let about = About {
+            key: about.clone(),
+            git: connection.filter(|connection| engine.reaches_with_git(connection)),
+        };
         new_session(
             &self.bridge,
-            about,
+            &about,
             agent,
             move |started, window, cx| {
                 let _ = shell.update(cx, |shell, cx| {

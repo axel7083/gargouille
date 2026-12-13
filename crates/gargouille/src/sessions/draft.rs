@@ -10,7 +10,6 @@
 //! Where it works is the scratch folder for now: the repository picker and the worktree choice
 //! wait for their components (#694).
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use gargouille_engine::{Engine, Started};
@@ -25,6 +24,7 @@ use gpui_kit::{
 };
 
 use super::{Reads, conversation_start, explain};
+use crate::settings::Settings;
 use crate::state::Bridge;
 use crate::text;
 
@@ -56,8 +56,8 @@ pub struct DraftPanel {
     agent: Option<String>,
     /// The items its agent reads with the first message, linked to the session; each removable.
     items: Vec<ItemKey>,
-    /// Where its scratch folder will be made.
-    root: PathBuf,
+    /// The settings: where its scratch folder is made, read when it is.
+    settings: Entity<Settings>,
     /// The start its first message asked for, until it answers.
     starting: Option<Task<()>>,
     /// The session started, until its tab takes it.
@@ -80,12 +80,12 @@ impl std::fmt::Debug for DraftPanel {
 }
 
 impl DraftPanel {
-    /// A draft whose agent reads `items` with its first message, its scratch folder to be made
-    /// under `root`.
+    /// A draft whose agent reads `items` with its first message, its scratch folder made under
+    /// the root `settings` names when it is sent.
     pub fn new(
         bridge: &Entity<Bridge>,
+        settings: Entity<Settings>,
         items: Vec<ItemKey>,
-        root: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -109,7 +109,7 @@ impl DraftPanel {
             composer,
             agent: None,
             items,
-            root,
+            settings,
             starting: None,
             started: None,
             error: None,
@@ -121,6 +121,12 @@ impl DraftPanel {
     #[must_use]
     pub fn composer(&self) -> &Entity<ComposerState> {
         &self.composer
+    }
+
+    /// Nothing done in it yet: no item to read, nothing written, no start asked.
+    #[must_use]
+    pub fn untouched(&self, cx: &App) -> bool {
+        self.items.is_empty() && self.starting.is_none() && self.composer.read(cx).is_empty(cx)
     }
 
     /// The session its first message started, for its tab to show; once.
@@ -139,6 +145,8 @@ impl DraftPanel {
     /// The agent it starts with: `id`, chosen in its picker.
     fn choose_agent(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.agent = Some(id);
+        // Why the last one could not start is no longer what holds.
+        self.error = None;
         self.refresh_placeholder(window, cx);
     }
 
@@ -176,7 +184,7 @@ impl DraftPanel {
         }
         let draft = SessionDraft {
             agent: agent.id,
-            workplace: Workplace::NewFolderIn(self.root.clone()),
+            workplace: Workplace::NewFolderIn(self.settings.read(cx).sessions_root(cx)),
             options: StartOptions {
                 links: self.items.clone(),
                 ..StartOptions::default()
@@ -308,15 +316,10 @@ impl Render for DraftPanel {
             .flex()
             .flex_col()
             .child(
-                div().flex_1().min_h_0().child(
-                    div()
-                        .id("draft-start-column")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .child(start.h_auto().flex_grow(1.).flex_shrink_0()),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(super::start::start_column("draft-start-column", start)),
             )
             .child(
                 div()
@@ -325,21 +328,14 @@ impl Render for DraftPanel {
                     .mx_auto()
                     .px(Space::Xl)
                     .pb(Space::Md)
-                    .flex()
-                    .flex_col()
-                    .gap(Space::Xs)
                     // Found by its id and named by its words: the design system's alert is neither.
-                    .children(self.error.clone().into_iter().enumerate().map(|(index, problem)| {
+                    .children(self.error.clone().map(|problem| {
                         div()
-                            .id(("draft-problem", index))
+                            .id("draft-problem")
                             .test_support()
                             .role(Role::Alert)
                             .aria_label(problem.clone())
-                            .child(Alert::new(
-                                ("draft-problem-alert", index),
-                                AlertVariant::Destructive,
-                                problem,
-                            ))
+                            .child(Alert::new("draft-problem-alert", AlertVariant::Destructive, problem))
                     })),
             )
     }

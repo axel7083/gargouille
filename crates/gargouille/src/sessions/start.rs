@@ -9,7 +9,9 @@ use std::rc::Rc;
 
 use gargouille_model::ItemKey;
 use gargouille_ui::{ChipFoldLabels, Composer, ContextChip, ConversationStart};
+use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, ElementId, SharedString, Window};
+use gpui_kit::{Div, Stateful, div};
 
 use crate::state::Bridge;
 use crate::text;
@@ -68,4 +70,16 @@ pub(crate) fn items_label(bridge: &Bridge, items: &[ItemKey]) -> SharedString {
             .into_owned()
             .into(),
     }
+}
+
+/// The column `id` a conversation's `start` fills, scrolled when the window is too short for it:
+/// a session's on its start, a draft's.
+pub(crate) fn start_column(id: &'static str, start: ConversationStart) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size_full()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .child(start.h_auto().flex_grow(1.).flex_shrink_0())
 }

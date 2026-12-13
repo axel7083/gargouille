@@ -1634,20 +1634,10 @@ impl Render for SessionPanel {
         // On its start, the composer is in the middle of the column, what the agent reads on it.
         let (start, composer) = match self.reads(cx) {
             Some(items) if self.view == SessionView::Conversation => (
-                Some(
-                    div()
-                        .id("session-start-column")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            self.render_start(&items, composer, cx)
-                                .h_auto()
-                                .flex_grow(1.)
-                                .flex_shrink_0(),
-                        ),
-                ),
+                Some(super::start::start_column(
+                    "session-start-column",
+                    self.render_start(&items, composer, cx),
+                )),
                 None,
             ),
             _ => (None, Some(composer)),

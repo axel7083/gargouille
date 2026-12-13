@@ -11308,6 +11308,20 @@ fn write_named_agents(dir: &TempDir, agents: &[(&str, &str, &str)], default: &st
     file.save().unwrap();
 }
 
+/// Whether the field of composer `composer` has the focus.
+fn field_focused(cx: &mut TestAppContext, window: AnyWindowHandle, composer: &str) -> bool {
+    let composer = gpui_kit::ElementId::Name(composer.to_owned().into());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.elements().iter().any(|element| {
+            element.focused() == Some(true)
+                && element.role() == Some(Role::MultilineTextInput)
+                && element.path().contains(&composer)
+        })
+    })
+    .unwrap()
+}
+
 /// Opens a draft session from the Agents place's `+`, once the agents are read: at once, no form
 /// asking anything (#696).
 fn open_draft(cx: &mut TestAppContext, window: AnyWindowHandle, workspace: &gpui_kit::Entity<Workspace>) {
@@ -11331,6 +11345,7 @@ fn open_draft(cx: &mut TestAppContext, window: AnyWindowHandle, workspace: &gpui
         );
     })
     .unwrap();
+    assert!(field_focused(cx, window, "draft-composer"), "its field takes the focus");
 }
 
 /// What the active draft's composer holds.
@@ -11342,21 +11357,13 @@ fn draft_text(cx: &mut TestAppContext, workspace: &gpui_kit::Entity<Workspace>) 
     })
 }
 
-/// Writes `message` in the active draft's composer and sends it.
-fn send_draft(
-    cx: &mut TestAppContext,
-    window: AnyWindowHandle,
-    workspace: &gpui_kit::Entity<Workspace>,
-    message: &str,
-) {
-    let input = cx.update(|cx| {
-        let shell = workspace.read(cx).shell().unwrap().read(cx);
-        let draft = shell.active_draft().expect("a draft is the active tab").read(cx);
-        draft.composer().read(cx).input().clone()
-    });
+/// Writes `message` in the active draft's composer, which has the focus, and sends it.
+fn send_draft(cx: &mut TestAppContext, window: AnyWindowHandle, message: &str) {
+    assert!(
+        field_focused(cx, window, "draft-composer"),
+        "the draft's field has the focus"
+    );
     cx.update_window(window, |_, window, cx| {
-        let focus = gpui_kit::Focusable::focus_handle(input.read(cx), cx);
-        window.focus(&focus, cx);
         window.input(message, cx);
         window.press("enter", cx);
     })
@@ -11422,8 +11429,12 @@ fn a_drafts_first_message_starts_its_session_in_a_scratch_folder_in_the_same_tab
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     open_draft(cx, window, &workspace);
 
-    send_draft(cx, window, &workspace, "hello");
+    send_draft(cx, window, "hello");
     wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    assert!(
+        field_focused(cx, window, "session-composer"),
+        "the focus follows into the session's composer"
+    );
     let key = cx
         .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
         .expect("its tab shows the session");
@@ -11462,17 +11473,15 @@ fn a_drafts_first_message_that_fails_keeps_its_text_and_leaves_nothing(cx: &mut 
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     open_draft(cx, window, &workspace);
 
-    send_draft(cx, window, &workspace, "keep this");
+    send_draft(cx, window, "keep this");
     wait_until(cx, window, |window, _| {
-        window
-            .try_find(gpui_kit::ElementId::from(("draft-problem", 0usize)))
-            .is_some()
+        window.try_find(gpui_kit::ElementId::from("draft-problem")).is_some()
     });
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("session-panel").is_none(), "still a draft");
         assert_eq!(
-            window.find(gpui_kit::ElementId::from(("draft-problem", 0usize))).role(),
+            window.find(gpui_kit::ElementId::from("draft-problem")).role(),
             Some(Role::Alert)
         );
     })
@@ -11529,7 +11538,7 @@ fn a_draft_closed_while_its_session_starts_leaves_nothing(cx: &mut TestAppContex
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     open_draft(cx, window, &workspace);
 
-    send_draft(cx, window, &workspace, "hello");
+    send_draft(cx, window, "hello");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while std::fs::read_to_string(&pids).unwrap_or_default().is_empty() {
         assert!(std::time::Instant::now() < deadline, "the agent never started");
@@ -11554,6 +11563,67 @@ fn a_draft_closed_while_its_session_starts_leaves_nothing(cx: &mut TestAppContex
     assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new(), "nothing opened");
 }
 
+/// A first turn the agent refuses comes after the start: the session is a real one, its tab
+/// replaces the draft and says why, the message in its transcript.
+#[gpui_kit::test]
+fn a_refused_first_turn_leaves_the_session_saying_why(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    open_draft(cx, window, &workspace);
+    send_draft(cx, window, "fail");
+    wait_until(cx, window, |window, _| {
+        window.try_find("session-panel").is_some()
+            && window
+                .try_find(gpui_kit::ElementId::from(("session-problem", 0usize)))
+                .is_some()
+    });
+    let key = cx
+        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .expect("the session's tab replaced the draft");
+    assert_eq!(tabs(cx, window).len(), 1);
+    let mut sent = Vec::new();
+    for _ in 0..300 {
+        sent = user_messages(cx, &workspace, key);
+        if !sent.is_empty() {
+            break;
+        }
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(sent, ["fail"], "the message is in its transcript");
+}
+
+/// `+` with an untouched draft open brings it forward rather than opening another; one with
+/// something written opens a new one.
+#[gpui_kit::test]
+fn new_session_reuses_an_untouched_draft(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    open_draft(cx, window, &workspace);
+    let new_session = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            let shell = workspace.read(cx).shell().unwrap().clone();
+            shell.update(cx, |shell, cx| shell.new_session(window, cx));
+        })
+        .unwrap();
+    };
+    new_session(cx);
+    assert_eq!(tabs(cx, window), [("New session".to_owned(), true)], "the same draft");
+    assert!(field_focused(cx, window, "draft-composer"));
+    cx.update_window(window, |_, window, cx| window.input("half a thought", cx))
+        .unwrap();
+    new_session(cx);
+    assert_eq!(
+        tabs(cx, window),
+        [("New session".to_owned(), false), ("New session".to_owned(), true)],
+        "one written in stays, a new one opens"
+    );
+}
+
 #[gpui_kit::test]
 fn the_agent_chosen_starts_even_when_two_share_a_name(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
@@ -11567,7 +11637,7 @@ fn the_agent_chosen_starts_even_when_two_share_a_name(cx: &mut TestAppContext) {
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     open_draft(cx, window, &workspace);
-    send_draft(cx, window, &workspace, "hello");
+    send_draft(cx, window, "hello");
     wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
     let key = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session());
     let agent = futures::executor::block_on(engine(cx, &workspace).sessions())
@@ -18243,6 +18313,7 @@ fn draft_with_chosen(
     })
     .unwrap();
     assert_eq!(chosen_in_inbox(cx, workspace), Vec::<u64>::new(), "the selection ends");
+    assert!(field_focused(cx, window, "draft-composer"), "its field takes the focus");
 }
 
 /// [`draft_with_chosen`], then its first message sent: the session it started. Its key.
@@ -18253,7 +18324,7 @@ fn start_with_chosen(
     numbers: &[u64],
 ) -> SessionKey {
     draft_with_chosen(cx, window, workspace, numbers);
-    send_draft(cx, window, workspace, "what do they share?");
+    send_draft(cx, window, "what do they share?");
     let mut started = None;
     wait_until(cx, window, |_, cx| {
         started = workspace.read(cx).shell().unwrap().read(cx).active_session();
@@ -18305,7 +18376,7 @@ fn items_chosen_together_open_a_draft_reading_them_and_its_first_message_starts_
         assert!(window.try_find(draft_chip(3)).is_some() && window.try_find(draft_chip(1)).is_some());
     })
     .unwrap();
-    send_draft(cx, window, &workspace, "what do they share?");
+    send_draft(cx, window, "what do they share?");
     let mut session = None;
     wait_until(cx, window, |_, cx| {
         session = workspace.read(cx).shell().unwrap().read(cx).active_session();
@@ -18472,7 +18543,7 @@ fn thirty_items_chosen_together_fold_into_two_lines_of_chips_on_the_composer(cx:
     cx.update_window(window, |_, window, cx| {
         let shell = workspace.read(cx).shell().unwrap().clone();
         shell.update(cx, |shell, cx| {
-            shell.open_draft((1..=30).map(key).collect(), window, cx)
+            shell.open_draft((1..=30).map(key).collect(), window, cx);
         });
     })
     .unwrap();
@@ -18581,11 +18652,9 @@ fn items_chosen_open_their_draft_even_when_its_agent_cannot_start_and_its_first_
 ) {
     let (dir, window, workspace) = inbox_of_three_with_agent(cx, &|_| "gargouille-no-such-agent".into());
     draft_with_chosen(cx, window, &workspace, &[3, 1]);
-    send_draft(cx, window, &workspace, "keep this");
+    send_draft(cx, window, "keep this");
     wait_until(cx, window, |window, _| {
-        window
-            .try_find(gpui_kit::ElementId::from(("draft-problem", 0usize)))
-            .is_some()
+        window.try_find(gpui_kit::ElementId::from("draft-problem")).is_some()
     });
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);

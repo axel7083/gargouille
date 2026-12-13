@@ -38,6 +38,18 @@ pub(super) fn stories() -> Vec<Story> {
             render: menu,
         },
         Story {
+            component: "Menu",
+            name: "menu-descriptions",
+            size: size(rems(24.), rems(12.)),
+            render: menu_descriptions,
+        },
+        Story {
+            component: "Menu",
+            name: "menu-descriptions-choice",
+            size: size(rems(24.), rems(7.)),
+            render: menu_descriptions_choice,
+        },
+        Story {
             component: "DropdownMenu",
             name: "dropdown-menu",
             size: size(rems(24.), rems(3.)),
@@ -120,6 +132,47 @@ fn menu(window: &mut Window, cx: &mut App) -> AnyElement {
         .w(rems(16.))
         .child(item_menu().preview(window, cx))
         .into_any_element()
+}
+
+/// A check's menu: what an entry does under it, and why a disabled one can't be used.
+fn menu_descriptions(window: &mut Window, cx: &mut App) -> AnyElement {
+    let menu = Menu::new()
+        .item(
+            MenuItem::new("Re-run failed jobs")
+                .icon(IconName::Repeat)
+                .description("The 2 failed jobs of 34"),
+        )
+        .item(
+            MenuItem::new("Re-run all jobs")
+                .icon(IconName::Repeat)
+                .description("You can't write to podman-desktop/podman-desktop")
+                .disabled(true),
+        )
+        .separator()
+        .item(MenuItem::new("Open in the browser").icon(IconName::ExternalLink))
+        .item(
+            MenuItem::new("Dismiss")
+                .icon(IconName::Close)
+                .description("Hidden until it changes")
+                .destructive(),
+        );
+    div().w(rems(22.)).child(menu.preview(window, cx)).into_any_element()
+}
+
+/// A choice of two, each saying what it means: where a session runs in a repository.
+fn menu_descriptions_choice(window: &mut Window, cx: &mut App) -> AnyElement {
+    let menu = Menu::new()
+        .item(
+            MenuItem::new("New worktree")
+                .description("A detached copy, your clone untouched")
+                .checked(true),
+        )
+        .item(
+            MenuItem::new("Local")
+                .description("In your clone, its branch and files as they are")
+                .checked(false),
+        );
+    div().w(rems(22.)).child(menu.preview(window, cx)).into_any_element()
 }
 
 fn dropdown_menu(_: &mut Window, _: &mut App) -> AnyElement {

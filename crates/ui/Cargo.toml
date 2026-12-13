@@ -127,6 +127,11 @@ required-features = ["test-support"]
 name = "settings"
 required-features = ["test-support"]
 
+# A menu entry with a description, chosen with the pointer and the keyboard in a window.
+[[test]]
+name = "menu"
+required-features = ["test-support"]
+
 [lints]
 workspace = true
 

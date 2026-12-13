@@ -230,9 +230,14 @@ impl ComposerState {
     /// keeps it: the owner takes it out with [`ComposerState::accept`] once it takes the message.
     /// A reference typed in full at its end is an item too.
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit(false, window, cx);
+    }
+
+    /// [`ComposerState::send`]; with blank text too when its owner has something `attached`.
+    fn submit(&mut self, attached: bool, window: &mut Window, cx: &mut Context<Self>) {
         tokenize_references(&self.input, self.home.as_ref(), true, window, cx);
         let content = self.input.read(cx).content();
-        if content.text().trim().is_empty() {
+        if content.text().trim().is_empty() && !attached {
             return;
         }
         let items = content
@@ -308,16 +313,9 @@ impl ComposerState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match event {
-            InputEvent::Change => self.changed(window, cx),
-            InputEvent::PressEnter { shift: false, .. } => {
-                if self.mention.is_some() {
-                    self.pick(None, window, cx);
-                } else {
-                    self.send(window, cx);
-                }
-            }
-            _ => {}
+        // Enter is the composer's keys' (`keyboard`): the field only tells its changes.
+        if let InputEvent::Change = event {
+            self.changed(window, cx);
         }
     }
 
@@ -539,8 +537,15 @@ pub struct Composer {
     hint: Option<SharedString>,
     min_lines: Option<u16>,
     send_blocked: Option<SharedString>,
+    has_attachments: bool,
+    shown: Shown,
+}
+
+/// What a story shows that a user opens: all that is attached, why Send is blocked.
+#[derive(Default, Clone, Copy)]
+struct Shown {
     unfolded: bool,
-    show_blocked: bool,
+    blocked: bool,
 }
 
 impl Composer {
@@ -571,8 +576,8 @@ impl Composer {
             hint: None,
             min_lines: None,
             send_blocked: None,
-            unfolded: false,
-            show_blocked: false,
+            has_attachments: false,
+            shown: Shown::default(),
         }
     }
 
@@ -580,7 +585,7 @@ impl Composer {
     #[must_use]
     #[cfg(feature = "stories")]
     pub(crate) fn show_blocked(mut self) -> Self {
-        self.show_blocked = true;
+        self.shown.blocked = true;
         self
     }
 
@@ -588,7 +593,7 @@ impl Composer {
     #[must_use]
     #[cfg(feature = "stories")]
     pub(crate) fn unfolded(mut self) -> Self {
-        self.unfolded = true;
+        self.shown.unfolded = true;
         self
     }
 
@@ -610,6 +615,15 @@ impl Composer {
     #[must_use]
     pub fn status(mut self, status: ComposerStatus) -> Self {
         self.status = status;
+        self
+    }
+
+    /// Whether its owner has something attached that goes with the message (an image, a file):
+    /// then Send and Enter send with no text too, as [`ComposerEvent::Send`] with blank text.
+    /// Its chips alone don't say so: an item a session is about is no attachment.
+    #[must_use]
+    pub fn has_attachments(mut self, has: bool) -> Self {
+        self.has_attachments = has;
         self
     }
 
@@ -741,13 +755,14 @@ impl RenderOnce for Composer {
             .when(self.takes_attachments, |field| field.on_paste(paste(&self.state)));
         let takes_drops = self.takes_attachments && !unavailable;
 
-        let explaining = self.show_blocked || (self.state.read(cx).explaining && focus.is_focused(window));
+        let explaining = self.shown.blocked || (self.state.read(cx).explaining && focus.is_focused(window));
         let (button, mut gate) = send_or_stop(
             &id,
             &self.state,
             Sendable {
                 turn,
-                empty,
+                empty: empty && !self.has_attachments,
+                attached: self.has_attachments,
                 blocked: self.send_blocked.clone(),
                 explaining,
             },
@@ -1012,6 +1027,7 @@ impl Turn {
 struct Sendable {
     turn: Turn,
     empty: bool,
+    attached: bool,
     blocked: Option<SharedString>,
     explaining: bool,
 }
@@ -1030,6 +1046,7 @@ fn send_or_stop(
     let Sendable {
         turn,
         empty,
+        attached,
         blocked,
         explaining,
     } = sendable;
@@ -1041,7 +1058,15 @@ fn send_or_stop(
         .read(cx)
         .clone();
     escape.frame();
-    let button = action_button(id, state, working, empty || !ready, blocked.as_ref(), send, stop);
+    let button = action_button(
+        id,
+        state,
+        working,
+        empty || !ready,
+        blocked.as_ref(),
+        attached,
+        (send, stop),
+    );
     let button = match blocked.clone() {
         Some(reason) => {
             // Said too, as the Tip draws it: the field has the focus, Send is out of reach.
@@ -1067,24 +1092,31 @@ fn send_or_stop(
         }
         None => button.into_any_element(),
     };
+    let on_enter = if !ready {
+        OnEnter::Nothing
+    } else if blocked.is_some() {
+        OnEnter::SayWhy
+    } else {
+        OnEnter::Send { attached }
+    };
     let gate = Gate {
-        busy: !ready,
-        blocked: blocked.is_some(),
+        on_enter,
         escape,
         field: None,
     };
     (button, gate)
 }
 
-/// Send, or stop while the agent works; Send disabled, saying why, while `blocked`.
+/// Send, or stop while the agent works; Send disabled, saying why, while `blocked`; sending
+/// blank text too while something is `attached`.
 fn action_button(
     id: &ElementId,
     state: &Entity<ComposerState>,
     working: bool,
     disabled: bool,
     blocked: Option<&SharedString>,
-    send: SharedString,
-    stop: SharedString,
+    attached: bool,
+    (send, stop): (SharedString, SharedString),
 ) -> Button {
     let state = state.clone();
     if working {
@@ -1098,16 +1130,25 @@ fn action_button(
             .size(ControlSize::Sm)
             .disabled(disabled || blocked.is_some())
             .when_some(blocked, |button, reason| button.tooltip(reason.clone()))
-            .on_click(move |_, window, cx| state.update(cx, |state, cx| state.send(window, cx)))
+            .on_click(move |_, window, cx| state.update(cx, |state, cx| state.submit(attached, window, cx)))
     }
 }
 
-/// What Enter may do, as the owner said: nothing while the status is not ready (`busy`: a turn
-/// runs, a question waits, the owner is busy), nothing but say why while Send is `blocked`,
-/// whose tooltip `escape` hides.
+/// What Enter in the field does.
+#[derive(Clone, Copy)]
+enum OnEnter {
+    /// Nothing: the status isn't ready.
+    Nothing,
+    /// Send is blocked: why shows over it.
+    SayWhy,
+    /// Sends; with blank text too while something is `attached`.
+    Send { attached: bool },
+}
+
+/// What Enter may do, as the owner said (`on_enter`), and the tooltip saying why Send is
+/// blocked, which Escape hides.
 struct Gate {
-    busy: bool,
-    blocked: bool,
+    on_enter: OnEnter,
     escape: TipEscape,
     /// The field's focus: Enter elsewhere in the composer (on a button) is that control's.
     field: Option<FocusHandle>,
@@ -1119,33 +1160,40 @@ struct Gate {
 fn keyboard<E: InteractiveElement>(composer: E, state: &Entity<ComposerState>, working: bool, gate: Gate) -> E {
     let (enter, up, down, escape) = (state.clone(), state.clone(), state.clone(), state.clone());
     let Gate {
-        busy,
-        blocked,
+        on_enter,
         escape: tip,
         field,
     } = gate;
     let hides = tip.clone();
     composer
-        // Enter sends (Shift+Enter starts a line): not while nothing may be sent. The list still
-        // takes it.
+        // Enter picks from the list or sends (Shift+Enter starts a line), before the field: not
+        // while nothing may be sent, and with blank text while something is attached.
         .capture_action(move |action: &Enter, window, cx| {
             let sends = action.secondary || !action.shift;
             let in_field = field.as_ref().is_some_and(|field| field.is_focused(window));
-            if !sends || !in_field || !(busy || blocked) || enter.read(cx).mention.is_some() {
+            if !sends || !in_field {
                 return;
             }
             cx.stop_propagation();
-            if blocked && !busy {
-                tip.reset();
-                enter.update(cx, |state, cx| {
-                    state.explaining = true;
-                    cx.notify();
-                });
-                window.refresh();
+            // The list open takes it: Enter picks, whatever the status. Picked here, not on the
+            // field's event, so a key that follows sees the list as the pick left it.
+            if enter.read(cx).mention.is_some() {
+                enter.update(cx, |state, cx| state.pick(None, window, cx));
+                return;
+            }
+            match on_enter {
+                OnEnter::Nothing => {}
+                OnEnter::SayWhy => {
+                    tip.reset();
+                    enter.update(cx, |state, cx| {
+                        state.explaining = true;
+                        cx.notify();
+                    });
+                    window.refresh();
+                }
+                OnEnter::Send { attached } => enter.update(cx, |state, cx| state.submit(attached, window, cx)),
             }
         })
-        // The field sends on Enter and passes the key on: taken here, it types no line break.
-        .on_action(|_: &Enter, _, _| {})
         // The list and the history take the arrows and Escape before the field.
         .capture_action(move |_: &MoveUp, window, cx| {
             let handled = up.update(cx, |state, cx| state.select(-1, cx) || state.recall(window, cx));
@@ -1226,7 +1274,7 @@ impl Composer {
         let chips = std::mem::take(&mut self.attachments);
         let ids: Vec<ElementId> = chips.iter().map(|chip| chip.id().clone()).collect();
         let focus = remove_focus(&row, &ids, field, window, cx);
-        let unfolded = self.unfolded;
+        let unfolded = self.shown.unfolded;
         // Chips come with their labels: none without the other.
         self.fold_labels.take().filter(|_| !chips.is_empty()).map(|labels| {
             let chips = chips

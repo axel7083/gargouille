@@ -1097,6 +1097,26 @@ fn composer_send_blocked(window: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// A pasted screenshot and nothing written: Send sends it alone.
+fn composer_attachments_only(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = composer_with("composer-attachments-only-state", "", window, cx);
+    let screenshot = gpui_kit::ImageSource::Image(std::sync::Arc::new(gpui_kit::Image::from_bytes(
+        gpui_kit::ImageFormat::Png,
+        include_bytes!("../../assets/samples/screenshot.png").to_vec(),
+    )));
+    Composer::new("composer-attachments-only", &state, "Message to Claude", "Send", "Stop")
+        .takes_attachments(true)
+        .has_attachments(true)
+        .attachments(
+            super::fake::fold_labels(),
+            [AttachmentChip::image("only-shot", "screenshot.png", screenshot)
+                .detail("PNG · 240 KB")
+                .on_remove("Remove screenshot.png", |_, _, _| {})],
+        )
+        .agent(agent_menu())
+        .into_any_element()
+}
+
 /// The first message written while its session starts: it waits in the field, said quietly
 /// with a spinner, nothing to stop.
 fn composer_progress(window: &mut Window, cx: &mut App) -> AnyElement {
@@ -1631,6 +1651,12 @@ fn composer_sending_stories() -> Vec<Story> {
             name: "composer-send-blocked",
             size: size(rems(48.), rems(14.)),
             render: composer_send_blocked,
+        },
+        Story {
+            component: "Composer",
+            name: "composer-attachments-only",
+            size: size(rems(48.), rems(10.)),
+            render: composer_attachments_only,
         },
         Story {
             component: "Composer",

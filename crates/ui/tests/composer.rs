@@ -40,6 +40,8 @@ struct Session {
     accepts: bool,
     /// Why nothing can be sent, if so.
     blocked: Option<&'static str>,
+    /// Whether what is attached goes with the message (else its chip is an item it's about).
+    attached: bool,
     events: Vec<ComposerEvent>,
     removed: Rc<Cell<bool>>,
 }
@@ -65,6 +67,7 @@ impl Session {
             turn: Turn::Ready,
             accepts: true,
             blocked: None,
+            attached: false,
             events: Vec::new(),
             removed: Rc::default(),
         }
@@ -87,6 +90,7 @@ impl Render for Session {
                     },
                 })
                 .when_some(self.blocked, Composer::send_blocked)
+                .has_attachments(self.attached)
                 .attachments(
                     labels(),
                     [AttachmentChip::file("file", "release.yaml")
@@ -391,6 +395,44 @@ fn a_reference_ending_the_message_is_sent_as_an_item(cx: &mut TestAppContext) {
             [MENTIONED.parse().expect("a key")],
             "the reference at its end too"
         );
+    });
+}
+
+#[gpui_kit::test]
+fn attachments_go_without_text_and_nothing_else_does(cx: &mut TestAppContext) {
+    let (session, cx) = open(cx);
+    // A chip that isn't an attachment: nothing to send with blank text.
+    key(cx, "enter");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let send = window.find((ElementId::from("composer"), "send"));
+        assert_eq!(send.disabled(), Some(true), "blank, nothing attached: Send is disabled");
+    });
+    cx.read(|cx| assert_eq!(session.read(cx).events.len(), 0, "Enter sent nothing"));
+
+    session.update(cx, |session, cx| {
+        session.attached = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    key(cx, "enter");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let send = window.find((ElementId::from("composer"), "send"));
+        assert_ne!(send.disabled(), Some(true), "something attached: Send sends");
+        window.click((ElementId::from("composer"), "send"), cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let events = &session.read(cx).events;
+        assert_eq!(events.len(), 2, "Enter and Send each sent: {events:?}");
+        for event in events {
+            let ComposerEvent::Send(prompt) = event else {
+                panic!("a message: {event:?}");
+            };
+            assert_eq!(prompt.text, "", "the attachments alone");
+            assert_eq!(prompt.items.len(), 0);
+        }
     });
 }
 
@@ -1339,4 +1381,44 @@ fn a_long_reference_is_cut_to_the_row_and_named_whole(cx: &mut TestAppContext) {
     });
     key(cx, "escape");
     cx.update(|window, _| assert!(window.try_find("item-1-label-tip").is_none(), "Escape hides it"));
+}
+
+#[gpui_kit::test]
+fn enter_picks_a_command_and_the_next_enter_sends_it_with_what_follows(cx: &mut TestAppContext) {
+    let (session, cx) = open(cx);
+    cx.update(|_, cx| {
+        let composer = session.read(cx).composer.clone();
+        composer.update(cx, |state, cx| {
+            state.set_commands(
+                vec![gargouille_model::agent::Command {
+                    name: "echo".into(),
+                    description: "Say it again".into(),
+                    input_hint: None,
+                }],
+                cx,
+            );
+        });
+    });
+    cx.simulate_input("/");
+    cx.run_until_parked();
+    // The keys come before the field's events are told: the second Enter sees the pick.
+    cx.update(|window, cx| {
+        window.dispatch_keystroke(gpui_kit::Keystroke::parse("enter").expect("a keystroke"), cx);
+        window.dispatch_keystroke(gpui_kit::Keystroke::parse("h").expect("a keystroke"), cx);
+        window.dispatch_keystroke(gpui_kit::Keystroke::parse("i").expect("a keystroke"), cx);
+        window.dispatch_keystroke(gpui_kit::Keystroke::parse("enter").expect("a keystroke"), cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let sent: Vec<String> = session
+            .read(cx)
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                ComposerEvent::Send(prompt) => Some(prompt.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, ["/echo hi"], "picked, then sent with what follows");
+    });
 }

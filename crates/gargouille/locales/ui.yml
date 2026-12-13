@@ -738,18 +738,6 @@ reason.rule.ready_to_merge:
   en: ready to merge
 reason.rule.waiting_on_reviewers:
   en: waiting on reviewers
-row.checks.failing.one:
-  en: 1 check failing
-row.checks.failing.other:
-  en: "%{count} checks failing"
-row.checks.running:
-  en: Checks running
-row.checks.passing:
-  en: Checks passing
-row.comments.one:
-  en: 1 comment
-row.comments.other:
-  en: "%{count} comments"
 section.description:
   en: Description
 section.facts:

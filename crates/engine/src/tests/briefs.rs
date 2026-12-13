@@ -97,7 +97,7 @@ fn failed() -> Vec<Section> {
 /// The source lists `numbers` as review requests, their details `sections`, offering a rerun.
 fn script(numbers: &[u64], sections: Vec<Section>) -> Arc<Script> {
     let script = Arc::new(Script::default());
-    *script.refresh_every.lock().unwrap() = Some(std::time::Duration::from_mins(10));
+    *script.in_background.lock().unwrap() = true;
     *script.details_always.lock().unwrap() = Some(sections);
     *script.actions.lock().unwrap() = Some(vec![
         Action::MarkDone,
@@ -653,7 +653,7 @@ fn without_a_model_an_item_is_listed_at_once() {
     providers(&dir, "");
     let script = script(&[1], failed());
     // Its details never read: no brief, not even the rules'.
-    *script.refresh_every.lock().unwrap() = None;
+    *script.in_background.lock().unwrap() = false;
     *script.details_always.lock().unwrap() = None;
     let engine = start(&dir, &script, &Arc::new(Provider::default()));
     block_on(engine.sync_once()).unwrap();

@@ -1,8 +1,9 @@
 //! Details read in the background (#298): the open items of the inbox that need the user (an
 //! event feed's, #418) have their details
-//! (state, changes, mergeability, reviews, checks) read on each sync round they changed, and
-//! again as often as their kind asks ([`Connector::refresh_every`]: a pull request's checks every
-//! ten minutes), so that the inbox, the attention rules and briefs see them as they are.
+//! (state, changes, mergeability, reviews, checks) read on each sync round they changed, when
+//! their kind asks for it ([`Connector::reads_in_background`]), so that the attention rules and
+//! briefs see them as they are. Never on a timer (#797): an unchanged item is not read again; its
+//! running checks are read live while its page shows them ([`crate::live`]).
 //!
 //! Each read gives the source the stored validator: an unchanged answer costs no quota where the
 //! source has conditional requests, and writes nothing. A round reads at most
@@ -98,13 +99,16 @@ impl Schedule {
                 .is_some_and(|read| read.failed && read.version == item.updated_at)
     }
 
-    /// Whether `item` is to be read at `now`, its kind asking for it every `every`.
-    fn due(&self, item: &Item, every: Duration, now: Instant) -> bool {
+    /// Whether `item` is to be read at `now`: never read, changed since its last read, or its
+    /// last read failed at least `retry` ago.
+    fn due(&self, item: &Item, retry: Duration, now: Instant) -> bool {
         self.reads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&item.key)
-            .is_none_or(|read| read.version != item.updated_at || now.saturating_duration_since(read.at) >= every)
+            .is_none_or(|read| {
+                read.version != item.updated_at || (read.failed && now.saturating_duration_since(read.at) >= retry)
+            })
     }
 
     /// Forgets the items not in `kept`: they left "needs me", closed or were marked done.
@@ -260,14 +264,14 @@ pub(crate) async fn round(shared: &Shared, now: Instant) {
 }
 
 /// Whether `row` is one whose details the background reads: it needs the user, is not done, may
-/// still be open ([`gargouille_model::ItemState::may_be_open`]); how often, as `connector` asks for it
-/// ([`Connector::refresh_every`]). The one rule rounds schedule by and a brief waits on
-/// ([`coming`]), so a brief never waits for a read no round makes (#630, #798).
-pub(crate) fn every(connector: &dyn Connector, row: &inbox::InboxRow) -> Option<Duration> {
-    let wanted = row.care == Care::NeedsMe && !row.done && row.item.state.may_be_open();
-    wanted
-        .then(|| connector.refresh_every(&row.item, Some(Care::NeedsMe)))
-        .flatten()
+/// still be open ([`gargouille_model::ItemState::may_be_open`]), and `connector` reads its kind in
+/// the background ([`Connector::reads_in_background`]). The one rule rounds schedule by and a
+/// brief waits on ([`coming`]), so a brief never waits for a read no round makes (#630, #798).
+pub(crate) fn in_background(connector: &dyn Connector, row: &inbox::InboxRow) -> bool {
+    row.care == Care::NeedsMe
+        && !row.done
+        && row.item.state.may_be_open()
+        && connector.reads_in_background(&row.item, Some(Care::NeedsMe))
 }
 
 /// The items to read, by connection, the newest first, [`MAX_PER_ROUND`] at most each.
@@ -304,9 +308,10 @@ async fn due(shared: &Shared, now: Instant) -> Result<Vec<(Arc<dyn Connector>, V
             by_connection.len() - 1
         };
         let (_, connector, items) = &mut by_connection[at];
+        // A read that failed is tried again a poll interval later, or once the item changes.
         if items.len() < MAX_PER_ROUND
-            && let Some(every) = every(connector.as_ref(), &row)
-            && shared.details.due(item, every, now)
+            && in_background(connector.as_ref(), &row)
+            && shared.details.due(item, shared.poll_interval, now)
         {
             items.push(row.item);
         }
@@ -340,7 +345,7 @@ async fn read_connection(shared: &Shared, connector: Arc<dyn Connector>, items: 
                 return;
             }
             Err(error) => {
-                // Read again when it changes or its time comes, not on every round.
+                // Read again when it changes, or a poll interval later; not on every round.
                 tracing::warn!(connection = item.connection, "cannot read an item's details: {error}");
                 shared.details.failed(&item, now);
             }

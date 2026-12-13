@@ -38,7 +38,7 @@ use gargouille_engine::{
 };
 use gargouille_model::agent::{RequestId, SessionKey, SessionState, Update, Window};
 use gargouille_model::{Care, ItemKey, ItemState, ItemType, Revision, Timestamp};
-use gargouille_ui::{CheckState, Tone};
+use gargouille_ui::Tone;
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity};
 
 pub use self::clones::{ChoicesRead, RepositoryChoices};
@@ -98,10 +98,6 @@ pub struct Row {
     pub author_picture: Option<Arc<Path>>,
     /// What the model wrote of it, in a line.
     pub brief: Option<SharedString>,
-    /// How its checks stand, when known: their state, how many failed, in words.
-    pub checks: Option<(CheckState, u32, SharedString)>,
-    /// How many comments it has, when known, and in words.
-    pub comments: Option<(u32, SharedString)>,
     /// When it last changed: short, and in full.
     pub time: (SharedString, SharedString),
     /// Where its brief puts it.
@@ -127,8 +123,6 @@ impl Row {
             reason: facts::reason(row),
             author: item.author.clone().map(SharedString::from),
             author_picture: row.author_picture.as_deref().map(Arc::from),
-            checks: row.checks.map(facts::checks),
-            comments: row.comments.map(|count| (count, facts::comments(count))),
             time: (
                 crate::item::short_time(item.updated_at, now),
                 crate::item::full_time(item.updated_at),
@@ -1798,8 +1792,6 @@ mod tests {
             by_me: false,
             moved: false,
             brief,
-            checks: None,
-            comments: None,
             author_picture: None,
         }
     }
@@ -1854,26 +1846,6 @@ mod tests {
             let key = format!("reason.{}", reason.as_str());
             assert_ne!(crate::text(&key).as_ref(), key, "no text for {key}");
         }
-    }
-
-    #[test]
-    fn checks_and_comments_are_said_in_words() {
-        use gargouille_model::ChecksSummary;
-
-        let checks = |failed, running, passed| {
-            let (state, count, label) = facts::checks(ChecksSummary {
-                failed,
-                running,
-                passed,
-            });
-            (state, count, label.to_string())
-        };
-        assert_eq!(checks(1, 1, 1), (CheckState::Failure, 1, "1 check failing".into()));
-        assert_eq!(checks(4, 0, 0), (CheckState::Failure, 4, "4 checks failing".into()));
-        assert_eq!(checks(0, 2, 3), (CheckState::Pending, 0, "Checks running".into()));
-        assert_eq!(checks(0, 0, 3), (CheckState::Success, 0, "Checks passing".into()));
-        assert_eq!(facts::comments(1).as_ref(), "1 comment");
-        assert_eq!(facts::comments(5).as_ref(), "5 comments");
     }
 
     #[test]

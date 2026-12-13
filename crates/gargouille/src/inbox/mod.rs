@@ -22,8 +22,8 @@ use gargouille_engine::{BriefGroup, Engine, Origin, Search};
 use gargouille_model::{Care, ItemKey, SourceIdentity};
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
-    AlertVariant, Button, ButtonVariant, ChecksStatus, Empty, GroupedList, IconName, InfoTip, Input, InputEvent,
-    InputState, ItemRow, Label, ListBox, ListGroup, Menu, MenuItem, Notification, RelativeTime, push_notification,
+    AlertVariant, Button, ButtonVariant, Empty, GroupedList, IconName, InfoTip, Input, InputEvent, InputState, ItemRow,
+    Label, ListBox, ListGroup, Menu, MenuItem, Notification, RelativeTime, push_notification,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -684,8 +684,8 @@ impl InboxView {
 }
 
 /// `item`, the row `id` of `row`, told what is known of it: its state in words, where it is, who
-/// wrote it, why it is here and what the model made of it, its checks and comments, when it
-/// changed. The inbox's rows and a view's say the same.
+/// wrote it, why it is here and what the model made of it, when it changed. Never its checks nor
+/// its comment count: they would cost a read per item (#797). The inbox's rows and a view's say the same.
 pub(crate) fn with_facts(item: ItemRow, row: &Row, id: &str) -> ItemRow {
     let (short, full) = row.time.clone();
     item.state_label(text(&format!("state.{}", row.state.as_str())))
@@ -695,11 +695,6 @@ pub(crate) fn with_facts(item: ItemRow, row: &Row, id: &str) -> ItemRow {
         })
         .when_some(row.reason.clone(), |item, (reason, tone)| item.reason(reason, tone))
         .when_some(row.brief.clone(), ItemRow::brief)
-        .when_some(row.checks.clone(), |item, (state, count, label)| {
-            let checks = ChecksStatus::new(ElementId::Name(format!("{id}-checks").into()), state, label);
-            item.checks(if count > 0 { checks.count(count) } else { checks })
-        })
-        .when_some(row.comments.clone(), |item, (count, label)| item.comments(count, label))
         .time(RelativeTime::new(
             ElementId::Name(format!("{id}-time").into()),
             short,
@@ -1024,8 +1019,6 @@ mod tests {
             author: None,
             author_picture: None,
             brief: None,
-            checks: None,
-            comments: None,
             time: (SharedString::default(), SharedString::default()),
             group: None,
             moved: false,

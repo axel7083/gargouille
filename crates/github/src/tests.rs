@@ -10,8 +10,8 @@ use gargouille_model::{
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
 use gargouille_source::{
-    Account, Auth, CHECKS_EVERY, ConnectionConfig, Connector as _, Error, FeedConfig, FeedLimit, FeedState, Fetched,
-    Scopes, Secrets, SourceKind as _, Target, TokenUse, Unreported, Validator,
+    Account, Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedLimit, FeedState, Fetched, Scopes, Secrets,
+    SourceKind as _, Target, TokenUse, Unreported, Validator,
 };
 
 use crate::{GitHub, GitHubConnector, api_base};
@@ -811,7 +811,7 @@ fn an_unchanged_issue_costs_one_conditional_request() {
 }
 
 #[test]
-fn open_pull_requests_that_need_me_have_their_checks_read_every_ten_minutes() {
+fn open_pull_requests_that_need_me_are_read_in_the_background() {
     let (connector, read, _) = connector();
     first_round(&read);
     let poll = block_on(connector.poll(&feed(), &FeedState::default(), &Unreported)).unwrap();
@@ -834,16 +834,16 @@ fn open_pull_requests_that_need_me_have_their_checks_read_every_ten_minutes() {
         ..pull_request.clone()
     };
 
-    let every = |item: &gargouille_model::Item, care| connector.refresh_every(item, Some(care));
-    assert_eq!(every(&with(ItemState::Open), Care::NeedsMe), Some(CHECKS_EVERY));
-    assert_eq!(every(&with(ItemState::Draft), Care::NeedsMe), Some(CHECKS_EVERY));
-    assert_eq!(every(&with(ItemState::Open), Care::Later), None);
-    assert_eq!(every(&with(ItemState::Merged), Care::NeedsMe), None);
+    let reads = |item: &gargouille_model::Item, care| connector.reads_in_background(item, Some(care));
+    assert!(reads(&with(ItemState::Open), Care::NeedsMe));
+    assert!(reads(&with(ItemState::Draft), Care::NeedsMe));
+    assert!(!reads(&with(ItemState::Open), Care::Later));
+    assert!(!reads(&with(ItemState::Merged), Care::NeedsMe));
     let issue = gargouille_model::Item {
         state: ItemState::Open,
         ..issue
     };
-    assert_eq!(every(&issue, Care::NeedsMe), None, "no checks");
+    assert!(!reads(&issue, Care::NeedsMe), "an issue: only when opened");
 }
 
 #[test]

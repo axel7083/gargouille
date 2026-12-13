@@ -4403,7 +4403,7 @@ fn quitting_twice_while_an_agent_works_asks_once(cx: &mut TestAppContext) {
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     let model = session_model(cx, &workspace, key);
     send(cx, window, &workspace, key, "permission-wait");
     permission_request(cx, window, &model);
@@ -4686,7 +4686,7 @@ fn quitting_while_an_agent_works_asks_first(cx: &mut TestAppContext) {
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     let model = session_model(cx, &workspace, key);
     send(cx, window, &workspace, key, "permission-wait");
     permission_request(cx, window, &model);
@@ -5635,7 +5635,7 @@ fn an_agents_permission_while_i_am_in_the_window_is_counted_not_told(cx: &mut Te
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     let model = session_model(cx, &workspace, key);
 
     send(cx, window, &workspace, key, "permission");
@@ -5658,7 +5658,7 @@ fn an_agents_requests_while_i_am_away_are_told_once_each_and_a_click_opens_its_s
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     let model = session_model(cx, &workspace, key);
     leave(cx, window);
 
@@ -5696,7 +5696,7 @@ fn a_request_answered_while_its_events_are_missed_is_no_longer_counted(cx: &mut 
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     let model = session_model(cx, &workspace, key);
     let engine = engine(cx, &workspace);
     let busy = futures::executor::block_on(engine.start_session(
@@ -6088,11 +6088,18 @@ fn nothing_open_shows_what_to_do_and_no_tab_bar(cx: &mut TestAppContext) {
     assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
     nothing_open(cx);
 
-    // Its button starts a session: the form asking where.
+    // Its button opens a new session's draft, no form asking anything.
     click(cx, window, "center-none-start");
-    wait_until(cx, window, |window, _| {
-        window.try_find("new-session-folder-input").is_some()
-    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("draft-panel").is_some());
+        assert!(
+            window
+                .try_find(gpui_kit::ElementId::from(("dialog-action", 0usize)))
+                .is_none()
+        );
+    })
+    .unwrap();
 }
 
 /// With nothing open the centre lists the main shortcuts: the rail's places, in its order and
@@ -10243,8 +10250,10 @@ fn child(id: &'static str, part: &'static str) -> gpui_kit::ElementId {
     gpui_kit::ElementId::from((gpui_kit::ElementId::from(id), part))
 }
 
-/// Starts a session from the Agents place's form, in `folder`, with the agent preselected; its key.
-fn start_from_the_form(
+/// Starts a session with the default agent in `folder`, through the engine (how the app starts
+/// one is tested on its own: a draft and its first message), and opens it in its tab from the
+/// Agents place. Its key.
+fn start_in_folder(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
     workspace: &gpui_kit::Entity<Workspace>,
@@ -10252,29 +10261,31 @@ fn start_from_the_form(
 ) -> SessionKey {
     cx.update_window(window, |_, window, cx| window.click("place-agents", cx))
         .unwrap();
-    wait_until(cx, window, |window, _| {
-        window.try_find("new-session").is_some() && window.try_find("agents-loading").is_none()
+    let mut agent = None;
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        agent = shell
+            .sessions()
+            .read(cx)
+            .list()
+            .read(cx)
+            .agent_for(None)
+            .map(|agent| agent.id.clone());
+        agent.is_some()
     });
-    cx.update_window(window, |_, window, cx| {
-        // The panel's actions show under the pointer.
-        window.hover("agents-panel", cx);
-        window.render_frame(cx);
-        window.click("new-session", cx);
-    })
+    let key = futures::executor::block_on(engine(cx, workspace).start_session(
+        agent.unwrap(),
+        folder.to_path_buf(),
+        gargouille_model::agent::StartOptions::default(),
+    ))
     .unwrap();
-    wait_until(cx, window, |window, _| {
-        window.try_find("new-session-folder-input").is_some()
-    });
     cx.update_window(window, |_, window, cx| {
-        window.click("new-session-folder-input", cx);
-        window.press(&format!("{SECONDARY}-a"), cx);
-        window.input(&folder.display().to_string(), cx);
-        window.click(gpui_kit::ElementId::from(("dialog-action", 1usize)), cx);
+        let shell = workspace.read(cx).shell().unwrap().clone();
+        shell.update(cx, |shell, cx| shell.open_session(key, window, cx));
     })
     .unwrap();
     wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
-    let key = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session());
-    key.expect("the session's tab is active")
+    key
 }
 
 /// The open tab's session model.
@@ -10323,7 +10334,7 @@ fn a_session_started_in_the_agents_place_streams_the_agents_reply(cx: &mut TestA
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
 
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     wait_until(cx, window, |window, _| {
         window.try_find(format!("session-row-{}", key.0)).is_some()
     });
@@ -10376,7 +10387,7 @@ fn a_permission_answered_in_the_conversation_reaches_the_agent(cx: &mut TestAppC
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     let model = session_model(cx, &workspace, key);
 
     send(cx, window, &workspace, key, "permission");
@@ -10436,7 +10447,7 @@ fn a_question_is_checked_by_field_then_its_answer_reaches_the_agent(cx: &mut Tes
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     let model = session_model(cx, &workspace, key);
 
     send(cx, window, &workspace, key, "question");
@@ -10595,7 +10606,7 @@ fn a_running_turn_is_cancelled_from_the_composer(cx: &mut TestAppContext) {
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
 
     send(cx, window, &workspace, key, "wait");
     wait_until(cx, window, |window, _| {
@@ -10626,7 +10637,7 @@ fn a_session_detached_by_a_restart_is_resumed_or_explained(cx: &mut TestAppConte
     write_agents(&dir, &["--state", state.to_str().unwrap(), "--resume"]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     send(cx, window, &workspace, key, "hello");
     wait_until(cx, window, |window, _| painted(window).contains("Hello, world"));
     // A session of an agent that cannot resume, started through the engine.
@@ -10729,7 +10740,7 @@ fn a_sessions_state_agent_folder_and_actions_are_in_the_head(cx: &mut TestAppCon
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    start_from_the_form(cx, window, &workspace, &dir.0);
+    start_in_folder(cx, window, &workspace, &dir.0);
 
     wait_until(cx, window, |window, _| window.try_find("head-part-1").is_some());
     cx.update_window(window, |_, window, cx| {
@@ -11100,7 +11111,7 @@ fn two_answers_back_to_back_each_say_what_refused_them(cx: &mut TestAppContext) 
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     let model = session_model(cx, &workspace, key);
 
     // A permission and a question at once.
@@ -11188,7 +11199,7 @@ fn the_conversation_does_not_say_it_works_while_it_waits_for_the_user(cx: &mut T
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     let model = session_model(cx, &workspace, key);
 
     send(cx, window, &workspace, key, "permission-wait");
@@ -11297,8 +11308,9 @@ fn write_named_agents(dir: &TempDir, agents: &[(&str, &str, &str)], default: &st
     file.save().unwrap();
 }
 
-/// Opens the form starting a session, from the Agents place, once the agents are read.
-fn open_the_form(cx: &mut TestAppContext, window: AnyWindowHandle, workspace: &gpui_kit::Entity<Workspace>) {
+/// Opens a draft session from the Agents place's `+`, once the agents are read: at once, no form
+/// asking anything (#696).
+fn open_draft(cx: &mut TestAppContext, window: AnyWindowHandle, workspace: &gpui_kit::Entity<Workspace>) {
     cx.update_window(window, |_, window, cx| window.click("place-agents", cx))
         .unwrap();
     wait_until(cx, window, |window, cx| {
@@ -11309,22 +11321,217 @@ fn open_the_form(cx: &mut TestAppContext, window: AnyWindowHandle, workspace: &g
         window.hover("agents-panel", cx);
         window.render_frame(cx);
         window.click("new-session", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("draft-panel").is_some(), "the draft opens at once");
+        assert!(
+            window
+                .try_find(gpui_kit::ElementId::from(("dialog-action", 0usize)))
+                .is_none(),
+            "no form asks where"
+        );
     })
     .unwrap();
-    wait_until(cx, window, |window, _| {
-        window.try_find("new-session-folder-input").is_some()
-    });
 }
 
-/// Writes `folder` in the open form and starts.
-fn start_in(cx: &mut TestAppContext, window: AnyWindowHandle, folder: &str) {
+/// Writes `message` in the open draft's composer and sends it.
+fn send_draft(cx: &mut TestAppContext, window: AnyWindowHandle, message: &str) {
+    tab_to(cx, window, &"draft-composer".into());
     cx.update_window(window, |_, window, cx| {
-        window.click("new-session-folder-input", cx);
-        window.press(&format!("{SECONDARY}-a"), cx);
-        window.input(folder, cx);
-        window.click(gpui_kit::ElementId::from(("dialog-action", 1usize)), cx);
+        window.input(message, cx);
+        window.press("enter", cx);
     })
     .unwrap();
+}
+
+/// What the window's engine stores, and what Gargouille made for sessions: nothing, for a
+/// draft. Its agent writes its pid to `pids` when it starts.
+fn nothing_started(cx: &mut TestAppContext, workspace: &gpui_kit::Entity<Workspace>, dir: &TempDir, pids: &Path) {
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let sessions = futures::executor::block_on(engine(cx, workspace).sessions()).unwrap();
+    assert_eq!(sessions.len(), 0, "no session stored");
+    let made = std::fs::read_dir(dir.0.join("sessions")).map_or(0, Iterator::count);
+    assert_eq!(made, 0, "no folder made");
+    assert!(!pids.exists(), "no agent started");
+}
+
+#[gpui_kit::test]
+fn new_session_opens_a_draft_at_once_and_closing_it_leaves_nothing(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let pids = dir.0.join("agent-pids");
+    write_agents(&dir, &["--pid-file", &pids.display().to_string()]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+
+    open_draft(cx, window, &workspace);
+    assert_eq!(tabs(cx, window), [("New session".to_owned(), true)]);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("draft-agent").label(), Some("Fake"));
+    })
+    .unwrap();
+    nothing_started(cx, &workspace, &dir, &pids);
+
+    // Closed before its first message: nothing was made, nothing is left.
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+    nothing_started(cx, &workspace, &dir, &pids);
+
+    // With nothing open, the centre's button opens one too.
+    click(cx, window, "center-none-start");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("draft-panel").is_some());
+        assert!(
+            window
+                .try_find(gpui_kit::ElementId::from(("dialog-action", 0usize)))
+                .is_none(),
+            "no form"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_drafts_first_message_starts_its_session_in_a_scratch_folder_in_the_same_tab(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    open_draft(cx, window, &workspace);
+
+    send_draft(cx, window, "hello");
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    let key = cx
+        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .expect("its tab shows the session");
+    assert_eq!(tabs(cx, window).len(), 1, "the draft's tab became the session's");
+    let summary = futures::executor::block_on(engine(cx, &workspace).sessions())
+        .unwrap()
+        .into_iter()
+        .find(|summary| summary.key == key)
+        .unwrap();
+    assert_eq!(summary.agent, "fake", "the default agent");
+    assert_eq!(
+        summary.folder.parent(),
+        Some(dir.0.join("sessions").as_path()),
+        "a new scratch folder"
+    );
+    let mut sent = Vec::new();
+    for _ in 0..300 {
+        sent = user_messages(cx, &workspace, key);
+        if !sent.is_empty() {
+            break;
+        }
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(sent, ["hello"]);
+    wait_until(cx, window, |window, _| painted(window).contains("Hello, world"));
+}
+
+#[gpui_kit::test]
+fn a_drafts_first_message_that_fails_keeps_its_text_and_leaves_nothing(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let pids = dir.0.join("agent-pids");
+    // The agent starts, then fails before any session.
+    write_agents(&dir, &["--fail-initialize", "--pid-file", &pids.display().to_string()]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    open_draft(cx, window, &workspace);
+
+    send_draft(cx, window, "keep this");
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find(gpui_kit::ElementId::from(("draft-problem", 0usize)))
+            .is_some()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(value_in(window, "draft-composer"), "keep this", "the text stays");
+        assert!(window.try_find("session-panel").is_none(), "still a draft");
+        assert_eq!(
+            window.find(gpui_kit::ElementId::from(("draft-problem", 0usize))).role(),
+            Some(Role::Alert)
+        );
+    })
+    .unwrap();
+    let sessions = futures::executor::block_on(engine(cx, &workspace).sessions()).unwrap();
+    assert_eq!(sessions.len(), 0, "no session stored");
+    let made = std::fs::read_dir(dir.0.join("sessions")).map_or(0, Iterator::count);
+    assert_eq!(made, 0, "its folder removed");
+    agents_ended(&pids);
+}
+
+/// Every agent process whose pid is in `pids` ended (within 5 s). Not on Linux: assumed.
+fn agents_ended(pids: &Path) {
+    let pids = std::fs::read_to_string(pids).unwrap_or_default();
+    let ended = |pid: &str| {
+        !cfg!(target_os = "linux")
+            || std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
+                stat.rsplit_once(')')
+                    .is_some_and(|(_, rest)| matches!(rest.trim_start().chars().next(), Some('Z' | 'X')))
+            })
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !pids.lines().all(ended) {
+        assert!(std::time::Instant::now() < deadline, "an agent still runs: {pids}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A draft closed while its session starts: the start stops and leaves nothing (no session
+/// listed, no folder, its agent stopped).
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_draft_closed_while_its_session_starts_leaves_nothing(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let pids = dir.0.join("agent-pids");
+    // An agent that says it runs (its pid), then takes a while to start.
+    let script = dir.0.join("slow-agent");
+    let sleep = gargouille_platform::find_program("sleep").expect("sleep");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho $$ >> '{}'\n'{}' 0.5\nexec '{}' \"$@\"\n",
+            pids.display(),
+            sleep.display(),
+            fake_agent().display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_named_agents(&dir, &[("slow", "Slow", &script.display().to_string())], "slow");
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    open_draft(cx, window, &workspace);
+
+    send_draft(cx, window, "hello");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::fs::read_to_string(&pids).unwrap_or_default().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the agent never started");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+
+    agents_ended(&pids);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        let sessions = futures::executor::block_on(engine(cx, &workspace).sessions()).unwrap();
+        let made = std::fs::read_dir(dir.0.join("sessions")).map_or(0, Iterator::count);
+        if sessions.is_empty() && made == 0 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "a session or its folder stays");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new(), "nothing opened");
 }
 
 #[gpui_kit::test]
@@ -11339,8 +11546,8 @@ fn the_agent_chosen_starts_even_when_two_share_a_name(cx: &mut TestAppContext) {
     );
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    open_the_form(cx, window, &workspace);
-    start_in(cx, window, &dir.0.display().to_string());
+    open_draft(cx, window, &workspace);
+    send_draft(cx, window, "hello");
     wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
     let key = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session());
     let agent = futures::executor::block_on(engine(cx, &workspace).sessions())
@@ -11349,36 +11556,6 @@ fn the_agent_chosen_starts_even_when_two_share_a_name(cx: &mut TestAppContext) {
         .find(|summary| Some(summary.key) == key)
         .map(|summary| summary.agent);
     assert_eq!(agent.as_deref(), Some("second"));
-}
-
-#[gpui_kit::test]
-fn a_new_sessions_errors_show_on_the_field_they_are_about(cx: &mut TestAppContext) {
-    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    let missing = dir.0.join("no-such-agent").display().to_string();
-    write_named_agents(&dir, &[("missing", "Missing", &missing)], "missing");
-    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
-    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    open_the_form(cx, window, &workspace);
-    let (agent_error, folder_error) = (
-        child("new-session-agent", "error"),
-        child("new-session-folder", "error"),
-    );
-
-    // A folder that does not exist: said on the folder.
-    start_in(cx, window, &dir.0.join("nowhere").display().to_string());
-    wait_until(cx, window, |window, _| window.try_find(folder_error.clone()).is_some());
-    cx.update_window(window, |_, window, _| {
-        assert!(window.try_find(agent_error.clone()).is_none());
-    })
-    .unwrap();
-
-    // An agent that cannot start: said on the agent.
-    start_in(cx, window, &dir.0.display().to_string());
-    wait_until(cx, window, |window, _| window.try_find(agent_error.clone()).is_some());
-    cx.update_window(window, |_, window, _| {
-        assert!(window.try_find(folder_error.clone()).is_none());
-    })
-    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -11494,7 +11671,7 @@ fn a_config_option_set_reaches_the_agent_and_the_one_depending_on_it_follows(cx:
     write_agents(&dir, &["--config-options"]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
 
     // The agent and its model on one picker; every other option in one menu after it, which
     // says the first choice and the switches on.
@@ -11560,7 +11737,7 @@ fn a_config_option_the_agent_refuses_says_why(cx: &mut TestAppContext) {
     write_agents(&dir, &["--config-options", "--crash-on-set-config"]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    start_from_the_form(cx, window, &workspace, &dir.0);
+    start_in_folder(cx, window, &workspace, &dir.0);
     wait_until(cx, window, |window, _| window.try_find("session-settings").is_some());
 
     let items = menu_items(cx, window, "session-settings");
@@ -11603,7 +11780,7 @@ fn the_agents_commands_are_offered_after_a_slash_and_sent_as_text(cx: &mut TestA
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     let model = session_model(cx, &workspace, key);
 
     // The agent offers `/echo` and `/review`, then only `/echo`.
@@ -11658,7 +11835,7 @@ fn the_context_used_and_the_cost_show_once_the_agent_tells(cx: &mut TestAppConte
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     assert!(!shown(cx, window, "session-usage"), "not told yet");
 
     // Told with a cost, then without: ACP v1 tells the whole usage, so no cost any more.
@@ -11721,7 +11898,7 @@ fn background_work_shows_above_the_composer_folded_and_a_terminal_is_stopped_and
     write_agents(&dir, &["--protocol", "2"]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     let model = session_model(cx, &workspace, key);
 
     // A tool call that goes on paused, which may be cancelled: folded, the strip counts it.
@@ -11807,7 +11984,7 @@ fn no_background_work_shows_no_strip(cx: &mut TestAppContext) {
     write_agents(&dir, &["--protocol", "2"]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     let model = session_model(cx, &workspace, key);
 
     send(cx, window, &workspace, key, "hello");
@@ -11837,7 +12014,7 @@ fn stop_clicked_twice_cancels_once(cx: &mut TestAppContext) {
     write_agents(&dir, &["--protocol", "2"]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
 
     send(cx, window, &workspace, key, "background-tool");
     assert_eq!(background_item(cx, window, "background-tool-watch-1"), "Watch the logs");
@@ -11878,7 +12055,7 @@ fn a_stop_on_its_way_is_busy_until_it_is_done(cx: &mut TestAppContext) {
     write_agents(&dir, &["--protocol", "2"]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     let go = dir.0.join("go");
 
     // The agent holds the cancel until `go` exists.
@@ -11915,7 +12092,7 @@ fn a_refused_stop_is_offered_again(cx: &mut TestAppContext) {
     write_agents(&dir, &["--protocol", "2"]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     let go = dir.0.join("go");
 
     send(
@@ -11949,7 +12126,7 @@ fn an_acp_v1_agent_shows_no_background_work(cx: &mut TestAppContext) {
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
 
     // Not a prompt of ACP v1's: the usual answer.
     send(cx, window, &workspace, key, "background-terminal");
@@ -11982,7 +12159,7 @@ fn a_sub_agents_question_is_answered_from_its_tab_and_reaches_the_agent(cx: &mut
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     let model = session_model(cx, &workspace, key);
 
     send(cx, window, &workspace, key, "subagent-ask");
@@ -12060,7 +12237,7 @@ fn a_sub_agent_is_cancelled_only_when_its_parent_says_it_may_be(cx: &mut TestApp
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     let model = session_model(cx, &workspace, key);
 
     send(cx, window, &workspace, key, "subagent-wait");
@@ -12102,7 +12279,7 @@ fn the_keyboard_reaches_the_config_options_and_the_background_work(cx: &mut Test
     write_agents(&dir, &["--config-options", "--protocol", "2"]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     send(cx, window, &workspace, key, "background-terminal");
     let terminal = "background-terminal-term-1";
     background_item(cx, window, terminal);
@@ -12832,7 +13009,7 @@ fn a_link_the_agent_suggests_is_linked_or_dismissed_from_the_details(cx: &mut Te
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let session = start_from_the_form(cx, window, &workspace, &dir.0);
+    let session = start_in_folder(cx, window, &workspace, &dir.0);
 
     send(
         cx,
@@ -12903,7 +13080,7 @@ fn the_item_chosen_in_a_sessions_linked_list_is_not_named_again_above_its_title(
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find(row_id(12)).is_some());
-    let session = start_from_the_form(cx, window, &workspace, &dir.0);
+    let session = start_in_folder(cx, window, &workspace, &dir.0);
     send(
         cx,
         window,
@@ -13567,7 +13744,7 @@ fn an_item_named_in_a_conversation_shows_its_state_now_and_opens(cx: &mut TestAp
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
-    let session = start_from_the_form(cx, window, &workspace, &dir.0);
+    let session = start_in_folder(cx, window, &workspace, &dir.0);
 
     send(
         cx,
@@ -13659,7 +13836,7 @@ fn the_composer_suggests_the_items_gargouille_knows_after_an_at(cx: &mut TestApp
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find(row_id(3)).is_some());
-    let session = start_from_the_form(cx, window, &workspace, &dir.0);
+    let session = start_in_folder(cx, window, &workspace, &dir.0);
 
     write_in_composer(cx, window, &workspace, session, "about @change");
     let suggested = |window: &Window| -> Vec<String> {
@@ -13754,7 +13931,7 @@ fn a_pull_request_is_written_as_its_kind_writes_it_in_the_inbox_and_the_composer
     })
     .unwrap();
 
-    let session = start_from_the_form(cx, window, &workspace, &dir.0);
+    let session = start_in_folder(cx, window, &workspace, &dir.0);
     write_in_composer(cx, window, &workspace, session, "about @widget#7");
     let suggested = |window: &Window| -> Vec<String> {
         window
@@ -15941,7 +16118,7 @@ fn nothing_else_is_sent_while_the_first_message_waits_for_its_items(cx: &mut Tes
     write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
     let (model, panel) = (session_model(cx, &workspace, key), session_panel(cx, &workspace, key));
     let users = |cx: &mut TestAppContext| {
         cx.update(|cx| {
@@ -18014,14 +18191,15 @@ fn three_items_chosen_start_one_session_linked_to_them_all_and_each_says_also_in
     assert_eq!(active, Some(session), "it opens the session's tab");
 }
 
-/// Chooses the inbox's rows `numbers` (the first clicked, the others toggled), starts a session
-/// with them from the bar and waits for its tab: no form asks anything (#603). Its key.
-fn start_with_chosen(
+/// Chooses the inbox's rows `numbers` (the first clicked, the others toggled) and starts a
+/// session with them from the bar: its draft opens at once, no form asking anything, and the
+/// selection ends (#603, #696).
+fn draft_with_chosen(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
     workspace: &gpui_kit::Entity<Workspace>,
     numbers: &[u64],
-) -> SessionKey {
+) {
     wait_until(cx, window, |_, cx| {
         let shell = workspace.read(cx).shell().unwrap().read(cx);
         !shell.sessions().read(cx).list().read(cx).agents().is_empty()
@@ -18033,20 +18211,34 @@ fn start_with_chosen(
     }
     assert_eq!(chosen_in_inbox(cx, workspace), numbers);
     click(cx, window, "inbox-selection-start");
-    let mut started = None;
-    wait_until(cx, window, |window, cx| {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("draft-panel").is_some(), "its draft opens at once");
         assert!(
-            window.try_find("new-session-folder-input").is_none(),
-            "no form: the session starts at once"
+            window
+                .try_find(gpui_kit::ElementId::from(("dialog-action", 0usize)))
+                .is_none(),
+            "no form"
         );
+    })
+    .unwrap();
+    assert_eq!(chosen_in_inbox(cx, workspace), Vec::<u64>::new(), "the selection ends");
+}
+
+/// [`draft_with_chosen`], then its first message sent: the session it started. Its key.
+fn start_with_chosen(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    workspace: &gpui_kit::Entity<Workspace>,
+    numbers: &[u64],
+) -> SessionKey {
+    draft_with_chosen(cx, window, workspace, numbers);
+    send_draft(cx, window, "what do they share?");
+    let mut started = None;
+    wait_until(cx, window, |_, cx| {
         started = workspace.read(cx).shell().unwrap().read(cx).active_session();
         started.is_some()
     });
-    assert_eq!(
-        chosen_in_inbox(cx, workspace),
-        Vec::<u64>::new(),
-        "started: the selection ends"
-    );
     started.unwrap()
 }
 
@@ -18071,51 +18263,51 @@ fn user_messages(cx: &mut TestAppContext, workspace: &gpui_kit::Entity<Workspace
 }
 
 #[gpui_kit::test]
-fn items_chosen_together_open_their_session_in_a_new_empty_folder_on_its_start_nothing_sent(cx: &mut TestAppContext) {
+fn items_chosen_together_open_a_draft_reading_them_and_its_first_message_starts_it(cx: &mut TestAppContext) {
     let (dir, window, workspace) = inbox_of_three(cx);
-    let session = start_with_chosen(cx, window, &workspace, &[3, 2, 1]);
+    draft_with_chosen(cx, window, &workspace, &[3, 2, 1]);
 
-    // With the default agent, in a new empty folder under the data directory's `sessions`.
-    let model = session_model(cx, &workspace, session);
-    let mut summary = None;
+    // Its start: every item a chip on the composer; nothing started yet.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!((1..=3).all(|n| window.try_find(draft_chip(n)).is_some()));
+    })
+    .unwrap();
+    let sessions = futures::executor::block_on(engine(cx, &workspace).sessions()).unwrap();
+    assert_eq!(sessions.len(), 0, "nothing stored");
+    assert!(!dir.0.join("sessions").exists(), "no folder made");
+
+    // Item 2 left out: its chip goes, and the first message carries the others.
+    click(cx, window, gpui_kit::ElementId::from((draft_chip(2), "remove")));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(draft_chip(2)).is_none(), "left out");
+        assert!(window.try_find(draft_chip(3)).is_some() && window.try_find(draft_chip(1)).is_some());
+    })
+    .unwrap();
+    send_draft(cx, window, "what do they share?");
+    let mut session = None;
     wait_until(cx, window, |_, cx| {
-        summary = model.read(cx).summary().cloned();
-        summary.is_some()
+        session = workspace.read(cx).shell().unwrap().read(cx).active_session();
+        session.is_some()
     });
-    let summary = summary.unwrap();
+    let session = session.unwrap();
+
+    // With the default agent, in a new folder under the data directory's `sessions`, linked to
+    // the items it read.
+    let summary = futures::executor::block_on(engine(cx, &workspace).sessions())
+        .unwrap()
+        .into_iter()
+        .find(|summary| summary.key == session)
+        .unwrap();
     assert_eq!(summary.agent, "fake", "the default agent");
     assert_eq!(summary.folder.parent(), Some(dir.0.join("sessions").as_path()));
-    assert!(summary.folder.is_dir());
-    assert_eq!(std::fs::read_dir(&summary.folder).unwrap().count(), 0, "empty");
-
-    // Its start: every item a chip on the composer; nothing sent for the user.
-    wait_until(cx, window, |window, _| {
-        window.try_find("session-start").is_some() && (1..=3).all(|n| window.try_find(session_chip(n)).is_some())
-    });
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        let composer = gpui_kit::ElementId::Name("session-composer".into());
-        assert!((1..=3).all(|n| window.find(session_chip(n)).path().contains(&composer)));
-        assert!(window.try_find("session-conversation").is_none(), "no conversation yet");
-    })
-    .unwrap();
-    for _ in 0..20 {
-        cx.run_until_parked();
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(user_messages(cx, &workspace, session), Vec::<String>::new());
-
-    // Item 2 left out: its chip goes, and the first message the user sends carries the others.
-    click(cx, window, session_chip_remove(2));
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(window.try_find(session_chip(2)).is_none(), "left out");
-        assert!(window.try_find(session_chip(3)).is_some() && window.try_find(session_chip(1)).is_some());
-    })
-    .unwrap();
-    write_in_composer(cx, window, &workspace, session, "what do they share?");
-    cx.update_window(window, |_, window, cx| window.press("enter", cx))
-        .unwrap();
+    assert_eq!(
+        links_of(cx, &workspace, session),
+        [3, 1]
+            .map(|n| (key(n), gargouille_model::agent::LinkState::Linked))
+            .to_vec()
+    );
     let mut sent = Vec::new();
     for _ in 0..300 {
         sent = user_messages(cx, &workspace, session);
@@ -18134,16 +18326,45 @@ fn items_chosen_together_open_their_session_in_a_new_empty_folder_on_its_start_n
         "{first}"
     );
     assert!(!first.contains("acme/widget#2"), "left out: {first}");
-    // The conversation takes the start's place.
     wait_until(cx, window, |window, _| {
         window.try_find("session-start").is_none() && window.try_find("session-conversation").is_some()
     });
 }
 
+fn draft_chip(number: u64) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::Name(format!("draft-chip-{}", key(number)).into())
+}
+
+/// A session linked to the inbox's rows `numbers` from its start, nothing said yet, started in
+/// `folder` through the engine (as one started before drafts was) and opened in its tab.
+fn session_on_its_start(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    workspace: &gpui_kit::Entity<Workspace>,
+    folder: &Path,
+    numbers: &[u64],
+) -> SessionKey {
+    let session = futures::executor::block_on(engine(cx, workspace).start_session(
+        "fake".into(),
+        folder.to_path_buf(),
+        gargouille_model::agent::StartOptions {
+            links: numbers.iter().map(|&n| key(n)).collect(),
+            ..gargouille_model::agent::StartOptions::default()
+        },
+    ))
+    .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().clone();
+        shell.update(cx, |shell, cx| shell.open_session(session, window, cx));
+    })
+    .unwrap();
+    session
+}
+
 #[gpui_kit::test]
 fn a_chip_removed_unlinks_its_item_and_stays_removed_after_a_restart(cx: &mut TestAppContext) {
-    let (_dir, window, workspace) = inbox_of_three(cx);
-    let session = start_with_chosen(cx, window, &workspace, &[3, 2, 1]);
+    let (dir, window, workspace) = inbox_of_three(cx);
+    let session = session_on_its_start(cx, window, &workspace, &dir.0, &[3, 2, 1]);
     wait_until(cx, window, |window, _| {
         (1..=3).all(|n| window.try_find(session_chip(n)).is_some())
     });
@@ -18334,90 +18555,27 @@ fn inbox_of_three_with_agent(
     (dir, window, workspace)
 }
 
-/// Chooses the inbox's rows 3, 2 and 1 and clicks the bar's start.
-fn choose_three_and_start(cx: &mut TestAppContext, window: AnyWindowHandle) {
-    click(cx, window, row_id(3));
-    click_with(cx, window, row_id(1), gpui_kit::Modifiers::shift());
-    click(cx, window, "inbox-selection-start");
-}
-
 #[gpui_kit::test]
-fn a_session_that_cannot_start_says_why_and_the_items_stay_chosen(cx: &mut TestAppContext) {
-    let (_dir, window, workspace) = inbox_of_three_with_agent(cx, &|_| "gargouille-no-such-agent".into());
-    click(cx, window, row_id(3));
-    click_with(cx, window, row_id(1), gpui_kit::Modifiers::shift());
-    // Said at once, in a notification (before it hides; what it says: `agent_to_start`).
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        window.click("inbox-selection-start", cx);
-    })
-    .unwrap();
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(window.try_find("notification").is_some(), "why is told");
-    })
-    .unwrap();
-    cx.run_until_parked();
-    assert_eq!(chosen_in_inbox(cx, &workspace), [3, 2, 1], "the selection stays");
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        let start = window.find("inbox-selection-start");
-        assert_eq!(
-            start.label(),
-            Some("Start a session with 3 items"),
-            "it can be tried again"
-        );
-        assert_ne!(start.disabled(), Some(true));
-    })
-    .unwrap();
-    let active = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session());
-    assert_eq!(active, None, "no session");
-}
-
-/// The bar says a session is starting while the agent starts, and a second click starts no
-/// second one.
-#[cfg(unix)]
-#[gpui_kit::test]
-fn the_bar_says_a_session_is_starting_until_it_opens(cx: &mut TestAppContext) {
-    use std::os::unix::fs::PermissionsExt as _;
-    let (_dir, window, workspace) = inbox_of_three_with_agent(cx, &|dir| {
-        // The agent takes a while to start. It starts with the resolved `PATH` (the test's own
-        // `bin`), so `sleep` is named by its path.
-        let script = dir.0.join("slow-agent");
-        let sleep = gargouille_platform::find_program("sleep").expect("sleep");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\n'{}' 1\nexec '{}' \"$@\"\n",
-                sleep.display(),
-                fake_agent().display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        script.display().to_string()
+fn items_chosen_open_their_draft_even_when_its_agent_cannot_start_and_its_first_message_says_why(
+    cx: &mut TestAppContext,
+) {
+    let (dir, window, workspace) = inbox_of_three_with_agent(cx, &|_| "gargouille-no-such-agent".into());
+    draft_with_chosen(cx, window, &workspace, &[3, 1]);
+    send_draft(cx, window, "keep this");
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find(gpui_kit::ElementId::from(("draft-problem", 0usize)))
+            .is_some()
     });
-    choose_three_and_start(cx, window);
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        let start = window.find("inbox-selection-start");
-        assert_eq!(start.label(), Some("Starting a session…"));
-        assert_eq!(start.disabled(), Some(true), "not asked twice");
+        assert_eq!(value_in(window, "draft-composer"), "keep this", "the text stays");
+        assert!(window.try_find(draft_chip(3)).is_some() && window.try_find(draft_chip(1)).is_some());
     })
     .unwrap();
-    click(cx, window, "inbox-selection-start");
-    let mut started = None;
-    wait_until(cx, window, |_, cx| {
-        started = workspace.read(cx).shell().unwrap().read(cx).active_session();
-        started.is_some()
-    });
-    assert_eq!(
-        chosen_in_inbox(cx, &workspace),
-        Vec::<u64>::new(),
-        "started: the selection ends"
-    );
     let sessions = futures::executor::block_on(engine(cx, &workspace).sessions()).unwrap();
-    assert_eq!(sessions.len(), 1, "one session");
+    assert_eq!(sessions.len(), 0, "no session");
+    assert!(!dir.0.join("sessions").exists(), "no folder made");
 }
 
 #[gpui_kit::test]
@@ -18507,12 +18665,11 @@ fn a_views_list_chooses_rows_and_starts_a_session_with_them(cx: &mut TestAppCont
     click(cx, window, view_row(1));
     let toggle = secondary_key(cx);
     click_with(cx, window, view_row(3), toggle);
-    let chosen = |cx: &mut TestAppContext| {
-        cx.update(|cx| {
-            let shell = workspace.read(cx).shell().unwrap().read(cx);
-            numbers(&shell.active_view().unwrap().read(cx).chosen(cx))
-        })
-    };
+    let page = cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        shell.active_view().unwrap().clone()
+    });
+    let chosen = |cx: &mut TestAppContext| cx.update(|cx| numbers(&page.read(cx).chosen(cx)));
     assert_eq!(chosen(cx), [1, 3]);
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -18527,17 +18684,15 @@ fn a_views_list_chooses_rows_and_starts_a_session_with_them(cx: &mut TestAppCont
         !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
     click(cx, window, "view-selection-start");
-    let mut started = None;
-    wait_until(cx, window, |window, cx| {
-        assert!(window.try_find("new-session-folder-input").is_none(), "no form");
-        started = workspace.read(cx).shell().unwrap().read(cx).active_session();
-        started.is_some()
-    });
-    let session = started.unwrap();
-    wait_until(cx, window, |window, _| {
-        [1, 3].iter().all(|&n| window.try_find(session_chip(n)).is_some())
-    });
-    assert_eq!(user_messages(cx, &workspace, session), Vec::<String>::new());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("draft-panel").is_some(), "its draft opens at once");
+        assert!([1, 3].iter().all(|&n| window.try_find(draft_chip(n)).is_some()));
+    })
+    .unwrap();
+    assert_eq!(chosen(cx), Vec::<u64>::new(), "the selection ends");
+    let sessions = futures::executor::block_on(engine(cx, &workspace).sessions()).unwrap();
+    assert_eq!(sessions.len(), 0, "nothing started before its first message");
 }
 
 #[gpui_kit::test]

@@ -969,10 +969,33 @@ impl SessionPanel {
             written,
             first,
         };
+        self.follow(turn, kept, window, cx);
+    }
+
+    /// Follows `turn`, the session's first, sent from its draft before this tab showed it: as a
+    /// turn this tab sent, with nothing of it to give back (its draft kept what it refused).
+    pub fn follow_turn(
+        &mut self,
+        turn: gargouille_engine::Handle<StopReason>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.follow(turn, Outgoing::given(String::new()), window, cx);
+    }
+
+    /// Follows `turn`, which `message` started, until it ends: meanwhile the composer says the
+    /// agent works.
+    fn follow(
+        &mut self,
+        turn: gargouille_engine::Handle<StopReason>,
+        message: Outgoing,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.error = None;
         self.prompting = Some(cx.spawn_in(window, async move |panel, cx| {
             let ended = turn.await;
-            let _ = panel.update_in(cx, |panel, window, cx| panel.turn_ended(ended, kept, window, cx));
+            let _ = panel.update_in(cx, |panel, window, cx| panel.turn_ended(ended, message, window, cx));
         }));
         self.scroller.update(cx, |scroller, cx| scroller.scroll_to_end(cx));
         self.rebuild_rows(cx);

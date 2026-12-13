@@ -94,9 +94,10 @@ theme = "dark"                  # "system" (the default), "light" or "dark"
 density = "comfortable"         # "compact" (the default) or "comfortable"
 ```
 
-A session started with several items chosen together (the inbox's selection, a view's) starts
-at once with the default agent, in a new empty folder made for it under `root`, named for when
-it starts (`2026-12-12T10-31-04Z`, `-2` after it when two start in the same second). Without
+A new session (Agents › New session, `+`, or several items chosen together: the inbox's
+selection, a view's) opens at once as a draft with the default agent: nothing runs and nothing is
+made until its first message, and closing it before leaves nothing. Its first message starts it in
+a new empty folder made for it under `root`, named for when it starts (`2026-12-12T10-31-04Z`, `-2` after it when two start in the same second). Without
 `root`, that is the data directory's `sessions` (`~/.local/share/gargouille/sessions` on Linux).
 Deleting the session removes its folder only while it is still empty: what the agent wrote there
 stays. Should Gargouille stop between making the folder and storing the session (a crash), that

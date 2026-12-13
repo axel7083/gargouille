@@ -51,8 +51,6 @@ pub(crate) struct Choice {
     items: Vec<ChosenItem>,
     /// How many are hidden by a filter.
     hidden: usize,
-    /// A session is being started with them: the bar says so, and is not asked again.
-    starting: bool,
 }
 
 /// The item of row key `key`: an item key's text, after a view's group (`group\u{1f}item`).
@@ -79,16 +77,6 @@ impl Choice {
     /// The items chosen, each once, in order.
     pub(crate) fn items(&self) -> &[ChosenItem] {
         &self.items
-    }
-
-    /// Whether a session is being started with them.
-    pub(crate) fn starting(&self) -> bool {
-        self.starting
-    }
-
-    /// A session is being started with them, or no longer is.
-    pub(crate) fn set_starting(&mut self, starting: bool) {
-        self.starting = starting;
     }
 
     /// What the list says is chosen among the rows it shows (`shown`): those it hides stay; none
@@ -170,8 +158,6 @@ pub(crate) struct Selection {
     said: SharedString,
     /// The inbox is sorted by the agent: its groups are named so.
     agent: bool,
-    /// A session is being started with them.
-    starting: bool,
     /// What ends the selection: clearing it, once its items moved or were marked done.
     clear: Handler,
     /// What starting a session with them does.
@@ -209,7 +195,6 @@ impl Selection {
             items: choice.items().to_vec().into(),
             said: choice.said(),
             agent,
-            starting: choice.starting(),
             clear: Rc::new(clear),
             start: Rc::new(move |window: &mut Window, cx: &mut App| start(&keys, window, cx)),
         })
@@ -258,11 +243,8 @@ impl Selection {
         }
     }
 
-    /// "Start a session with 3 items", or that one is starting.
+    /// "Start a session with 3 items".
     fn start_label(&self) -> SharedString {
-        if self.starting {
-            return text("selection.starting");
-        }
         rust_i18n::t!("selection.start", count = self.count())
             .into_owned()
             .into()
@@ -304,7 +286,6 @@ impl Selection {
                     .leading_icon(IconName::MessageSquarePlus)
                     .variant(ButtonVariant::Primary)
                     .size(ControlSize::Md)
-                    .disabled(self.starting)
                     .on_click(move |_, window, cx| start(window, cx)),
             )
     }
@@ -316,7 +297,6 @@ impl Selection {
             .item(
                 MenuItem::new(self.start_label())
                     .icon(IconName::MessageSquarePlus)
-                    .disabled(self.starting)
                     .on_click(move |_, window, cx| start(window, cx)),
             )
             .separator();

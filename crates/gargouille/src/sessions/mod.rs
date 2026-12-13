@@ -13,6 +13,7 @@ mod background;
 mod changes;
 mod conversation;
 mod details;
+mod draft;
 mod links;
 mod panel;
 mod push;
@@ -28,10 +29,12 @@ use gargouille_model::agent::{
     Workplace, WorktreeAt, WorktreeRequest,
 };
 use gargouille_model::{ItemKey, ItemRef, ItemState, ItemType, SourceIdentity};
+use gargouille_ui::tokens::ControlSize;
 use gargouille_ui::{
-    AgentState, AlertDialog, AlertVariant, Dialog, Empty, Field, Form, GroupedList, IconName, IndexPath, Input,
-    InputState, ItemMark, ListBox, ListGroup, Menu, MenuItem, Notification, RadioGroup, SearchableVec, Select,
-    SelectState, SessionRow as SessionRowView, open_alert_dialog, open_dialog, push_notification,
+    AgentState, AlertDialog, AlertVariant, Button, ButtonVariant, Dialog, DropdownMenu, Empty, Field, Form,
+    GroupedList, IconName, IndexPath, Input, InputState, ItemMark, ListBox, ListGroup, Menu, MenuItem, Notification,
+    RadioGroup, SearchableVec, Select, SelectState, SessionRow as SessionRowView, open_alert_dialog, open_dialog,
+    push_notification,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Task, Window, div};
@@ -39,6 +42,7 @@ use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, SharedString, Su
 pub use self::background::SessionBackground;
 pub use self::changes::SessionChanges;
 pub use self::details::SessionDetails;
+pub use self::draft::{DraftEvent, DraftPanel};
 pub use self::links::{Linked, Listed, Margin, OpenHandler};
 pub use self::panel::{SessionPanel, SessionView};
 pub(crate) use self::start::{Reads, conversation_start};
@@ -115,6 +119,8 @@ pub fn explain(error: &Error) -> SharedString {
         Error::Attachment(error) => rust_i18n::t!("session.error.attachment", why = error.to_string())
             .into_owned()
             .into(),
+        // A first message that did not start its session: why.
+        Error::Unsent(unsent) => explain(&unsent.error),
         error => error.to_string().into(),
     }
 }
@@ -407,6 +413,51 @@ pub(crate) fn start_picker_label(agents: &[ConfiguredAgent], chosen: Option<&str
         Some(_) if !agents.iter().any(|agent| agent.installed) => text("start.agent.none"),
         Some(agent) => agent_label(agent),
     }
+}
+
+/// The agent picker where a conversation starts, its button `id`: the agents of `list`, the one
+/// `chosen` (the default until the user chooses) checked, each given to `choose`; the way to
+/// Settings › Agents after them (`settings`). It says when the agents are being read, and when
+/// none is installed.
+pub(crate) fn agent_picker(
+    id: &'static str,
+    list: Entity<SessionList>,
+    chosen: Option<String>,
+    choose: impl Fn(String, &mut Window, &mut App) + 'static,
+    settings: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> DropdownMenu {
+    let label = start_picker_label(list.read(cx).agents(), chosen.as_deref());
+    let (choose, settings) = (std::rc::Rc::new(choose), std::rc::Rc::new(settings));
+    DropdownMenu::new(
+        Button::new(id, label)
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm),
+        // The agents are read when the menu opens, not on every frame.
+        move |_, cx| {
+            let list = list.read(cx);
+            let checked = list.agent_for(chosen.as_deref()).map(|agent| agent.id.clone());
+            let menu = list.agents().iter().fold(Menu::new(), |menu, agent| {
+                let (choose, id) = (std::rc::Rc::clone(&choose), agent.id.clone());
+                menu.item(
+                    MenuItem::new(agent_label(agent))
+                        .checked(Some(&agent.id) == checked.as_ref())
+                        .on_click(move |_, window, cx| choose(id.clone(), window, cx)),
+                )
+            });
+            let menu = if list.agents().is_empty() {
+                menu
+            } else {
+                menu.separator()
+            };
+            let settings = std::rc::Rc::clone(&settings);
+            menu.item(
+                MenuItem::new(text("start.agent.settings"))
+                    .icon(IconName::Settings2)
+                    .on_click(move |_, window, cx| settings(window, cx)),
+            )
+        },
+    )
 }
 
 /// Offers the configured agents in `form`'s picker, `chosen` (the user's choice, where the

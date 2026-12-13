@@ -15,10 +15,9 @@
 mod stopped;
 mod tabs;
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use gargouille_model::agent::{ConfiguredAgent, SessionKey, StartOptions, Workplace};
+use gargouille_model::agent::SessionKey;
 use gargouille_model::{ItemKey, ItemState, ItemType, SourceIdentity};
 use std::rc::Rc;
 
@@ -33,7 +32,7 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action, AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable as _, KeyContext, Keystroke, Pixels,
-    Role, SharedString, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div,
+    Role, SharedString, Subscription, TestSupportExt as _, WeakEntity, Window, div,
 };
 
 pub use self::stopped::Stopped;
@@ -42,8 +41,8 @@ use crate::inbox::{AddConnection, InboxView, OpenItem, StartWith};
 use crate::item::{ItemPanel, Placement};
 use crate::review::{ReviewPage, SendToAgent};
 use crate::sessions::{
-    About, Listed, Margin, OpenHandler, OpenSession, Reads, SessionDetails, SessionPanel, SessionsView, StartSession,
-    StartedSession, conversation_start, new_session,
+    About, DraftEvent, DraftPanel, Listed, Margin, OpenHandler, OpenSession, Reads, SessionDetails, SessionPanel,
+    SessionsView, StartSession, StartedSession, conversation_start, new_session,
 };
 use crate::settings::{OpenPage, Section, Settings, SettingsPage, SettingsTab, add_connection, sections_panel};
 use crate::state::{Bridge, ItemModel, SessionModel, session_title};
@@ -183,6 +182,13 @@ struct SessionTab {
     page: Page,
 }
 
+/// A new session before its first message: its draft.
+struct DraftTab {
+    panel: Entity<DraftPanel>,
+    /// What it tells (its session started, Settings asked for); following it.
+    _subscriptions: [Subscription; 2],
+}
+
 /// An open view: its page (the list or the board, the preview).
 struct ViewTab {
     id: ViewId,
@@ -205,6 +211,7 @@ struct ReviewTab {
 enum OpenTab {
     Item(Box<ItemTab>),
     Session(Box<SessionTab>),
+    Draft(DraftTab),
     View(ViewTab),
     Review(ReviewTab),
     Settings(SettingsTab),
@@ -224,6 +231,7 @@ enum First {
 enum Opened {
     Item(ItemKey),
     Session(SessionKey),
+    Draft,
     View(ViewId),
     Review(ItemKey),
     Settings(SettingsPage),
@@ -235,6 +243,7 @@ impl OpenTab {
         match self {
             Self::Item(tab) => Opened::Item(tab.key.clone()),
             Self::Session(tab) => Opened::Session(tab.conversation.key),
+            Self::Draft(_) => Opened::Draft,
             Self::View(tab) => Opened::View(tab.id.clone()),
             Self::Review(tab) => Opened::Review(tab.key.clone()),
             Self::Settings(tab) => Opened::Settings(tab.page().clone()),
@@ -253,7 +262,7 @@ impl OpenTab {
     fn item(&self) -> Option<&ItemKey> {
         match self {
             Self::Item(tab) => Some(&tab.key),
-            Self::Session(_) | Self::View(_) | Self::Review(_) | Self::Settings(_) => None,
+            Self::Session(_) | Self::Draft(_) | Self::View(_) | Self::Review(_) | Self::Settings(_) => None,
         }
     }
 
@@ -262,7 +271,7 @@ impl OpenTab {
         match self {
             Self::Item(tab) => tab.conversation.as_ref(),
             Self::Session(tab) => Some(&tab.conversation),
-            Self::View(_) | Self::Review(_) | Self::Settings(_) => None,
+            Self::Draft(_) | Self::View(_) | Self::Review(_) | Self::Settings(_) => None,
         }
     }
 
@@ -276,7 +285,7 @@ impl OpenTab {
         match self {
             Self::Item(tab) => Some(&mut tab.page),
             Self::Session(tab) => Some(&mut tab.page),
-            Self::View(_) | Self::Review(_) | Self::Settings(_) => None,
+            Self::Draft(_) | Self::View(_) | Self::Review(_) | Self::Settings(_) => None,
         }
     }
 
@@ -284,7 +293,7 @@ impl OpenTab {
     fn settings(&self) -> Option<&SettingsPage> {
         match self {
             Self::Settings(tab) => Some(tab.page()),
-            Self::Item(_) | Self::Session(_) | Self::View(_) | Self::Review(_) => None,
+            Self::Item(_) | Self::Session(_) | Self::Draft(_) | Self::View(_) | Self::Review(_) => None,
         }
     }
 }
@@ -318,11 +327,6 @@ pub struct Shell {
     /// too narrow for it: its place is selected in the rail and the status bar says why the list
     /// is hidden. The page keeps its room.
     list_wanted: bool,
-    /// The sessions being started with items chosen together ([`Shell::start_with`]), by
-    /// request; each leaves once it started or failed.
-    starting: HashMap<usize, Task<()>>,
-    /// The next start's request.
-    next_start: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -359,12 +363,8 @@ impl Shell {
             cx.subscribe_in(&inbox, window, |shell, _, AddConnection, window, cx| {
                 shell.add_connection(window, cx);
             }),
-            cx.subscribe_in(&inbox, window, |shell, inbox, StartWith(items), window, cx| {
-                let inbox = inbox.downgrade();
-                let ended = move |started: bool, cx: &mut App| {
-                    let _ = inbox.update(cx, |inbox, cx| inbox.start_ended(started, cx));
-                };
-                shell.start_with(items.clone(), ended, window, cx);
+            cx.subscribe_in(&inbox, window, |shell, _, StartWith(items), window, cx| {
+                shell.open_draft(items.clone(), window, cx);
             }),
             // A connection removed takes its tab with it; the tabs say what the settings say.
             cx.observe(&settings, |shell, settings, cx| {
@@ -420,8 +420,6 @@ impl Shell {
             tabs,
             pending_view: None,
             list_wanted: false,
-            starting: HashMap::new(),
-            next_start: 0,
             _subscriptions: subscriptions,
         }
     }
@@ -542,12 +540,8 @@ impl Shell {
         let page = cx.new(|cx| ViewPage::new(bridge, &info, sources, on_open, on_start, window, cx));
         // Its tab shows the page as it is now: what it keeps, its preview.
         let observe = cx.observe(&page, |_, _, cx| cx.notify());
-        let starts = cx.subscribe_in(&page, window, |shell, page, StartWith(items), window, cx| {
-            let page = page.downgrade();
-            let ended = move |started: bool, cx: &mut App| {
-                let _ = page.update(cx, |page, cx| page.start_ended(started, cx));
-            };
-            shell.start_with(items.clone(), ended, window, cx);
+        let starts = cx.subscribe_in(&page, window, |shell, _, StartWith(items), window, cx| {
+            shell.open_draft(items.clone(), window, cx);
         });
         self.tabs.push(OpenTab::View(ViewTab {
             id,
@@ -1091,71 +1085,63 @@ impl Shell {
         }
     }
 
-    /// Starts one session with `items`, chosen together in a list, at once: with the default
-    /// agent, in a new empty folder under the root Settings names, linked to them all. Once it
-    /// started, `ended(true)` (the list's selection ends) and the session opens in its tab, on
-    /// its start: nothing is sent, the items are what its agent reads with the user's first
-    /// message ([`SessionPanel`]). When it cannot start, why is told and `ended(false)` (the
-    /// selection stays). Each list asks once at a time (its bar says it is starting); two lists
-    /// may start theirs together.
-    pub fn start_with(
-        &mut self,
-        items: Vec<ItemKey>,
-        ended: impl FnOnce(bool, &mut App) + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let refused = |said: SharedString, window: &mut Window, cx: &mut App| {
-            push_notification(
-                window,
-                cx,
-                Notification::new(AlertVariant::Destructive, said).title(text("session.new.failed")),
-            );
-        };
-        let agent = agent_to_start(self.bridge.read(cx).sessions().read(cx).agents()).cloned();
-        let agent = match agent {
-            Ok(agent) => agent,
-            Err(said) => {
-                refused(said, window, cx);
-                ended(false, cx);
-                return;
-            }
-        };
+    /// Opens a new session's draft in a tab, at once ([`DraftPanel`]): with the default agent, its
+    /// agent reading `items` (chosen together in a list, say) with its first message, which
+    /// starts it in a new scratch folder under the root Settings names. Nothing exists until
+    /// then; closed before, it leaves nothing.
+    pub fn open_draft(&mut self, items: Vec<ItemKey>, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.settings.read(cx).sessions_root(cx);
-        let options = StartOptions {
-            links: items,
-            ..StartOptions::default()
+        let bridge = self.bridge.clone();
+        let panel = cx.new(|cx| DraftPanel::new(&bridge, items, root, window, cx));
+        let events = cx.subscribe_in(
+            &panel,
+            window,
+            |shell, panel, event: &DraftEvent, window, cx| match event {
+                DraftEvent::Started => shell.draft_started(panel, window, cx),
+                DraftEvent::AgentsSettings => shell.show_settings_section(Section::Agents, window, cx),
+            },
+        );
+        let shown = cx.observe(&panel, |_, _, cx| cx.notify());
+        self.tabs.push(OpenTab::Draft(DraftTab {
+            panel,
+            _subscriptions: [events, shown],
+        }));
+        self.follow_active(cx);
+    }
+
+    /// The first message of the draft `panel` started its session: its tab shows the session,
+    /// in its place, its first turn followed.
+    fn draft_started(&mut self, panel: &Entity<DraftPanel>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(started) = panel.update(cx, |panel, _| panel.take_started()) else {
+            return;
         };
-        let start = self
-            .bridge
-            .read(cx)
-            .engine()
-            .start_session(agent.id, Workplace::NewFolderIn(root), options);
-        let name = SharedString::from(agent.name);
-        let id = self.next_start;
-        self.next_start += 1;
-        let task = cx.spawn_in(window, async move |shell, cx| {
-            let outcome = start.await;
-            let _ = shell.update_in(cx, |shell, window, cx| {
-                shell.starting.remove(&id);
-                match outcome {
-                    Ok(key) => {
-                        ended(true, cx);
-                        let session = StartedSession {
-                            key,
-                            agent: name,
-                            about: None,
-                        };
-                        shell.open_tab_of(key, Some(session), None, window, cx);
-                    }
-                    Err(error) => {
-                        refused(crate::sessions::explain(&error), window, cx);
-                        ended(false, cx);
-                    }
-                }
-            });
-        });
-        self.starting.insert(id, task);
+        let index = self
+            .tabs
+            .find(|tab| matches!(tab, OpenTab::Draft(draft) if &draft.panel == panel));
+        // Its tab closed meanwhile: the session, not kept, goes.
+        let Some(id) = index.and_then(|index| self.tabs.id(index)) else {
+            return;
+        };
+        let (key, turn) = started.started.keep();
+        let session = StartedSession {
+            key,
+            agent: started.agent,
+            about: None,
+        };
+        let conversation = self.conversation(key, Some(session), window, cx);
+        conversation
+            .panel
+            .update(cx, |panel, cx| panel.follow_turn(turn, window, cx));
+        self.tabs.replace(
+            id,
+            OpenTab::Session(Box::new(SessionTab {
+                conversation,
+                home: None,
+                page: Page::default(),
+            })),
+        );
+        self.show(Place::Agents, cx);
+        self.follow_active(cx);
     }
 
     /// Review comments picked to give the agent of the item's session: into its session (one
@@ -1401,10 +1387,9 @@ impl Shell {
         self.follow_active(cx);
     }
 
-    /// Opens the form starting a session about no item; the session opens in a tab once it
-    /// started.
+    /// Opens a new session's draft, about no item ([`Shell::open_draft`]).
     pub fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.start_session(None, None, None, window, cx);
+        self.open_draft(Vec::new(), window, cx);
     }
 
     /// Opens the form starting a session (about `about`, with `agent` chosen in it: the default
@@ -1480,7 +1465,7 @@ impl Shell {
         let own = match self.tabs.active() {
             Some(OpenTab::Item(tab)) => Some(tab.key.clone()),
             Some(OpenTab::Session(tab)) => tab.home.as_ref().map(|(home, _)| home.clone()),
-            Some(OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_)) | None => return,
+            Some(OpenTab::Draft(_) | OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_)) | None => return,
         };
         let shown = self
             .tabs
@@ -1588,7 +1573,7 @@ impl Shell {
             let (own, page) = match tab {
                 OpenTab::Item(tab) => (Some(&tab.panel), &tab.page),
                 OpenTab::Session(tab) => (tab.home.as_ref().map(|(_, panel)| panel), &tab.page),
-                OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_) => continue,
+                OpenTab::Draft(_) | OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_) => continue,
             };
             let margin = active == Some(index);
             let chosen = page.chosen.as_ref().map(|chosen| &chosen.panel);
@@ -1755,6 +1740,11 @@ impl Shell {
                     let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
                     Tab::new(name).icon(IconName::Bot).on_close(close, on_close)
                 }
+                OpenTab::Draft(_) => {
+                    let name = text("session.draft.tab");
+                    let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
+                    Tab::new(name).icon(IconName::Bot).on_close(close, on_close)
+                }
                 OpenTab::View(tab) => {
                     let name = self.view_name(&tab.id, cx);
                     let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
@@ -1866,6 +1856,8 @@ impl Shell {
                 let document = Document::new("document", name).child(tab.conversation.panel.clone());
                 self.with_margin(document, &shown, cx)
             }
+            // Nothing to show beside it yet: its conversation starts in the column.
+            OpenTab::Draft(tab) => Document::new("document", text("session.draft.tab")).child(tab.panel.clone()),
             OpenTab::View(tab) => {
                 head = self.view_head(head, tab, cx);
                 self.view_document(tab, cx)
@@ -2179,47 +2171,22 @@ impl Shell {
         start.pb(Space::Xl)
     }
 
-    /// The agent picker where item `tab`'s conversation starts: the configured agents, the one
-    /// chosen (the default until the user chooses) checked; the way to Settings › Agents after
-    /// them. It says when the agents are being read, and when none is installed.
+    /// The agent picker where item `tab`'s conversation starts ([`crate::sessions::agent_picker`]).
     fn agent_picker(&self, tab: &ItemTab, cx: &mut Context<Self>) -> DropdownMenu {
         let list = self.bridge.read(cx).sessions().clone();
-        let label = crate::sessions::start_picker_label(list.read(cx).agents(), tab.start.agent.as_deref());
-        let (shell, key, chosen) = (cx.entity().downgrade(), tab.key.clone(), tab.start.agent.clone());
-        DropdownMenu::new(
-            Button::new("start-agent", label)
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm),
-            // The agents are read when the menu opens, not on every frame.
-            move |_, cx| {
-                let list = list.read(cx);
-                let checked = list.agent_for(chosen.as_deref()).map(|agent| agent.id.clone());
-                let menu = list.agents().iter().fold(Menu::new(), |menu, agent| {
-                    let (shell, key, id) = (shell.clone(), key.clone(), agent.id.clone());
-                    menu.item(
-                        MenuItem::new(crate::sessions::agent_label(agent))
-                            .checked(Some(&agent.id) == checked.as_ref())
-                            .on_click(move |_, window, cx| {
-                                let _ = shell.update(cx, |shell, cx| shell.choose_agent(&key, id.clone(), window, cx));
-                            }),
-                    )
-                });
-                let menu = if list.agents().is_empty() {
-                    menu
-                } else {
-                    menu.separator()
-                };
-                let shell = shell.clone();
-                menu.item(
-                    MenuItem::new(text("start.agent.settings"))
-                        .icon(IconName::Settings2)
-                        .on_click(move |_, window, cx| {
-                            let _ = shell.update(cx, |shell, cx| {
-                                shell.show_settings_section(Section::Agents, window, cx);
-                            });
-                        }),
-                )
+        let (shell, key) = (cx.entity().downgrade(), tab.key.clone());
+        let to_settings = shell.clone();
+        crate::sessions::agent_picker(
+            "start-agent",
+            list,
+            tab.start.agent.clone(),
+            move |id, window, cx| {
+                let _ = shell.update(cx, |shell, cx| shell.choose_agent(&key, id, window, cx));
             },
+            move |window, cx| {
+                let _ = to_settings.update(cx, |shell, cx| shell.show_settings_section(Section::Agents, window, cx));
+            },
+            cx,
         )
     }
 
@@ -2475,22 +2442,6 @@ fn view_slug(id: &ViewId) -> &'static str {
     }
 }
 
-/// The agent a session started with items chosen together starts with, among `agents`: the
-/// default one, installed; or why none can start.
-fn agent_to_start(agents: &[ConfiguredAgent]) -> Result<&ConfiguredAgent, SharedString> {
-    // Gargouille's own agents are always configured: none is that they are not read yet.
-    if agents.is_empty() {
-        return Err(text("start.agent.loading"));
-    }
-    match crate::state::agent_for(agents, None) {
-        Some(agent) if agent.installed => Ok(agent),
-        Some(agent) => Err(rust_i18n::t!("session.error.not_installed", command = agent.command)
-            .into_owned()
-            .into()),
-        None => Err(text("session.new.no_agent")),
-    }
-}
-
 /// The least the reading column gets beside the margin.
 const READING_LEAST: Width = Width::Dock;
 
@@ -2580,38 +2531,4 @@ fn review_tab_name(engine: &gargouille_engine::Engine, key: &ItemKey) -> SharedS
     rust_i18n::t!("review.tab", item = engine.reference(key))
         .into_owned()
         .into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn agent(id: &str, installed: bool, is_default: bool) -> ConfiguredAgent {
-        ConfiguredAgent {
-            id: id.into(),
-            name: id.into(),
-            command: format!("{id}-acp"),
-            installed,
-            is_default,
-            built_in: false,
-            provider: None,
-            outdated_sessions: 0,
-        }
-    }
-
-    #[test]
-    fn items_chosen_together_start_with_the_default_agent_or_say_why_not() {
-        let agents = [agent("one", true, false), agent("two", true, true)];
-        assert_eq!(agent_to_start(&agents).map(|agent| agent.id.as_str()), Ok("two"));
-        let missing = [agent("one", true, false), agent("two", false, true)];
-        assert_eq!(
-            agent_to_start(&missing).map(|agent| agent.id.as_str()),
-            Err(SharedString::from("two-acp is not installed."))
-        );
-        assert_eq!(
-            agent_to_start(&[]).map(|agent| agent.id.as_str()),
-            Err(text("start.agent.loading")),
-            "not read yet: not \"choose an agent\""
-        );
-    }
 }

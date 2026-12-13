@@ -76,6 +76,18 @@ impl<T> Tabs<T> {
         self.active = Some(self.open.len() - 1);
     }
 
+    /// Puts `tab` in the place of the tab `id`, which keeps its id (and stays active when it
+    /// was); false when there is no such tab.
+    pub(crate) fn replace(&mut self, id: TabId, tab: T) -> bool {
+        match self.open.iter_mut().find(|(at, _)| *at == id) {
+            Some((_, open)) => {
+                *open = tab;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Makes the tab at `index` the active one; false when there is none there.
     pub(crate) fn activate(&mut self, index: usize) -> bool {
         if index >= self.open.len() {
@@ -240,6 +252,19 @@ mod tests {
         assert_eq!(open.index_of(a), None, "closed");
         open.push("d");
         assert_ne!(open.id(1), Some(a), "a new tab never takes a closed one's id");
+    }
+
+    #[test]
+    fn a_tab_replaced_keeps_its_place_its_id_and_the_active_one() {
+        let mut open = tabs(&["a", "b", "c"]);
+        open.activate(1);
+        let b = open.id(1).unwrap();
+        assert!(open.replace(b, "B"));
+        assert_eq!(open.index_of(b), Some(1));
+        assert_eq!(open.active(), Some(&"B"));
+        open.close(1);
+        assert!(!open.replace(b, "x"), "closed: nothing to replace");
+        assert_eq!(open.into_parts(), (vec!["a", "c"], Some(1)));
     }
 
     #[test]

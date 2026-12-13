@@ -12,7 +12,6 @@
 //! catalogue only; what it lacks is drawn by hand here and listed in the PR.
 
 use gargouille_model::{ItemState, ItemType, SourceIdentity};
-use crate::theme::ThemeMode;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, ElementId, SharedString, Window, div};
@@ -21,6 +20,7 @@ use super::Story;
 use super::fake::{column, tool};
 use super::frame::{frame, panel};
 use crate::samples;
+use crate::theme::ThemeMode;
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
 use crate::{
     ArgumentList, ArgumentRow, Button, ButtonVariant, Checkbox, ChoiceCard, Collapsible, DescriptionList, Dialog,

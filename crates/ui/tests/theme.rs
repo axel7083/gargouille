@@ -1,10 +1,11 @@
 //! The theme's colours by role: the theme's own, following its mode.
 
-use gargouille_ui::theme::{ActiveColors as _, MAX_TEXT_SIZE, MIN_TEXT_SIZE, set_mode, set_text_size, text_size};
+use gargouille_ui::theme::{
+    ActiveColors as _, MAX_TEXT_SIZE, MIN_TEXT_SIZE, ThemeMode, set_mode, set_text_size, text_size,
+};
 use gpui_kit::Pixels;
 use gpui_kit::TestAppContext;
 use gpui_kit::component::ActiveTheme as _;
-use gargouille_ui::theme::ThemeMode;
 
 #[gpui_kit::test]
 fn the_colours_are_the_themes_and_follow_its_mode(cx: &mut TestAppContext) {

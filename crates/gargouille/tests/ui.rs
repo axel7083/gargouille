@@ -2820,6 +2820,118 @@ fn a_brief_written_while_the_conversation_is_open_leads_it(cx: &mut TestAppConte
     .unwrap();
 }
 
+/// [`asked_details`] with what happened to it, as its source tells: Ada asked the user's review,
+/// the user approved, Ada pushed two commits (#411).
+fn details_with_events() -> Vec<Section> {
+    use gargouille_model::{Happened, ReviewState, SourceEvent};
+    let event = |minutes_ago: i64, actor: &str, by_me: bool, what: Happened| SourceEvent {
+        actor: actor.into(),
+        by_me,
+        at: Timestamp(Timestamp::now().0 - minutes_ago * 60_000),
+        what,
+    };
+    let mut details = asked_details();
+    details.push(Section::Events(vec![
+        event(
+            3 * 24 * 60,
+            "ada",
+            false,
+            Happened::ReviewRequested {
+                reviewer: "me".into(),
+                of_me: true,
+            },
+        ),
+        event(
+            2 * 24 * 60,
+            "me",
+            true,
+            Happened::Reviewed {
+                verdict: ReviewState::Approved,
+            },
+        ),
+        event(20, "ada", false, Happened::Pushed { commits: 2 }),
+    ]));
+    details
+}
+
+/// The words of the item's events drawn, top to bottom, each above the brief.
+fn events_drawn(window: &Window) -> Vec<String> {
+    let mut drawn: Vec<(gpui_kit::Pixels, String)> = (0..10)
+        .filter_map(|n| window.try_find((gpui_kit::ElementId::from(format!("item-event-{n}")), "marker")))
+        .map(|event| (event.bounds().top(), event.label().unwrap_or_default().to_owned()))
+        .collect();
+    let brief = window.find("brief").bounds().top();
+    assert!(drawn.iter().all(|(top, _)| *top < brief), "every event above the brief");
+    drawn.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    drawn.into_iter().map(|(_, words)| words).collect()
+}
+
+/// The item's events, as [`details_with_events`] tells them, in their order.
+const EVENTS_SAID: [&str; 3] = ["ada requested your review", "You approved", "ada pushed 2 commits"];
+
+#[gpui_kit::test]
+fn an_items_events_lead_its_timeline_in_order_before_the_brief(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(details_with_events());
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    let (window, _) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| {
+        window.try_find("brief").is_some() && window.try_find(child("item-event-0", "marker")).is_some()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            inside(window, child("item-event-0", "marker"), "item-timeline"),
+            "in the timeline"
+        );
+        assert_eq!(events_drawn(window), EVENTS_SAID);
+        assert!(painted(window).contains("20m"), "each with when it happened");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_items_events_lead_its_conversation_before_the_brief(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(details_with_events());
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        window.try_find("brief").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    write_first_message(cx, window, "what does it fix?");
+    start_in_form(cx, window, &dir.0);
+    wait_until(cx, window, |window, _| {
+        painted(window).contains("Hello, world") && window.try_find(child("item-event-0", "marker")).is_some()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            inside(window, child("item-event-0", "marker"), "session-conversation"),
+            "a row of the conversation"
+        );
+        assert_eq!(events_drawn(window), EVENTS_SAID);
+        let first = (0..10)
+            .find_map(|seq| window.try_find(format!("session-message-{seq}")))
+            .expect("the first message is drawn");
+        assert!(
+            window.find("brief").bounds().bottom() <= first.bounds().top(),
+            "the brief, after the events, comes before the turns"
+        );
+    })
+    .unwrap();
+}
+
 /// In an open conversation, the brief's card being written is its first row, and the brief takes
 /// its place once written (#495).
 #[gpui_kit::test]

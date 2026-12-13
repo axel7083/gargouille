@@ -27,6 +27,11 @@ impl Me {
         self.login.eq_ignore_ascii_case(login)
     }
 
+    /// Whether team `slug` of `owner` is known to be the user's: one of theirs, their teams known.
+    pub(crate) fn in_team(&self, owner: &str, slug: &str) -> bool {
+        self.teams.is_some() && self.may_be_in(owner, slug)
+    }
+
     /// Whether team `slug` of `owner` may be the user's: one of theirs, or any when their teams
     /// are not known.
     pub(crate) fn may_be_in(&self, owner: &str, slug: &str) -> bool {

@@ -2,16 +2,18 @@
 
 use gargouille_model::{
     ApprovalRule, ApprovalRuleKind, Branch, Check, CheckConclusion, CheckStatus, CheckStep, Comment, Discussion, Fact,
-    ItemKey, Link, MergeMethod, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, ReviewState,
-    Reviews, RuleState, Section, Timestamp,
+    Happened, ItemKey, Link, MergeMethod, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review,
+    ReviewState, Reviews, RuleState, Section, SourceEvent, Timestamp,
 };
-use gargouille_source::http::{Request, Transport};
+use gargouille_source::http::{Request, Transport, last_pages};
 use gargouille_source::{Error, Fetched, Result};
 
 use crate::{KIND, api, project_id};
 
 /// The latest comments kept: the rows count them from the source's total.
 const COMMENTS: usize = gargouille_model::LATEST_COMMENTS;
+/// A page of resource events: the most GitLab gives.
+const EVENTS_PAGE: usize = 100;
 
 /// Description, facts, merge box (while open), reviewers and the approval rules needing approvals,
 /// the head pipeline and the latest comments of merge request `iid` in `project`. With `me` (the
@@ -27,13 +29,15 @@ pub(crate) async fn merge_request(
 ) -> Result<Vec<Section>> {
     let project = format!("/projects/{}", project_id(project));
     let base = format!("{project}/merge_requests/{iid}");
-    let (request, reviewers, rules, settings, notes) = futures::try_join!(
+    let (request, reviewers, rules, settings, notes, resource) = futures::try_join!(
         get::<api::MergeRequest>(transport, Request::get(base.clone())),
         get::<Vec<api::Reviewer>>(transport, Request::get(format!("{base}/reviewers"))),
         approval_rules(transport, &base),
         get::<api::ProjectSettings>(transport, Request::get(project.clone())),
         notes(transport, &base),
+        resource_events(transport, &base, me),
     )?;
+    let events = events(&notes, resource, me);
 
     let mut facts = vec![
         branch_fact("target", &request.target_branch, Branch::Base),
@@ -73,6 +77,7 @@ pub(crate) async fn merge_request(
         comments: comments(notes),
         total: Some(request.user_notes_count),
     }));
+    sections.push(Section::Events(events));
     Ok(sections)
 }
 
@@ -240,11 +245,17 @@ fn pushed_since_changes(notes: &[api::Note], reviewer: &str) -> bool {
     })
 }
 
-/// The description, the merge requests closing it, and the latest comments of issue `iid` in
-/// `project` on `host`.
-pub(crate) async fn issue(transport: &dyn Transport, host: &str, project: &str, iid: u64) -> Result<Vec<Section>> {
+/// The description, the merge requests closing it, the latest comments and events of issue `iid`
+/// in `project` on `host`; with `me` (the user's username), the user's events said so.
+pub(crate) async fn issue(
+    transport: &dyn Transport,
+    host: &str,
+    project: &str,
+    iid: u64,
+    me: Option<&str>,
+) -> Result<Vec<Section>> {
     let base = format!("/projects/{}/issues/{iid}", project_id(project));
-    let (issue, notes, closing) = futures::try_join!(
+    let (issue, notes, closing, resource) = futures::try_join!(
         get::<api::Issue>(transport, Request::get(base.clone())),
         notes(transport, &base),
         async {
@@ -256,7 +267,9 @@ pub(crate) async fn issue(transport: &dyn Transport, host: &str, project: &str, 
                 Vec::new()
             }))
         },
+        resource_events(transport, &base, me),
     )?;
+    let events = events(&notes, resource, me);
     let closing: Vec<Link> = closing
         .into_iter()
         .filter_map(|change| {
@@ -276,6 +289,7 @@ pub(crate) async fn issue(transport: &dyn Transport, host: &str, project: &str, 
         comments: comments(notes),
         total: Some(issue.user_notes_count),
     }));
+    sections.push(Section::Events(events));
     Ok(sections)
 }
 
@@ -358,6 +372,180 @@ fn comments(notes: Vec<api::Note>) -> Vec<Comment> {
         .collect();
     comments.reverse();
     comments
+}
+
+/// The latest events of an item, oldest first: GitLab's own among its `notes` (newest first), and
+/// its `resource` events; the user's (`me`) said so.
+fn events(notes: &[api::Note], resource: Vec<SourceEvent>, me: Option<&str>) -> Vec<SourceEvent> {
+    let mut events: Vec<SourceEvent> = notes
+        .iter()
+        .rev()
+        .filter(|note| note.system)
+        .flat_map(|note| {
+            let actor = note.author.username.clone();
+            let at = Timestamp::parse(&note.created_at);
+            note_events(&note.body, me).into_iter().filter_map(move |what| {
+                Some(SourceEvent {
+                    by_me: is(me, &actor),
+                    actor: actor.clone(),
+                    at: at?,
+                    what,
+                })
+            })
+        })
+        .collect();
+    events.extend(resource);
+    gargouille_model::latest_events(events)
+}
+
+/// Whether `username` is the user's (`me`).
+fn is(me: Option<&str>, username: &str) -> bool {
+    me.is_some_and(|me| me.eq_ignore_ascii_case(username))
+}
+
+/// What a system note's `body` says happened, as GitLab words it (in English, whatever the
+/// user's language): a push, a review, a review asked, someone assigned, a new title. Anything else (labels
+/// and states are resource events) is nothing.
+fn note_events(body: &str, me: Option<&str>) -> Vec<Happened> {
+    let line = body.lines().next().unwrap_or_default().trim();
+    // `@alice`, `@alice, @bob and @carol`.
+    let people = |text: &str| -> Vec<String> {
+        text.split(|c: char| c.is_whitespace() || c == ',')
+            .filter_map(|word| word.strip_prefix('@'))
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    if line == "approved this merge request" {
+        return vec![Happened::Reviewed {
+            verdict: ReviewState::Approved,
+        }];
+    }
+    if line.starts_with("requested changes") {
+        return vec![Happened::Reviewed {
+            verdict: ReviewState::ChangesRequested,
+        }];
+    }
+    if let Some(rest) = line.strip_prefix("added ") {
+        let mut words = rest.split_whitespace();
+        if let (Some(Ok(commits)), Some(word)) = (words.next().map(str::parse::<u32>), words.next())
+            && word.starts_with("commit")
+        {
+            return vec![Happened::Pushed { commits }];
+        }
+        return Vec::new();
+    }
+    // `changed title from **Fix{- the-} crash** to **Fix{+ a+} crash**`: each side marks what it
+    // lost or gained.
+    if let Some((from, to)) = line
+        .strip_prefix("changed title from **")
+        .and_then(|rest| rest.strip_suffix("**"))
+        .and_then(|rest| rest.split_once("** to **"))
+    {
+        return vec![Happened::Renamed {
+            from: unmarked(from, "{-", "-}"),
+            to: unmarked(to, "{+", "+}"),
+        }];
+    }
+    match line {
+        "marked this merge request as **ready**" => return vec![Happened::MarkedReady],
+        "marked this merge request as **draft**" => return vec![Happened::MarkedDraft],
+        _ => {}
+    }
+    if let Some(rest) = line.strip_prefix("requested review from ") {
+        return people(rest)
+            .into_iter()
+            .map(|reviewer| Happened::ReviewRequested {
+                of_me: is(me, &reviewer),
+                reviewer,
+            })
+            .collect();
+    }
+    if let Some(rest) = line.strip_prefix("removed review request for ") {
+        return people(rest)
+            .into_iter()
+            .map(|reviewer| Happened::ReviewRequestRemoved {
+                of_me: is(me, &reviewer),
+                reviewer,
+            })
+            .collect();
+    }
+    // `assigned to @a`, `unassigned @b`, `assigned to @a and unassigned @b`.
+    let (assigned, unassigned) = match (line.strip_prefix("assigned to "), line.strip_prefix("unassigned ")) {
+        (Some(rest), _) => match rest.split_once(" and unassigned ") {
+            Some((assigned, unassigned)) => (assigned, unassigned),
+            None => (rest, ""),
+        },
+        (None, Some(rest)) => ("", rest),
+        (None, None) => return Vec::new(),
+    };
+    let assigned = people(assigned).into_iter().map(|assignee| Happened::Assigned {
+        to_me: is(me, &assignee),
+        assignee,
+    });
+    let unassigned = people(unassigned).into_iter().map(|assignee| Happened::Unassigned {
+        to_me: is(me, &assignee),
+        assignee,
+    });
+    assigned.chain(unassigned).collect()
+}
+
+/// `title` without the marks `open` and `close` put around what changed: what it says.
+fn unmarked(title: &str, open: &str, close: &str) -> String {
+    title.replace(open, "").replace(close, "")
+}
+
+/// The latest changes of state and labels of the item at `base`, as events; none where GitLab
+/// does not keep them or does not let the user read them.
+async fn resource_events(transport: &dyn Transport, base: &str, me: Option<&str>) -> Result<Vec<SourceEvent>> {
+    let (states, labels) = futures::try_join!(
+        resource::<api::StateEvent>(transport, format!("{base}/resource_state_events")),
+        resource::<api::LabelEvent>(transport, format!("{base}/resource_label_events")),
+    )?;
+    let event = |user: Option<api::User>, at: &str, what: Happened| {
+        let actor = user.map_or_else(String::new, |user| user.username);
+        Some(SourceEvent {
+            by_me: is(me, &actor),
+            actor,
+            at: Timestamp::parse(at)?,
+            what,
+        })
+    };
+    let states = states.into_iter().filter_map(|state| {
+        let what = match state.state.as_str() {
+            "closed" => Happened::Closed,
+            "reopened" => Happened::Reopened,
+            "merged" => Happened::Merged,
+            _ => return None,
+        };
+        event(state.user, &state.created_at, what)
+    });
+    let labels = labels.into_iter().filter_map(|change| {
+        let label = change.label?.name;
+        let what = match change.action.as_str() {
+            "add" => Happened::Labelled { label },
+            "remove" => Happened::Unlabelled { label },
+            _ => return None,
+        };
+        event(change.user, &change.created_at, what)
+    });
+    Ok(states.chain(labels).collect())
+}
+
+/// The latest pages of a list of resource events at `path`; none when GitLab does not offer it (an
+/// older GitLab, a project that hides them).
+async fn resource<T: serde::de::DeserializeOwned>(transport: &dyn Transport, path: String) -> Result<Vec<T>> {
+    let first = Request::get(path).query("per_page", EVENTS_PAGE.to_string());
+    match last_pages(transport, first, EVENTS_PAGE).await {
+        Ok(events) => Ok(events),
+        // Not offered here: an older GitLab, a project that hides them.
+        Err(error @ (Error::NotFound | Error::Unauthorized(_))) => {
+            tracing::debug!("an item's resource events are not read: {error}");
+            Ok(Vec::new())
+        }
+        // Anything else fails the read: what was read before stays.
+        Err(error) => Err(error),
+    }
 }
 
 fn fact(label: &str, value: &str) -> Fact {

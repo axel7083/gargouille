@@ -424,18 +424,20 @@ impl Connector for GitLabConnector {
         _cached: Option<&'a Validator>,
     ) -> BoxFuture<'a, Result<Fetched<Vec<Section>>>> {
         Box::pin(async move {
+            // Which reviews and events are the user's; without an account (public data), none.
+            let me = if self.signed_in && !matches!(key.item(), ItemRef::Ticket(_)) {
+                Some(self.username().await?)
+            } else {
+                None
+            };
             let sections = match key.item() {
                 ItemRef::Change(iid) => {
-                    // Which reviews are the user's; without an account (public data), none.
-                    let me = if self.signed_in {
-                        Some(self.username().await?)
-                    } else {
-                        None
-                    };
                     let write = (self.write_apart && self.signed_in).then_some(self.write.as_ref());
                     details::merge_request(self.read.as_ref(), write, key.path(), *iid, me.as_deref()).await?
                 }
-                ItemRef::Issue(iid) => details::issue(self.read.as_ref(), &self.host, key.path(), *iid).await?,
+                ItemRef::Issue(iid) => {
+                    details::issue(self.read.as_ref(), &self.host, key.path(), *iid, me.as_deref()).await?
+                }
                 ItemRef::Ticket(_) => return Err(Error::Unsupported),
             };
             Ok(Fetched::Fresh {

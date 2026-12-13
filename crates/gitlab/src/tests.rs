@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use gargouille_model::{
-    Action, ApprovalRule, ApprovalRuleKind, Branch, Care, CheckStatus, Discussion, ItemKey, ItemState, ItemType,
-    LineComment, Link, MergeMethod, MergeStatus, Reason, Relation, ReviewState, Section, Side, Verdict,
+    Action, ApprovalRule, ApprovalRuleKind, Branch, Care, CheckStatus, Discussion, Happened, ItemKey, ItemState,
+    ItemType, LineComment, Link, MergeMethod, MergeStatus, Reason, Relation, ReviewState, Section, Side, Verdict,
 };
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
@@ -177,7 +177,23 @@ fn merge_request_routes(read: &Replay, approvals: Result<&str, u16>) {
             ok(fixture!("notes-12.json"), &[]),
         )
         // GitLab may not say: the merge box says only that it needs approval.
-        .on(Method::Get, &format!("{base}/merge_requests/12/approvals"), status(404));
+        .on(Method::Get, &format!("{base}/merge_requests/12/approvals"), status(404))
+        .on(
+            Method::Get,
+            &format!("{base}/merge_requests/12/resource_state_events"),
+            ok(fixture!("state-events-12.json"), &[]),
+        )
+        .on(
+            Method::Get,
+            &format!("{base}/merge_requests/12/resource_label_events"),
+            ok(fixture!("label-events-12.json"), &[]),
+        );
+}
+
+/// No resource events for the item at `base`: neither its state nor its labels changed.
+fn no_resource_events(read: &Replay, base: &str) {
+    read.on(Method::Get, &format!("{base}/resource_state_events"), ok("[]", &[]))
+        .on(Method::Get, &format!("{base}/resource_label_events"), ok("[]", &[]));
 }
 
 /// Each review of `sections`: who, their verdict, whether it is the user's, whether out of date.
@@ -375,6 +391,194 @@ fn a_request_for_changes_is_found_whatever_the_case_of_its_author() {
     );
 }
 
+/// The events of `sections`, each as (who, by the user, what).
+fn events_in(sections: &[Section]) -> Vec<(String, bool, Happened)> {
+    sections
+        .iter()
+        .find_map(|section| match section {
+            Section::Events(events) => Some(events),
+            _ => None,
+        })
+        .expect("an events section")
+        .iter()
+        .map(|event| (event.actor.clone(), event.by_me, event.what.clone()))
+        .collect()
+}
+
+#[test]
+fn a_merge_requests_events_come_from_its_system_notes_and_resource_events_oldest_first() {
+    let (connector, read, _) = connector();
+    merge_request_routes(&read, Ok(r#"{"rules": []}"#));
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    let (alice, octo) = (|| "alice".to_owned(), || "octo".to_owned());
+    assert_eq!(
+        events_in(&sections),
+        [
+            (alice(), false, Happened::Labelled { label: "bug".into() }),
+            (octo(), false, Happened::Closed),
+            (octo(), false, Happened::Reopened),
+            (
+                alice(),
+                false,
+                Happened::ReviewRequested {
+                    reviewer: "Me".into(),
+                    of_me: true
+                }
+            ),
+            (
+                alice(),
+                false,
+                Happened::ReviewRequested {
+                    reviewer: "dave".into(),
+                    of_me: false
+                }
+            ),
+            (
+                octo(),
+                false,
+                Happened::Assigned {
+                    assignee: "me".into(),
+                    to_me: true
+                }
+            ),
+            (octo(), false, Happened::MarkedReady),
+            (
+                "carol".to_owned(),
+                false,
+                Happened::Reviewed {
+                    verdict: ReviewState::ChangesRequested
+                }
+            ),
+            (octo(), false, Happened::Pushed { commits: 1 }),
+            (
+                "bob".to_owned(),
+                false,
+                Happened::Reviewed {
+                    verdict: ReviewState::Approved
+                }
+            ),
+        ],
+        "comments are the discussion's; a label deleted since is left out"
+    );
+}
+
+#[test]
+fn system_notes_say_how_many_commits_and_who_is_asked() {
+    let notes = serde_json::json!([
+        {"id": 3, "author": {"username": "Me"}, "body": "added 3 commits\n\n<ul><li>abc - Fix</li></ul>", "created_at": "2026-11-30T10:30:00Z", "system": true},
+        {"id": 2, "author": {"username": "octo"}, "body": "removed review request for @me", "created_at": "2026-11-30T10:00:00Z", "system": true},
+        {"id": 1, "author": {"username": "octo"}, "body": "unassigned @carol", "created_at": "2026-11-30T09:00:00Z", "system": true}
+    ]);
+    let (connector, read, _) = connector();
+    // Recorded before the usual routes: it answers first.
+    read.on(
+        Method::Get,
+        "/projects/acme%2Ftools%2Fcli/merge_requests/12/notes",
+        ok(&notes.to_string(), &[]),
+    );
+    no_resource_events(&read, "/projects/acme%2Ftools%2Fcli/merge_requests/12");
+    merge_request_routes(&read, Ok(r#"{"rules": []}"#));
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    assert_eq!(
+        events_in(&sections),
+        [
+            (
+                "octo".to_owned(),
+                false,
+                Happened::Unassigned {
+                    assignee: "carol".into(),
+                    to_me: false
+                }
+            ),
+            (
+                "octo".to_owned(),
+                false,
+                Happened::ReviewRequestRemoved {
+                    reviewer: "me".into(),
+                    of_me: true
+                }
+            ),
+            ("Me".to_owned(), true, Happened::Pushed { commits: 3 }),
+        ]
+    );
+}
+
+#[test]
+fn resource_events_a_gitlab_refuses_leave_the_details() {
+    let (connector, read, _) = connector();
+    let base = "/projects/acme%2Ftools%2Fcli/merge_requests/12";
+    // Recorded before the usual routes: these answer first.
+    read.on(Method::Get, &format!("{base}/resource_state_events"), status(404))
+        .on(Method::Get, &format!("{base}/resource_label_events"), status(403));
+    merge_request_routes(&read, Ok(r#"{"rules": []}"#));
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
+        panic!("details are still read");
+    };
+
+    assert_eq!(events_in(&sections).len(), 7, "the system notes' events only");
+}
+
+#[test]
+fn resource_events_gitlab_fails_to_give_fail_the_read_and_keep_what_was_read() {
+    let (connector, read, _) = connector();
+    let base = "/projects/acme%2Ftools%2Fcli/merge_requests/12";
+    // Recorded before the usual routes: it answers first.
+    read.on(Method::Get, &format!("{base}/resource_state_events"), status(503));
+    merge_request_routes(&read, Ok(r#"{"rules": []}"#));
+
+    assert!(
+        matches!(block_on(connector.details(&request(12), None)), Err(Error::Other(_))),
+        "not an empty history stored over the one read before"
+    );
+}
+
+#[test]
+fn a_title_changed_is_read_from_its_note_without_its_marks() {
+    let notes = serde_json::json!([
+        {"id": 2, "author": {"username": "octo"}, "body": "changed title from **Fix{- the-} crash on start** to **Fix{+ a+} crash on start**", "created_at": "2026-11-30T10:00:00Z", "system": true},
+        {"id": 1, "author": {"username": "octo"}, "body": "changed title from **Draft** to **Ready**", "created_at": "2026-11-30T09:00:00Z", "system": true}
+    ]);
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/projects/acme%2Ftools%2Fcli/merge_requests/12/notes",
+        ok(&notes.to_string(), &[]),
+    );
+    no_resource_events(&read, "/projects/acme%2Ftools%2Fcli/merge_requests/12");
+    merge_request_routes(&read, Ok(r#"{"rules": []}"#));
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    let renamed = |from: &str, to: &str| {
+        (
+            "octo".to_owned(),
+            false,
+            Happened::Renamed {
+                from: from.into(),
+                to: to.into(),
+            },
+        )
+    };
+    assert_eq!(
+        events_in(&sections),
+        [
+            renamed("Draft", "Ready"),
+            renamed("Fix the crash on start", "Fix a crash on start"),
+        ]
+    );
+}
+
 #[test]
 fn approval_rules_a_gitlab_does_not_have_leave_the_reviewers() {
     let (connector, read, _) = connector();
@@ -403,6 +607,7 @@ fn a_merge_request_has_its_merge_box_reviewers_pipeline_and_comments() {
         Section::Reviews(reviews),
         Section::Checks(checks),
         Section::Discussion(discussion),
+        Section::Events(_),
     ] = sections.as_slice()
     else {
         panic!("unexpected sections: {sections:#?}");
@@ -1666,6 +1871,7 @@ fn an_issue_has_its_description_the_merge_requests_closing_it_and_its_comments()
         ),
     )
     .on(Method::Get, &format!("{base}/notes"), ok("[]", &[]))
+    .on(Method::Get, "/user", ok(r#"{"username": "me"}"#, &[]))
     .on(
         Method::Get,
         &format!("{base}/closed_by"),
@@ -1675,6 +1881,7 @@ fn an_issue_has_its_description_the_merge_requests_closing_it_and_its_comments()
             &[],
         ),
     );
+    no_resource_events(&read, base);
     let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&issue(4), None)).unwrap() else {
         panic!("details are always read");
     };
@@ -1696,6 +1903,7 @@ fn an_issue_has_its_description_the_merge_requests_closing_it_and_its_comments()
                 comments: Vec::new(),
                 total: Some(3),
             }),
+            Section::Events(Vec::new()),
         ]
     );
 }
@@ -1988,6 +2196,16 @@ fn merge_box_read(
     .on(Method::Get, base, ok(project, &[]))
     .on(Method::Get, &format!("{base}/merge_requests/12/notes"), ok("[]", &[]))
     .on(Method::Get, "/user", ok(r#"{"username": "me"}"#, &[]))
+    .on(
+        Method::Get,
+        &format!("{base}/merge_requests/12/resource_state_events"),
+        ok("[]", &[]),
+    )
+    .on(
+        Method::Get,
+        &format!("{base}/merge_requests/12/resource_label_events"),
+        ok("[]", &[]),
+    )
     .on(
         Method::Get,
         &format!("{base}/merge_requests/12/approval_state"),
@@ -2531,8 +2749,10 @@ fn an_issue_whose_closing_merge_requests_cannot_be_read_still_has_its_details() 
         ),
     )
     .on(Method::Get, &format!("{base}/notes"), ok("[]", &[]))
+    .on(Method::Get, "/user", ok(r#"{"username": "me"}"#, &[]))
     // Merge requests turned off in the project, or a Guest: refused.
     .on(Method::Get, &format!("{base}/closed_by"), status(403));
+    no_resource_events(&read, base);
     let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&issue(4), None)).unwrap() else {
         panic!("details are always read");
     };
@@ -2544,6 +2764,7 @@ fn an_issue_whose_closing_merge_requests_cannot_be_read_still_has_its_details() 
                 comments: Vec::new(),
                 total: Some(3),
             }),
+            Section::Events(Vec::new()),
         ]
     );
 }

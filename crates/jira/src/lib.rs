@@ -224,6 +224,8 @@ pub struct JiraConnector {
     write: Arc<dyn Transport>,
     /// The account's id (Cloud) or name (Server), asked once.
     me: Mutex<Option<String>>,
+    /// The account's key (Server), asked with [`me`](Self::me): what a ticket's changes name it by.
+    me_key: Mutex<Option<String>>,
     /// The site's cloud id, for the notifications feed: asked once.
     cloud_id: Mutex<Option<String>>,
 }
@@ -260,6 +262,7 @@ impl JiraConnector {
             read,
             write,
             me: Mutex::default(),
+            me_key: Mutex::default(),
             cloud_id: Mutex::default(),
         }
     }
@@ -274,8 +277,22 @@ impl JiraConnector {
         }
         let user: api::User = self.read.send(Request::get("/myself")).await?.json()?;
         let id = user.id().map(str::to_owned);
+        self.me_key
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone_from(&user.key);
         self.me.lock().unwrap_or_else(PoisonError::into_inner).clone_from(&id);
         Ok(id)
+    }
+
+    /// Everything that names the user: their id (Cloud) or name (Server), and their key (Server);
+    /// none without an account.
+    async fn my_names(&self) -> Result<Vec<String>> {
+        let Some(id) = self.me().await? else {
+            return Ok(Vec::new());
+        };
+        let key = self.me_key.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        Ok(std::iter::once(id).chain(key).collect())
     }
 }
 

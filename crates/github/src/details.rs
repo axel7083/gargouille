@@ -3,11 +3,11 @@
 use std::collections::HashMap;
 
 use gargouille_model::{
-    Branch, ChangeSize, Check, CheckConclusion, CheckStatus, CheckStep, Comment, Discussion, Fact, ItemKey, Link,
-    MergeMessage, MergeMethod, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, ReviewState,
-    RuleState, Section, Timestamp,
+    Branch, ChangeSize, Check, CheckConclusion, CheckStatus, CheckStep, Comment, Discussion, Fact, Happened, ItemKey,
+    Link, MergeMessage, MergeMethod, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review,
+    ReviewState, RuleState, Section, SourceEvent, Timestamp,
 };
-use gargouille_source::http::{Method, Request, Transport};
+use gargouille_source::http::{Method, Request, Transport, last_pages};
 use gargouille_source::{Error, Fetched, Result, Validator};
 
 use crate::me::Me;
@@ -17,6 +17,8 @@ use crate::{GitHubConnector, KIND, api};
 const COMMENTS: usize = gargouille_model::LATEST_COMMENTS;
 /// Pages read at most for one list (reviews, check runs): 1 000 entries.
 const MAX_PAGES: usize = 10;
+/// A page of a timeline: the most GitHub gives.
+const TIMELINE_PAGE: usize = 100;
 
 /// What identifies a version of a pull request's details: the `ETag`s of the pull request and
 /// of its head's check runs and status, and that head. A new review or comment changes the pull
@@ -91,7 +93,8 @@ pub(crate) async fn pull_request(
         Err(error) => return Err(error),
     };
     let open = pull.state == "open" && !pull.merged;
-    let (reviews, settings, comments, rules) = futures::try_join!(
+    let owner = repository.split('/').next().unwrap_or_default();
+    let (reviews, settings, comments, rules, events) = futures::try_join!(
         pages::<api::Review, Vec<api::Review>>(
             transport,
             Request::get(format!("{base}/pulls/{number}/reviews")).query("per_page", "100"),
@@ -100,6 +103,7 @@ pub(crate) async fn pull_request(
         get::<api::RepositorySettings>(transport, Request::get(base.clone())),
         comments(transport, &base, number),
         merge_rules(connector, repository, number, open),
+        events(transport, &base, number, me.as_deref(), owner),
     )?;
     let commit = format!("{base}/commits/{}", pull.head.sha);
     let (runs, statuses) = futures::try_join!(
@@ -121,7 +125,6 @@ pub(crate) async fn pull_request(
             files: pull.changed_files,
         }),
     ];
-    let owner = repository.split('/').next().unwrap_or_default();
     let reviews = reviews_of(&pull, reviews, me.as_deref(), owner);
     let checks: Vec<Check> = runs
         .into_iter()
@@ -138,6 +141,7 @@ pub(crate) async fn pull_request(
         comments,
         total: Some(pull.comments.saturating_add(pull.review_comments)),
     }));
+    sections.push(Section::Events(events));
     let validator = match (pull_etag, runs_etag, status_etag) {
         (Some(pull_etag), Some(runs), Some(status)) => Some(
             PullVersion {
@@ -184,9 +188,17 @@ pub(crate) async fn issue(
         return Ok(Fetched::Unchanged);
     }
     let issue: api::Issue = response.json()?;
-    let (comments, closing) = futures::try_join!(
+    // Which events are the user's; without an account (public data), none.
+    let me = match connector.me().await {
+        Ok(me) => Some(me),
+        Err(Error::Unauthorized(_)) => None,
+        Err(error) => return Err(error),
+    };
+    let owner = repository.split('/').next().unwrap_or_default();
+    let (comments, closing, events) = futures::try_join!(
         comments(transport, &base, number),
         closing_changes(connector, repository, number),
+        events(transport, &base, number, me.as_deref(), owner),
     )?;
     let mut sections = vec![Section::Description(issue.body)];
     if !closing.is_empty() {
@@ -196,6 +208,7 @@ pub(crate) async fn issue(
         comments,
         total: Some(issue.comments),
     }));
+    sections.push(Section::Events(events));
     Ok(Fetched::Fresh {
         value: sections,
         validator: response.etag().map(|etag| Validator(etag.to_owned())),
@@ -280,24 +293,12 @@ async fn pages_with_etag<T, P: serde::de::DeserializeOwned>(
 /// The latest [`COMMENTS`] comments. GitHub lists them oldest first: read the last page, and the
 /// one before when the last is short.
 async fn comments(transport: &dyn Transport, base: &str, number: u64) -> Result<Vec<Comment>> {
-    let first = transport
-        .send(Request::get(format!("{base}/issues/{number}/comments")).query("per_page", COMMENTS.to_string()))
-        .await?;
-    let mut page: Vec<api::Comment> = match first.last_page() {
-        Some(last) => {
-            let last = transport.send(Request::get(last)).await?;
-            let mut page: Vec<api::Comment> = last.json()?;
-            if page.len() < COMMENTS
-                && let Some(previous) = last.prev_page()
-            {
-                let mut before: Vec<api::Comment> = transport.send(Request::get(previous)).await?.json()?;
-                before.append(&mut page);
-                page = before;
-            }
-            page
-        }
-        None => first.json()?,
-    };
+    let mut page: Vec<api::Comment> = last_pages(
+        transport,
+        Request::get(format!("{base}/issues/{number}/comments")).query("per_page", COMMENTS.to_string()),
+        COMMENTS,
+    )
+    .await?;
     let skip = page.len().saturating_sub(COMMENTS);
     page.drain(..skip);
     Ok(page
@@ -314,6 +315,148 @@ async fn comments(transport: &dyn Transport, base: &str, number: u64) -> Result<
             at: Timestamp::parse(&comment.created_at).unwrap_or(Timestamp(0)),
         })
         .collect())
+}
+
+/// The latest events of issue or pull request `number`, oldest first, from its timeline (its end:
+/// the last two pages); the user's (`me`) said so, a team of `owner` asked theirs when known.
+async fn events(
+    transport: &dyn Transport,
+    base: &str,
+    number: u64,
+    me: Option<&Me>,
+    owner: &str,
+) -> Result<Vec<SourceEvent>> {
+    let timeline: Vec<api::TimelineEvent> = last_pages(
+        transport,
+        Request::get(format!("{base}/issues/{number}/timeline")).query("per_page", TIMELINE_PAGE.to_string()),
+        TIMELINE_PAGE,
+    )
+    .await?;
+    Ok(gargouille_model::latest_events(timeline_events(timeline, me, owner)))
+}
+
+/// What `timeline` tells, in its order: comments left out (the discussion's), and reviews only
+/// commenting with them; commits one after the other are one push.
+fn timeline_events(timeline: Vec<api::TimelineEvent>, me: Option<&Me>, owner: &str) -> Vec<SourceEvent> {
+    let is_me = |login: &str| me.is_some_and(|me| me.is(login));
+    let mut events: Vec<SourceEvent> = Vec::new();
+    for entry in timeline {
+        if entry.event == "committed" {
+            push_commit(&mut events, entry);
+            continue;
+        }
+        let Some((actor, when, what)) = timeline_event(entry, me, owner) else {
+            continue;
+        };
+        let Some(at) = when.as_deref().and_then(Timestamp::parse) else {
+            continue;
+        };
+        events.push(SourceEvent {
+            by_me: !actor.is_empty() && is_me(&actor),
+            actor,
+            at,
+            what,
+        });
+    }
+    events
+}
+
+/// A commit of the timeline: one more of the push just before it by the same author, or a push
+/// of its own.
+fn push_commit(events: &mut Vec<SourceEvent>, entry: api::TimelineEvent) {
+    let at = [entry.committer.as_ref(), entry.author.as_ref()]
+        .into_iter()
+        .flatten()
+        .find_map(|person| person.date.as_deref().and_then(Timestamp::parse));
+    let name = entry.author.map_or_else(String::new, |author| author.name);
+    if let Some(last) = events.last_mut()
+        && let Happened::Pushed { commits } = &mut last.what
+        && last.actor == name
+    {
+        *commits = commits.saturating_add(1);
+        if let Some(at) = at {
+            last.at = at;
+        }
+        return;
+    }
+    if let Some(at) = at {
+        events.push(SourceEvent {
+            actor: name,
+            by_me: false,
+            at,
+            what: Happened::Pushed { commits: 1 },
+        });
+    }
+}
+
+/// Who did what `entry` tells, when (as GitHub writes it), and what; `None` for what is not an
+/// event of ours (a comment, a review only commenting, a subscription).
+fn timeline_event(
+    entry: api::TimelineEvent,
+    me: Option<&Me>,
+    owner: &str,
+) -> Option<(String, Option<String>, Happened)> {
+    let is_me = |login: &str| me.is_some_and(|me| me.is(login));
+    let login = |user: Option<api::User>| user.map_or_else(String::new, |user| user.login);
+    let what = match entry.event.as_str() {
+        "reviewed" => {
+            let verdict = match entry.state.as_deref() {
+                Some("approved") => ReviewState::Approved,
+                Some("changes_requested") => ReviewState::ChangesRequested,
+                Some("dismissed") => ReviewState::Dismissed,
+                _ => return None,
+            };
+            return Some((login(entry.user), entry.submitted_at, Happened::Reviewed { verdict }));
+        }
+        kind @ ("review_requested" | "review_request_removed") => {
+            let (reviewer, of_me) = match (entry.requested_reviewer, entry.requested_team) {
+                (Some(user), _) => (user.login.clone(), is_me(&user.login)),
+                (None, Some(team)) => (
+                    format!("@{}", team.slug),
+                    // What happened says only what is known: a team of theirs, not one that may be.
+                    me.is_some_and(|me| me.in_team(owner, &team.slug)),
+                ),
+                (None, None) => return None,
+            };
+            if kind == "review_requested" {
+                Happened::ReviewRequested { reviewer, of_me }
+            } else {
+                Happened::ReviewRequestRemoved { reviewer, of_me }
+            }
+        }
+        kind @ ("labeled" | "unlabeled") => {
+            let label = entry.label?.name;
+            if kind == "labeled" {
+                Happened::Labelled { label }
+            } else {
+                Happened::Unlabelled { label }
+            }
+        }
+        kind @ ("assigned" | "unassigned") => {
+            let assignee = entry.assignee?.login;
+            let to_me = is_me(&assignee);
+            if kind == "assigned" {
+                Happened::Assigned { assignee, to_me }
+            } else {
+                Happened::Unassigned { assignee, to_me }
+            }
+        }
+        "renamed" => {
+            let rename = entry.rename?;
+            Happened::Renamed {
+                from: rename.from,
+                to: rename.to,
+            }
+        }
+        "head_ref_force_pushed" => Happened::ForcePushed,
+        "closed" => Happened::Closed,
+        "reopened" => Happened::Reopened,
+        "merged" => Happened::Merged,
+        "ready_for_review" => Happened::MarkedReady,
+        "convert_to_draft" => Happened::MarkedDraft,
+        _ => return None,
+    };
+    Some((login(entry.actor), entry.created_at, what))
 }
 
 fn fact(label: &str, value: &str) -> Fact {

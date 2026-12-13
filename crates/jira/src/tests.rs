@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use futures::executor::block_on;
-use gargouille_model::{ItemKey, ItemState, ItemType, Reason, Relation, Section, Timestamp, Transition};
+use gargouille_model::{Happened, ItemKey, ItemState, ItemType, Reason, Relation, Section, Timestamp, Transition};
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
 use gargouille_source::{
@@ -166,7 +166,8 @@ fn a_feed_without_its_query_says_so() {
 #[test]
 fn a_ticket_has_its_description_facts_links_and_comments() {
     let (connector, read) = connector(Api::Cloud, true);
-    read.on(Method::Get, "/issue/OCPBUGS-12", ok(fixture!("cloud-issue.json"), &[]));
+    read.on(Method::Get, "/issue/OCPBUGS-12", ok(fixture!("cloud-issue.json"), &[]))
+        .on(Method::Get, "/myself", ok(ME, &[]));
     let key = ItemKey::ticket("jira", "acme.atlassian.net", "OCPBUGS-12");
 
     let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&key, None)).unwrap() else {
@@ -179,17 +180,23 @@ fn a_ticket_has_its_description_facts_links_and_comments() {
         Section::Links(links),
         Section::Discussion(discussion),
         Section::Transitions(transitions),
+        Section::Events(_),
     ] = sections.as_slice()
     else {
         panic!("unexpected sections: {sections:#?}");
     };
     assert_eq!(discussion.total, Some(12), "as Jira counts them, past those embedded");
     let comments = &discussion.comments;
+    let asked = read
+        .sent()
+        .into_iter()
+        .find(|request| request.path == "/issue/OCPBUGS-12")
+        .unwrap();
     assert!(
-        read.sent()[0]
+        asked
             .query
-            .contains(&("expand".to_owned(), "transitions".to_owned())),
-        "read with where it may move"
+            .contains(&("expand".to_owned(), "transitions,changelog".to_owned())),
+        "read with where it may move, and what happened to it"
     );
     assert_eq!(
         transitions,
@@ -505,9 +512,169 @@ fn without_an_account_nothing_is_written() {
 }
 
 #[test]
+fn a_tickets_events_come_from_its_changelog_oldest_first() {
+    let (connector, read) = connector(Api::Cloud, true);
+    read.on(Method::Get, "/issue/OCPBUGS-12", ok(fixture!("cloud-issue.json"), &[]))
+        .on(Method::Get, "/myself", ok(ME, &[]));
+    let key = ItemKey::ticket("jira", "acme.atlassian.net", "OCPBUGS-12");
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&key, None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    let events: Vec<_> = sections
+        .iter()
+        .find_map(|section| match section {
+            Section::Events(events) => Some(events),
+            _ => None,
+        })
+        .expect("an events section")
+        .iter()
+        .map(|event| (event.actor.as_str(), event.by_me, event.what.clone()))
+        .collect();
+    assert_eq!(
+        events,
+        [
+            (
+                "Rae",
+                false,
+                Happened::Renamed {
+                    from: "Console crash".into(),
+                    to: "Console crashes on login".into()
+                }
+            ),
+            (
+                "Rae",
+                false,
+                Happened::Assigned {
+                    assignee: "Me".into(),
+                    to_me: true
+                }
+            ),
+            ("Rae", false, Happened::Unlabelled { label: "wip".into() }),
+            (
+                "Rae",
+                false,
+                Happened::Labelled {
+                    label: "regression".into()
+                }
+            ),
+            (
+                "Rae",
+                false,
+                Happened::Changed {
+                    field: "priority".into(),
+                    to: "Major".into()
+                }
+            ),
+            (
+                "Me",
+                true,
+                Happened::Moved {
+                    from: "To Do".into(),
+                    to: "In Progress".into()
+                }
+            ),
+        ],
+        "the description and the rank are not events worth showing"
+    );
+}
+
+#[test]
+fn a_server_tickets_changelog_knows_the_user_by_their_key_and_names_its_fields() {
+    let (connector, read) = connector(Api::Server, true);
+    let issue = serde_json::json!({
+        "key": "KEY-1",
+        "fields": {"summary": "Release", "status": {"name": "Open"}},
+        "changelog": {"histories": [
+            {"author": {"name": "rae", "key": "JIRAUSER1", "displayName": "Rae"},
+             "created": "2026-11-28T10:00:00.000+0000",
+             "items": [
+                {"field": "assignee", "from": null, "fromString": null, "to": "JIRAUSER10100", "toString": "Ada Lovelace"},
+                {"field": "issuetype", "fromString": "Task", "toString": "Bug"},
+                {"field": "duedate", "fromString": null, "toString": "2026-12-20"},
+                {"field": "Fix Version", "from": null, "fromString": null, "to": "10", "toString": "4.18"},
+                {"field": "Fix Version", "from": "9", "fromString": "4.17", "to": null, "toString": null},
+                {"field": "Component", "fromString": null, "toString": "console"},
+                {"field": "Sprint", "fromString": "Sprint 1", "toString": "Sprint 1, Sprint 2"}
+             ]},
+            {"author": {"name": "ada", "key": "JIRAUSER10100", "displayName": "Ada Lovelace"},
+             "created": "2026-11-29T10:00:00.000+0000",
+             "items": [{"field": "priority", "fromString": "Major", "toString": null}]}
+        ]}
+    });
+    read.on(Method::Get, "/issue/KEY-1", ok(&issue.to_string(), &[])).on(
+        Method::Get,
+        "/myself",
+        ok(
+            r#"{"name": "ada", "key": "JIRAUSER10100", "displayName": "Ada Lovelace"}"#,
+            &[],
+        ),
+    );
+    let key = ItemKey::ticket("jira", "issues.example.com", "KEY-1");
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&key, None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    let events: Vec<_> = sections
+        .iter()
+        .find_map(|section| match section {
+            Section::Events(events) => Some(events),
+            _ => None,
+        })
+        .expect("an events section")
+        .iter()
+        .map(|event| (event.by_me, event.what.clone()))
+        .collect();
+    let field = |field: &str, to: &str| Happened::Changed {
+        field: field.into(),
+        to: to.into(),
+    };
+    assert_eq!(
+        events,
+        [
+            (
+                false,
+                Happened::Assigned {
+                    assignee: "Ada Lovelace".into(),
+                    to_me: true
+                }
+            ),
+            (false, field("type", "Bug")),
+            (false, field("due date", "2026-12-20")),
+            (
+                false,
+                Happened::Added {
+                    field: "fix versions".into(),
+                    value: "4.18".into()
+                }
+            ),
+            (
+                false,
+                Happened::Removed {
+                    field: "fix versions".into(),
+                    value: "4.17".into()
+                }
+            ),
+            (
+                false,
+                Happened::Added {
+                    field: "components".into(),
+                    value: "console".into()
+                }
+            ),
+            (true, field("priority", "")),
+        ],
+        "Server names the user by their key in a change, by their name as an author; fields as the facts name them"
+    );
+}
+
+#[test]
 fn a_ticket_whose_comments_jira_does_not_give_has_no_count() {
     let (connector, read) = connector(Api::Cloud, true);
-    read.on(Method::Get, "/issue/OCPBUGS-7", ok(fixture!("ticket-7.json"), &[]));
+    read.on(Method::Get, "/issue/OCPBUGS-7", ok(fixture!("ticket-7.json"), &[]))
+        .on(Method::Get, "/myself", ok(ME, &[]));
 
     let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&ticket("OCPBUGS-7"), None)).unwrap()
     else {

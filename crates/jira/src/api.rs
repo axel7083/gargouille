@@ -30,6 +30,38 @@ pub(crate) struct Issue {
     /// Where it may move next, when asked for (`expand=transitions`).
     #[serde(default, deserialize_with = "null_as_default")]
     pub transitions: Vec<Transition>,
+    /// What happened to it, when asked for (`expand=changelog`).
+    pub changelog: Option<Changelog>,
+}
+
+/// A ticket's changes (Cloud gives the latest first, Server the oldest).
+#[derive(Debug, Deserialize)]
+pub(crate) struct Changelog {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub histories: Vec<History>,
+}
+
+/// The fields one person changed at once.
+#[derive(Debug, Deserialize)]
+pub(crate) struct History {
+    pub author: Option<User>,
+    pub created: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub items: Vec<HistoryItem>,
+}
+
+/// A field changed: its values before and after, as ids (`from`, `to`) and as words.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HistoryItem {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub field: String,
+    pub from: Option<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub from_string: String,
+    pub to: Option<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub to_string: String,
 }
 
 /// A move a ticket's workflow offers the reader.
@@ -97,6 +129,9 @@ pub(crate) struct Named {
 pub(crate) struct User {
     pub account_id: Option<String>,
     pub name: Option<String>,
+    /// Server's key for them (`JIRAUSER10100` on Data Center 8+): what a ticket's changes name
+    /// them by, apart from their name.
+    pub key: Option<String>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub display_name: String,
     /// What kind of account (Cloud): `atlassian` (a person), `app` (an app's: a bot), `customer`.

@@ -26,7 +26,7 @@ use gpui_kit::{
 
 use super::attachments::{self, SentAttachment};
 use super::panel::SessionPanel;
-use crate::item::{BriefCard, ItemPanel};
+use crate::item::{BriefCard, EventShown, ItemPanel, Lead};
 use crate::text;
 
 /// One row of a conversation.
@@ -87,6 +87,9 @@ pub(crate) enum ConvRow {
     },
     /// The conversation was compacted.
     Compaction { seq: i64, text: SharedString },
+    /// What happened to the item the conversation is about, as its source tells: the `n`-th of
+    /// its events, before its brief.
+    Happened(usize, EventShown),
     /// The brief of the item the conversation is about, as far as its height goes. The card is
     /// the item panel's, drawn as it is now.
     Brief(BriefCard),
@@ -193,22 +196,60 @@ pub(crate) fn rows(
     rows
 }
 
-/// `rows` led by the brief `drawn`, when there is one: before the turns, after the marker of
-/// earlier ones.
-pub(crate) fn lead(mut rows: Vec<ConvRow>, drawn: Option<BriefCard>) -> Vec<ConvRow> {
-    if let Some(drawn) = drawn {
-        let at = usize::from(matches!(rows.first(), Some(ConvRow::Earlier { .. })));
-        rows.insert(at, ConvRow::Brief(drawn));
-    }
+/// `rows` led by what leads the item's timeline (`lead`): its events, then its brief when there
+/// is one, before the turns, after the marker of earlier ones.
+pub(crate) fn lead(mut rows: Vec<ConvRow>, lead: Lead) -> Vec<ConvRow> {
+    let at = usize::from(matches!(rows.first(), Some(ConvRow::Earlier { .. })));
+    let events = lead
+        .events
+        .into_iter()
+        .enumerate()
+        .map(|(n, event)| ConvRow::Happened(n, event));
+    let leading: Vec<ConvRow> = events.chain(lead.brief.map(ConvRow::Brief)).collect();
+    rows.splice(at..at, leading);
     rows
 }
 
-/// The brief leading `rows`, as [`lead`] put it.
-pub(crate) fn led_by(rows: &[ConvRow]) -> Option<BriefCard> {
-    rows.iter().take(2).find_map(|row| match row {
-        ConvRow::Brief(drawn) => Some(*drawn),
-        _ => None,
-    })
+/// `lead` without the source's events the conversation tells already (`entries`): each act of the
+/// user's on `home` it holds (a session's item event: "You approved") is the one source event of
+/// the same act by the user nearest to it in time, told once, among the turns where it happened.
+pub(crate) fn untold(mut lead: Lead, entries: &[TranscriptEntry], home: Option<&ItemKey>) -> Lead {
+    let Some(home) = home else { return lead };
+    for entry in entries {
+        let Entry::ItemEvent(event) = &entry.entry else {
+            continue;
+        };
+        if &event.item != home {
+            continue;
+        }
+        let nearest = lead
+            .events
+            .iter()
+            .enumerate()
+            .filter(|(_, shown)| shown.by_me && shown.what.is_act(&event.action))
+            .min_by_key(|(_, shown)| (shown.at.0 - entry.at.0).abs())
+            .map(|(at, _)| at);
+        if let Some(at) = nearest {
+            lead.events.remove(at);
+        }
+    }
+    lead
+}
+
+/// What leads `rows`, as [`lead`] put it.
+pub(crate) fn led_by(rows: &[ConvRow]) -> Lead {
+    let mut led = Lead::default();
+    for row in rows.iter().skip_while(|row| matches!(row, ConvRow::Earlier { .. })) {
+        match row {
+            ConvRow::Happened(_, event) => led.events.push(event.clone()),
+            ConvRow::Brief(drawn) => {
+                led.brief = Some(*drawn);
+                break;
+            }
+            _ => break,
+        }
+    }
+    led
 }
 
 /// The row of `entry`, one that is not a step of a trace.
@@ -418,10 +459,10 @@ pub(crate) fn splice(old: &[ConvRow], new: &[ConvRow]) -> Option<(std::ops::Rang
 }
 
 /// Where the reader at `top` of `old` is in `new`, rows having come before: on the same row, as
-/// far into it (on the first entry held when they were on the marker or the brief above it, which
-/// stay on top). `None` when no row they saw is in `new`.
+/// far into it (on the first entry held when they were on the marker, the item's events or its
+/// brief above it, which stay on top). `None` when no row they saw is in `new`.
 pub(crate) fn kept_place(old: &[ConvRow], new: &[ConvRow], top: ListOffset) -> Option<ListOffset> {
-    let on_top = |row: &ConvRow| matches!(row, ConvRow::Earlier { .. } | ConvRow::Brief(_));
+    let on_top = |row: &ConvRow| matches!(row, ConvRow::Earlier { .. } | ConvRow::Happened(..) | ConvRow::Brief(_));
     let (from, offset_in_item) = if old.get(top.item_ix).is_some_and(on_top) {
         let held = old.iter().skip(top.item_ix).take_while(|row| on_top(row)).count();
         (top.item_ix + held, Pixels::ZERO)
@@ -543,6 +584,7 @@ pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, _window: &mut Window,
         ConvRow::Compaction { seq, text: said } => {
             Marker::divider(entry_id("compaction", *seq), said.clone()).into_any_element()
         }
+        ConvRow::Happened(n, event) => event.marker(*n, Timestamp::now()).into_any_element(),
         ConvRow::Brief(_) => context
             .brief
             .as_ref()
@@ -812,6 +854,117 @@ mod tests {
         }
     }
 
+    /// A lead of the brief's card `brief` alone.
+    fn briefed(brief: Option<BriefCard>) -> Lead {
+        Lead {
+            events: Vec::new(),
+            brief,
+        }
+    }
+
+    fn happened(minute: i64, said: &str) -> EventShown {
+        EventShown {
+            at: Timestamp(minute * 60_000),
+            icon: IconName::Eye,
+            text: said.to_owned().into(),
+            by_me: false,
+            what: gargouille_model::Happened::ForcePushed,
+        }
+    }
+
+    /// The user's approval, as its source tells it at `minute`.
+    fn approval(minute: i64) -> EventShown {
+        EventShown {
+            by_me: true,
+            what: gargouille_model::Happened::Reviewed {
+                verdict: gargouille_model::ReviewState::Approved,
+            },
+            ..happened(minute, "You approved")
+        }
+    }
+
+    #[test]
+    fn what_the_conversation_tells_the_user_did_is_not_told_again_before_the_brief() {
+        let home = ItemKey::change("github", "github.com", "acme/widget", 12);
+        let approved = |seq, minute: i64, item: &ItemKey| TranscriptEntry {
+            at: Timestamp(minute * 60_000),
+            ..entry(
+                seq,
+                Entry::ItemEvent(gargouille_model::ItemEvent {
+                    item: item.clone(),
+                    action: UserAction::Approved,
+                }),
+            )
+        };
+        let asked = happened(1, "ada requested your review");
+        let lead = Lead {
+            events: vec![asked.clone(), approval(2), approval(40)],
+            brief: None,
+        };
+        // Approved in Gargouille at 41: the source's approval at 40 is that one, told among the
+        // turns; the one at 2 was given elsewhere and stays.
+        let told = untold(lead.clone(), &[approved(1, 41, &home)], Some(&home));
+        assert_eq!(told.events, [asked.clone(), approval(2)]);
+        // On another item, or someone else's approval: nothing is left out.
+        let other = ItemKey::change("github", "github.com", "acme/widget", 13);
+        assert_eq!(untold(lead.clone(), &[approved(1, 41, &other)], Some(&home)), lead);
+        let theirs = Lead {
+            events: vec![EventShown {
+                by_me: false,
+                ..approval(40)
+            }],
+            brief: None,
+        };
+        assert_eq!(untold(theirs.clone(), &[approved(1, 41, &home)], Some(&home)), theirs);
+        // Each act told is one event of the source's: two approvals here leave none.
+        let twice = untold(lead, &[approved(1, 41, &home), approved(2, 3, &home)], Some(&home));
+        assert_eq!(twice.events, [asked]);
+    }
+
+    #[test]
+    fn the_items_events_lead_before_its_brief_in_their_order() {
+        let entries = [message(4, MessageRole::User, "hi")];
+        let events = vec![happened(1, "ada requested your review"), happened(2, "You approved")];
+        let brief = Some(BriefCard::Pending);
+        let led = lead(
+            rows(&entries, true, false, false, &HashMap::new(), &|_| None),
+            Lead {
+                events: events.clone(),
+                brief,
+            },
+        );
+        assert!(matches!(led[0], ConvRow::Earlier { .. }));
+        assert_eq!(led[1], ConvRow::Happened(0, events[0].clone()));
+        assert_eq!(led[2], ConvRow::Happened(1, events[1].clone()));
+        assert_eq!(led[3], ConvRow::Brief(BriefCard::Pending));
+        assert!(matches!(led[4], ConvRow::User { seq: 4, .. }));
+        assert_eq!(
+            led_by(&led),
+            Lead {
+                events: events.clone(),
+                brief
+            }
+        );
+        // Without a brief, the events alone lead.
+        let alone = lead(
+            rows(&entries, false, false, false, &HashMap::new(), &|_| None),
+            Lead {
+                events: events.clone(),
+                brief: None,
+            },
+        );
+        assert_eq!(alone.len(), 3);
+        assert_eq!(led_by(&alone).events, events);
+        // A new event comes after the others: only it is added.
+        let mut more = events.clone();
+        more.push(happened(3, "ada pushed 1 commit"));
+        let next = lead(
+            rows(&entries, true, false, false, &HashMap::new(), &|_| None),
+            Lead { events: more, brief },
+        );
+        assert_eq!(splice(&led, &next), Some((3..3, 1)));
+    }
+
     #[test]
     fn the_brief_leads_the_turns_after_the_earlier_marker() {
         let written = |id, actions| BriefCard::Written { id, actions };
@@ -821,32 +974,32 @@ mod tests {
         ];
         let led = lead(
             rows(&entries, false, false, false, &HashMap::new(), &|_| None),
-            Some(written(7, 2)),
+            briefed(Some(written(7, 2))),
         );
         assert_eq!(led[0], ConvRow::Brief(written(7, 2)));
         assert_eq!(led.len(), 3);
-        assert_eq!(led_by(&led), Some(written(7, 2)));
+        assert_eq!(led_by(&led), briefed(Some(written(7, 2))));
         // Earlier entries to read: the marker stays first, at the top.
         let led = lead(
             rows(&entries, true, false, false, &HashMap::new(), &|_| None),
-            Some(written(7, 0)),
+            briefed(Some(written(7, 0))),
         );
         assert!(matches!(led[0], ConvRow::Earlier { .. }));
         assert_eq!(led[1], ConvRow::Brief(written(7, 0)));
         // No brief: the rows as they were.
         let plain = rows(&entries, false, false, false, &HashMap::new(), &|_| None);
-        assert_eq!(lead(plain.clone(), None), plain);
-        assert_eq!(led_by(&plain), None);
+        assert_eq!(lead(plain.clone(), Lead::default()), plain);
+        assert_eq!(led_by(&plain), Lead::default());
         // A new brief replaces only its row.
         let (old, new) = (
-            lead(plain.clone(), Some(written(7, 0))),
-            lead(plain.clone(), Some(written(8, 1))),
+            lead(plain.clone(), briefed(Some(written(7, 0)))),
+            lead(plain.clone(), briefed(Some(written(8, 1)))),
         );
         assert_eq!(splice(&old, &new), Some((0..1, 1)));
         // So does the brief written in place of its card being written.
         let (old, new) = (
-            lead(plain.clone(), Some(BriefCard::Pending)),
-            lead(plain, Some(written(8, 1))),
+            lead(plain.clone(), briefed(Some(BriefCard::Pending))),
+            lead(plain, briefed(Some(written(8, 1)))),
         );
         assert_eq!(splice(&old, &new), Some((0..1, 1)));
     }
@@ -1074,8 +1227,14 @@ mod tests {
             links: Vec::new(),
             attachments: Vec::new(),
         };
-        let brief = Some(BriefCard::Written { id: 7, actions: 1 });
-        let old = lead(vec![ConvRow::Earlier { loading: false }, user(10), user(11)], brief);
+        let brief = Lead {
+            events: vec![happened(1, "ada requested your review")],
+            brief: Some(BriefCard::Written { id: 7, actions: 1 }),
+        };
+        let old = lead(
+            vec![ConvRow::Earlier { loading: false }, user(10), user(11)],
+            brief.clone(),
+        );
         let at = |item_ix, offset: f32| ListOffset {
             item_ix,
             offset_in_item: Pixels::from(offset),
@@ -1089,15 +1248,16 @@ mod tests {
                 user(10),
                 user(11),
             ],
-            brief,
+            brief.clone(),
         );
-        assert_eq!(kept_place(&old, &more, at(0, 4.)), Some(at(4, 0.)), "from the marker");
-        assert_eq!(kept_place(&old, &more, at(1, 4.)), Some(at(4, 0.)), "from the brief");
+        assert_eq!(kept_place(&old, &more, at(0, 4.)), Some(at(5, 0.)), "from the marker");
+        assert_eq!(kept_place(&old, &more, at(1, 4.)), Some(at(5, 0.)), "from an event");
+        assert_eq!(kept_place(&old, &more, at(2, 4.)), Some(at(5, 0.)), "from the brief");
         let all = lead(vec![user(1), user(2), user(10), user(11)], brief);
-        assert_eq!(kept_place(&old, &all, at(0, 4.)), Some(at(3, 0.)));
+        assert_eq!(kept_place(&old, &all, at(0, 4.)), Some(at(4, 0.)));
         assert_eq!(
-            kept_place(&old, &all, at(2, 7.)),
-            Some(at(3, 7.)),
+            kept_place(&old, &all, at(3, 7.)),
+            Some(at(4, 7.)),
             "on a message: as far in"
         );
     }

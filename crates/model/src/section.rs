@@ -25,6 +25,158 @@ pub enum Section {
     Description(String),
     /// Where a ticket may move next along its workflow, as the source offers it to the reader.
     Transitions(Vec<Transition>),
+    /// What happened to it, as its source tells: a review asked, an approval, a push, a label
+    /// added. The latest [`LATEST_EVENTS`] at most, oldest first; comments are the discussion's.
+    Events(Vec<SourceEvent>),
+}
+
+/// Something that happened to an item, as its source tells.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceEvent {
+    /// Who did it, as the source names them; empty when it does not say.
+    pub actor: String,
+    /// The user did it.
+    #[serde(default)]
+    pub by_me: bool,
+    /// When.
+    pub at: Timestamp,
+    /// What happened.
+    pub what: Happened,
+}
+
+/// What happened to an item. Names and words in it are the source's (untrusted).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Happened {
+    /// A review was asked of `reviewer` (a person or a team); `of_me` when it is the user.
+    ReviewRequested {
+        /// Who is asked.
+        reviewer: String,
+        /// The user is.
+        of_me: bool,
+    },
+    /// A review asked of `reviewer` was withdrawn.
+    ReviewRequestRemoved {
+        /// Who was asked.
+        reviewer: String,
+        /// The user was.
+        of_me: bool,
+    },
+    /// A review was given, with its verdict.
+    Reviewed {
+        /// The verdict: approved, changes requested, commented, dismissed since.
+        verdict: ReviewState,
+    },
+    /// Commits were added to the change.
+    Pushed {
+        /// How many.
+        commits: u32,
+    },
+    /// The change's branch was force-pushed.
+    ForcePushed,
+    /// A label was added.
+    Labelled {
+        /// Its name.
+        label: String,
+    },
+    /// A label was removed.
+    Unlabelled {
+        /// Its name.
+        label: String,
+    },
+    /// Someone was assigned.
+    Assigned {
+        /// Who.
+        assignee: String,
+        /// The user was.
+        to_me: bool,
+    },
+    /// Someone was unassigned.
+    Unassigned {
+        /// Who.
+        assignee: String,
+        /// The user was.
+        to_me: bool,
+    },
+    /// Closed.
+    Closed,
+    /// Opened again.
+    Reopened,
+    /// Merged.
+    Merged,
+    /// A draft marked ready for review.
+    MarkedReady,
+    /// Made a draft.
+    MarkedDraft,
+    /// Its title changed.
+    Renamed {
+        /// The title it had.
+        from: String,
+        /// The title it has.
+        to: String,
+    },
+    /// It moved along its workflow.
+    Moved {
+        /// The status it left; empty when the source does not say.
+        from: String,
+        /// The status it reached.
+        to: String,
+    },
+    /// Another of its fields, one holding a single value, changed.
+    Changed {
+        /// The field, named as the item's facts name it: `priority`, `type`.
+        field: String,
+        /// Its new value; empty when cleared.
+        to: String,
+    },
+    /// A value was added to a field holding several: a fix version, a component.
+    Added {
+        /// The field, named as the item's facts name it: `fix versions`.
+        field: String,
+        /// The value added.
+        value: String,
+    },
+    /// A value was removed from a field holding several.
+    Removed {
+        /// The field, named as the item's facts name it.
+        field: String,
+        /// The value removed.
+        value: String,
+    },
+}
+
+impl Happened {
+    /// Whether it is what the user did in Gargouille as `action` says it: the same act, as its
+    /// source tells it once read again (an approval, a merge, a move to the same status).
+    #[must_use]
+    pub fn is_act(&self, action: &crate::UserAction) -> bool {
+        use crate::UserAction;
+        match (self, action) {
+            (
+                Self::Reviewed {
+                    verdict: ReviewState::Approved,
+                },
+                UserAction::Approved,
+            )
+            | (
+                Self::Reviewed {
+                    verdict: ReviewState::ChangesRequested,
+                },
+                UserAction::RequestedChanges,
+            )
+            | (
+                Self::Reviewed {
+                    verdict: ReviewState::Commented,
+                },
+                UserAction::Reviewed,
+            )
+            | (Self::Merged, UserAction::Merged { .. })
+            | (Self::MarkedReady, UserAction::MarkedReady)
+            | (Self::Closed, UserAction::Closed) => true,
+            (Self::Moved { to, .. }, UserAction::Moved { to: moved }) => to == moved,
+            _ => false,
+        }
+    }
 }
 
 /// A move a ticket's workflow offers.
@@ -508,6 +660,19 @@ impl Check {
 /// how many it has.
 pub const LATEST_COMMENTS: usize = 50;
 
+/// How many events a source's details keep at most ([`Section::Events`]): the latest.
+pub const LATEST_EVENTS: usize = 20;
+
+/// The latest [`LATEST_EVENTS`] of `events`, oldest first, whatever order the source gave them
+/// in (events at the same time keep theirs).
+#[must_use]
+pub fn latest_events(mut events: Vec<SourceEvent>) -> Vec<SourceEvent> {
+    events.sort_by_key(|event| event.at);
+    let skip = events.len().saturating_sub(LATEST_EVENTS);
+    events.drain(..skip);
+    events
+}
+
 /// How a change's checks stand, counted: what a list's row says of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChecksSummary {
@@ -622,6 +787,82 @@ pub fn reruns(sections: &[Section]) -> (Vec<crate::Action>, Vec<crate::Action>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn event(at: i64, what: Happened) -> SourceEvent {
+        SourceEvent {
+            actor: "ada".into(),
+            by_me: false,
+            at: Timestamp(at),
+            what,
+        }
+    }
+
+    #[test]
+    fn the_latest_events_are_kept_oldest_first() {
+        let events: Vec<SourceEvent> = (0..30)
+            .rev()
+            .map(|at| event(at, Happened::Pushed { commits: 1 }))
+            .collect();
+        let kept = latest_events(events);
+        assert_eq!(kept.len(), LATEST_EVENTS);
+        assert_eq!(kept.first().map(|event| event.at), Some(Timestamp(10)));
+        assert_eq!(kept.last().map(|event| event.at), Some(Timestamp(29)));
+    }
+
+    #[test]
+    fn an_event_is_the_act_the_user_did_in_gargouille_when_it_is_the_same() {
+        use crate::UserAction;
+        let approved = Happened::Reviewed {
+            verdict: ReviewState::Approved,
+        };
+        assert!(approved.is_act(&UserAction::Approved));
+        assert!(!approved.is_act(&UserAction::RequestedChanges));
+        assert!(Happened::Merged.is_act(&UserAction::Merged {
+            into: Some("main".into())
+        }));
+        assert!(Happened::MarkedReady.is_act(&UserAction::MarkedReady));
+        assert!(Happened::Closed.is_act(&UserAction::Closed));
+        let moved = Happened::Moved {
+            from: "To Do".into(),
+            to: "In Progress".into(),
+        };
+        assert!(moved.is_act(&UserAction::Moved {
+            to: "In Progress".into()
+        }));
+        assert!(!moved.is_act(&UserAction::Moved { to: "Done".into() }));
+        assert!(!Happened::Pushed { commits: 1 }.is_act(&UserAction::UpdatedBranch));
+    }
+
+    #[test]
+    fn events_read_back_as_written() {
+        let section = Section::Events(vec![
+            event(
+                1,
+                Happened::ReviewRequested {
+                    reviewer: "me".into(),
+                    of_me: true,
+                },
+            ),
+            event(
+                2,
+                Happened::Reviewed {
+                    verdict: ReviewState::Approved,
+                },
+            ),
+            event(
+                3,
+                Happened::Moved {
+                    from: "To Do".into(),
+                    to: "In Progress".into(),
+                },
+            ),
+        ]);
+        let json = serde_json::to_value(&section).unwrap();
+        assert_eq!(json["section"], "events");
+        assert_eq!(json["data"][0]["what"]["event"], "review_requested");
+        let read: Section = serde_json::from_value(json).unwrap();
+        assert_eq!(read, section);
+    }
 
     #[test]
     fn people_stored_before_avatars_still_read_without_one() {

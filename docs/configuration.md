@@ -92,6 +92,9 @@ clone_roots = ["/home/me/work", "/home/me/oss"] # where your git clones are look
 [appearance]
 theme = "dark"                  # "system" (the default), "light" or "dark"
 density = "comfortable"         # "compact" (the default) or "comfortable"
+text_size = 16                  # 12 to 18, in pixels (14, the default)
+code_font = "Red Hat Mono"      # an installed font (the bundled JetBrains Mono, the default)
+reduce_motion = true            # true or false (the system's, the default)
 ```
 
 A session started with several items chosen together (the inbox's selection, a view's) starts
@@ -114,13 +117,17 @@ your clones are not looked for. The paths are whole: `~` is not your home direct
 
 `[appearance]` is how every window looks, changed by Settings › Appearance and applied at once to
 every window. `theme = "system"` follows the desktop's light or dark while Gargouille runs;
-`density` is how tightly the lists and controls are packed. A default is no key. A Light or Dark
-theme is forced on the native windows too (their title bar, on macOS); System leaves them to the
-desktop.
+`density` is how tightly the lists and controls are packed. `text_size` is the size of body text:
+every text, space and control scales with it. `code_font` is the family diffs, terminals and code
+blocks are drawn in: Settings › Appearance offers the installed monospace fonts; a font no longer
+installed draws in JetBrains Mono, the file keeping its name. `reduce_motion` stops spinners and
+panels from animating; without it, Gargouille follows the system's setting while it runs. A default
+is no key (motion following the system included). A Light or Dark theme is forced on the native
+windows too (their title bar, on macOS); System leaves them to the desktop.
 
 Without the file, the defaults hold. A file without a `version`, with one there is none of, of
-another shape, with a `root` or a `clone_roots` path that is not absolute, a `theme` or `density` there is none
-of, or written by a newer Gargouille (its `version` is read first) is not read: Gargouille goes
+another shape, with a `root` or a `clone_roots` path that is not absolute, a `theme`, `density` or
+`text_size` there is none of, an empty `code_font`, or written by a newer Gargouille (its `version` is read first) is not read: Gargouille goes
 on with the defaults and never writes over it (Settings › Agents and Settings › Appearance say
 so, and why: changes there hold until it quits). Gargouille changes the file in place: your
 comments and the keys this version does not know (logged) stay.

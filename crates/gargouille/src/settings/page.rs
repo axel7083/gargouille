@@ -33,6 +33,8 @@ pub struct SettingsPageView {
     _background: Option<Subscription>,
     /// The AI providers' page: the select of the briefs' model.
     pub(super) model_select: Option<super::providers_page::ModelSelect>,
+    /// The Appearance page: its selects.
+    pub(super) appearance: Option<super::appearance_page::AppearanceSelects>,
     /// An agent's page: its "How it starts", edited.
     pub(super) start: Option<Entity<super::agent_start::StartEditor>>,
     _start: Option<Subscription>,
@@ -62,6 +64,8 @@ impl SettingsPageView {
             .map(|background| cx.observe(&background, |_, _, cx| cx.notify()));
         let model_select = (page == SettingsPage::Section(Section::Providers))
             .then(|| super::providers_page::ModelSelect::new(&settings, window, cx));
+        let appearance = (page == SettingsPage::Section(Section::Appearance))
+            .then(|| super::appearance_page::AppearanceSelects::new(&settings, window, cx));
         let start = match &page {
             SettingsPage::Agent(id) => {
                 let (settings, id) = (settings.clone(), id.clone());
@@ -77,6 +81,7 @@ impl SettingsPageView {
             _settings: observe,
             _background: background,
             model_select,
+            appearance,
             start,
             _start: start_changes,
         }
@@ -681,7 +686,10 @@ impl Render for SettingsPageView {
             SettingsPage::Section(Section::Providers) => self.providers(settings, cx),
             SettingsPage::Agent(id) => self.agent(settings, id, cx),
             SettingsPage::Section(Section::Notifications) => super::notifications_page::notifications(cx),
-            SettingsPage::Section(Section::Appearance) => super::appearance_page::appearance(settings, cx),
+            SettingsPage::Section(Section::Appearance) => self.appearance.as_ref().map_or_else(
+                || div().into_any_element(),
+                |selects| super::appearance_page::appearance(settings, selects, cx),
+            ),
         };
         div().size_full().flex().child(content)
     }

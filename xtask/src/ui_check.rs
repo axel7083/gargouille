@@ -25,12 +25,7 @@ const APP: &str = "crates/gargouille/src";
 /// (#110): exempt from both rules. An entry that no longer breaks a rule is an error: remove it.
 const NOT_YET_MOVED: &[&str] = &["crates/gargouille/src/lib.rs", "crates/gargouille/src/status/mod.rs"];
 
-/// Files still drawing code with `.typography(Typography::Mono)`, until they move to the user's
-/// code font (#685): exempt from that rule only. An entry that no longer breaks it is an error:
-/// remove it.
-const MONO_NOT_YET_MOVED: &[&str] = &["crates/gargouille/src/settings/agent_start.rs"];
-
-/// The rule [`MONO_NOT_YET_MOVED`] exempts from.
+/// Code drawn in the bundled family rather than the user's code font.
 const BUNDLED_MONO: &str =
     "code in the bundled family: use code_font(cx) or Label::code, which follow the user's code font";
 
@@ -170,16 +165,7 @@ pub fn check_ui(root: &Path) -> Result<()> {
                 continue;
             }
             let text = fs::read_to_string(&path).with_context(|| format!("reading {relative}"))?;
-            let mut findings = rules.check(&text, relative.starts_with(APP));
-            if MONO_NOT_YET_MOVED.contains(&relative.as_str()) {
-                let before = findings.len();
-                findings.retain(|finding| finding.rule != BUNDLED_MONO);
-                if findings.len() == before {
-                    report.push(format!(
-                        "xtask/src/ui_check.rs: MONO_NOT_YET_MOVED lists {relative}, which follows the rule now: remove it"
-                    ));
-                }
-            }
+            let findings = rules.check(&text, relative.starts_with(APP));
             if NOT_YET_MOVED.contains(&relative.as_str()) {
                 if !findings.is_empty() {
                     still_needed.push(relative);

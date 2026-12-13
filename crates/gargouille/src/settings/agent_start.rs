@@ -400,7 +400,7 @@ fn command_row(
             .gap(Space::Sm)
             .child(
                 Input::new("agent-start-command-input", input, text("settings.agent.start.command"))
-                    .typography(Typography::Mono)
+                    .code_font(cx)
                     .invalid(state.error.is_some())
                     .w(Width::Margin),
             )
@@ -475,9 +475,8 @@ fn not_found(row: Item, editor: &Entity<StartEditor>, agent: &AgentConfig, cx: &
             .gap(Space::Xs)
             .child(Label::secondary(text("settings.agent.start.install")).id("agent-start-install-words"))
             .child(
-                Label::new(install)
+                Label::code(install)
                     .id("agent-start-install")
-                    .typography(Typography::Mono)
                     .text_color(cx.colors().muted_foreground),
             )
             .child(
@@ -1009,7 +1008,7 @@ fn render_variable(form: &Entity<VariableForm>, cx: &App) -> AnyElement {
         .error(state.name_error.clone())
         .control(
             Input::new("agent-variable-name", &state.name, text("settings.agent.variable.name"))
-                .typography(Typography::Mono)
+                .code_font(cx)
                 .readonly(state.editing.is_some())
                 .invalid(state.name_error.is_some()),
         );
@@ -1023,7 +1022,7 @@ fn render_variable(form: &Entity<VariableForm>, cx: &App) -> AnyElement {
         &state.value,
         text("settings.agent.variable.value"),
     )
-    .typography(Typography::Mono);
+    .code_font(cx);
     let value_input = if state.secret {
         value_input.secret(secret_labels())
     } else {

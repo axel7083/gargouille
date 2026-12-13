@@ -20587,3 +20587,35 @@ fn a_forge_s_results_leave_out_the_items_listed_above_them(cx: &mut TestAppConte
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn the_new_session_command_opens_a_draft_its_field_with_the_keys(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    decorate_client_side(cx, window);
+    wait_until(cx, window, |window, _| {
+        window.try_find(child("palette", "field")).is_some()
+    });
+
+    palette_find(cx, window, "new session");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(palette_rows(window, "commands"), ["Start a new session"]);
+    })
+    .unwrap();
+    cx.simulate_keystrokes(window, "enter");
+    cx.run_until_parked();
+    assert_eq!(tabs(cx, window), [("New session".to_owned(), true)], "a draft, at once");
+    cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        assert!(shell.active_draft().is_some(), "the draft is the active tab");
+    });
+    assert!(field_focused(cx, window, "draft-composer"), "its field takes the keys");
+    assert!(
+        cx.update_window(window, |_, window, _| window
+            .try_find("new-session-folder-input")
+            .is_none())
+            .unwrap(),
+        "not the old form"
+    );
+}

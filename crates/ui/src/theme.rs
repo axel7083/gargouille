@@ -116,9 +116,17 @@ pub fn code_font(cx: &App) -> SharedString {
 ///
 /// A family the machine does not have (a font uninstalled since it was chosen) is not used: code
 /// stays in [`MONO_FAMILY`], and the choice is logged. [`code_font`] says which family is in use.
+/// Whether it is installed is read from the installed families, once per call: about a tenth of
+/// a second on macOS, so call it when the setting is read or changed, not on every frame.
 pub fn set_code_font(family: impl Into<SharedString>, cx: &mut App) {
     let family = family.into();
-    let family = if family.as_ref() == MONO_FAMILY || is_installed(cx.text_system(), &family) {
+    let installed = family.as_ref() == MONO_FAMILY
+        || cx
+            .text_system()
+            .all_font_names()
+            .iter()
+            .any(|name| name.as_str() == family.as_ref());
+    let family = if installed {
         family
     } else {
         tracing::warn!("the code font {family:?} is not installed: {MONO_FAMILY} stays");
@@ -129,29 +137,15 @@ pub fn set_code_font(family: impl Into<SharedString>, cx: &mut App) {
     Theme::update(cx, |theme| theme.mono_font_family = family);
 }
 
-/// A family no font has: what it resolves to is the text system's fallback for a missing family.
-const MISSING_FAMILY: &str = "gargouille-family-that-is-not-installed";
-
-/// Whether `family` is installed: it resolves to another font than a family no font has. gpui
-/// falls back to its own stack (Helvetica, Noto Sans, `DejaVu` Sans…) for a missing family, so only
-/// that stack's first installed family is mistaken for a missing one: a proportional family,
-/// never a monospace one.
-fn is_installed(text_system: &TextSystem, family: &str) -> bool {
-    text_system.resolve_font(&font(SharedString::from(family.to_owned())))
-        != text_system.resolve_font(&font(MISSING_FAMILY))
-}
-
 /// The characters whose advances [`is_monospace`] compares: the narrowest and widest Latin
 /// letters, a digit and punctuation.
 const MONOSPACE_PROBE: [char; 6] = ['i', 'l', 'M', 'W', '0', '.'];
 
-/// Whether `family` is installed and monospace: every [`MONOSPACE_PROBE`] character advances the
-/// same width. gpui has no "monospace" flag on a font, so the advances decide. A family without
-/// one of them (symbols, emoji) is not a code font.
+/// Whether the installed `family` is monospace: every [`MONOSPACE_PROBE`] character advances the
+/// same width. gpui has no "monospace" flag on a font (its cosmic-text backend reads fontdb's
+/// `monospaced` only to pick fallbacks; Core Text and DirectWrite are not asked), so the advances
+/// decide. A family without one of them (symbols, emoji) is not a code font.
 fn is_monospace(text_system: &TextSystem, family: &str) -> bool {
-    if !is_installed(text_system, family) {
-        return false;
-    }
     let font_id = text_system.resolve_font(&font(SharedString::from(family.to_owned())));
     let size = px(16.);
     let mut advances = MONOSPACE_PROBE.iter().map(|&character| {
@@ -168,9 +162,11 @@ fn is_monospace(text_system: &TextSystem, family: &str) -> bool {
 /// The installed monospace families, sorted by name, the bundled [`MONO_FAMILY`] among them:
 /// the choices of a code font picker.
 ///
-/// gpui cannot tell a monospace font from a proportional one, so each family is resolved and its
-/// advances of `i`, `l`, `M`, `W`, `0` and `.` compared. That loads every installed font, which takes a while
-/// on a machine with many: the task does it off the main thread.
+/// gpui cannot tell a monospace font from a proportional one, so each family is loaded and its
+/// advances of `i`, `l`, `M`, `W`, `0` and `.` compared. Loading every installed family takes a
+/// while on a machine with many, and the text system is locked while each one loads (a frame
+/// laid out meanwhile waits for it), and keeps them loaded: the task runs off the main thread,
+/// and is meant to run once, when a picker first opens, never at startup.
 pub fn monospace_families(cx: &App) -> Task<Vec<SharedString>> {
     let text_system = cx.text_system().clone();
     cx.background_executor().spawn(async move {

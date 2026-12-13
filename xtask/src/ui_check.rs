@@ -3,6 +3,8 @@
 //! - Sizes come from `gargouille_ui::tokens`: no numbered size helpers (`p_3`, `gap_2`, `w_64`,
 //!   `text_sm`, `rounded_md`) in the app or the components. Clippy refuses raw `px` and `rems`.
 //! - The app uses gpui-kit's components only through `gargouille-ui`.
+//! - Code is drawn in the code font the user chose: `code_font(cx)` or `Label::code`, never
+//!   `.typography(Typography::Mono)`, which keeps the bundled family.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,6 +25,15 @@ const APP: &str = "crates/gargouille/src";
 /// (#110): exempt from both rules. An entry that no longer breaks a rule is an error: remove it.
 const NOT_YET_MOVED: &[&str] = &["crates/gargouille/src/lib.rs", "crates/gargouille/src/status/mod.rs"];
 
+/// Files still drawing code with `.typography(Typography::Mono)`, until they move to the user's
+/// code font (#685): exempt from that rule only. An entry that no longer breaks it is an error:
+/// remove it.
+const MONO_NOT_YET_MOVED: &[&str] = &["crates/gargouille/src/settings/agent_start.rs"];
+
+/// The rule [`MONO_NOT_YET_MOVED`] exempts from.
+const BUNDLED_MONO: &str =
+    "code in the bundled family: use code_font(cx) or Label::code, which follow the user's code font";
+
 /// A rule broken on one line.
 #[derive(Debug, PartialEq, Eq)]
 struct Finding {
@@ -35,6 +46,7 @@ struct Rules {
     size_helper: Regex,
     kit_component: Regex,
     kit_component_in_braces: Regex,
+    bundled_mono: Regex,
 }
 
 impl Rules {
@@ -48,6 +60,7 @@ impl Rules {
             kit_component: Regex::new(r"\bgpui_kit::component\b|\bgpui_component\b").expect("the pattern is valid"),
             // `use gpui_kit::{component::…, …}`, on one line or as rustfmt splits it.
             kit_component_in_braces: Regex::new(r"\bgpui_kit::\s*\{[^}]*\bcomponent\b").expect("the pattern is valid"),
+            bundled_mono: Regex::new(r"\.typography\(\s*(tokens::)?Typography::Mono\s*\)").expect("the pattern is valid"),
         }
     }
 
@@ -73,6 +86,9 @@ impl Rules {
             }
             if in_app && self.kit_component.is_match(code) {
                 found("a gpui-kit component in the app: use gargouille-ui");
+            }
+            if self.bundled_mono.is_match(code) {
+                found(BUNDLED_MONO);
             }
         }
         if in_app {
@@ -154,7 +170,16 @@ pub fn check_ui(root: &Path) -> Result<()> {
                 continue;
             }
             let text = fs::read_to_string(&path).with_context(|| format!("reading {relative}"))?;
-            let findings = rules.check(&text, relative.starts_with(APP));
+            let mut findings = rules.check(&text, relative.starts_with(APP));
+            if MONO_NOT_YET_MOVED.contains(&relative.as_str()) {
+                let before = findings.len();
+                findings.retain(|finding| finding.rule != BUNDLED_MONO);
+                if findings.len() == before {
+                    report.push(format!(
+                        "xtask/src/ui_check.rs: MONO_NOT_YET_MOVED lists {relative}, which follows the rule now: remove it"
+                    ));
+                }
+            }
             if NOT_YET_MOVED.contains(&relative.as_str()) {
                 if !findings.is_empty() {
                     still_needed.push(relative);
@@ -268,6 +293,20 @@ mod tests {
             rules_broken("use gpui_kit::{\n    div,\n    component::label::Label,\n};", true).len(),
             1
         );
+    }
+
+    #[test]
+    fn code_is_drawn_in_the_users_code_font() {
+        for code in [
+            "Label::new(sha).typography(Typography::Mono)",
+            "input.typography( tokens::Typography::Mono )",
+        ] {
+            assert_eq!(rules_broken(code, false), [BUNDLED_MONO], "{code}");
+            assert_eq!(rules_broken(code, true), [BUNDLED_MONO], "{code}");
+        }
+        for code in ["Label::code(sha)", "input.code_font(cx)", ".typography(Typography::Sm)"] {
+            assert_eq!(rules_broken(code, false), Vec::<&str>::new(), "{code}");
+        }
     }
 
     #[test]

@@ -38,11 +38,13 @@ Text, by use:
 | A section title | `Md` | semibold |
 | A panel or dialog title | `Lg` | semibold |
 | A page title | `Xl` | semibold |
-| Identifiers, shortcuts, code | `Mono` | normal |
+| Identifiers, shortcuts, code | `Mono`, in the user's code font: `Label::code(text)`, `.code_font(cx)` | normal |
 
 The fonts are bundled, so no system font changes how it looks: Inter Regular, Medium and SemiBold,
 JetBrains Mono, and Gargouille Emoji, a subset of Noto Color Emoji for reactions
-(`crates/ui/assets/fonts`, SIL Open Font License). On macOS, Core Text refuses a font of colour
+(`crates/ui/assets/fonts`, SIL Open Font License). The code font is the user's choice
+(`theme::set_code_font`, any installed monospace family: `theme::monospace_families`), JetBrains
+Mono by default. On macOS, Core Text refuses a font of colour
 bitmaps only, so reactions there are in the system's Apple Color Emoji.
 
 The look is JetBrains' Islands: the window is a canvas, and each region of it (the list, an
@@ -83,6 +85,7 @@ twins.
 | Colours come from theme roles (`cx.theme().border`); no `px`, `rems` or raw colour outside the tokens | clippy `disallowed-methods` |
 | Sizes come from the tokens, never from numbered helpers (`p_4`, `gap_2`, `w_64`, `text_sm`, `rounded_md`) | `cargo xtask check-ui` |
 | The app uses gpui-kit's components only through `gargouille-ui` | `cargo xtask check-ui`; the app's files not moved yet are listed in `xtask/src/ui_check.rs`, exempt from this rule and the one above until they move |
+| Code is drawn in the user's code font (`code_font(cx)`, `Label::code`), never `.typography(Typography::Mono)`, which keeps the bundled family | `cargo xtask check-ui`; the app's files not moved yet are listed in `xtask/src/ui_check.rs` (`MONO_NOT_YET_MOVED`) |
 | Every component renders with an element id, an accessibility role and, when it has a name, a label: the interaction tests find elements by them | review, interaction tests |
 | Every container and control takes a caller's style (`Styled`): sizing, flex and margins land on its root, as shadcn's `class` does, without a wrapper | review |
 | What shows on hover also shows on keyboard focus, and a disabled interaction drops its role and cursor | review, interaction tests |

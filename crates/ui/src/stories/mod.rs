@@ -308,8 +308,13 @@ fn typography_scale(_: &mut Window, cx: &mut App) -> AnyElement {
         .flex_col()
         .gap(Space::Sm)
         .children(steps.map(|(step, weight, text)| {
-            Label::new(text)
-                .typography(step)
+            // The code font is the user's: `Label::code` follows it.
+            let label = if step == Typography::Mono {
+                Label::code(text)
+            } else {
+                Label::new(text).typography(step)
+            };
+            label
                 .font_weight(weight)
                 .when(step == Typography::Sm && weight == FontWeight::NORMAL, |label| {
                     label.text_color(muted)

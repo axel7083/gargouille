@@ -17196,8 +17196,9 @@ fn added_line(path: &str, line: &str) -> gargouille_model::ChangedFile {
 }
 
 /// A review highlights each file in the language the kit guesses from its path: the app passes
-/// none (#503, #653). A Rust file's keywords are highlighted, `Cargo.lock` is read as TOML, and a
-/// `Dockerfile`, which has no grammar in this build, stays plain.
+/// none (#503, #653). A Rust file's keywords are highlighted, `Cargo.lock` is read as TOML (the
+/// kit's name table: gpui-kit alone says `text`), and a `Dockerfile`, in the change but named for
+/// no language (nor is there a grammar for one), stays plain.
 #[gpui_kit::test]
 fn a_review_highlights_each_file_as_the_kit_guesses_from_its_path(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
@@ -17215,12 +17216,7 @@ fn a_review_highlights_each_file_as_the_kit_guesses_from_its_path(cx: &mut TestA
                 .highlighted_words(path, gargouille_model::Side::New, 1, cx)
         })
     };
-    wait_until(cx, window, |_, cx| {
-        !state
-            .read(cx)
-            .highlighted_words("src/lib.rs", gargouille_model::Side::New, 1, cx)
-            .is_empty()
-    });
+    // The files are parsed, and a line highlighted, as they are set: nothing to wait for.
     let rust = words(cx, "src/lib.rs");
     assert!(
         rust.iter().any(|word| word == "pub") && rust.iter().any(|word| word == "fn"),
@@ -17228,7 +17224,22 @@ fn a_review_highlights_each_file_as_the_kit_guesses_from_its_path(cx: &mut TestA
     );
     let lock = words(cx, "Cargo.lock");
     assert!(lock.iter().any(|word| word.contains("1.0.217")), "as TOML: {lock:?}");
-    assert_eq!(words(cx, "Dockerfile"), Vec::<String>::new(), "no grammar: plain");
+    // Empty words also mean "not in the change": it is, its header drawn.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(review_part("review-changes", "viewed-Dockerfile"))
+                .is_some(),
+            "the Dockerfile is in the change"
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        words(cx, "Dockerfile"),
+        Vec::<String>::new(),
+        "no language guessed for it: plain"
+    );
 }
 
 /// Whether the header of the file at `path` (found by its Viewed box) is inside the change.

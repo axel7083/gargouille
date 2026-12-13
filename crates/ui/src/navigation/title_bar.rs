@@ -48,12 +48,16 @@ pub struct WindowControlLabels {
 /// it carries the title and the buttons. On macOS the system's buttons stay, and room is left
 /// for them; on Linux the buttons follow the desktop's layout (which side, which buttons). The
 /// buttons are named and are tab stops, as any button.
+///
+/// Something can sit in its middle ([`TitleBar::center`]): a search field. It stays centred
+/// between the bar's ends while the window is wide enough, and gives way first when it is not.
 #[derive(IntoElement)]
 pub struct TitleBar {
     style: StyleRefinement,
     id: ElementId,
     title: SharedString,
     labels: WindowControlLabels,
+    center: Option<AnyElement>,
     end: Vec<AnyElement>,
     on_close: Option<ClickHandler>,
 }
@@ -66,9 +70,20 @@ impl TitleBar {
             id: id.into(),
             title: title.into(),
             labels,
+            center: None,
             end: Vec::new(),
             on_close: None,
         }
+    }
+
+    /// What sits in the middle, centred between the bar's ends: a search field. It takes its own
+    /// width, and shrinks when the window is too narrow for it and the ends (the title gives way
+    /// first, then the middle; the window's buttons always stay). A press on it is its own,
+    /// never the start of a window move.
+    #[must_use]
+    pub fn center(mut self, element: impl IntoElement) -> Self {
+        self.center = Some(element.into_any_element());
+        self
     }
 
     /// Adds something at the end, before the window's buttons; repeat for several.
@@ -216,6 +231,7 @@ impl RenderOnce for TitleBar {
             window,
         );
         let foreground = cx.theme().foreground;
+        let has_center = self.center.is_some();
 
         (div()
             .id(self.id.clone())
@@ -228,38 +244,81 @@ impl RenderOnce for TitleBar {
                 KitTitleBar::new()
                     .window_controls(false)
                     .h(ControlSize::Lg.height())
+                    // The same inset at both ends, so the middle is the window's middle; macOS keeps
+                    // the kit's, room for its traffic lights.
+                    .when(cfg!(not(target_os = "macos")), |bar| bar.pl(Space::Xs))
                     .pr(Space::Xs)
                     .bg(cx.surfaces().canvas)
                     .border_color(cx.surfaces().canvas)
                     .child(
-                        // A long title shrinks and truncates; the buttons keep their place. No
-                        // width of its own: its text's would widen gpui-kit's bar past the window.
+                        // Ours, in one row with no width of its own: gpui-kit's bar never shrinks
+                        // below what it holds (it has no `min_w_0`), so what it holds must not ask
+                        // for its text's or the middle's width, or the bar would widen past the
+                        // window. Contained here, not fixed in the kit.
                         div()
                             .flex_1()
                             .w_0()
-                            .min_w_0()
+                            .h_full()
                             .flex()
                             .items_center()
                             .gap(Space::Sm)
-                            .children(start)
-                            .child(img(APP_ICON.clone()).size(Typography::Md.line_height()).flex_shrink_0())
+                            .child(
+                                // A long title shrinks and truncates; the buttons keep their place,
+                                // and so does the icon: the middle never covers it.
+                                div()
+                                    .id((self.id.clone(), "start"))
+                                    .test_support()
+                                    .flex_1()
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(Space::Sm)
+                                    .children(start)
+                                    .child(img(APP_ICON.clone()).size(Typography::Md.line_height()).flex_shrink_0())
+                                    .child(
+                                        // No width of its own: laid over the room left, its text never
+                                        // keeps the middle from shrinking nor the bar from fitting.
+                                        div().flex_1().h_full().relative().child(
+                                            div()
+                                                .absolute()
+                                                .inset_0()
+                                                .flex()
+                                                .items_center()
+                                                .text_color(foreground)
+                                                .typography(Typography::Sm)
+                                                .child(div().min_w_0().truncate().child(self.title)),
+                                        ),
+                                    ),
+                            )
+                            .when_some(self.center, |bar, center| {
+                                bar.child(
+                                    div()
+                                        .id((self.id.clone(), "center"))
+                                        .test_support()
+                                        .min_w_0()
+                                        .flex()
+                                        .justify_center()
+                                        // Over the bar's drag area: a press here is the middle's.
+                                        .occlude()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                        .child(center),
+                                )
+                            })
                             .child(
                                 div()
-                                    .min_w_0()
-                                    .text_color(foreground)
-                                    .typography(Typography::Sm)
-                                    .truncate()
-                                    .child(self.title),
+                                    .id((self.id.clone(), "end"))
+                                    .test_support()
+                                    // With something in the middle, the ends share the room left
+                                    // equally, so the middle is centred; the end never narrower than
+                                    // what it holds.
+                                    .when(has_center, |end| end.flex_1().justify_end())
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(Space::Sm)
+                                    .children(self.end)
+                                    .children(end),
                             ),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap(Space::Sm)
-                            .children(self.end)
-                            .children(end),
                     ),
             ))
         .refine_style(&style)

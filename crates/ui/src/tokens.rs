@@ -55,6 +55,12 @@ pub enum Space {
 }
 
 impl Space {
+    /// `factor` of the space: a picture's height in whole steps (`Space::Xxl.times(2.)`).
+    #[must_use]
+    pub fn times(self, factor: f32) -> Rems {
+        rems(self.rems().0 * factor)
+    }
+
     /// The space, negative: to pull something over its parent's edge.
     #[must_use]
     pub fn negative(self) -> Rems {

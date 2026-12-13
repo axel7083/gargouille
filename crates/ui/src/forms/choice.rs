@@ -1,13 +1,15 @@
 use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
+use gpui_kit::base::{Radio as BaseRadio, RadioGroup as BaseRadioGroup};
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::checkbox::Checkbox as KitCheckbox;
 use gpui_kit::component::radio::{Radio, RadioGroup as KitRadioGroup};
 use gpui_kit::component::switch::Switch as KitSwitch;
+use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div};
+use gpui_kit::{AnyElement, App, Axis, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div};
 
 use crate::keyboard;
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Space, TypographyExt as _};
@@ -390,6 +392,210 @@ impl std::fmt::Debug for RadioGroup {
     }
 }
 
+/// One card of [`RadioCards`]: a picture of what it chooses over its name.
+pub struct RadioCard {
+    label: SharedString,
+    description: Option<SharedString>,
+    preview: Option<AnyElement>,
+}
+
+impl RadioCard {
+    /// A card named `label`, its accessible name too.
+    pub fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            description: None,
+            preview: None,
+        }
+    }
+
+    /// A line under its name saying what it means, also its accessible description.
+    #[must_use]
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// What it chooses, drawn above its name: a [`ThemePreview`].
+    /// Decorative: the name says it.
+    #[must_use]
+    pub fn preview(mut self, preview: impl IntoElement) -> Self {
+        self.preview = Some(preview.into_any_element());
+        self
+    }
+}
+
+/// One choice among a few, each a card with a picture of what it chooses: the theme (System,
+/// Light, Dark).
+///
+/// gpui-kit's headless radio group, styled as cards: the WAI-ARIA radio group pattern. One tab
+/// stop, on the chosen card; the arrows move and pick, wrapping (Left and Right swapped right to
+/// left); Space, Enter or a click picks; picking the chosen card does nothing. Each card a radio
+/// named by its name, its position in the set, its description its accessible description, its
+/// focus ring shown when the keyboard is on it; the group horizontal.
+///
+/// Follows the choice cards of [shadcn-svelte's radio group](https://www.shadcn-svelte.com/docs/components/radio-group),
+/// side by side, sharing the width.
+#[derive(IntoElement)]
+pub struct RadioCards {
+    style: StyleRefinement,
+    id: ElementId,
+    label: SharedString,
+    cards: Vec<RadioCard>,
+    selected: Option<usize>,
+    on_change: Option<SelectHandler>,
+}
+
+impl RadioCards {
+    /// A group with no card; `label` says what is chosen ("Theme").
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            style: StyleRefinement::default(),
+            id: id.into(),
+            label: label.into(),
+            cards: Vec::new(),
+            selected: None,
+            on_change: None,
+        }
+    }
+
+    /// Adds a card; repeat for several. Its id is `({id}, index)`.
+    #[must_use]
+    pub fn card(mut self, card: RadioCard) -> Self {
+        self.cards.push(card);
+        self
+    }
+
+    /// The chosen card, by its index.
+    #[must_use]
+    pub fn selected(mut self, index: Option<usize>) -> Self {
+        self.selected = index;
+        self
+    }
+
+    /// What picking a card does, given its index.
+    #[must_use]
+    pub fn on_change(mut self, handler: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl Styled for RadioCards {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for RadioCards {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let count = self.cards.len();
+        let theme = cx.theme();
+        let (border, accent) = (theme.border, theme.primary);
+        let radius = Radius::Lg.get(cx);
+        let cards = self.cards.into_iter().enumerate().map(|(index, card)| {
+            let id = ElementId::from((self.id.clone(), index.to_string()));
+            let focus = window
+                .use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone();
+            let ring = focus.is_focused(window) && window.last_input_was_keyboard();
+            let handler = self.on_change.clone();
+            let radio = BaseRadio::new(id.clone())
+                .checked(self.selected == Some(index))
+                .accessibility_label(card.label.clone())
+                .set_position(index + 1, count)
+                .track_focus(&focus)
+                .when_some(card.description.clone(), |radio, description| {
+                    radio.aria_description(description)
+                })
+                .when_some(handler, |radio, handler| {
+                    radio.on_change(move |_, _, window, cx| handler(&index, window, cx))
+                })
+                .styles(|styles| styles.checked(|checked| checked.border_color(accent)))
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(Space::Sm)
+                .p(Space::Sm)
+                .rounded(radius)
+                .border_2()
+                .border_color(border)
+                .cursor_pointer()
+                .children(card.preview)
+                .child(Label::new(card.label).id((id.clone(), "label")))
+                .children(
+                    card.description
+                        .map(|description| Label::secondary(description).id((id.clone(), "description"))),
+                );
+            if ring {
+                radio.focus_ring_style(window, cx)
+            } else {
+                radio
+            }
+        });
+        let cards: Vec<_> = cards.collect();
+        (BaseRadioGroup::new(self.id)
+            .axis(Axis::Horizontal)
+            .aria_label(self.label)
+            .flex()
+            .gap(Space::Md)
+            .children(cards))
+        .refine_style(&self.style)
+    }
+}
+
+/// A small picture of the window in a theme, for the card that chooses it: a page with lines
+/// of text on it, in that theme's colours whatever the theme in use. `None` is the system's:
+/// half light, half dark. Decorative.
+#[derive(Debug, IntoElement)]
+pub struct ThemePreview {
+    mode: Option<ThemeMode>,
+}
+
+impl ThemePreview {
+    /// The `mode`'s picture, or the system's (`None`).
+    #[must_use]
+    pub fn new(mode: Option<ThemeMode>) -> Self {
+        Self { mode }
+    }
+}
+
+impl RenderOnce for ThemePreview {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let radius = Radius::Sm.get(cx);
+        let half = |dark: bool| {
+            let (page, ink) = crate::theme::preview_colors(dark);
+            let line = |width: Space| div().h(Space::Xs).w(width).rounded(radius).bg(ink);
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .bg(page)
+                .p(Space::Xs)
+                .flex()
+                .flex_col()
+                .gap(Space::Xxs)
+                .child(line(Space::Xl))
+                .child(line(Space::Xxl))
+                .child(line(Space::Lg))
+        };
+        div()
+            .w_full()
+            .h(Space::Xxl.times(2.))
+            .flex()
+            .rounded(Radius::Md.get(cx))
+            .overflow_hidden()
+            .border_1()
+            .border_color(cx.theme().border)
+            .map(|preview| match self.mode {
+                Some(mode) => preview.child(half(mode.is_dark())),
+                None => preview.child(half(false)).child(half(true)),
+            })
+    }
+}
+
 type CardClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// One choice drawn as a card: its mark (a dot for one choice, a box for several), its label,
@@ -552,6 +758,23 @@ impl RenderOnce for ChoiceCard {
                     .map(|keystroke| Kbd::new((self.id.clone(), "key"), keystroke)),
             )
             .refine_style(&self.style)
+    }
+}
+
+impl std::fmt::Debug for RadioCard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RadioCard")
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for RadioCards {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RadioCards")
+            .field("id", &self.id)
+            .field("selected", &self.selected)
+            .finish_non_exhaustive()
     }
 }
 

@@ -12,6 +12,7 @@
 //! catalogue only; what it lacks is drawn by hand here and listed in the PR.
 
 use gargouille_model::{ItemState, ItemType, SourceIdentity};
+use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, ElementId, SharedString, Window, div};
@@ -24,8 +25,9 @@ use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, 
 use crate::{
     ArgumentList, ArgumentRow, Button, ButtonVariant, Checkbox, ChoiceCard, Collapsible, DescriptionList, Dialog,
     DocumentHead, DropdownMenu, Field, FieldRow, FormSection, IconName, IndexPath, Input, InputState, Item, ItemGroup,
-    ItemMark, ItemSize, KeyValueItem, Label, Menu, MenuItem, RadioGroup, SearchableVec, SecretLabels, SecretValue,
-    Select, SelectState, SidePanel, SidebarItem, SourceMark, Switch, Tab, TabBar, TabVariant, Toggle, ToggleGroup,
+    ItemMark, ItemSize, KeyValueItem, Label, Menu, MenuItem, RadioCard, RadioCards, RadioGroup, SearchableVec,
+    SecretLabels, SecretValue, Select, SelectState, SidePanel, SidebarItem, SourceMark, Switch, Tab, TabBar,
+    TabVariant, ThemePreview, Toggle, ToggleGroup,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -1667,69 +1669,16 @@ fn notifications(_: &mut Window, cx: &mut App) -> AnyElement {
     )
 }
 
-/// A theme's card: a small window drawn in its colours.
-fn theme_card(
-    id: &'static str,
-    name: &'static str,
-    dark: Option<bool>,
-    selected: bool,
-    cx: &App,
-) -> gpui_kit::Stateful<Div> {
-    let (paper, paper_ink) = (gpui_kit::hsla(0., 0., 0.98, 1.), gpui_kit::hsla(0., 0., 0.85, 1.));
-    let (night, night_ink) = (gpui_kit::hsla(0., 0., 0.11, 1.), gpui_kit::hsla(0., 0., 0.25, 1.));
-    let half = |bg, fg| {
-        div()
-            .flex_1()
-            .h_full()
-            .bg(bg)
-            .p(Space::Xs)
-            .flex()
-            .flex_col()
-            .gap(Space::Xxs)
-            .child(div().h(Space::Xs).w(Space::Xl).rounded(Radius::Sm.get(cx)).bg(fg))
-            .child(div().h(Space::Xs).w(Space::Xxl).rounded(Radius::Sm.get(cx)).bg(fg))
-            .child(div().h(Space::Xs).w(Space::Lg).rounded(Radius::Sm.get(cx)).bg(fg))
-    };
-    let preview = div()
-        .h(gpui_kit::rems(4.5))
-        .w_full()
-        .flex()
-        .rounded(Radius::Md.get(cx))
-        .overflow_hidden()
-        .border_1()
-        .border_color(cx.theme().border)
-        .map(|preview| match dark {
-            Some(true) => preview.child(half(night, night_ink)),
-            Some(false) => preview.child(half(paper, paper_ink)),
-            None => preview.child(half(paper, paper_ink)).child(half(night, night_ink)),
-        });
-    column()
-        .id(id)
-        .flex_1()
-        .gap(Space::Sm)
-        .p(Space::Sm)
-        .rounded(Radius::Lg.get(cx))
-        .border_2()
-        .border_color(if selected {
-            cx.theme().primary
-        } else {
-            cx.theme().border
-        })
-        .child(preview)
-        .child(Label::new(name).id(eid(id, "name")))
-}
-
 pub(super) fn appearance(_: &mut Window, cx: &mut App) -> AnyElement {
     let theme = section(
         "theme",
         "Theme",
-        div()
-            .flex()
-            .gap(Space::Md)
-            .max_w(Width::Dialog)
-            .child(theme_card("theme-system", "System", None, true, cx))
-            .child(theme_card("theme-light", "Light", Some(false), false, cx))
-            .child(theme_card("theme-dark", "Dark", Some(true), false, cx)),
+        RadioCards::new("theme-choice", "Theme")
+            .card(RadioCard::new("System").preview(ThemePreview::new(None)))
+            .card(RadioCard::new("Light").preview(ThemePreview::new(Some(ThemeMode::Light))))
+            .card(RadioCard::new("Dark").preview(ThemePreview::new(Some(ThemeMode::Dark))))
+            .selected(Some(0))
+            .max_w(Width::Dialog),
     );
     let layout = section(
         "layout",

@@ -2,6 +2,9 @@
 
 use gargouille_ui::tokens::Width;
 use gargouille_ui::{Field, FieldRow, FormSection, Label, RadioGroup};
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -250,4 +253,147 @@ fn a_grouped_select_chooses_across_groups(cx: &mut TestAppContext) {
             "a model of the first group"
         );
     });
+}
+
+/// The theme's cards, the chosen one kept by the view, as Settings keeps it; each pick counted.
+struct Themes {
+    chosen: Rc<Cell<usize>>,
+    picks: Rc<Cell<usize>>,
+}
+
+impl Render for Themes {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (chosen, picks, view) = (self.chosen.clone(), self.picks.clone(), cx.entity().downgrade());
+        div().child(
+            gargouille_ui::RadioCards::new("theme", "Theme")
+                .card(
+                    gargouille_ui::RadioCard::new("System")
+                        .description("Follows the desktop")
+                        .preview(gargouille_ui::ThemePreview::new(None)),
+                )
+                .card(gargouille_ui::RadioCard::new("Light"))
+                .card(gargouille_ui::RadioCard::new("Dark"))
+                .selected(Some(self.chosen.get()))
+                .on_change(move |index, _, cx| {
+                    chosen.set(*index);
+                    picks.set(picks.get() + 1);
+                    view.update(cx, |_, cx| cx.notify()).ok();
+                }),
+        )
+    }
+}
+
+fn themes(cx: &mut TestAppContext) -> (Rc<Cell<usize>>, Rc<Cell<usize>>, &mut VisualTestContext) {
+    init(cx);
+    let (chosen, picks) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let (_, cx) = cx.add_window_view({
+        let (chosen, picks) = (chosen.clone(), picks.clone());
+        |_, _| Themes { chosen, picks }
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    (chosen, picks, cx)
+}
+
+/// The card ids of the theme's group, in order.
+fn card(index: usize) -> gpui_kit::ElementId {
+    (gpui_kit::ElementId::from("theme"), index.to_string()).into()
+}
+
+/// Presses `key` in the window and draws the next frame.
+fn press_key(cx: &mut VisualTestContext, key: &str) {
+    cx.update(|window, cx| {
+        window.press(key, cx);
+        window.render_frame(cx);
+    });
+}
+
+/// The card with the focus, if any.
+fn focused_card(cx: &mut VisualTestContext) -> Option<usize> {
+    cx.update(|window, _| (0..3).find(|index| window.find(card(*index)).focused() == Some(true)))
+}
+
+#[gpui_kit::test]
+fn radio_cards_are_a_named_group_of_radios(cx: &mut TestAppContext) {
+    let (_, _, cx) = themes(cx);
+    // The group's role, name and orientation are gpui-kit's radio group's, which the test queries
+    // can't observe (a composed element): its radios are.
+    cx.update(|window, _| {
+        let cards: Vec<_> = (0..3)
+            .map(|index| {
+                let card = window.find(card(index));
+                assert_eq!(card.role(), Some(Role::RadioButton));
+                (card.label().map(str::to_owned), card.checked(), card.selected())
+            })
+            .collect();
+        assert_eq!(
+            cards,
+            [
+                (Some("System".to_owned()), Some(true), Some(true)),
+                (Some("Light".to_owned()), Some(false), Some(false)),
+                (Some("Dark".to_owned()), Some(false), Some(false)),
+            ],
+            "each card named, the chosen one checked and selected"
+        );
+        assert_eq!(window.find(card(0)).description(), Some("Follows the desktop"));
+    });
+}
+
+#[gpui_kit::test]
+fn arrows_move_and_pick_radio_cards_as_every_radio_group(cx: &mut TestAppContext) {
+    let (chosen, _, cx) = themes(cx);
+    cx.update(|window, cx| {
+        window.focus_next(cx);
+        window.render_frame(cx);
+    });
+    assert_eq!(focused_card(cx), Some(0), "Tab lands on the chosen card");
+    press_key(cx, "right");
+    assert_eq!((focused_card(cx), chosen.get()), (Some(1), 1), "Right moves and picks");
+    press_key(cx, "down");
+    assert_eq!((focused_card(cx), chosen.get()), (Some(2), 2), "Down too");
+    press_key(cx, "right");
+    assert_eq!(
+        (focused_card(cx), chosen.get()),
+        (Some(0), 0),
+        "past the last, the first"
+    );
+    press_key(cx, "left");
+    assert_eq!((focused_card(cx), chosen.get()), (Some(2), 2), "Left back, wrapping");
+    press_key(cx, "up");
+    assert_eq!((focused_card(cx), chosen.get()), (Some(1), 1), "Up too");
+}
+
+#[gpui_kit::test]
+fn space_enter_and_a_click_pick_a_radio_card_once(cx: &mut TestAppContext) {
+    let (chosen, picks, cx) = themes(cx);
+    cx.update(|window, cx| window.click(card(2), cx));
+    assert_eq!((chosen.get(), picks.get()), (2, 1), "a click picks");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(card(2), cx);
+    });
+    assert_eq!(picks.get(), 1, "the chosen card again: nothing");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.press("space", cx);
+        window.press("enter", cx);
+    });
+    assert_eq!(picks.get(), 1, "Space and Enter on the chosen card: nothing");
+}
+
+#[gpui_kit::test]
+fn radio_cards_are_one_tab_stop(cx: &mut TestAppContext) {
+    let (_, _, cx) = themes(cx);
+    let reached: Vec<Option<usize>> = (0..3)
+        .map(|_| {
+            cx.update(|window, cx| {
+                window.focus_next(cx);
+                window.render_frame(cx);
+            });
+            focused_card(cx)
+        })
+        .collect();
+    assert!(
+        reached.iter().all(|focused| *focused == Some(0)),
+        "Tab only ever reaches the chosen card, the window's one stop: {reached:?}"
+    );
 }

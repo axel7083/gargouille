@@ -6507,7 +6507,8 @@ fn a_tabs_menu_closes_it_the_others_those_to_its_right_or_all(cx: &mut TestAppCo
 }
 
 /// "Close all tabs", from any tab's menu, closes every tab as its close button does: nothing is
-/// open then, and the list selects nothing.
+/// open then, and the list selects nothing. From the keyboard, the empty centre's action takes
+/// the focus the bar had, with its ring (#625).
 #[gpui_kit::test]
 fn a_tabs_menu_closes_every_tab(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
@@ -6535,6 +6536,54 @@ fn a_tabs_menu_closes_every_tab(cx: &mut TestAppContext) {
         }
     })
     .unwrap();
+
+    // The keyboard: Shift+F10 on the focused tab (the active one), "Close all tabs" chosen with
+    // the keys (past "Close tabs to the right", disabled on the last tab).
+    for number in 1..=2 {
+        click(cx, window, row_id(number));
+    }
+    tab_to(cx, window, &"tabs-tab-1".into());
+    cx.simulate_keystrokes(window, "shift-f10");
+    wait_until(cx, window, |window, _| !menu_entries(window).is_empty());
+    cx.simulate_keystrokes(window, "down down down enter");
+    cx.run_until_parked();
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+    assert!(
+        focused(cx, window, &"center-none-start".into()),
+        "the empty centre's action has the focus the bar had"
+    );
+    cx.update_window(window, |_, window, _| {
+        assert!(window.last_input_was_keyboard(), "a close by keys: its ring shows");
+    })
+    .unwrap();
+}
+
+/// Ctrl+W on the last tab gives the focus the bar had to the empty centre's action; a focus
+/// elsewhere, in the side panel's list, stays there (#625).
+#[gpui_kit::test]
+fn closing_the_last_tab_gives_the_focus_to_the_empty_centre(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::Mention)];
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+
+    // From the tab bar.
+    click(cx, window, row_id(1));
+    tab_to(cx, window, &"tabs-tab-0".into());
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+    assert!(
+        focused(cx, window, &"center-none-start".into()),
+        "the empty centre's action has the focus the bar had"
+    );
+
+    // From the list, its row clicked: the focus stays in it.
+    click(cx, window, row_id(1));
+    assert!(focused(cx, window, &"inbox-rows".into()));
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+    assert!(focused(cx, window, &"inbox-rows".into()), "the list keeps the focus");
+    assert!(!focused(cx, window, &"center-none-start".into()));
 }
 
 /// A tab's menu acts on its tab, though another tab closed on its own while the menu was open

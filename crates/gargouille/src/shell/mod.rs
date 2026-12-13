@@ -32,8 +32,8 @@ use gargouille_ui::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action, AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable as _, Pixels, Role, SharedString,
-    Subscription, TestSupportExt as _, WeakEntity, Window, div,
+    Action, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable as _, Pixels, Role,
+    SharedString, Subscription, TestSupportExt as _, WeakEntity, Window, div,
 };
 
 pub(crate) use self::commands::{Command, Run, keys_of};
@@ -332,6 +332,11 @@ pub struct Shell {
     list_wanted: bool,
     /// The command palette, in the title bar.
     palette: Entity<Palette>,
+    /// Tracked by the centre: whether the focus is in its tab bar or a tab's page.
+    center_focus: FocusHandle,
+    /// Tracked by the empty centre's action alone ("New session"): it takes the focus the centre
+    /// had once the user closed its last tab.
+    start_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -431,6 +436,8 @@ impl Shell {
             pending_view: None,
             list_wanted: false,
             palette,
+            center_focus: cx.focus_handle(),
+            start_focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
     }
@@ -1596,41 +1603,56 @@ impl Shell {
         }
     }
 
-    /// Closes the tab `id`, where it is now: nothing once it closed.
-    fn close_tab(&mut self, id: TabId, cx: &mut Context<Self>) {
-        if let Some(index) = self.tabs.index_of(id) {
-            self.close(index, cx);
+    /// Closes tabs as the user asked (`close`, saying whether one closed). When none is left and
+    /// the focus was in the centre (its tab bar or a tab's page), the empty centre's action takes
+    /// it: the keyboard keeps a place. A focus elsewhere (the side panel's list) stays.
+    fn user_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        close: impl FnOnce(&mut Tabs<OpenTab>) -> bool,
+    ) {
+        let in_center = self.center_focus.contains_focused(window, cx);
+        if close(&mut self.tabs) {
+            self.follow_active(cx);
+            if in_center && self.tabs.is_empty() {
+                window.focus(&self.start_focus, cx);
+            }
         }
+    }
+
+    /// Closes the tab `id`, where it is now: nothing once it closed.
+    fn close_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        self.user_close(window, cx, |tabs| {
+            tabs.index_of(id).is_some_and(|index| tabs.close(index).is_some())
+        });
     }
 
     /// Closes every tab but `id`, each as its close button does.
-    fn close_others(&mut self, id: TabId, cx: &mut Context<Self>) {
-        let index = self.tabs.index_of(id);
-        if index.is_some_and(|index| self.tabs.close_others(index) > 0) {
-            self.follow_active(cx);
-        }
+    fn close_others(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        self.user_close(window, cx, |tabs| {
+            tabs.index_of(id).is_some_and(|index| tabs.close_others(index) > 0)
+        });
     }
 
     /// Closes the tabs to the right of `id`, each as its close button does.
-    fn close_to_the_right(&mut self, id: TabId, cx: &mut Context<Self>) {
-        let index = self.tabs.index_of(id);
-        if index.is_some_and(|index| self.tabs.close_to_the_right(index) > 0) {
-            self.follow_active(cx);
-        }
+    fn close_to_the_right(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        self.user_close(window, cx, |tabs| {
+            tabs.index_of(id)
+                .is_some_and(|index| tabs.close_to_the_right(index) > 0)
+        });
     }
 
     /// Closes every tab, each as its close button does.
-    fn close_all(&mut self, cx: &mut Context<Self>) {
-        if self.tabs.close_all() > 0 {
-            self.follow_active(cx);
-        }
+    fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.user_close(window, cx, |tabs| tabs.close_all() > 0);
     }
 
     /// Closes the active tab.
-    pub fn close_active(&mut self, cx: &mut Context<Self>) {
-        if let Some(index) = self.tabs.active_index() {
-            self.close(index, cx);
-        }
+    pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.user_close(window, cx, |tabs| {
+            tabs.active_index().is_some_and(|index| tabs.close(index).is_some())
+        });
     }
 
     /// Activates the next tab (`forward`) or the previous one, round from the ends.
@@ -1811,7 +1833,7 @@ impl Shell {
         for (index, tab) in self.tabs.iter().enumerate() {
             // The tab itself, wherever it is when its button or menu is used.
             let Some(id) = self.tabs.id(index) else { continue };
-            let on_close = cx.listener(move |shell, _: &ClickEvent, _, cx| shell.close_tab(id, cx));
+            let on_close = cx.listener(move |shell, _: &ClickEvent, window, cx| shell.close_tab(id, window, cx));
             let view = match tab {
                 OpenTab::Item(tab) => {
                     let name = self.bridge.read(cx).engine().reference(&tab.key);
@@ -1873,6 +1895,7 @@ impl Shell {
                 .action(
                     Button::new("center-none-start", text("session.new.title"))
                         .leading_icon(IconName::Plus)
+                        .track_focus(&self.start_focus)
                         .on_click(start),
                 );
             let empty = commands::main_shortcuts(&self.commands(window, cx))
@@ -1883,6 +1906,7 @@ impl Shell {
         div()
             .id("center")
             .test_support()
+            .track_focus(&self.center_focus)
             .role(Role::Main)
             .aria_label(text("center.label"))
             .size_full()
@@ -2457,11 +2481,13 @@ fn tab_menu(shell: WeakEntity<Shell>, id: TabId) -> impl Fn(&mut Window, &mut Ap
         }) else {
             return Menu::new();
         };
-        let entry = |label: &str, enabled: bool, close: fn(&mut Shell, TabId, &mut Context<Shell>)| {
+        let entry = |label: &str, enabled: bool, close: fn(&mut Shell, TabId, &mut Window, &mut Context<Shell>)| {
             let shell = shell.clone();
-            MenuItem::new(text(label)).disabled(!enabled).on_click(move |_, _, cx| {
-                let _ = shell.update(cx, |shell, cx| close(shell, id, cx));
-            })
+            MenuItem::new(text(label))
+                .disabled(!enabled)
+                .on_click(move |_, window, cx| {
+                    let _ = shell.update(cx, |shell, cx| close(shell, id, window, cx));
+                })
         };
         Menu::new()
             .item(entry("tabs.menu.close", true, Shell::close_tab))
@@ -2471,7 +2497,9 @@ fn tab_menu(shell: WeakEntity<Shell>, id: TabId) -> impl Fn(&mut Window, &mut Ap
                 index + 1 < count,
                 Shell::close_to_the_right,
             ))
-            .item(entry("tabs.menu.close_all", true, |shell, _, cx| shell.close_all(cx)))
+            .item(entry("tabs.menu.close_all", true, |shell, _, window, cx| {
+                shell.close_all(window, cx);
+            }))
     }
 }
 
@@ -2491,7 +2519,7 @@ fn hide_view(
                 settings.set_view_hidden(&connection, view, true, window, cx)
             });
             if hidden {
-                let _ = shell.update(cx, |shell, cx| shell.close_active(cx));
+                let _ = shell.update(cx, |shell, cx| shell.close_active(window, cx));
             }
         })
 }

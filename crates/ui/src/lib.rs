@@ -40,7 +40,8 @@ pub use display::{
 pub use forms::typeahead;
 pub use forms::{
     ArgumentList, ArgumentRow, Checkbox, ChoiceCard, Combobox, Field, FieldRow, Form, FormSection, Input, KeyValueList,
-    KeyValueRow, RadioCard, RadioCards, RadioGroup, Select, Switch, Textarea, ThemePreview,
+    KeyValueRow, RadioCard, RadioCards, RadioGroup, SearchList, SearchListEvent, SearchListLabels, SearchListRow,
+    SearchListSection, SearchListState, Select, Switch, Textarea, ThemePreview,
 };
 /// The icons components take: Lucide's, those registered in [`Assets`].
 pub use gpui_kit::assets::IconName;

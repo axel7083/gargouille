@@ -14,6 +14,7 @@ use gpui_kit::component::menu::ShowContextMenu;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 
 use super::choosing::{Choice, Choosing, ChosenChange, Cursor, Multi, cursor};
+use crate::ItemSize;
 use crate::keyboard::{self, Move};
 use crate::tokens::{Radius, Space};
 
@@ -28,6 +29,14 @@ type RowBuilder = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
     reason = "how far the engine measures ahead, not a size drawn: no token for it"
 )]
 const OVERDRAW: Pixels = px(1000.);
+
+/// How wide a virtual list's scrollbar is drawn, at the list's very edge, over its rows' end:
+/// as wide as the side an [`Item`](crate::Item) keeps clear, the narrowest, so it hides none of
+/// what a row shows, and the rows reach both edges of the list whether it shows or not.
+const THUMB: Space = ItemSize::Xs.side();
+
+/// How wide the pointer catches the scrollbar: more than it draws, for a hand to take it.
+const THUMB_REACH: Space = Space::Sm;
 
 /// The menus Shift+F10 opens: per list that has the focus, the handle its selected option's
 /// [`ContextMenu`](crate::ContextMenu) takes Shift+F10 through. A focused list starts its entry
@@ -736,6 +745,7 @@ impl RenderOnce for ListBox {
             (scroll, build)
         });
         let reveal = rows.as_ref().map(|(scroll, _)| scroll.clone());
+        let rem = window.rem_size();
         let keyed = choosing.clone();
         let clicked = choosing.zip(self.focus.clone());
         let lines = options.clone();
@@ -795,16 +805,22 @@ impl RenderOnce for ListBox {
                                 None => drawn,
                             }
                         })
+                        // Its rows reach both its edges: the scrollbar takes no room of its
+                        // own, so nothing moves as it comes or goes.
                         .size_full()
-                        .min_h_0()
-                        // The scrollbar's room: it hides nothing at the end of the rows.
-                        .pr(Space::Md),
+                        .min_h_0(),
                     )
-                    // At the rows' right, in the theme's colours: as the kit's scroll areas show
-                    // theirs.
+                    // Over the rows' end, in the theme's colours, in the side a row keeps clear
+                    // (`THUMB`): it hides none of what a row shows.
                     .child(
                         Scrollbar::vertical(&scroll.rows)
                             .id("scrollbar")
+                            .styles(|styles| {
+                                let (thumb, reach) = (THUMB.rems().to_pixels(rem), THUMB_REACH.rems().to_pixels(rem));
+                                styles
+                                    .track(|track| track.width(reach))
+                                    .thumb(|bar| bar.width(thumb).inset(Pixels::ZERO))
+                            })
                             .when_some(scrollbar, Scrollbar::mode),
                     ),
                 None => list.children(self.children),
@@ -928,6 +944,22 @@ mod tests {
             changes(&[1, 2], &[1, 1, 2]),
             [(0..1, 2)],
             "a key twice in the new: not found"
+        );
+    }
+
+    #[test]
+    fn the_scrollbar_draws_in_the_room_an_option_leaves_at_its_side() {
+        // Drawn over the rows' end, it hides none of what a row shows: no wider than the side
+        // an item keeps clear, at any size.
+        for size in [ItemSize::Default, ItemSize::Sm, ItemSize::Xs] {
+            assert!(
+                THUMB.rems().0 <= size.side().rems().0,
+                "a thumb within the side of an item of size {size:?}"
+            );
+        }
+        assert!(
+            THUMB.rems().0 <= THUMB_REACH.rems().0,
+            "the hand catches it where it shows"
         );
     }
 

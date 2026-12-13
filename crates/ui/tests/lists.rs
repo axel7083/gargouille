@@ -809,3 +809,59 @@ fn a_click_on_an_info_tip_shows_its_text_and_the_rest_of_the_title_folds_the_gro
     cx.simulate_click(title.center(), gpui_kit::Modifiers::default());
     assert_eq!(toggled.get(), 3, "on the title, once");
 }
+
+/// Two lists as wide, one long enough to scroll, one not, their scrollbars always shown.
+struct Widths;
+
+impl Render for Widths {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let list = |id: &'static str, count: usize| {
+            ListBox::new(id, id)
+                .w_full()
+                .h(gargouille_ui::tokens::Width::Side)
+                .scrollbar_mode(ScrollbarMode::Always)
+                .rows(count, move |at, _, _| {
+                    ItemRow::new(format!("{id}-{at}"), ItemType::Issue, ItemState::Open, "An issue")
+                })
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(list("long", 200))
+            .child(list("short", 2))
+    }
+}
+
+#[gpui_kit::test]
+fn rows_reach_the_lists_edge_whether_it_scrolls_or_not(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Widths);
+    timed_frame(cx);
+    let [long, long_row, short, short_row] =
+        cx.update(|window, _| ["long", "long-0", "short", "short-0"].map(|id| window.find(id).bounds()));
+    // The scrollbar is drawn over the rows' end, taking no room of its own.
+    assert_eq!(long_row.left(), long.left(), "from the list's start");
+    assert_eq!(long_row.right(), long.right(), "to the list's end, its scrollbar shown");
+    assert_eq!(short_row.right(), short.right(), "and with nothing to scroll");
+    // A scrollbar coming or going moves nothing.
+    assert_eq!(long_row.size.width, short_row.size.width, "as wide either way");
+}
+
+#[gpui_kit::test]
+fn a_grouped_lists_rows_keep_as_much_room_on_both_sides(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, cx| Inbox {
+        focus: cx.focus_handle(),
+        selected: None,
+    });
+    let (list, row) = cx.update(|window, cx| {
+        window.render_frame(cx);
+        (window.find("list").bounds(), window.find("row-0-0").bounds())
+    });
+    assert_eq!(
+        row.left() - list.left(),
+        list.right() - row.right(),
+        "the same room at its start and at its end"
+    );
+}

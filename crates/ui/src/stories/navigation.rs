@@ -7,7 +7,7 @@
 
 use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ElementId, Window, div, rems, size};
+use gpui_kit::{AnyElement, App, ElementId, Keystroke, Window, div, rems, size};
 
 use gargouille_model::{ItemState, ItemType};
 
@@ -16,9 +16,9 @@ use crate::samples;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{
     AppFrame, Breadcrumb, Button, ButtonVariant, Collapsible, DocumentHead, GroupedList, IconName, InfoTip, Island,
-    ItemRow, Label, ListBox, ListGroup, PanelHeader, Rail, RailItem, Resizable, SidePanel, Sidebar, SidebarGroup,
-    SidebarItem, Spinner, StatusBar, Tab, TabBar, TabVariant, TitleBar, TitleBarMode, Toolbar, ViewSwitch,
-    WindowControlLabels,
+    Item, ItemRow, ItemSize, Kbd, Label, ListBox, ListGroup, PanelHeader, Rail, RailItem, RelativeTime, Resizable,
+    SidePanel, Sidebar, SidebarGroup, SidebarItem, Spinner, StatusBar, Tab, TabBar, TabVariant, TitleBar, TitleBarMode,
+    Toolbar, ViewSwitch, WindowControlLabels,
 };
 
 #[expect(clippy::too_many_lines, reason = "one entry per story, read top to bottom")]
@@ -131,6 +131,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "list-box-scrollbar",
             size: size(rems(30.), rems(20.)),
             render: list_box_scrollbar,
+        },
+        Story {
+            component: "ListBox",
+            name: "list-box-scrollbar-edge",
+            size: size(rems(30.), rems(12.)),
+            render: list_box_scrollbar_edge,
         },
         Story {
             component: "ListBox",
@@ -1115,7 +1121,7 @@ fn document_head_empty(_: &mut Window, _: &mut App) -> AnyElement {
 }
 
 /// A long virtual list, its scrollbar always shown (as it is while the list scrolls): as long as
-/// the whole list, measured or not.
+/// the whole list, measured or not, drawn over the rows' end, beside their facts.
 fn list_box_scrollbar(_: &mut Window, _: &mut App) -> AnyElement {
     const ROWS: usize = 400;
     ListBox::new("scrollbar-list", "Inbox")
@@ -1133,8 +1139,36 @@ fn list_box_scrollbar(_: &mut Window, _: &mut App) -> AnyElement {
                 .source(samples::GITHUB)
                 .reference(format!("acme/widget#{number}"))
                 .meta("mentioned")
+                .comments(3, "3 comments")
+                .time(RelativeTime::new(("scrollbar-time", at), "2h", "2 December 2026"))
                 .selected(at == 1),
             )
+        })
+        .into_any_element()
+}
+
+/// Options reaching the list's edges, as a palette's do, a key at their end: the scrollbar,
+/// always shown, is drawn in the side an option keeps clear, over the selected one's highlight,
+/// and hides none of its key.
+fn list_box_scrollbar_edge(_: &mut Window, _: &mut App) -> AnyElement {
+    const ROWS: usize = 40;
+    ListBox::new("scrollbar-edge", "Commands")
+        .size_full()
+        .scrollbar_mode(ScrollbarMode::Always)
+        .rows(ROWS, |at, _, _| {
+            const KEYS: [&str; 9] = [
+                "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-9",
+            ];
+            Item::new(("scrollbar-edge", at))
+                .w_full()
+                .size(ItemSize::Xs)
+                .option()
+                .selected(at == 1)
+                .title(format!("Open tab {}", at + 1))
+                .value_element(Kbd::new(
+                    ("scrollbar-edge-key", at),
+                    Keystroke::parse(KEYS[at % KEYS.len()]).expect("a keystroke"),
+                ))
         })
         .into_any_element()
 }

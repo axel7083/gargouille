@@ -33,6 +33,9 @@ use actions::{ActionShown, Place};
 use sections::{Extras, FactValue, Part, TimeShown};
 pub(crate) use sections::{full_time, short_time};
 
+/// The id of the header's Done (or Not done), and of the palette's command doing the same.
+pub(crate) const DONE: &str = "item-done";
+
 /// The kind an item's key says, before the item is read.
 pub(crate) fn kind_of(key: &gargouille_model::ItemKey) -> gargouille_model::ItemType {
     use gargouille_model::{ItemRef, ItemType};
@@ -890,6 +893,48 @@ impl ItemPanel {
         cx.notify();
     }
 
+    /// What the command palette offers on the item, as its buttons do now: done (or not done)
+    /// where the header offers it, then each action its source lets a click do; each its id and
+    /// its words. Nothing while a write is in flight, as its buttons wait too.
+    pub(crate) fn commands(&self) -> Vec<(SharedString, SharedString)> {
+        let Some(shown) = self.shown.as_ref() else {
+            return Vec::new();
+        };
+        if self.shows != Shows::Whole || self.writing.is_some() || self.pending.is_some() {
+            return Vec::new();
+        }
+        let done = (shown.can_be_done || shown.done).then(|| {
+            let words = if shown.done { "item.reopen" } else { "item.done" };
+            (SharedString::from(DONE), text(words))
+        });
+        done.into_iter()
+            .chain(
+                shown
+                    .actions
+                    .iter()
+                    .filter(|action| !action.disabled)
+                    .map(|action| (action.id.clone(), action.label.clone())),
+            )
+            .collect()
+    }
+
+    /// Does command `id` of [`commands`](Self::commands), as a click on its button does (asking
+    /// first when the button asks).
+    pub(crate) fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if id == DONE {
+            self.toggle_done(cx);
+            return;
+        }
+        let action = self
+            .shown
+            .as_ref()
+            .and_then(|shown| shown.actions.iter().find(|action| action.id == id && !action.disabled))
+            .cloned();
+        if let Some(action) = action {
+            self.act(&action, None, window, cx);
+        }
+    }
+
     /// Follows whether briefs are off, redrawn only when it changes.
     fn set_briefs_off(&mut self, inbox: &Entity<LiveQuery>, cx: &mut Context<Self>) {
         let off = briefs_off_shown(inbox.read(cx), cx);
@@ -1641,7 +1686,7 @@ impl ItemPanel {
         // Done where its source has an inbox to be done in; taken out of done wherever it is.
         if shown.can_be_done || done {
             header = header.action(
-                Button::new("item-done", if done { text("item.reopen") } else { text("item.done") })
+                Button::new(DONE, if done { text("item.reopen") } else { text("item.done") })
                     .variant(if done {
                         ButtonVariant::Outline
                     } else {

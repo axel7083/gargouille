@@ -1,0 +1,181 @@
+//! The app's commands, in one list: what the command palette runs, each with the keys the keymap
+//! binds to it, and the places' shortcuts that the centre lists while nothing is open.
+
+use gargouille_ui::IconName;
+use gpui_kit::{Action, App, Context, KeyContext, Keystroke, SharedString, Window};
+
+use super::{OpenTab, Place, Shell, SidePanelCollapsed};
+use crate::text;
+
+/// What a command does.
+pub(crate) enum Run {
+    /// Dispatches an action of the app, as its keys do.
+    Action(Box<dyn Action>),
+    /// Does what a button of the open item's panel does, by its id
+    /// ([`ItemPanel::commands`](crate::item::ItemPanel::commands)).
+    Item(SharedString),
+}
+
+/// A command: its words, its icon, the keys that do it anywhere, what it does.
+pub(crate) struct Command {
+    /// What it does, in a few words: "Go to the inbox".
+    pub(crate) title: SharedString,
+    /// Where it belongs: "Places", the open tab's item.
+    pub(crate) detail: SharedString,
+    /// Its name for assistive technology: its title, and the item it acts on.
+    pub(crate) label: SharedString,
+    pub(crate) icon: IconName,
+    /// The keys bound to it in the main window, when some are.
+    pub(crate) keys: Option<Keystroke>,
+    /// The place it shows, for a place's command: the centre lists it, by the place's name.
+    pub(crate) place: Option<Place>,
+    pub(crate) run: Run,
+}
+
+impl Command {
+    /// The app's command dispatching `action`, with the keys bound to it.
+    fn app(title: SharedString, detail: SharedString, icon: IconName, action: &dyn Action, window: &Window) -> Self {
+        Self {
+            label: title.clone(),
+            title,
+            detail,
+            icon,
+            keys: keys_of(window, action),
+            place: None,
+            run: Run::Action(action.boxed_clone()),
+        }
+    }
+}
+
+/// The keys the keymap binds to `action` in the main window: of its bindings, the one of highest
+/// precedence that is a single keystroke (a chord can't be shown as one); none when it has none.
+pub(crate) fn keys_of(window: &Window, action: &dyn Action) -> Option<Keystroke> {
+    let mut workspace = KeyContext::default();
+    workspace.add(crate::WORKSPACE);
+    window
+        .bindings_for_action_in_context(action, workspace)
+        .into_iter()
+        .rev()
+        .find_map(|binding| match binding.keystrokes() {
+            [keys] => Some(keys.inner().clone()),
+            _ => None,
+        })
+}
+
+impl Shell {
+    /// The commands, in the palette's order: what the open item can do now, then the app's: the
+    /// rail's places in its order, a new session, the side panel, the tabs (while some are open),
+    /// quitting.
+    pub(crate) fn commands(&self, window: &Window, cx: &App) -> Vec<Command> {
+        let mut commands = self.item_commands(cx);
+        for place in Place::RAIL {
+            let mut command = Command::app(
+                text(&format!("command.place.{}", place.id())),
+                text("command.group.places"),
+                place.icon(),
+                place.action(),
+                window,
+            );
+            command.place = Some(place);
+            commands.push(command);
+        }
+        commands.push(Command::app(
+            text("command.new_session"),
+            text("command.group.agents"),
+            IconName::MessageSquarePlus,
+            &crate::NewSession,
+            window,
+        ));
+        let side_panel = if SidePanelCollapsed::get(cx) {
+            "command.side_panel.show"
+        } else {
+            "command.side_panel.hide"
+        };
+        commands.push(Command::app(
+            text(side_panel),
+            text("command.group.window"),
+            IconName::PanelLeft,
+            &crate::ToggleSidePanel,
+            window,
+        ));
+        if self.tabs.active().is_some() {
+            let tabs = text("command.group.tabs");
+            commands.extend([
+                Command::app(
+                    text("command.tab.next"),
+                    tabs.clone(),
+                    IconName::ChevronRight,
+                    &crate::NextTab,
+                    window,
+                ),
+                Command::app(
+                    text("command.tab.previous"),
+                    tabs.clone(),
+                    IconName::ChevronLeft,
+                    &crate::PreviousTab,
+                    window,
+                ),
+                Command::app(
+                    text("command.tab.close"),
+                    tabs,
+                    IconName::Close,
+                    &crate::CloseTab,
+                    window,
+                ),
+            ]);
+        }
+        commands.push(Command::app(
+            text("menu.quit"),
+            text("app.name"),
+            IconName::Power,
+            &crate::Quit,
+            window,
+        ));
+        commands
+    }
+
+    /// What the open tab's item can do now, as its panel's buttons offer it.
+    fn item_commands(&self, cx: &App) -> Vec<Command> {
+        let Some(OpenTab::Item(tab)) = self.tabs.active() else {
+            return Vec::new();
+        };
+        let reference = self.bridge.read(cx).engine().reference(&tab.key);
+        let detail: SharedString = rust_i18n::t!("command.group.item", reference = reference)
+            .into_owned()
+            .into();
+        tab.panel
+            .read(cx)
+            .commands()
+            .into_iter()
+            .map(|(id, title)| Command {
+                label: format!("{title}, {reference}").into(),
+                title,
+                detail: detail.clone(),
+                icon: if id == crate::item::DONE {
+                    IconName::CircleCheck
+                } else {
+                    IconName::ArrowRight
+                },
+                keys: None,
+                place: None,
+                run: Run::Item(id),
+            })
+            .collect()
+    }
+
+    /// Does command `id` of the open tab's item, as its button does.
+    pub(crate) fn run_item_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(OpenTab::Item(tab)) = self.tabs.active() {
+            tab.panel.update(cx, |panel, cx| panel.run_command(id, window, cx));
+        }
+    }
+}
+
+/// The main shortcuts, each a label and its keys: the places' commands among `commands`, in the
+/// rail's order and named as it names them; a place whose action has no keys is left out.
+pub(super) fn main_shortcuts(commands: &[Command]) -> Vec<(SharedString, Keystroke)> {
+    commands
+        .iter()
+        .filter_map(|command| Some((command.place?.name(), command.keys.clone()?)))
+        .collect()
+}

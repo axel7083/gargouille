@@ -12,6 +12,7 @@
 //! page too. The settings' tabs outlive the engine: when it starts again after a change, or fails
 //! to ([`Stopped`]), they are carried over ([`SettingsCarry`]).
 
+mod commands;
 mod stopped;
 mod tabs;
 
@@ -31,14 +32,16 @@ use gargouille_ui::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action, AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable as _, KeyContext, Keystroke, Pixels,
-    Role, SharedString, Subscription, TestSupportExt as _, WeakEntity, Window, div,
+    Action, AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable as _, Pixels, Role, SharedString,
+    Subscription, TestSupportExt as _, WeakEntity, Window, div,
 };
 
+pub(crate) use self::commands::{Command, Run, keys_of};
 pub use self::stopped::Stopped;
 use self::tabs::{TabId, Tabs};
 use crate::inbox::{AddConnection, InboxView, OpenItem, StartWith};
 use crate::item::{ItemPanel, Placement};
+use crate::palette::Palette;
 use crate::review::{ReviewPage, SendToAgent};
 use crate::sessions::{
     About, DraftEvent, DraftPanel, Listed, Margin, OpenHandler, OpenSession, Reads, SessionDetails, SessionPanel,
@@ -327,6 +330,8 @@ pub struct Shell {
     /// too narrow for it: its place is selected in the rail and the status bar says why the list
     /// is hidden. The page keeps its room.
     list_wanted: bool,
+    /// The command palette, in the title bar.
+    palette: Entity<Palette>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -356,6 +361,11 @@ impl Shell {
         let sessions = cx.new(|cx| SessionsView::new(&bridge, sources, cx));
         let views = cx.new(|cx| ViewsPanel::new(&bridge, cx));
         let status = cx.new(|cx| StatusBarView::new(bridge.clone(), cx));
+        let palette = {
+            let (shell, engine) = (cx.weak_entity(), Arc::clone(bridge.read(cx).engine()));
+            let (setup, settings) = (Arc::clone(&setup), settings.clone());
+            cx.new(|cx| Palette::new(shell, engine, setup, settings, window, cx))
+        };
         let subscriptions = vec![
             cx.subscribe_in(&inbox, window, |shell, _, OpenItem(key), window, cx| {
                 shell.open_item(key.clone(), window, cx);
@@ -420,7 +430,16 @@ impl Shell {
             tabs,
             pending_view: None,
             list_wanted: false,
+            palette,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Puts the focus in the command palette, its results open: where the app draws the title bar
+    /// that holds it.
+    pub fn focus_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::draws_title_bar(window) {
+            self.palette.update(cx, |palette, cx| palette.focus(window, cx));
         }
     }
 
@@ -1842,7 +1861,7 @@ impl Shell {
                         .leading_icon(IconName::Plus)
                         .on_click(start),
                 );
-            let empty = main_shortcuts(window)
+            let empty = commands::main_shortcuts(&self.commands(window, cx))
                 .into_iter()
                 .fold(empty, |empty, (label, keys)| empty.shortcut(label, keys));
             Document::new("document", text("center.label")).child(empty)
@@ -2392,33 +2411,10 @@ impl Render for Shell {
         };
         let frame = frame.center(self.render_center(window, cx)).status(status);
         match crate::title_bar(window, cx) {
-            Some(bar) => frame.title_bar(bar),
+            Some(bar) => frame.title_bar(bar.center(self.palette.clone())),
             None => frame,
         }
     }
-}
-
-/// The main shortcuts, each a label and its keys: the rail's places, in its order and named as
-/// it names them, with the keys the keymap binds their actions to in the main window. Of an
-/// action's bindings, the one of highest precedence that is a single keystroke shows (a chord
-/// can't be shown as one); a place with none is left out.
-fn main_shortcuts(window: &Window) -> Vec<(SharedString, Keystroke)> {
-    let mut workspace = KeyContext::default();
-    workspace.add(crate::WORKSPACE);
-    Place::RAIL
-        .into_iter()
-        .filter_map(|place| {
-            let keys = window
-                .bindings_for_action_in_context(place.action(), workspace.clone())
-                .into_iter()
-                .rev()
-                .find_map(|binding| match binding.keystrokes() {
-                    [keys] => Some(keys.inner().clone()),
-                    _ => None,
-                })?;
-            Some((place.name(), keys))
-        })
-        .collect()
 }
 
 /// What a session's tab is called: its title, as stored (an item it is about as `engine`'s

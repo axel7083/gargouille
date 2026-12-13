@@ -348,3 +348,47 @@ fn the_index_follows_an_update_and_a_cache_wipe() {
     block_on(engine.sync_once()).unwrap();
     assert_eq!(keys(&search(&engine, "beta")), [key(1)], "read again, found again");
 }
+
+/// A search at a source has its own limit: spent, it passes by searches only, and an item's read
+/// through the connection still goes; an item's read rate limited passes by item reads only.
+#[test]
+fn a_search_rate_limited_passes_by_searches_only() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script.found.lock().unwrap().push(titled(9, "Read by its key"));
+    let limit = || SourceError::RateLimited {
+        reset_at: Some(Timestamp(Timestamp::now().0 + 3_600_000)),
+    };
+    *script.lookup_error.lock().unwrap() = Some(limit());
+    let engine = start_idle(&dir, &script);
+    assert!(block_on(engine.forge_search("fake".into(), "crash".into())).is_err());
+    assert!(
+        block_on(engine.fetch_item(key(9))).unwrap().is_some(),
+        "an item is still read"
+    );
+    assert_eq!(*script.looked_up.lock().unwrap(), [key(9)]);
+
+    *script.lookup_error.lock().unwrap() = Some(limit());
+    assert_eq!(block_on(engine.fetch_item(key(8))).unwrap(), None, "item reads limited");
+    let searched_before = script.searched.lock().unwrap().len();
+    assert!(
+        matches!(
+            block_on(engine.forge_search("fake".into(), "crash".into())),
+            Err(crate::Error::Source(SourceError::RateLimited { .. }))
+        ),
+        "searches still limited by their own"
+    );
+    assert_eq!(script.searched.lock().unwrap().len(), searched_before, "not asked");
+    // The item reads' limit does not stop a search once its own limit is gone: a new engine.
+    drop(engine);
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    *script.lookup_error.lock().unwrap() = Some(limit());
+    let engine = start_idle(&dir, &script);
+    assert_eq!(block_on(engine.fetch_item(key(8))).unwrap(), None);
+    assert_eq!(
+        block_on(engine.forge_search("fake".into(), "crash".into())).unwrap(),
+        []
+    );
+    assert_eq!(*script.searched.lock().unwrap(), ["crash"], "a search still asked");
+}

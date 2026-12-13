@@ -70,7 +70,16 @@ struct PullMarker {
 /// every issue search to say which of issues and pull requests it is for).
 pub(crate) fn query(said: &str) -> String {
     let said = said.trim();
-    let says_which = said.split_whitespace().any(|word| {
+    if says_which(said) {
+        said.to_owned()
+    } else {
+        format!("is:issue {said}")
+    }
+}
+
+/// Whether a search says which of issues and pull requests it is for.
+fn says_which(said: &str) -> bool {
+    said.split_whitespace().any(|word| {
         // `-is:pr`, `(is:issue OR is:pr)`: what it is for, whatever is around it.
         let word = word
             .trim_start_matches(['-', '('])
@@ -80,12 +89,48 @@ pub(crate) fn query(said: &str) -> String {
             word.as_str(),
             "is:issue" | "is:pr" | "is:pull-request" | "type:issue" | "type:pr"
         )
-    });
-    if says_which {
+    })
+}
+
+/// How many hits a search on demand reads: one page.
+const LOOKUP_PER_PAGE: &str = "20";
+
+/// A search on demand (`Lookup::Search`, the palette's "Search GitHub for …"): `said` in GitHub's
+/// search syntax, one page, in GitHub's order (best match). A text naming neither issues nor pull
+/// requests searches both in one request, ranked together: GitHub asks every issue search to say
+/// which, and its advanced search (`advanced_search=true`) takes `(is:issue OR is:pr)`. Nothing is
+/// asked for a blank text.
+pub(crate) async fn lookup(connector: &GitHubConnector, said: &str) -> Result<Vec<Item>> {
+    let said = said.trim();
+    if said.is_empty() {
+        return Ok(Vec::new());
+    }
+    let query = if says_which(said) {
         said.to_owned()
     } else {
-        format!("is:issue {said}")
+        format!("(is:issue OR is:pr) {said}")
+    };
+    let found: Found = connector
+        .read
+        .send(
+            Request::get("/search/issues")
+                .query("q", query)
+                .query("advanced_search", "true")
+                .query("per_page", LOOKUP_PER_PAGE),
+        )
+        .await?
+        .json()?;
+    let mut items: Vec<Item> = Vec::with_capacity(found.items.len());
+    for hit in found.items {
+        let Some(path) = hit.repository_url.split("/repos/").nth(1).map(str::to_owned) else {
+            continue;
+        };
+        let item = item(connector, &path, hit);
+        if !items.iter().any(|kept| kept.key == item.key) {
+            items.push(item);
+        }
     }
+    Ok(items)
 }
 
 pub(crate) async fn poll(

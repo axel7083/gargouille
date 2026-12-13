@@ -218,7 +218,7 @@ pub(crate) async fn forge_search(shared: &Shared, connection: String, text: Stri
         return Ok(Vec::new());
     }
     crate::ready(shared).await?;
-    fetch::may_ask(shared, &connection)?;
+    fetch::may_ask(shared, &connection, fetch::Asking::Search)?;
     let connector = shared.connector(&connection)?;
     let found = {
         let _slot = shared.fetches.slot().await?;
@@ -227,7 +227,7 @@ pub(crate) async fn forge_search(shared: &Shared, connection: String, text: Stri
     let items = match found {
         Ok(items) => items,
         Err(error) => {
-            fetch::pass_by(shared, &connection, &error);
+            fetch::pass_by(shared, &connection, fetch::Asking::Search, &error);
             return Err(error.into());
         }
     };

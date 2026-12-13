@@ -464,7 +464,7 @@ impl Connector for GitLabConnector {
             let (repository, branch) = match query {
                 Lookup::Branch { repository, branch } => (repository, branch),
                 Lookup::Reference(key) => return self.read_item(key).await,
-                Lookup::Search(_) => return Err(Error::Unsupported),
+                Lookup::Search(said) => return feeds::search(self, said).await,
             };
             let requests: Vec<api::Target> = self
                 .read

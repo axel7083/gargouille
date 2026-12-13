@@ -3603,3 +3603,99 @@ fn a_picture_goes_through_the_connection_only_on_its_own_host() {
         .expect("its own host, however written");
     assert_eq!(block_on(picture).unwrap().body, b"png");
 }
+
+// ----- a search on demand (the palette's "Search GitHub for …") -----
+
+fn searched(read: &Replay) -> Vec<String> {
+    read.sent()
+        .iter()
+        .filter(|sent| sent.path == "/search/issues")
+        .filter_map(|sent| sent.query.iter().find(|(name, _)| name == "q").map(|(_, q)| q.clone()))
+        .collect()
+}
+
+/// A text naming neither issues nor pull requests searches both in one request, ranked together
+/// by GitHub (its advanced search: `(is:issue OR is:pr)`), in GitHub's order.
+#[test]
+fn a_search_on_demand_finds_issues_and_pull_requests_ranked_together() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, "/search/issues", ok(fixture!("lookup-both.json"), &[]));
+
+    let found = block_on(connector.lookup(&gargouille_source::Lookup::Search(" crash on start ".into()))).unwrap();
+
+    let summary: Vec<_> = found
+        .iter()
+        .map(|item| (item.key.to_string(), item.state, item.title.as_str()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                "github:github.com/acme/widget!12".to_owned(),
+                ItemState::Merged,
+                "Fix the crash on start"
+            ),
+            (
+                "github:github.com/acme/infra#7".to_owned(),
+                ItemState::Open,
+                "Crash on start"
+            ),
+        ],
+        "GitHub's order"
+    );
+    assert_eq!(found[1].labels[0].name, "bug");
+    assert_eq!(found[1].connection, "github");
+    assert_eq!(searched(&read), ["(is:issue OR is:pr) crash on start"], "one request");
+    let sent = &read.sent()[0];
+    for (name, value) in [("advanced_search", "true"), ("per_page", "20")] {
+        assert!(
+            sent.query.iter().any(|(n, v)| n == name && v == value),
+            "{name}={value}: {:?}",
+            sent.query
+        );
+    }
+}
+
+/// A text saying which is asked as written.
+#[test]
+fn a_search_on_demand_saying_which_is_asked_as_written() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, "/search/issues", ok(fixture!("lookup-pulls.json"), &[]));
+    let found = block_on(connector.lookup(&gargouille_source::Lookup::Search(
+        "is:pr repo:acme/widget crash".into(),
+    )))
+    .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(searched(&read), ["is:pr repo:acme/widget crash"]);
+}
+
+/// Refused for the search's quota, the search fails with the rate limit.
+#[test]
+fn a_search_on_demand_refused_for_its_quota_is_rate_limited() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/search/issues",
+        Response {
+            status: 403,
+            headers: vec![
+                ("x-ratelimit-remaining".into(), "0".into()),
+                ("x-ratelimit-limit".into(), "30".into()),
+                ("x-ratelimit-reset".into(), "1800000000".into()),
+            ],
+            body: Vec::new(),
+        },
+    );
+    let outcome = block_on(connector.lookup(&gargouille_source::Lookup::Search("crash".into())));
+    assert!(matches!(outcome, Err(Error::RateLimited { reset_at: Some(_) })));
+}
+
+#[test]
+fn a_blank_search_on_demand_asks_nothing() {
+    let (connector, read, _) = connector();
+    assert_eq!(
+        block_on(connector.lookup(&gargouille_source::Lookup::Search("  ".into()))).unwrap(),
+        []
+    );
+    assert_eq!(read.sent().len(), 0, "nothing asked");
+}

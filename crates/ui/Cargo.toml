@@ -57,6 +57,11 @@ test = false
 harness = false
 required-features = ["test-support"]
 
+# A session's setting whose choices are found by typing, in a window.
+[[test]]
+name = "session_setting"
+required-features = ["test-support"]
+
 # Components following live items, in a window.
 [[test]]
 name = "live"

@@ -81,6 +81,7 @@ impl std::fmt::Debug for PopoverDismiss {
 pub struct Popover {
     id: ElementId,
     trigger: Option<Button>,
+    caret: bool,
     content: DismissableContent,
     default_open: bool,
     open: Option<bool>,
@@ -123,6 +124,7 @@ impl Popover {
         Self {
             id: id.into(),
             trigger: None,
+            caret: false,
             content: Rc::new(move |_: &PopoverDismiss, window: &mut Window, cx: &mut App| content(window, cx)),
             default_open: false,
             open: None,
@@ -132,6 +134,13 @@ impl Popover {
             on_dismiss: None,
             on_open_change: None,
         }
+    }
+
+    /// A caret after its button's label, as a menu's button has: what it opens comes under it.
+    #[must_use]
+    pub(crate) fn caret(mut self) -> Self {
+        self.caret = true;
+        self
     }
 
     /// Opens it when first drawn; its button opens and closes it after.
@@ -239,7 +248,7 @@ impl RenderOnce for Popover {
         match self.trigger {
             Some(trigger) => {
                 let size = trigger.size_or(cx.density().size());
-                popover.trigger(trigger.into_kit(size))
+                popover.trigger(trigger.into_kit(size).dropdown_caret(self.caret))
             }
             None => popover
                 .trigger(PopoverAnchor(false))

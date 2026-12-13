@@ -753,8 +753,6 @@ pub(crate) struct Extras {
     pub(crate) editor: Option<AnyElement>,
     /// The order the discussion reads in.
     pub(crate) order: DiscussionOrder,
-    /// What chooses that order, at the end of the discussion's title.
-    pub(crate) order_toggles: Option<AnyElement>,
     /// The newest comment the user saw: the ones said after it came while the discussion was
     /// read, and are not drawn yet. `None`: all are drawn.
     pub(crate) seen: Option<Timestamp>,
@@ -787,10 +785,7 @@ pub(crate) fn render(index: usize, part: &Part, extras: &mut Extras, cx: &App) -
         Part::Rules(rules) => render_rules(rules),
         Part::Discussion(comments) => render_discussion(
             comments,
-            Order {
-                order: extras.order,
-                toggles: extras.order_toggles.take(),
-            },
+            extras.order,
             extras.seen,
             extras.editor.take(),
             extras.reply.as_ref(),
@@ -978,30 +973,23 @@ fn reviewer_group(id: &'static str, label: &str, prefix: &str, rows: &[ReviewSho
     }))
 }
 
-/// The order a discussion reads in, and what chooses it (at the end of its title).
-pub(crate) struct Order {
-    pub(crate) order: DiscussionOrder,
-    pub(crate) toggles: Option<AnyElement>,
-}
-
 /// The conversation: `comments` (given oldest first) in `order`, `editor` on the side of the
 /// newest (on top newest first, as a forge's timeline reads now; under them oldest first), each
 /// replied to with `reply`. The ones said after `seen` are not drawn: `show_held` draws them, where
 /// they will come (at the end of the title newest first, above the editor oldest first). Its title
-/// counts them all and ends with what chooses the order. A comment's id is its place from the
-/// oldest, so one that comes later moves no other's (one taken away does). Each folds and opens
-/// with `fold`, a folded one drawn on one line. Drawn for the editor alone when nobody said
+/// counts them all. The order is chosen in Settings › Appearance. A comment's id is its place
+/// from the oldest, so one that comes later moves no other's (one taken away does). Each folds and
+/// opens with `fold`, a folded one drawn on one line. Drawn for the editor alone when nobody said
 /// anything yet.
 pub(crate) fn render_discussion(
     comments: &[CommentShown],
-    order: Order,
+    order: DiscussionOrder,
     seen: Option<Timestamp>,
     editor: Option<AnyElement>,
     reply: Option<&ReplyHandler>,
     fold: Option<&FoldHandler>,
     show_held: Option<AnyElement>,
 ) -> AnyElement {
-    let Order { order, toggles } = order;
     let count = comments.len();
     let mut drawn: Vec<(usize, &CommentShown)> = comments
         .iter()
@@ -1077,11 +1065,9 @@ pub(crate) fn render_discussion(
         (count > 0).then_some(count),
         content,
     );
-    let tools: Vec<AnyElement> = show_in_title.into_iter().chain(toggles).collect();
-    if tools.is_empty() {
-        section
-    } else {
-        section.trailing(div().flex().items_center().gap(Space::Xs).children(tools))
+    match show_in_title {
+        Some(show) => section.trailing(show),
+        None => section,
     }
     .into_any_element()
 }

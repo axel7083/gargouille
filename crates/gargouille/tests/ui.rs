@@ -1921,32 +1921,42 @@ fn comment_authors(window: &Window) -> Vec<String> {
         .collect()
 }
 
-/// The discussion's order toggle `n` (0: newest first, 1: oldest first).
+/// Settings › Appearance's discussion order toggle `n` (0: newest first, 1: oldest first).
 fn order_toggle(n: usize) -> gpui_kit::ElementId {
-    gpui_kit::ElementId::from(("item-discussion-order", n))
-}
-
-/// Chooses the discussion's order `n` (0: newest first, 1: oldest first) in its title.
-fn order_discussion(cx: &mut TestAppContext, window: AnyWindowHandle, n: usize) {
-    click(cx, window, order_toggle(n));
-    cx.run_until_parked();
+    gpui_kit::ElementId::from(("appearance-discussion-order", n))
 }
 
 #[gpui_kit::test]
-fn the_discussions_order_is_chosen_in_its_title_and_kept_in_the_settings(cx: &mut TestAppContext) {
+fn the_discussions_order_is_chosen_in_settings_not_on_the_page(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let window = open_with_actions(cx, &dir, &fake);
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        let order = window.find("item-discussion-order");
-        assert_eq!(order.role(), Some(Role::Group));
-        assert_eq!(order.label(), Some("Order of the discussion"), "says what it chooses");
         assert!(
-            order
-                .path()
-                .contains(&gpui_kit::ElementId::from("item-discussion".to_owned())),
-            "in the discussion's title"
+            window.try_find("item-discussion-order").is_none(),
+            "nothing on the page chooses the order"
         );
+        assert_eq!(
+            comment_authors(window),
+            ["ci-bot", "grace"],
+            "newest first, the default"
+        );
+    })
+    .unwrap();
+    let settings = open(cx, setup(&dir, &fake, SOURCES));
+    open_appearance(cx, settings);
+    cx.update_window(settings, |_, window, cx| {
+        window.render_frame(cx);
+        let row = window.find("appearance-discussion-order");
+        assert_eq!(row.label(), Some("Order of the discussion"));
+        assert!(
+            row.path()
+                .contains(&gpui_kit::ElementId::from("appearance-layout-rows".to_owned())),
+            "with the text and layout"
+        );
+        let group = window.find("appearance-discussion-order-choice");
+        assert_eq!(group.role(), Some(Role::Group));
+        assert_eq!(group.label(), Some("Order of the discussion"));
         let (newest, oldest) = (window.find(order_toggle(0)), window.find(order_toggle(1)));
         assert_eq!(
             (newest.label(), oldest.label()),
@@ -1959,9 +1969,21 @@ fn the_discussions_order_is_chosen_in_its_title_and_kept_in_the_settings(cx: &mu
         );
     })
     .unwrap();
-    order_discussion(cx, window, 1);
-    cx.update_window(window, |_, window, cx| {
+    click(cx, settings, order_toggle(1));
+    cx.run_until_parked();
+    cx.update_window(settings, |_, window, cx| {
         window.render_frame(cx);
+        assert_eq!(window.find(order_toggle(1)).checked(), Some(true));
+        assert_eq!(window.find(order_toggle(0)).checked(), Some(false));
+    })
+    .unwrap();
+    let written = std::fs::read_to_string(dir.0.join("settings.toml")).unwrap();
+    assert!(
+        written.contains("[discussion]\norder = \"oldest-first\""),
+        "kept: {written}"
+    );
+    // The open item follows at once, drawn again of itself.
+    cx.update_window(window, |_, window, _| {
         assert_eq!(comment_authors(window), ["grace", "ci-bot"], "the oldest first");
         let (oldest, newest, editor) = (
             window.find("comment-0").bounds(),
@@ -1970,27 +1992,10 @@ fn the_discussions_order_is_chosen_in_its_title_and_kept_in_the_settings(cx: &mu
         );
         assert!(oldest.bottom() <= newest.top());
         assert!(newest.bottom() <= editor.top(), "the editor under the newest comment");
-        assert_eq!(window.find(order_toggle(1)).checked(), Some(true));
     })
     .unwrap();
-    let written = std::fs::read_to_string(dir.0.join("settings.toml")).unwrap();
-    assert!(
-        written.contains("[discussion]\norder = \"oldest-first\""),
-        "kept: {written}"
-    );
-    // Kept for a window opened later.
-    let next = open(cx, setup(&dir, &fake, SOURCES));
-    wait_until(cx, next, |window, _| window.try_find(row_id(1)).is_some());
-    click(cx, next, row_id(1));
-    wait_until(cx, next, |window, _| window.try_find("comment-1").is_some());
-    cx.update_window(next, |_, window, cx| {
-        window.render_frame(cx);
-        assert_eq!(comment_authors(window), ["grace", "ci-bot"]);
-    })
-    .unwrap();
-    // And back, from that window: the default is no key, and the first window follows at once,
-    // drawn again of itself.
-    order_discussion(cx, next, 0);
+    // And back: the default is no key.
+    click(cx, settings, order_toggle(0));
     cx.run_until_parked();
     cx.update_window(window, |_, window, _| {
         assert_eq!(comment_authors(window), ["ci-bot", "grace"], "every window");
@@ -1998,6 +2003,22 @@ fn the_discussions_order_is_chosen_in_its_title_and_kept_in_the_settings(cx: &mu
     .unwrap();
     let written = std::fs::read_to_string(dir.0.join("settings.toml")).unwrap();
     assert!(!written.contains("discussion"), "{written}");
+}
+
+#[gpui_kit::test]
+fn the_appearance_page_follows_the_discussions_order_set_elsewhere(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    open_appearance(cx, window);
+    let other = open(cx, setup(&dir, &fake, SOURCES));
+    open_appearance(cx, other);
+    click(cx, other, order_toggle(1));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(order_toggle(1)).checked(), Some(true), "every window");
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

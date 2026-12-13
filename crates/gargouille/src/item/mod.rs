@@ -17,8 +17,8 @@ use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
     Alert, AlertDialog, AlertVariant, Brief, Button, ButtonVariant, Checkbox, CommentEditor, CommentEditorEvent,
     CommentEditorState, Dialog, DropdownMenu, Field, Form, IconName, Input, InputState, ItemHeader, ItemMark, Label,
-    LabelTag, Link, Menu, MenuItem, Person, StateTag, Textarea, TextareaState, Toggle, ToggleGroup, WhatWasWrong,
-    WhatWasWrongLabels, open_alert_dialog, open_dialog,
+    LabelTag, Link, Menu, MenuItem, Person, StateTag, Textarea, TextareaState, WhatWasWrong, WhatWasWrongLabels,
+    open_alert_dialog, open_dialog,
 };
 use gpui_kit::Focusable as _;
 use gpui_kit::prelude::*;
@@ -126,52 +126,6 @@ pub fn suggestions(view: &ItemView) -> Vec<&'static str> {
 /// The order discussions read in, as `settings.toml` says.
 fn discussion_order(cx: &gpui_kit::App) -> DiscussionOrder {
     SharedSettings::global(cx).map_or_default(|shared| shared.read(cx).settings().discussion_order)
-}
-
-/// What chooses the order discussions read in, one press: newest first or oldest first, the one
-/// they read in now pressed; kept in `settings.toml`, for every item.
-fn order_toggles(order: DiscussionOrder) -> AnyElement {
-    let orders = [
-        (
-            DiscussionOrder::NewestFirst,
-            IconName::SortDescending,
-            "item.comments.order.newest_first",
-        ),
-        (
-            DiscussionOrder::OldestFirst,
-            IconName::SortAscending,
-            "item.comments.order.oldest_first",
-        ),
-    ];
-    orders
-        .into_iter()
-        .enumerate()
-        .fold(
-            ToggleGroup::new("item-discussion-order", text("item.comments.order"))
-                .single(true)
-                .segmented(true)
-                .size(ControlSize::Sm)
-                .on_click(move |pressed: &Vec<bool>, _, cx| {
-                    // Pressing the order already chosen keeps it.
-                    let Some(at) = pressed.iter().position(|pressed| *pressed) else {
-                        return;
-                    };
-                    let chosen = orders[at].0;
-                    let Some(shared) = SharedSettings::global(cx) else {
-                        return;
-                    };
-                    shared.update(cx, |shared, cx| {
-                        // It holds for this run still: the file is left as it was.
-                        if let Err(error) = shared.set_discussion_order(chosen, cx) {
-                            tracing::warn!("the discussion's order is not kept in settings.toml: {error}");
-                        }
-                    });
-                }),
-            |group, (at, (choice, icon, label))| {
-                group.child(Toggle::icon(("item-discussion-order", at), icon, text(label)).checked(choice == order))
-            },
-        )
-        .into_any_element()
 }
 
 /// What a dialog asking first draws below its question.
@@ -1567,7 +1521,6 @@ impl ItemPanel {
             seen,
             show_held,
             order,
-            order_toggles: Some(order_toggles(order)),
             review,
             check_act: Some(std::rc::Rc::new(
                 move |action: &ActionShown, window: &mut Window, cx: &mut App| {
@@ -1927,20 +1880,10 @@ impl Render for ItemPanel {
                     .map(|(index, part)| sections::render(index, part, &mut extras, cx))
                     .collect();
                 // Nobody said anything yet: the discussion is its editor.
-                let editor = extras.editor.take().map(|editor| {
-                    sections::render_discussion(
-                        &[],
-                        sections::Order {
-                            order: extras.order,
-                            toggles: None,
-                        },
-                        None,
-                        Some(editor),
-                        None,
-                        None,
-                        None,
-                    )
-                });
+                let editor = extras
+                    .editor
+                    .take()
+                    .map(|editor| sections::render_discussion(&[], extras.order, None, Some(editor), None, None, None));
                 div()
                     .flex()
                     .flex_col()

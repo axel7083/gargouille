@@ -6,13 +6,13 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, Entity, FocusHandle, GlobalElementId,
-    InspectorElementId, LayoutId, Pixels, Point, SharedString, Style, Window, div, point, relative, size,
+    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, Entity, GlobalElementId, InspectorElementId, LayoutId,
+    Pixels, Point, SharedString, Style, Window, div, point, relative, size,
 };
 
 use crate::measure::{natural, natural_width};
 use crate::tokens::{ControlSize, Space, Width};
-use crate::{AttachmentChip, Button, ButtonVariant, ContextChip};
+use crate::{Button, ButtonVariant};
 
 /// The words of a row of chips folded past two lines, translated by its owner: the count too, so
 /// each language says it its own way.
@@ -30,95 +30,6 @@ impl std::fmt::Debug for ChipFoldLabels {
             .field("fewer", &self.fewer)
             .finish_non_exhaustive()
     }
-}
-
-/// A chip attached to a [`Composer`](crate::Composer): a [`ContextChip`] or an
-/// [`AttachmentChip`]. The composer owns its ×'s focus: when a chip goes with the focus on its ×,
-/// the focus goes to the previous chip's ×, else the next one's, else the field.
-pub struct ComposerChip(Chip);
-
-enum Chip {
-    Context(ContextChip),
-    Attachment(AttachmentChip),
-}
-
-impl From<ContextChip> for ComposerChip {
-    fn from(chip: ContextChip) -> Self {
-        Self(Chip::Context(chip))
-    }
-}
-
-impl From<AttachmentChip> for ComposerChip {
-    fn from(chip: AttachmentChip) -> Self {
-        Self(Chip::Attachment(chip))
-    }
-}
-
-impl std::fmt::Debug for ComposerChip {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("ComposerChip").field(self.id()).finish()
-    }
-}
-
-impl ComposerChip {
-    /// The chip's id.
-    pub(crate) fn id(&self) -> &ElementId {
-        match &self.0 {
-            Chip::Context(chip) => chip.id(),
-            Chip::Attachment(chip) => chip.id(),
-        }
-    }
-
-    /// The chip, its × focused through `remove`.
-    pub(crate) fn into_element(self, remove: FocusHandle) -> AnyElement {
-        match self.0 {
-            Chip::Context(chip) => chip.remove_focus(remove).into_any_element(),
-            Chip::Attachment(chip) => chip.remove_focus(remove).into_any_element(),
-        }
-    }
-}
-
-/// The focus of the × of the chips `ids` of the row `id`, in their order, each kept while its chip
-/// is: as the row was last drawn, the focus on a × whose chip is gone goes to the previous chip
-/// still there, else the next one, else to `field`: a chip removed from the keyboard. A click on a
-/// × doesn't focus it, so the focus stays where it was.
-pub(crate) fn remove_focus(
-    id: &ElementId,
-    ids: &[ElementId],
-    field: &FocusHandle,
-    window: &mut Window,
-    cx: &mut App,
-) -> Vec<FocusHandle> {
-    let kept = window.use_keyed_state((id.clone(), "remove-focus"), cx, |_, _| {
-        Vec::<(ElementId, FocusHandle)>::new()
-    });
-    let before = kept.read(cx).clone();
-    let handles: Vec<FocusHandle> = ids
-        .iter()
-        .map(|chip| {
-            before
-                .iter()
-                .find(|(was, _)| was == chip)
-                .map_or_else(|| cx.focus_handle(), |(_, focus)| focus.clone())
-        })
-        .collect();
-    let still = |(was, _): &(ElementId, FocusHandle)| ids.iter().position(|chip| chip == was);
-    if let Some(gone) = before
-        .iter()
-        .position(|entry| still(entry).is_none() && entry.1.is_focused(window))
-    {
-        let target = before[..gone]
-            .iter()
-            .rev()
-            .find_map(still)
-            .or_else(|| before[gone + 1..].iter().find_map(still))
-            .map_or_else(|| field.clone(), |index| handles[index].clone());
-        window.focus(&target, cx);
-    }
-    kept.update(cx, |kept, _| {
-        *kept = ids.iter().cloned().zip(handles.iter().cloned()).collect();
-    });
-    handles
 }
 
 /// How many lines the chips take at most, folded.

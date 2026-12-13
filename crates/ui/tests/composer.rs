@@ -700,15 +700,78 @@ fn a_click_on_a_remove_leaves_the_focus_where_it_was(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn removing_a_chip_while_folded_keeps_the_focus_among_those_shown(cx: &mut TestAppContext) {
-    // As #715 found it: 30 items, the third one's × from the keyboard, Delete.
+fn removing_the_last_chip_shown_while_folded_keeps_the_focus_among_those_shown(cx: &mut TestAppContext) {
+    // As #715 found it: 30 items folded, the × of the last one shown from the keyboard, Delete:
+    // the next one slides in, the count changes, the focus goes to the one before.
     let (_, cx) = items(cx, 30, gargouille_ui::tokens::Width::Reading);
-    tab_to_remove(cx, 2);
+    let shown = drawn_items(cx, 30);
+    let last = *shown.last().expect("some show");
+    let more = fold_button(cx);
+    tab_to_remove(cx, last);
     key(cx, "delete");
     let now = drawn_items(cx, 30);
-    assert!(!now.contains(&2), "removed: {now:?}");
-    let previous = format!("Leave out {}", item_reference(1));
+    assert!(!now.contains(&last), "removed: {now:?}");
+    assert!(
+        now.contains(&(last + 1)),
+        "the next one slid in: {shown:?} then {now:?}"
+    );
+    assert_ne!(fold_button(cx), more, "the count changed");
+    let previous = format!("Leave out {}", item_reference(last - 1));
     assert_eq!(focused_name(cx).as_deref(), Some(previous.as_str()));
+}
+
+#[gpui_kit::test]
+fn removing_an_attached_file_moves_the_focus_to_the_previous_ones_remove(cx: &mut TestAppContext) {
+    let (owner, cx) = attaching(cx);
+    drop_files(cx, &["release.yaml", "notes.md"]);
+    for _ in 0..10 {
+        tab(cx);
+        if focused_name(cx).as_deref() == Some("Remove attachment 1") {
+            break;
+        }
+    }
+    assert_eq!(
+        focused_name(cx).as_deref(),
+        Some("Remove attachment 1"),
+        "Tab reaches it"
+    );
+    key(cx, "delete");
+    cx.read(|cx| assert_eq!(owner.read(cx).attached, [Attached::File(PathBuf::from("release.yaml"))]));
+    assert_eq!(focused_name(cx).as_deref(), Some("Remove attachment 0"));
+}
+
+/// A composer given its chips in two calls: what the user attached, then the items.
+struct TwoCalls {
+    composer: Entity<ComposerState>,
+}
+
+impl Render for TwoCalls {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let composer = Composer::new("composer", &self.composer, "Message to Claude", "Send", "Stop")
+            .attachments(labels(), [AttachmentChip::file("file", "release.yaml")])
+            .attachments(
+                labels(),
+                [gargouille_ui::ContextChip::new(("item", 0usize), item_reference(0))],
+            );
+        div().size_full().child(composer)
+    }
+}
+
+#[gpui_kit::test]
+fn attachments_given_twice_add_up_in_their_order(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| TwoCalls {
+        composer: cx.new(|cx| ComposerState::new("Ask Claude", window, cx)),
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        let file = window.find("file").bounds();
+        let item = window.find(ElementId::from(("item", 0usize))).bounds();
+        assert!(file.left() < item.left(), "the file, then the item: {file:?} {item:?}");
+    });
 }
 
 #[gpui_kit::test]

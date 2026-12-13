@@ -28,7 +28,7 @@ use crate::{
     AgentState, AgentStatus, AppFrame, Author, Avatar, Button, ButtonVariant, Card, Composer, ComposerState, Document,
     DocumentHead, DropdownMenu, GroupedList, IconName, ItemMark, ItemRow, Label, LineStatus, LinkedItem, LinkedItems,
     ListGroup, Marker, Menu, MenuItem, Message, PanelHeader, Rail, RailItem, SessionRow, SidePanel, SourceMark, Tab,
-    TabBar, TabVariant, TitleBar, Trace, TraceLine,
+    TabBar, TabVariant, TitleBar, TitleBarMode, Trace, TraceLine,
 };
 
 /// A whole window, maximized on a 2560 × 1440 screen at 100 % scale under GNOME's top bar:
@@ -70,11 +70,10 @@ pub(super) fn frame(
         None => center,
     };
     let frame = AppFrame::new("window")
-        .title_bar(TitleBar::new(
-            "window-bar",
-            "Gargouille",
-            super::navigation::window_control_labels(),
-        ))
+        .title_bar(
+            TitleBar::new("window-bar", "Gargouille", super::navigation::window_control_labels())
+                .mode(TitleBarMode::ClientSide),
+        )
         .rail(rail(place))
         .center(center)
         .status(fake::status_bar());

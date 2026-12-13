@@ -17,7 +17,8 @@ use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{
     AppFrame, Breadcrumb, Button, ButtonVariant, Collapsible, DocumentHead, GroupedList, IconName, InfoTip, Island,
     ItemRow, Label, ListBox, ListGroup, PanelHeader, Rail, RailItem, Resizable, SidePanel, Sidebar, SidebarGroup,
-    SidebarItem, Spinner, StatusBar, Tab, TabBar, TabVariant, TitleBar, Toolbar, ViewSwitch, WindowControlLabels,
+    SidebarItem, Spinner, StatusBar, Tab, TabBar, TabVariant, TitleBar, TitleBarMode, Toolbar, ViewSwitch,
+    WindowControlLabels,
 };
 
 #[expect(clippy::too_many_lines, reason = "one entry per story, read top to bottom")]
@@ -215,6 +216,24 @@ pub(super) fn stories() -> Vec<Story> {
             name: "title-bar-center-narrow",
             size: size(rems(24.), rems(2.5)),
             render: title_bar_center,
+        },
+        Story {
+            component: "TitleBar",
+            name: "title-bar-macos",
+            size: size(rems(80.), rems(3.5)),
+            render: title_bar_macos,
+        },
+        Story {
+            component: "TitleBar",
+            name: "title-bar-windows",
+            size: size(rems(80.), rems(3.5)),
+            render: title_bar_windows,
+        },
+        Story {
+            component: "TitleBar",
+            name: "title-bar-slim",
+            size: size(rems(80.), rems(3.5)),
+            render: title_bar_slim,
         },
         Story {
             component: "StatusBar",
@@ -587,15 +606,39 @@ pub(super) fn window_control_labels() -> WindowControlLabels {
 }
 
 fn title_bar(_: &mut Window, _: &mut App) -> AnyElement {
-    TitleBar::new("window-bar", "Gargouille", window_control_labels()).into_any_element()
+    TitleBar::new("window-bar", "Gargouille", window_control_labels())
+        .mode(TitleBarMode::ClientSide)
+        .into_any_element()
 }
 
 /// A search field in the middle of the bar, centred between its ends; narrow, it gives way.
+/// Where the app decorates the window (Linux).
 fn title_bar_center(window: &mut Window, cx: &mut App) -> AnyElement {
+    title_bar_in(TitleBarMode::ClientSide, window, cx)
+}
+
+/// On macOS: room for the system's traffic lights at the left, then the title.
+fn title_bar_macos(window: &mut Window, cx: &mut App) -> AnyElement {
+    title_bar_in(TitleBarMode::MacOs, window, cx)
+}
+
+/// On Windows: the app's icon and the title, the caption buttons at the right.
+fn title_bar_windows(window: &mut Window, cx: &mut App) -> AnyElement {
+    title_bar_in(TitleBarMode::Windows, window, cx)
+}
+
+/// Where the system decorates the window (KDE, Sway): a slim strip, only its middle.
+fn title_bar_slim(window: &mut Window, cx: &mut App) -> AnyElement {
+    title_bar_in(TitleBarMode::Slim, window, cx)
+}
+
+/// The bar in `mode`, a search field in its middle.
+fn title_bar_in(mode: TitleBarMode, window: &mut Window, cx: &mut App) -> AnyElement {
     let search = window.use_keyed_state("title-bar-search", cx, |window, cx| {
         crate::InputState::new(window, cx).placeholder("Search commands and items")
     });
     TitleBar::new("window-bar", "Gargouille", window_control_labels())
+        .mode(mode)
         .center(
             crate::Input::new("title-bar-search-field", &search, "Search commands and items")
                 .leading_icon(IconName::Search)

@@ -1,7 +1,7 @@
 //! What a click may do on a merge request or an issue, and doing it with the write token.
 
 use gargouille_model::{
-    Action, Item, ItemKey, ItemRef, ItemState, ItemType, MergeMethod, MergeStatus, Relation, Section, Verdict,
+    Action, Item, ItemKey, ItemRef, ItemType, MergeMethod, MergeStatus, Relation, Section, Verdict,
 };
 use gargouille_source::http::{Method, Request};
 use gargouille_source::{Error, Receipt, Result, Target};
@@ -16,7 +16,7 @@ use crate::{GitLabConnector, project_id};
 /// retry of its failed pipeline and, for who may push, each ended pipeline run again.
 pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
     let mut actions = vec![Action::MarkDone, Action::Comment { body: String::new() }];
-    if !matches!(item.state, ItemState::Open | ItemState::Draft | ItemState::Unknown) {
+    if !item.state.may_be_open() {
         return actions;
     }
     actions.push(Action::AssignToMe);

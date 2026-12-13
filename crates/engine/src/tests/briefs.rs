@@ -402,18 +402,16 @@ fn notified(number: u64) -> gargouille_model::FeedEntry {
     listed
 }
 
-/// The items Needs you lists, in order: those that need the user, not done, that their brief
-/// does not put elsewhere.
+/// The items Needs you lists, in order: those that need the user, not done, where the inbox's
+/// rule puts them ([`crate::agent_group`]).
 fn needs_you(engine: &Engine) -> Vec<u64> {
     let mut numbers: Vec<u64> = rows(engine)
         .into_iter()
         .filter(|row| {
+            let group = row.brief.as_ref().and_then(|brief| brief.group);
             !row.done
                 && row.care == gargouille_model::Care::NeedsMe
-                && row
-                    .brief
-                    .as_ref()
-                    .and_then(|brief| brief.group)
+                && crate::agent_group(row.care, row.moved, group, true)
                     .is_none_or(|group| group == BriefGroup::NeedsYou)
         })
         .map(|row| match row.item.key.item() {
@@ -506,10 +504,7 @@ fn new_notifications_listed_before_their_items_are_read_wait_for_their_briefs() 
 /// asked twice (#798). They wait for their read.
 #[test]
 fn items_not_read_yet_are_briefed_once_their_feed_has_read_them() {
-    let ((_dir, provider, permits, engine, script), release) = many_new_notifications();
-    // As a forge's: an item whose state is not known has no details read in the background, so
-    // its brief would not wait for them.
-    *script.refresh_every.lock().unwrap() = None;
+    let ((_dir, provider, permits, engine, _script), release) = many_new_notifications();
     let asked = provider.anthropic.sent().len();
 
     // A round of its own, as one woken by another feed's read runs.
@@ -533,6 +528,103 @@ fn items_not_read_yet_are_briefed_once_their_feed_has_read_them() {
     permits.add_permits(3);
     super::eventually(|| list(&engine).sorting == 0);
     assert_eq!(needs_you(&engine), [1, 3, 4]);
+}
+
+/// A notification whose item never reads (gone, or behind a sign-in the token lacks) stays as
+/// listed, its state unknown. Once its feed's read ends it is read in the background like any item
+/// that may be open, then briefed and listed: never held back for good (#798, #630).
+#[test]
+fn an_item_never_read_is_briefed_once_its_feed_read_ends() {
+    let groups = [(3, "needs_you")];
+    let (_dir, _provider, permits, engine, script) = held_round_of(script(&[], failed()), &groups, 0);
+    permits.add_permits(10);
+    super::eventually(|| {
+        engine
+            .status()
+            .borrow()
+            .feeds
+            .get("inbox")
+            .is_some_and(|feed| feed.polls == 1)
+    });
+    let (release, gate) = futures::channel::oneshot::channel();
+    release.send(()).unwrap();
+    *script.staged.lock().unwrap() = Some(super::Staged {
+        listed: vec![notified(3)],
+        gate,
+        read: Vec::new(),
+        outcome: Ok(poll(vec![notified(3)], "e2")),
+    });
+
+    sync(&engine);
+
+    assert_eq!(list(&engine).sorting, 0, "not held back");
+    assert_eq!(needs_you(&engine), [3]);
+    let three = row(&engine, 3);
+    assert_eq!(three.item.state, gargouille_model::ItemState::Unknown, "never read");
+    assert!(
+        three.brief.is_some_and(|brief| brief.written.is_some()),
+        "briefed as it is"
+    );
+}
+
+/// Without a model nothing is held back: a notification listed before its item is read is
+/// placed by the rules at once.
+#[test]
+fn without_a_model_a_notification_not_read_yet_is_listed_at_once() {
+    let dir = TempDir::new();
+    providers(&dir, "");
+    let script = Arc::new(Script::default());
+    let (_release, gate) = futures::channel::oneshot::channel();
+    *script.staged.lock().unwrap() = Some(super::Staged {
+        listed: vec![notified(3)],
+        gate,
+        read: Vec::new(),
+        outcome: Ok(poll(Vec::new(), "e1")),
+    });
+    let engine = Arc::new(start(&dir, &script, &Arc::new(Provider::default())));
+    let syncing = Arc::clone(&engine);
+    std::thread::spawn(move || {
+        let _ = block_on(syncing.sync_once());
+    });
+
+    super::eventually(|| super::progress(&engine) == Some((0, 1)));
+    let inbox = list(&engine);
+    assert_eq!(inbox.sorting, 0);
+    assert_eq!(needs_you(&engine), [3], "the rules put it in Needs me");
+}
+
+/// A read that fails half-way (the quota spent while reading its items) still has what it listed
+/// briefed at once, not a poll interval later (#798).
+#[test]
+fn what_a_read_failing_half_way_listed_is_briefed_at_once() {
+    let groups = [(3, "needs_you")];
+    let (_dir, _provider, permits, engine, script) = held_round_of(script(&[], failed()), &groups, 0);
+    permits.add_permits(10);
+    super::eventually(|| {
+        engine
+            .status()
+            .borrow()
+            .feeds
+            .get("inbox")
+            .is_some_and(|feed| feed.polls == 1)
+    });
+    let (release, gate) = futures::channel::oneshot::channel();
+    release.send(()).unwrap();
+    *script.staged.lock().unwrap() = Some(super::Staged {
+        listed: vec![notified(3)],
+        gate,
+        read: Vec::new(),
+        outcome: Err(gargouille_source::Error::RateLimited { reset_at: None }),
+    });
+
+    // Read in the background, as the app does, asked at once; its next round is an hour away.
+    engine.sync_in_background();
+    super::eventually(|| {
+        engine.sync_now();
+        script.staged.lock().unwrap().is_none()
+    });
+
+    super::eventually(|| list(&engine).sorting == 0 && needs_you(&engine) == [3]);
 }
 
 #[test]

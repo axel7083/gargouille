@@ -335,14 +335,12 @@ pub fn agent_group(care: Care, moved: bool, brief: Option<Group>, agent: bool) -
     (agent && care == Care::NeedsMe && !moved).then_some(brief).flatten()
 }
 
-/// Whether `row` is briefed: open, not done, it needs the user. An item whose state is not known
-/// yet (listed by a notification before its own read) counts as open, as the rules count it
-/// ([`crate::attention::attention`]): it waits for its brief like any other, rather than being listed by the
-/// rules, then held back once read open (#798).
+/// Whether `row` is briefed: it may still be open ([`ItemState::may_be_open`], as the rules
+/// count it), not done, it needs the user. An item whose state is not known yet (listed by a
+/// notification before its own read) waits for its brief like any other, rather than being
+/// listed by the rules, then held back once read open (#798).
 fn needs_a_brief(row: &inbox::InboxRow) -> bool {
-    row.care == Care::NeedsMe
-        && !row.done
-        && matches!(row.item.state, ItemState::Open | ItemState::Draft | ItemState::Unknown)
+    row.care == Care::NeedsMe && !row.done && row.item.state.may_be_open()
 }
 
 /// The open items that need the user whose latest brief the model failed to write, and whether
@@ -400,7 +398,7 @@ async fn prepare(
     // again once they are. Not when they won't come (refused, failed, the quota kept for the
     // user): briefed from its row, the item is placed, not held back for good (#583).
     if sections.is_none()
-        && connector.refresh_every(item, Some(Care::NeedsMe)).is_some()
+        && details::every(connector.as_ref(), row).is_some()
         && details::coming(shared, item, std::time::Instant::now())
     {
         return Ok(None);

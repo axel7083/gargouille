@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use gargouille_model::{Care, Item, ItemKey, ItemState, Timestamp};
+use gargouille_model::{Care, Item, ItemKey, Timestamp};
 use gargouille_source::{Connector, Error as SourceError, Fetched, Quota, Validator};
 
 use crate::{Error, Result, Shared, inbox};
@@ -259,18 +259,28 @@ pub(crate) async fn round(shared: &Shared, now: Instant) {
     .await;
 }
 
+/// Whether `row` is one whose details the background reads: it needs the user, is not done, may
+/// still be open ([`gargouille_model::ItemState::may_be_open`]); how often, as `connector` asks for it
+/// ([`Connector::refresh_every`]). The one rule rounds schedule by and a brief waits on
+/// ([`coming`]), so a brief never waits for a read no round makes (#630, #798).
+pub(crate) fn every(connector: &dyn Connector, row: &inbox::InboxRow) -> Option<Duration> {
+    let wanted = row.care == Care::NeedsMe && !row.done && row.item.state.may_be_open();
+    wanted
+        .then(|| connector.refresh_every(&row.item, Some(Care::NeedsMe)))
+        .flatten()
+}
+
 /// The items to read, by connection, the newest first, [`MAX_PER_ROUND`] at most each.
 async fn due(shared: &Shared, now: Instant) -> Result<Vec<(Arc<dyn Connector>, Vec<Item>)>> {
     let (entries, known) = inbox::event_entries(shared).await?;
-    let mut open: Vec<Item> = inbox::merge(entries, &known)
+    let mut open: Vec<inbox::InboxRow> = inbox::merge(entries, &known)
         .into_iter()
-        .filter(|row| {
-            row.care == Care::NeedsMe && !row.done && matches!(row.item.state, ItemState::Open | ItemState::Draft)
-        })
-        .map(|row| row.item)
+        .filter(|row| row.care == Care::NeedsMe && !row.done && row.item.state.may_be_open())
         .collect();
-    shared.details.keep(&open.iter().map(|item| item.key.clone()).collect());
-    open.sort_by_key(|item| std::cmp::Reverse(item.updated_at));
+    shared
+        .details
+        .keep(&open.iter().map(|row| row.item.key.clone()).collect());
+    open.sort_by_key(|row| std::cmp::Reverse(row.item.updated_at));
     let quotas: HashMap<String, Option<Quota>> = shared
         .status
         .borrow()
@@ -279,7 +289,8 @@ async fn due(shared: &Shared, now: Instant) -> Result<Vec<(Arc<dyn Connector>, V
         .map(|(id, status)| (id.clone(), status.quota))
         .collect();
     let mut by_connection: Vec<(String, Arc<dyn Connector>, Vec<Item>)> = Vec::new();
-    for item in open {
+    for row in open {
+        let item = &row.item;
         let at = if let Some(at) = by_connection.iter().position(|(id, ..)| *id == item.connection) {
             at
         } else {
@@ -294,10 +305,10 @@ async fn due(shared: &Shared, now: Instant) -> Result<Vec<(Arc<dyn Connector>, V
         };
         let (_, connector, items) = &mut by_connection[at];
         if items.len() < MAX_PER_ROUND
-            && let Some(every) = connector.refresh_every(&item, Some(Care::NeedsMe))
-            && shared.details.due(&item, every, now)
+            && let Some(every) = every(connector.as_ref(), &row)
+            && shared.details.due(item, every, now)
         {
-            items.push(item);
+            items.push(row.item);
         }
     }
     Ok(by_connection

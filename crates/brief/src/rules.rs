@@ -2,9 +2,7 @@
 //! and run with or without a model; the first rule that holds decides (their order is their
 //! priority: what the user is asked first, then what blocks their own change).
 
-use gargouille_model::{
-    Action, CheckConclusion, CheckStatus, Item, ItemState, MergeStatus, Reason, ReviewState, Section,
-};
+use gargouille_model::{Action, CheckConclusion, CheckStatus, Item, MergeStatus, Reason, ReviewState, Section};
 
 use crate::{Group, Suggested};
 
@@ -106,10 +104,7 @@ pub struct Found {
 /// finished item or when none does.
 #[must_use]
 pub fn rules(facts: &Facts<'_>) -> Option<Found> {
-    if !matches!(
-        facts.item.state,
-        ItemState::Open | ItemState::Draft | ItemState::Unknown
-    ) {
+    if !facts.item.state.may_be_open() {
         return None;
     }
     let reviews = facts.sections.iter().find_map(|section| match section {
@@ -206,7 +201,8 @@ pub fn rules(facts: &Facts<'_>) -> Option<Found> {
 #[cfg(test)]
 mod tests {
     use gargouille_model::{
-        ApprovalRule, ApprovalRuleKind, Check, ItemKey, ItemType, MergeMethod, Mergeability, Review, Reviews, Timestamp,
+        ApprovalRule, ApprovalRuleKind, Check, ItemKey, ItemState, ItemType, MergeMethod, Mergeability, Review,
+        Reviews, Timestamp,
     };
 
     use super::*;

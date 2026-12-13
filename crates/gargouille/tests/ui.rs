@@ -2888,8 +2888,9 @@ fn with_no_conversation_the_brief_keeps_its_distance_from_where_it_starts(cx: &m
             window.render_frame(cx);
             let gap = gargouille_ui::tokens::Space::Md.rems().to_pixels(window.rem_size());
             let brief = window.find("brief").bounds().bottom();
-            // What the start draws first: the composer, what the agent reads on it.
-            let first = window.find("start-composer").bounds().top();
+            // Where the conversation starts, whatever it draws first (a context row, the composer).
+            let first = window.find("start").bounds().top();
+            assert!(first <= window.find("start-composer").bounds().top());
             assert!(
                 first - brief >= gap,
                 "the conversation's gap between the brief and the start, {height} px tall: {:?}",

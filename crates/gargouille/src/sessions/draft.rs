@@ -538,7 +538,7 @@ impl Render for DraftPanel {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .child(super::start::start_column("draft-start-column", start)),
+                    .child(super::start::start_column("draft-start-column", Vec::new(), start)),
             )
             .child(
                 div()

@@ -5,13 +5,11 @@
 use std::time::Duration;
 
 use gargouille_ui::tokens::ControlSize;
-use gargouille_ui::{
-    Alert, AlertVariant, Button, DropdownMenu, Empty, IconName, Item, ItemGroup, ItemSize, Menu, MenuItem, Switch,
-};
+use gargouille_ui::{Button, DropdownMenu, Empty, IconName, Item, ItemGroup, ItemSize, Menu, MenuItem, Switch};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Entity, Role, SharedString, TestSupportExt as _, div};
+use gpui_kit::{AnyElement, App, Entity, SharedString, div};
 
-use super::layout::{form_section, page, surface};
+use super::layout::{file_refused, form_section, page, surface, warning};
 use super::page::eid;
 use crate::background::Background;
 use crate::notifications::{NotificationSettings, OnClose};
@@ -128,12 +126,7 @@ pub(super) fn notifications(cx: &App) -> AnyElement {
     let delivery = ItemGroup::new("delivery-rows", text("settings.notifications.delivery"))
         .item(pause_row(&background, running.is_paused()));
 
-    let file = (!running.notifications_saved()).then(|| {
-        warning(
-            "notifications-file-refused",
-            text("settings.notifications.file_refused"),
-        )
-    });
+    let file = file_refused("notifications-file-refused", running.notifications_file());
     page(
         "notifications-page",
         text("settings.section.notifications"),
@@ -147,18 +140,6 @@ pub(super) fn notifications(cx: &App) -> AnyElement {
         ]),
     )
     .into_any_element()
-}
-
-/// A warning on the page, `said`. The kit's alert says nothing to assistive technology: its
-/// wrapper does.
-pub(super) fn warning(id: &'static str, said: SharedString) -> AnyElement {
-    div()
-        .id(id)
-        .test_support()
-        .role(Role::Alert)
-        .aria_label(said.clone())
-        .child(Alert::new(eid(id, "alert"), AlertVariant::Warning, said))
-        .into_any_element()
 }
 
 /// Pausing notifications: what is paused, and a menu to pause or resume.

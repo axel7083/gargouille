@@ -1,6 +1,7 @@
 //! `settings.toml` as every window shares it: one file, one writer ([`SharedSettings`]). Its
-//! `[appearance]` holds for every window at once: the theme (System follows the desktop while
-//! Gargouille runs) and the density.
+//! `[appearance]` holds for every window at once, those open and those opened later: the theme
+//! (System follows the desktop while Gargouille runs; Light or Dark is forced on the native
+//! windows too) and the density.
 
 use std::path::PathBuf;
 
@@ -15,8 +16,6 @@ use crate::app_settings::{AppSettings, AppSettingsFile, Appearance, Density, The
 #[derive(Debug)]
 pub struct SharedSettings {
     file: AppSettingsFile,
-    /// The desktop's appearance, as the windows last said it: what System shows.
-    desktop: WindowAppearance,
 }
 
 /// The app's [`SharedSettings`].
@@ -33,14 +32,12 @@ impl SharedSettings {
         {
             return installed;
         }
-        let desktop = cx.window_appearance();
         let shared = cx.new(|_| Self {
             file: AppSettingsFile::load(path),
-            desktop,
         });
         cx.set_global(Installed(shared.clone()));
         let appearance = shared.read(cx).file.settings().appearance;
-        apply(appearance, desktop, cx);
+        apply(appearance, cx);
         shared
     }
 
@@ -62,6 +59,13 @@ impl SharedSettings {
         self.file.settings()
     }
 
+    /// The appearance forced on the native windows (their title bar, on macOS): the theme chosen,
+    /// or `None` with System, the desktop's.
+    #[must_use]
+    pub fn forced_appearance(&self) -> Option<WindowAppearance> {
+        forced(self.file.settings().appearance.theme)
+    }
+
     /// Holds `settings` for this run, every window taking their appearance at once, and writes
     /// them ([`AppSettingsFile::save`]).
     ///
@@ -73,44 +77,58 @@ impl SharedSettings {
         let written = self.file.save(settings);
         let appearance = self.file.settings().appearance;
         if appearance != before {
-            apply(appearance, self.desktop, cx);
+            apply(appearance, cx);
         }
         cx.notify();
         written
     }
 
-    /// Holds `appearance` and writes it, the rest of the file as it is.
+    /// Makes `theme` the theme, the rest as it is now, and writes it.
     ///
     /// # Errors
     ///
     /// As [`SharedSettings::save`].
-    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) -> std::io::Result<()> {
-        let settings = AppSettings {
-            appearance,
-            ..self.file.settings().clone()
-        };
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) -> std::io::Result<()> {
+        let mut settings = self.file.settings().clone();
+        settings.appearance.theme = theme;
         self.save(settings, cx)
     }
 
-    /// The desktop turned light or dark, as a window says: System follows it.
+    /// Makes `density` the density, the rest as it is now, and writes it.
+    ///
+    /// # Errors
+    ///
+    /// As [`SharedSettings::save`].
+    pub fn set_density(&mut self, density: Density, cx: &mut Context<Self>) -> std::io::Result<()> {
+        let mut settings = self.file.settings().clone();
+        settings.appearance.density = density;
+        self.save(settings, cx)
+    }
+
+    /// A window says it is light or dark: it opened, or the desktop turned. System follows it;
+    /// with Light or Dark forced, a window says the forced one (macOS), which is not the desktop's.
     pub fn desktop_changed(&mut self, appearance: WindowAppearance, cx: &mut Context<Self>) {
-        if appearance == self.desktop {
-            return;
-        }
-        self.desktop = appearance;
-        if self.file.settings().appearance.theme == Theme::System {
+        if self.forced_appearance().is_none() {
             theme::set_mode(appearance.into(), cx);
         }
     }
 }
 
-/// Every window takes `appearance`, redrawn: System is `desktop`'s.
-fn apply(appearance: Appearance, desktop: WindowAppearance, cx: &mut App) {
-    let mode = match appearance.theme {
-        Theme::System => desktop,
-        Theme::Light => WindowAppearance::Light,
-        Theme::Dark => WindowAppearance::Dark,
-    };
+/// The appearance `theme` forces on the native windows; none for System.
+fn forced(theme: Theme) -> Option<WindowAppearance> {
+    match theme {
+        Theme::System => None,
+        Theme::Light => Some(WindowAppearance::Light),
+        Theme::Dark => Some(WindowAppearance::Dark),
+    }
+}
+
+/// Every window takes `appearance`, redrawn, the native ones too (and those opened later: the
+/// platform's appearance is the app's). System is the desktop's, read once nothing is forced.
+fn apply(appearance: Appearance, cx: &mut App) {
+    let forced = forced(appearance.theme);
+    cx.set_window_appearance(forced);
+    let mode = forced.unwrap_or_else(|| cx.window_appearance());
     theme::set_mode(mode.into(), cx);
     let density = match appearance.density {
         Density::Compact => tokens::Density::Compact,

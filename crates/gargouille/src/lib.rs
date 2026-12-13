@@ -121,7 +121,7 @@ pub fn init(cx: &mut App) -> anyhow::Result<()> {
     cx.set_app_identity(app.id, app.name);
     theme::register_fonts(cx)?;
     gpui_kit::init(cx);
-    theme::set_mode(cx.window_appearance().into(), cx);
+    // The theme is `settings.toml`'s, set before the first window opens (`SharedSettings`).
 
     // Quitting is explicit (#99): closing the window may keep Gargouille running in the background.
     cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
@@ -260,13 +260,10 @@ fn open_workspace_window(
             // When what had the focus goes (the list of a place left, a tab closed, the frame of a
             // restart), the workspace takes it back: its shortcuts would stop reaching it.
             let focus_lost = cx.on_focus_lost(window, |workspace, window, cx| window.focus(&workspace.focus, cx));
-            // The desktop turned light or dark: the System theme follows it.
-            let appearance = cx.observe_window_appearance(window, |_, window, cx| {
-                if let Some(shared) = SharedSettings::global(cx) {
-                    let appearance = window.appearance();
-                    shared.update(cx, |shared, cx| shared.desktop_changed(appearance, cx));
-                }
-            });
+            // The desktop turned light or dark: the System theme follows it. gpui tells this
+            // observer once as the window opens too (`open_window` defers `appearance_changed`),
+            // so a desktop that turned while no window was open (closed to the tray) is caught.
+            let appearance = cx.observe_window_appearance(window, |_, window, cx| window_appearance_said(window, cx));
             let weak = cx.weak_entity();
             let settings = cx.new(|cx| Settings::new(Arc::clone(&setup), weak, cx));
             let mut workspace = Workspace {
@@ -297,6 +294,14 @@ fn open_workspace_window(
             workspace
         })
     })
+}
+
+/// `window` says it is light or dark: the shared settings follow the desktop with it.
+fn window_appearance_said(window: &Window, cx: &mut App) {
+    if let Some(shared) = SharedSettings::global(cx) {
+        let appearance = window.appearance();
+        shared.update(cx, |shared, cx| shared.desktop_changed(appearance, cx));
+    }
 }
 
 /// Whether `window` shows a dialog now. `gargouille-ui` does not say: asked of gpui-kit here,

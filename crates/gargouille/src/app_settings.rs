@@ -10,8 +10,8 @@ use serde::Deserialize;
 
 use crate::toml_file::{TomlFile, VersionedFile, unknown_keys};
 
-/// The version of `settings.toml` this build reads and writes. Additive changes keep it; a
-/// breaking change bumps it.
+/// The version of `settings.toml` this build reads and writes: a new key keeps it, a new value of a
+/// key bumps it ([`VersionedFile::VERSION`]).
 pub const SETTINGS_VERSION: u32 = 1;
 
 /// Under the data directory, where new sessions' folders are made unless `settings.toml` says.

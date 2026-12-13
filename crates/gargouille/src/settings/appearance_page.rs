@@ -12,11 +12,10 @@ use gargouille_ui::{
     push_notification,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Entity, Role, TestSupportExt as _, Window, div};
+use gpui_kit::{AnyElement, App, Context, Entity, Role, TestSupportExt as _, Window, div};
 
 use super::Settings;
-use super::layout::{form_section, page, surface};
-use super::notifications_page::warning;
+use super::layout::{file_refused, form_section, page, surface};
 use crate::app_settings::{Appearance, Density, Theme};
 use crate::shared_settings::SharedSettings;
 use crate::text;
@@ -34,11 +33,13 @@ const DENSITIES: [(Density, &str); 2] = [(Density::Comfortable, "comfortable"), 
 /// The Appearance page.
 pub(super) fn appearance(settings: &Settings, cx: &App) -> AnyElement {
     let shared = settings.app.clone();
-    let (appearance, writable) = {
+    let (appearance, refused) = {
         let shared = shared.read(cx);
-        (shared.settings().appearance, shared.file().writable())
+        (
+            shared.settings().appearance,
+            file_refused("appearance-file-refused", shared.file()),
+        )
     };
-    let refused = (!writable).then(|| warning("appearance-file-refused", text("settings.appearance.file_refused")));
     page(
         "appearance-page",
         text("settings.section.appearance"),
@@ -51,10 +52,15 @@ pub(super) fn appearance(settings: &Settings, cx: &App) -> AnyElement {
     .into_any_element()
 }
 
-/// Holds `appearance` in every window and writes it; a failed write is told (a file this version
-/// may not write is said on the page already).
-fn change(shared: &Entity<SharedSettings>, appearance: Appearance, window: &mut Window, cx: &mut App) {
-    let written = shared.update(cx, |shared, cx| shared.set_appearance(appearance, cx));
+/// Makes `change` to the appearance as it is now, in every window, and writes it; a failed write is
+/// told (a file this version may not write is said on the page already).
+fn change(
+    shared: &Entity<SharedSettings>,
+    change: impl FnOnce(&mut SharedSettings, &mut Context<SharedSettings>) -> std::io::Result<()>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let written = shared.update(cx, change);
     if let Err(error) = written
         && shared.read(cx).file().writable()
     {
@@ -75,7 +81,7 @@ fn theme_section(shared: &Entity<SharedSettings>, appearance: Appearance) -> Any
         )
         .selected(appearance.theme == theme)
         .flex_1()
-        .on_click(move |window, cx| change(&shared, Appearance { theme, ..appearance }, window, cx))
+        .on_click(move |window, cx| change(&shared, |shared, cx| shared.set_theme(theme, cx), window, cx))
     });
     form_section(
         "appearance-theme",
@@ -104,7 +110,7 @@ fn layout_section(shared: &Entity<SharedSettings>, appearance: Appearance, cx: &
             .on_click(move |pressed: &Vec<bool>, window, cx| {
                 if let Some(at) = pressed.iter().position(|pressed| *pressed) {
                     let density = DENSITIES[at].0;
-                    change(&shared, Appearance { density, ..appearance }, window, cx);
+                    change(&shared, |shared, cx| shared.set_density(density, cx), window, cx);
                 }
             }),
         |group, (index, (density, id))| {

@@ -2,7 +2,10 @@
 
 The files the user edits are in the config directory (`~/.config/gargouille` on Linux,
 `~/Library/Preferences/dev.gargouille.Gargouille` on macOS, `%APPDATA%\gargouille\Gargouille\config`
-on Windows). Each has a required `version` ([guidelines](guidelines.md)).
+on Windows). Each has a required `version` ([guidelines](guidelines.md)). A new key keeps a file's
+`version`: an older Gargouille logs it and leaves it in the file. A new value of a key (a theme, a
+mode), or any other change, bumps it: an older Gargouille then says the file is a newer one's,
+instead of one it cannot read.
 
 | File | What |
 |---|---|
@@ -101,14 +104,16 @@ shows the folder and changes it; writing the default there removes the key.
 
 `[appearance]` is how every window looks, changed by Settings › Appearance and applied at once to
 every window. `theme = "system"` follows the desktop's light or dark while Gargouille runs;
-`density` is how tightly the lists and controls are packed. A default is no key.
+`density` is how tightly the lists and controls are packed. A default is no key. A Light or Dark
+theme is forced on the native windows too (their title bar, on macOS); System leaves them to the
+desktop.
 
 Without the file, the defaults hold. A file without a `version`, with one there is none of, of
 another shape, with a `root` that is not an absolute path, a `theme` or `density` there is none
 of, or written by a newer Gargouille (its `version` is read first) is not read: Gargouille goes
 on with the defaults and never writes over it (Settings › Agents and Settings › Appearance say
-so: changes there hold until it quits). Gargouille changes the file in
-place: your comments and the keys this version does not know (logged) stay.
+so, and why: changes there hold until it quits). Gargouille changes the file in place: your
+comments and the keys this version does not know (logged) stay.
 
 ## `agents.toml`
 

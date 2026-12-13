@@ -1030,8 +1030,6 @@ settings.notifications.keep_running.description:
   en: "Gargouille keeps syncing and your agents keep working. Quit from its tray icon or with Ctrl+Q."
 settings.notifications.keep_running.description_mac:
   en: "Gargouille keeps syncing and your agents keep working. Quit from its menu bar icon or with Cmd+Q."
-settings.notifications.file_refused:
-  en: "Your notifications.toml cannot be changed by this version of Gargouille (a newer one wrote it, or it could not be read): changes here hold until Gargouille quits."
 settings.notifications.open_at_login:
   en: Open at login
 settings.notifications.start_in_background:
@@ -1084,8 +1082,10 @@ settings.appearance.language.value:
   en: Same as the system (English)
 settings.appearance.language.description:
   en: More languages will come.
-settings.appearance.file_refused:
-  en: "Your settings.toml cannot be changed by this version of Gargouille (a newer one wrote it, or it could not be read): changes here hold until Gargouille quits."
+settings.file_refused.newer:
+  en: "%{path} was written by a newer Gargouille and is left as it is: changes here hold until Gargouille quits."
+settings.file_refused.invalid:
+  en: "%{path} is not read (%{why}) and is left as it is: changes here hold until Gargouille quits."
 settings.appearance.unwritten:
   en: "Used until Gargouille quits, but not saved: %{error}"
 settings.unreadable:
@@ -1338,8 +1338,6 @@ settings.sessions.root.not_absolute:
   en: Write an absolute path
 settings.sessions.root.unwritten:
   en: "Used until Gargouille quits, but not saved: %{error}"
-settings.sessions.file_refused:
-  en: "%{path} is not this version's: changes hold until Gargouille quits"
 settings.agent.open:
   en: "Open %{agent}"
 settings.agent.gone:

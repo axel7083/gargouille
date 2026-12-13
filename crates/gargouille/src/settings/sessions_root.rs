@@ -12,8 +12,7 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, SharedString, WeakEntity, Window};
 
-use super::layout::{column, form_section, surface};
-use super::page::problem_line;
+use super::layout::{column, file_refused, form_section, surface};
 use super::{Settings, SettingsPageView};
 use crate::app_settings::{AppSettings, default_sessions_root};
 use crate::text;
@@ -72,19 +71,7 @@ impl SettingsPageView {
                 .on_click(move |_, window, cx| edit_sessions_root(&entity, window, cx)),
             );
         let rows = ItemGroup::new("sessions-rows", text("settings.sessions")).item(row);
-        let file = settings.app.read(cx).file();
-        let refused = (!file.writable()).then(|| {
-            problem_line(
-                "sessions-file-refused".into(),
-                rust_i18n::t!(
-                    "settings.sessions.file_refused",
-                    path = file.path().display().to_string()
-                )
-                .into_owned()
-                .into(),
-                cx,
-            )
-        });
+        let refused = file_refused("sessions-file-refused", settings.app.read(cx).file());
         form_section(
             "sessions-section",
             text("settings.sessions"),

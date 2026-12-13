@@ -32,8 +32,19 @@ pub(crate) struct Fetches {
 struct State {
     reading: HashSet<ItemKey>,
     missed: HashMap<ItemKey, Instant>,
-    /// Connections a lookup found rate limited or unreachable, passed by until then, and why.
-    limited: HashMap<String, (Instant, PassedBy)>,
+    /// Connections a lookup found rate limited or unreachable, passed by until then, and why: by
+    /// what was asked, as a search's quota is its own.
+    limited: HashMap<(String, Asking), (Instant, PassedBy)>,
+}
+
+/// What a lookup asks a connection. A source may limit its searches apart from its other reads
+/// (GitHub's search quota is its own): a rate limit met by one passes by that one only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Asking {
+    /// An item by its key.
+    Item,
+    /// A search (`Lookup::Search`).
+    Search,
 }
 
 /// Why a lookup passes a connection by.
@@ -85,18 +96,21 @@ impl Fetches {
         state.reading.insert(key.clone())
     }
 
-    /// Passes `connection` by until `until`, for `why`.
-    fn limit(&self, connection: &str, until: Instant, why: PassedBy) {
+    /// Passes `connection` by for `asking` until `until`, for `why`.
+    fn limit(&self, connection: &str, asking: Asking, until: Instant, why: PassedBy) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.limited.insert(connection.to_owned(), (until, why));
+        state.limited.insert((connection.to_owned(), asking), (until, why));
     }
 
-    /// Why `connection` is passed by now, if it is.
-    fn passed_by(&self, connection: &str) -> Option<PassedBy> {
+    /// Why `connection` is passed by for `asking` now, if it is.
+    fn passed_by(&self, connection: &str, asking: Asking) -> Option<PassedBy> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
         state.limited.retain(|_, (until, _)| *until > now);
-        state.limited.get(connection).map(|(_, why)| why.clone())
+        state
+            .limited
+            .get(&(connection.to_owned(), asking))
+            .map(|(_, why)| why.clone())
     }
 
     /// Whether `key` is cached as missing.
@@ -170,7 +184,7 @@ async fn read(shared: &Shared, key: &ItemKey) -> Result<Read> {
     let items = match connector.lookup(&Lookup::Reference(key.clone())).await {
         Ok(items) => items,
         Err(gargouille_source::Error::Unsupported | gargouille_source::Error::NotFound) => return Ok(Read::Missed),
-        Err(error) if pass_by(shared, &connection, &error) => {
+        Err(error) if pass_by(shared, &connection, Asking::Item, &error) => {
             tracing::debug!(connection, "reading an item by its key: {error}");
             return Ok(Read::Skipped);
         }
@@ -217,28 +231,35 @@ fn connection_of(shared: &Shared, key: &ItemKey) -> Reader {
                 .connections
                 .get(&connection.id)
                 .is_some_and(|state| state.connected)
-                && refusal(&status, shared, &connection.id).is_none()
+                && refusal(&status, shared, &connection.id, Asking::Item).is_none()
         })
         .map_or(Reader::NoneNow, |connection| Reader::Connection(connection.id.clone()))
 }
 
-/// Whether `connection` may be asked something now, by a lookup made on demand (a search at its
-/// source): it is connected, its quota is not spent and it can be reached; else what asking would
+/// Whether `connection` may be asked `asking` now, by a lookup made on demand (a search at its
+/// source): it is connected, can be reached and is not passed by for it; else what asking would
 /// fail with.
-pub(crate) fn may_ask(shared: &Shared, connection: &str) -> Result<()> {
+pub(crate) fn may_ask(shared: &Shared, connection: &str, asking: Asking) -> Result<()> {
     let status = shared.status.borrow();
     if !status.connections.get(connection).is_some_and(|state| state.connected) {
         return Err(crate::Error::NotConnected(connection.to_owned()));
     }
-    refusal(&status, shared, connection).map_or(Ok(()), |error| Err(error.into()))
+    refusal(&status, shared, connection, asking).map_or(Ok(()), |error| Err(error.into()))
 }
 
-/// What a request through `connection` would fail with now, by what the status says (its quota
-/// spent until it resets, it cannot be reached) and what lookups met (a rate limit, no answer);
+/// What asking `connection` `asking` would fail with now, by what the status says (it cannot be
+/// reached; for an item, the connection's quota spent until it resets: a search's quota is not
+/// the one feeds report) and what lookups met (a rate limit for the same asking, no answer);
 /// `None` when it may be asked.
-fn refusal(status: &crate::Status, shared: &Shared, connection: &str) -> Option<gargouille_source::Error> {
+fn refusal(
+    status: &crate::Status,
+    shared: &Shared,
+    connection: &str,
+    asking: Asking,
+) -> Option<gargouille_source::Error> {
     if let Some(state) = status.connections.get(connection) {
-        if let Some(quota) = state.quota
+        if asking == Asking::Item
+            && let Some(quota) = state.quota
             && quota.remaining == 0
             && quota.reset_at.is_none_or(|reset_at| reset_at > Timestamp::now())
         {
@@ -252,23 +273,37 @@ fn refusal(status: &crate::Status, shared: &Shared, connection: &str) -> Option<
             ));
         }
     }
-    shared.fetches.passed_by(connection).map(PassedBy::error)
+    shared.fetches.passed_by(connection, asking).map(PassedBy::error)
 }
 
-/// Passes `connection` by when a lookup through it met `error`, a rate limit (until it resets,
-/// [`PASS_BY_AT_MOST`] at most) or no answer ([`PASS_BY`]); whether it did.
-pub(crate) fn pass_by(shared: &Shared, connection: &str, error: &gargouille_source::Error) -> bool {
-    let (wait, why) = match error {
-        gargouille_source::Error::RateLimited { reset_at } => (
-            reset_at.map_or(PASS_BY, |reset_at| {
+/// Passes `connection` by when a lookup through it met `error`: a rate limit (until it resets,
+/// [`PASS_BY_AT_MOST`] at most) for what was asked only, no answer ([`PASS_BY`]) for anything;
+/// whether it did.
+pub(crate) fn pass_by(shared: &Shared, connection: &str, asking: Asking, error: &gargouille_source::Error) -> bool {
+    match error {
+        gargouille_source::Error::RateLimited { reset_at } => {
+            let wait = reset_at.map_or(PASS_BY, |reset_at| {
                 let left = u64::try_from(reset_at.0.saturating_sub(Timestamp::now().0)).unwrap_or(0);
                 Duration::from_millis(left).clamp(Duration::from_secs(1), PASS_BY_AT_MOST)
-            }),
-            PassedBy::RateLimited(*reset_at),
-        ),
-        gargouille_source::Error::Unreachable(why) => (PASS_BY, PassedBy::Unreachable(why.clone())),
+            });
+            shared.fetches.limit(
+                connection,
+                asking,
+                Instant::now() + wait,
+                PassedBy::RateLimited(*reset_at),
+            );
+        }
+        gargouille_source::Error::Unreachable(why) => {
+            for asking in [Asking::Item, Asking::Search] {
+                shared.fetches.limit(
+                    connection,
+                    asking,
+                    Instant::now() + PASS_BY,
+                    PassedBy::Unreachable(why.clone()),
+                );
+            }
+        }
         _ => return false,
-    };
-    shared.fetches.limit(connection, Instant::now() + wait, why);
+    }
     true
 }

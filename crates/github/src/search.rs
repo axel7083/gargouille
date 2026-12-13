@@ -59,9 +59,6 @@ struct Hit {
     draft: Option<bool>,
     /// Set for a pull request.
     pull_request: Option<PullMarker>,
-    /// How well it matches the query, by GitHub's best match.
-    #[serde(default)]
-    score: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -95,43 +92,36 @@ fn says_which(said: &str) -> bool {
     })
 }
 
-/// How many hits a search on demand reads, of each of issues and pull requests: one page.
+/// How many hits a search on demand reads: one page.
 const LOOKUP_PER_PAGE: &str = "20";
 
 /// A search on demand (`Lookup::Search`, the palette's "Search GitHub for …"): `said` in GitHub's
-/// search syntax, one page, best match first. A text naming neither issues nor pull requests
-/// searches both (GitHub asks every issue search to say which), the second not asked when the
-/// first spent the search's quota; their hits merged by GitHub's score. Nothing is asked for a
-/// blank text.
+/// search syntax, one page, in GitHub's order (best match). A text naming neither issues nor pull
+/// requests searches both in one request, ranked together: GitHub asks every issue search to say
+/// which, and its advanced search (`advanced_search=true`) takes `(is:issue OR is:pr)`. Nothing is
+/// asked for a blank text.
 pub(crate) async fn lookup(connector: &GitHubConnector, said: &str) -> Result<Vec<Item>> {
     let said = said.trim();
     if said.is_empty() {
         return Ok(Vec::new());
     }
-    let queries = if says_which(said) {
-        vec![said.to_owned()]
+    let query = if says_which(said) {
+        said.to_owned()
     } else {
-        vec![format!("is:issue {said}"), format!("is:pr {said}")]
+        format!("(is:issue OR is:pr) {said}")
     };
-    let mut hits = Vec::new();
-    for query in queries {
-        let response = connector
-            .read
-            .send(
-                Request::get("/search/issues")
-                    .query("q", query)
-                    .query("per_page", LOOKUP_PER_PAGE),
-            )
-            .await?;
-        let spent = spent(&response);
-        hits.extend(response.json::<Found>()?.items);
-        if spent {
-            break;
-        }
-    }
-    hits.sort_by(|a, b| b.score.total_cmp(&a.score));
-    let mut items: Vec<Item> = Vec::with_capacity(hits.len());
-    for hit in hits {
+    let found: Found = connector
+        .read
+        .send(
+            Request::get("/search/issues")
+                .query("q", query)
+                .query("advanced_search", "true")
+                .query("per_page", LOOKUP_PER_PAGE),
+        )
+        .await?
+        .json()?;
+    let mut items: Vec<Item> = Vec::with_capacity(found.items.len());
+    for hit in found.items {
         let Some(path) = hit.repository_url.split("/repos/").nth(1).map(str::to_owned) else {
             continue;
         };

@@ -3614,13 +3614,12 @@ fn searched(read: &Replay) -> Vec<String> {
         .collect()
 }
 
-/// A text naming neither issues nor pull requests searches both, one page each, best match
-/// first across them.
+/// A text naming neither issues nor pull requests searches both in one request, ranked together
+/// by GitHub (its advanced search: `(is:issue OR is:pr)`), in GitHub's order.
 #[test]
-fn a_search_on_demand_finds_issues_and_pull_requests_best_match_first() {
+fn a_search_on_demand_finds_issues_and_pull_requests_ranked_together() {
     let (connector, read, _) = connector();
-    read.on(Method::Get, "/search/issues", ok(fixture!("lookup-issues.json"), &[]))
-        .on(Method::Get, "/search/issues", ok(fixture!("lookup-pulls.json"), &[]));
+    read.on(Method::Get, "/search/issues", ok(fixture!("lookup-both.json"), &[]));
 
     let found = block_on(connector.lookup(&gargouille_source::Lookup::Search(" crash on start ".into()))).unwrap();
 
@@ -3642,23 +3641,22 @@ fn a_search_on_demand_finds_issues_and_pull_requests_best_match_first() {
                 "Crash on start"
             ),
         ],
-        "the higher score first"
+        "GitHub's order"
     );
     assert_eq!(found[1].labels[0].name, "bug");
     assert_eq!(found[1].connection, "github");
-    assert_eq!(searched(&read), ["is:issue crash on start", "is:pr crash on start"]);
-    let first = &read.sent()[0];
-    assert!(
-        first
-            .query
-            .iter()
-            .any(|(name, value)| name == "per_page" && value == "20"),
-        "one page: {:?}",
-        first.query
-    );
+    assert_eq!(searched(&read), ["(is:issue OR is:pr) crash on start"], "one request");
+    let sent = &read.sent()[0];
+    for (name, value) in [("advanced_search", "true"), ("per_page", "20")] {
+        assert!(
+            sent.query.iter().any(|(n, v)| n == name && v == value),
+            "{name}={value}: {:?}",
+            sent.query
+        );
+    }
 }
 
-/// A text saying which is asked once, as written.
+/// A text saying which is asked as written.
 #[test]
 fn a_search_on_demand_saying_which_is_asked_as_written() {
     let (connector, read, _) = connector();
@@ -3671,28 +3669,10 @@ fn a_search_on_demand_saying_which_is_asked_as_written() {
     assert_eq!(searched(&read), ["is:pr repo:acme/widget crash"]);
 }
 
-/// The search's quota spent by the first search, the second is not asked: what the first found
-/// is the answer. Refused for its quota, the search fails with the rate limit.
+/// Refused for the search's quota, the search fails with the rate limit.
 #[test]
-fn a_search_on_demand_respects_the_search_quota() {
-    let (spending, read, _) = connector();
-    read.on(
-        Method::Get,
-        "/search/issues",
-        ok(
-            fixture!("lookup-issues.json"),
-            &[
-                ("x-ratelimit-remaining", "0"),
-                ("x-ratelimit-limit", "30"),
-                ("x-ratelimit-reset", "1800000000"),
-            ],
-        ),
-    );
-    let found = block_on(spending.lookup(&gargouille_source::Lookup::Search("crash".into()))).unwrap();
-    assert_eq!(found.len(), 1);
-    assert_eq!(searched(&read), ["is:issue crash"], "the second not asked");
-
-    let (refused, read, _) = connector();
+fn a_search_on_demand_refused_for_its_quota_is_rate_limited() {
+    let (connector, read, _) = connector();
     read.on(
         Method::Get,
         "/search/issues",
@@ -3706,7 +3686,7 @@ fn a_search_on_demand_respects_the_search_quota() {
             body: Vec::new(),
         },
     );
-    let outcome = block_on(refused.lookup(&gargouille_source::Lookup::Search("crash".into())));
+    let outcome = block_on(connector.lookup(&gargouille_source::Lookup::Search("crash".into())));
     assert!(matches!(outcome, Err(Error::RateLimited { reset_at: Some(_) })));
 }
 

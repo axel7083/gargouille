@@ -3131,3 +3131,31 @@ fn a_search_on_demand_respects_the_rate_limit_and_a_blank_text_asks_nothing() {
     );
     assert_eq!(read.sent().len(), 0, "nothing asked");
 }
+
+/// An instance that keeps one scope out of its search (Admin › Search) refuses it: what the other
+/// finds is the answer. Both refused, the search fails with the first refusal.
+#[test]
+fn a_search_on_demand_keeps_what_one_scope_finds_when_the_other_is_refused() {
+    let (partial, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/search",
+        Response {
+            status: 403,
+            headers: Vec::new(),
+            body: br#"{"message":"403 Forbidden - Global Search is disabled for this scope"}"#.to_vec(),
+        },
+    )
+    .on(Method::Get, "/search", ok(FOUND_REQUESTS, &[]));
+    let found = block_on(partial.lookup(&gargouille_source::Lookup::Search("crash".into()))).unwrap();
+    assert_eq!(
+        found.iter().map(|item| item.key.clone()).collect::<Vec<_>>(),
+        [request(41)]
+    );
+
+    let (refused, read, _) = connector();
+    read.on(Method::Get, "/search", status(400))
+        .on(Method::Get, "/search", status(403));
+    let outcome = block_on(refused.lookup(&gargouille_source::Lookup::Search("crash".into())));
+    assert!(matches!(outcome, Err(Error::Other(_))), "{outcome:?}");
+}

@@ -188,8 +188,9 @@ fn search_page(connector: &JiraConnector, jql: &str, per_page: u64, token: Optio
 const FOUND_PER_PAGE: u64 = 20;
 
 /// A search on demand (`Lookup::Search`, the palette's "Search Jira for …"), one page: JQL as
-/// written when `said` is JQL (it holds an operator, `=`, `~`, `<`, `>`, or an `ORDER BY`), else
-/// its words in the tickets' text (`text ~ "…"`), the latest updated first. Nothing is asked for a
+/// written when `said` is JQL (it holds an operator, `=`, `~`, `<`, `>`, or an `ORDER BY`; a text
+/// pasted with one, `a -> b`, is then sent as JQL and Jira says what is wrong with it), else its
+/// words in the tickets' text (`text ~ "…"`), the latest updated first. Nothing is asked for a
 /// blank text.
 pub(crate) async fn found(connector: &JiraConnector, said: &str) -> Result<Vec<Item>> {
     let said = said.trim();
@@ -214,18 +215,20 @@ fn is_jql(said: &str) -> bool {
     said.contains(['=', '~', '<', '>']) || said.to_ascii_lowercase().contains("order by")
 }
 
-/// `said` inside a JQL string searched by `text ~`: each of Lucene's special characters escaped
-/// for Lucene (`\[`), and that and the string's quotes escaped for JQL.
+/// `said` inside a JQL string searched by `text ~`: each of Lucene's special characters, a
+/// backslash and a quote escaped for Lucene (`\[`, `\\`, `\"`), then each backslash and quote of
+/// that escaped for JQL (`\\[`, `\\\\`, `\\\"`): the string always ends where it should, and
+/// Lucene reads no phrase or operator the user did not type.
 fn text_query(said: &str) -> String {
     let mut escaped = String::with_capacity(said.len());
     for c in said.chars() {
         match c {
-            '+' | '-' | '&' | '|' | '!' | '(' | ')' | '{' | '}' | '[' | ']' | '^' | '~' | '*' | '?' | '\\' | ':'
-            | '/' => {
-                escaped.push_str("\\\\");
+            '+' | '-' | '&' | '|' | '!' | '(' | ')' | '{' | '}' | '[' | ']' | '^' | '~' | '*' | '?' | ':' | '/' => {
+                escaped.push_str(r"\\");
                 escaped.push(c);
             }
-            '"' => escaped.push_str("\\\""),
+            '\\' => escaped.push_str(r"\\\\"),
+            '"' => escaped.push_str(r#"\\\""#),
             c => escaped.push(c),
         }
     }

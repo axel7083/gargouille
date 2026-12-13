@@ -1180,12 +1180,11 @@ fn jql_sent(read: &Replay) -> Vec<String> {
 }
 
 /// Words are searched in the tickets' text (`text ~`), the latest updated first, one page; JQL is
-/// asked as written. Lucene's special characters and quotes are escaped as JQL asks.
+/// asked as written.
 #[test]
 fn a_search_on_demand_searches_the_text_or_asks_jql_as_written() {
     let (connector, read) = connector(Api::Cloud, true);
     read.on(Method::Get, "/search/jql", ok(fixture!("cloud-search-1.json"), &[]))
-        .on(Method::Get, "/search/jql", ok(fixture!("cloud-search-1.json"), &[]))
         .on(Method::Get, "/search/jql", ok(fixture!("cloud-search-1.json"), &[]));
 
     let found = block_on(connector.lookup(&gargouille_source::Lookup::Search(" console crash ".into()))).unwrap();
@@ -1199,21 +1198,46 @@ fn a_search_on_demand_searches_the_text_or_asks_jql_as_written() {
         "project = OCPBUGS AND status = Open".into(),
     )))
     .unwrap();
-    block_on(connector.lookup(&gargouille_source::Lookup::Search(r#"say "hi" [x]: a-b"#.into()))).unwrap();
     assert_eq!(
         jql_sent(&read),
         [
             r#"text ~ "console crash" ORDER BY updated DESC"#,
             "project = OCPBUGS AND status = Open",
-            r#"text ~ "say \"hi\" \\[x\\]\\: a\\-b" ORDER BY updated DESC"#,
         ]
     );
-    assert_eq!(read.sent().len(), 3, "one request each");
     assert!(
         read.sent()[0]
             .query
             .contains(&("maxResults".to_owned(), "20".to_owned()))
     );
+}
+
+/// What `text ~` is given: Lucene's special characters, a backslash and a quote escaped for
+/// Lucene, then for JQL; whatever the text, the JQL string is closed.
+#[test]
+fn a_texts_special_characters_are_escaped_for_lucene_then_jql() {
+    for (said, jql) in [
+        ("console crash", r#"text ~ "console crash" ORDER BY updated DESC"#),
+        (
+            r#"say "hi" [x]: a-b"#,
+            r#"text ~ "say \\\"hi\\\" \\[x\\]\\: a\\-b" ORDER BY updated DESC"#,
+        ),
+        (
+            r"C:\Users\foo crash",
+            r#"text ~ "C\\:\\\\Users\\\\foo crash" ORDER BY updated DESC"#,
+        ),
+        (r"ends with \", r#"text ~ "ends with \\\\" ORDER BY updated DESC"#),
+        (
+            r#"an "open phrase"#,
+            r#"text ~ "an \\\"open phrase" ORDER BY updated DESC"#,
+        ),
+        ("(a|b)!*?", r#"text ~ "\\(a\\|b\\)\\!\\*\\?" ORDER BY updated DESC"#),
+    ] {
+        let (connector, read) = connector(Api::Cloud, true);
+        read.on(Method::Get, "/search/jql", ok(fixture!("cloud-search-1.json"), &[]));
+        block_on(connector.lookup(&gargouille_source::Lookup::Search(said.into()))).unwrap();
+        assert_eq!(jql_sent(&read), [jql], "{said:?}");
+    }
 }
 
 #[test]

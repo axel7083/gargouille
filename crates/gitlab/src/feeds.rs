@@ -3,7 +3,7 @@
 
 use gargouille_model::{FeedEntry, Item, ItemKey, ItemState, ItemType, Label, Quota, Reason, Timestamp};
 use gargouille_source::http::{Request, Response};
-use gargouille_source::{FeedState, Poll, PollReport, Result};
+use gargouille_source::{Error, FeedState, Poll, PollReport, Result};
 
 use crate::{GitLabConnector, KIND, api};
 
@@ -225,18 +225,21 @@ const SEARCH_PER_PAGE: &str = "20";
 
 /// A search on demand (`Lookup::Search`, the palette's "Search GitLab for …"): the instance's
 /// search (`GET /search`) for `said`, its issues then its merge requests, one page each; merged,
-/// the latest updated first. Nothing is asked for a blank text.
+/// the latest updated first. A scope the instance refuses finds nothing; both refused, the search
+/// fails with the first refusal. Nothing is asked for a blank text.
 pub(crate) async fn search(connector: &GitLabConnector, said: &str) -> Result<Vec<Item>> {
     let said = said.trim();
     if said.is_empty() {
         return Ok(Vec::new());
     }
     let mut items = Vec::new();
+    let mut refused = None;
+    let mut answered = false;
     for (scope, item_type, mark) in [
         ("issues", ItemType::Issue, '#'),
         ("merge_requests", ItemType::MergeRequest, '!'),
     ] {
-        let targets: Vec<api::Target> = connector
+        let response = connector
             .read
             .send(
                 Request::get("/search")
@@ -244,13 +247,26 @@ pub(crate) async fn search(connector: &GitLabConnector, said: &str) -> Result<Ve
                     .query("search", said)
                     .query("per_page", SEARCH_PER_PAGE),
             )
-            .await?
-            .json()?;
+            .await;
+        let targets: Vec<api::Target> = match response {
+            Ok(response) => response.json()?,
+            // An instance may keep one scope out of its search (Admin › Search): the other's
+            // answer stands. A rate limit or no answer is the search's.
+            Err(error @ (Error::Unauthorized(_) | Error::Other(_) | Error::NotFound)) => {
+                refused.get_or_insert(error);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        answered = true;
         items.extend(targets.into_iter().filter_map(|target| {
             // `group/sub/app#7`, `group/sub/app!12`: the project, across projects.
             let project = target.references.as_ref()?.full.rsplit_once(mark)?.0.to_owned();
             Some(item(connector, item_type, &project, target))
         }));
+    }
+    if let (false, Some(error)) = (answered, refused) {
+        return Err(error);
     }
     items.sort_by_key(|item| std::cmp::Reverse(item.updated_at));
     Ok(items)

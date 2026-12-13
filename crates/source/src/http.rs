@@ -610,6 +610,8 @@ fn error_message(response: &Response, secrets: &[&str]) -> String {
     let parsed = response.json::<serde_json::Value>().ok().and_then(|body| {
         body.get("message")
             .or_else(|| body.get("error").and_then(|error| error.get("message")))
+            // Jira's: `{"errorMessages": ["…"], "errors": {}}`.
+            .or_else(|| body.get("errorMessages").and_then(|messages| messages.get(0)))
             .and_then(|message| message.as_str().map(str::to_owned))
     });
     let mut message = parsed.unwrap_or_else(|| String::from_utf8_lossy(&response.body).into_owned());
@@ -1236,6 +1238,14 @@ mod tests {
         let anthropic = r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#;
         assert!(
             matches!(check(response(401, &[], anthropic)), Err(Error::Unauthorized(m)) if m == "invalid x-api-key")
+        );
+    }
+
+    #[test]
+    fn an_error_listed_as_jira_writes_it_is_read() {
+        let jira = r#"{"errorMessages":["Error in the JQL Query: 'x' is a reserved word."],"errors":{}}"#;
+        assert!(
+            matches!(check(response(400, &[], jira)), Err(Error::Other(m)) if m == "HTTP 400: Error in the JQL Query: 'x' is a reserved word.")
         );
     }
 

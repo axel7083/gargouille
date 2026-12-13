@@ -45,6 +45,26 @@ down alone, so it misses what a real press does (a control acting twice went uns
 Keys a control handles itself (the arrows, Delete, a text field's Enter) can be simulated as
 before.
 
+## Kit window tests
+
+Each component's behaviour is tested in a real window, apart from the app: one file per
+component or family in `crates/ui/tests/` (`alert_dialog.rs`, `search_list.rs`, `title_bar.rs`,
+`lazy_select.rs`, …). Each file starts with a `//!` saying what it holds true. These tests:
+
+- **Set up:** draw a small view holding the component in a window with `#[gpui_kit::test]`, then
+  find elements by their id and role (`gpui_kit::test::TestQueryExt`).
+- **Use the keyboard as a user does:** `press` for Enter and Space, the window's keys for the
+  rest. They check where the focus is after each step, not only what the component told its owner.
+- **Check layout from the drawn bounds,** at more than one text size (`theme::set_text_size` 12,
+  14 and 18) and both densities when the layout depends on them.
+- **Never sleep:** what waits (a debounce, an animation) runs on the test's clock, which the test
+  advances.
+- **Fail on the code before the change:** a test for a bug is written first and seen failing,
+  and the pull request says it did.
+
+What the app does with a component (its own window, the engine) stays in the app's interaction
+tests, `crates/gargouille/tests/ui.rs`.
+
 ## Agent recordings
 
 Agent sessions are tested on recordings of real ones, without an API key. A recording is JSONL
@@ -131,6 +151,12 @@ a failed shard uploads both as its `visual-images-<k>` artifact.
    changed golden is reviewed like code. CI's `visual` then passes on the first push.
 
 A new story has no golden: it is blessed the same way.
+
+Two pull requests can each pass `visual` and still break main together. This happens when one
+blesses a story that the other changes the drawing of: a row, a token, the title bar. Before
+merging a pull request that is behind main, check whether main changed a component its stories
+draw (`git diff --name-only <head>...origin/main`). If it did, rebase and bless those stories
+again. After such a merge, watch main's `visual`.
 
 The fallback, without podman: push, let the `visual` job fail, look at the `visual-images-<k>`
 artifacts of that run (`actual/` and `diff/`), then `cargo xtask bless --from-run <run id>`

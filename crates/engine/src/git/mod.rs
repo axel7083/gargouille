@@ -179,6 +179,12 @@ impl Worktrees {
         self.clones.age();
     }
 
+    /// Looking for clones may take `limit`.
+    #[cfg(test)]
+    pub(crate) fn limit_clones(&self, limit: std::time::Duration) {
+        self.clones.set_limit(limit);
+    }
+
     /// How many background snapshots were attempted.
     #[cfg(test)]
     pub(crate) fn background_attempts(&self) -> usize {
@@ -833,7 +839,7 @@ impl Engine {
     /// list kept answering meanwhile; a new one published as a
     /// [`Changed::LocalClones`](crate::Changed::LocalClones)).
     pub fn local_clones(&self, refresh: bool) -> Handle<Vec<LocalClone>> {
-        self.spawn(move |shared| Box::pin(async move { clones::local(&shared, refresh).await }))
+        self.spawn(move |shared| Box::pin(async move { Ok(clones::local(&shared, refresh).await) }))
     }
 
     /// What a repository picker lists: the clones on this machine ([`Engine::local_clones`]),

@@ -40,6 +40,10 @@ pub const CLONE_DEPTH: usize = 3;
 /// How long the clones found are used before they are looked for again, in the background.
 pub const CLONES_FRESH: Duration = Duration::from_mins(5);
 
+/// How long looking for the clones may take: a root that does not answer in time (a mount gone
+/// stale) or a git that hangs costs what was not read by then, not the list.
+pub const CLONES_READ_LIMIT: Duration = Duration::from_secs(20);
+
 /// Where the user's clones are looked for under `home` unless `settings.toml` says: its
 /// [`CLONE_FOLDERS`].
 #[must_use]
@@ -58,6 +62,8 @@ pub(crate) struct Clones {
     reading: tokio::sync::Mutex<()>,
     /// A read runs in the background.
     refreshing: AtomicBool,
+    /// How long a read may take ([`CLONES_READ_LIMIT`]).
+    limit: Mutex<Duration>,
 }
 
 impl Clones {
@@ -70,7 +76,18 @@ impl Clones {
             cached: Mutex::default(),
             reading: tokio::sync::Mutex::const_new(()),
             refreshing: AtomicBool::new(false),
+            limit: Mutex::new(CLONES_READ_LIMIT),
         }
+    }
+
+    fn limit(&self) -> Duration {
+        *self.limit.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A read may take `limit` (tests).
+    #[cfg(test)]
+    pub(crate) fn set_limit(&self, limit: Duration) {
+        *self.limit.lock().unwrap_or_else(PoisonError::into_inner) = limit;
     }
 
     fn cached(&self) -> Option<(Instant, Arc<Vec<LocalClone>>)> {
@@ -98,27 +115,35 @@ impl Clones {
 
 /// The clones on this machine: the user's (by path), then Gargouille's own (by path). From
 /// memory unless `refresh` asks or none was read yet; stale, read again in the background.
-pub(crate) async fn local(shared: &Arc<Shared>, refresh: bool) -> Result<Vec<LocalClone>> {
+pub(crate) async fn local(shared: &Arc<Shared>, refresh: bool) -> Vec<LocalClone> {
     let clones = &shared.git.clones;
     if !refresh && let Some((at, list)) = clones.cached() {
         if at.elapsed() >= CLONES_FRESH && !clones.refreshing.swap(true, Ordering::SeqCst) {
             let shared = Arc::clone(shared);
             tokio::spawn(async move {
-                {
-                    let _reading = shared.git.clones.reading.lock().await;
-                    read_again(&shared).await;
-                }
-                shared.git.clones.refreshing.store(false, Ordering::SeqCst);
+                // Done, or the task gone (a panic): the next stale read refreshes again.
+                let _refreshed = Refreshed(Arc::clone(&shared));
+                let _reading = shared.git.clones.reading.lock().await;
+                read_again(&shared).await;
             });
         }
-        return Ok(list.as_ref().clone());
+        return list.as_ref().clone();
     }
     let _reading = clones.reading.lock().await;
     // Read meanwhile by another call.
     if !refresh && let Some((_, list)) = clones.cached() {
-        return Ok(list.as_ref().clone());
+        return list.as_ref().clone();
     }
-    Ok(read_again(shared).await.as_ref().clone())
+    read_again(shared).await.as_ref().clone()
+}
+
+/// A background read ends, whatever ends it.
+struct Refreshed(Arc<Shared>);
+
+impl Drop for Refreshed {
+    fn drop(&mut self) {
+        self.0.git.clones.refreshing.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Looks for the clones again and keeps them: published when they changed. Its caller holds
@@ -131,54 +156,77 @@ async fn read_again(shared: &Arc<Shared>) -> Arc<Vec<LocalClone>> {
     list
 }
 
-/// Looks for the clones: under the roots, then under Gargouille's own root.
+/// Looks for the clones, within the read's time limit: under the roots, then under Gargouille's
+/// own root. A root not read in time is left out, said so; a clone whose remotes are not read in
+/// time is listed matched to nothing.
 async fn read(shared: &Shared) -> Vec<LocalClone> {
-    let roots = shared.git.clones.roots.clone();
+    let deadline = tokio::time::Instant::now() + shared.git.clones.limit();
     let own_root = shared.git.root.join("clones");
+    let walked = |root: PathBuf, depth: Option<usize>| async move {
+        let walking = tokio::task::spawn_blocking({
+            let root = root.clone();
+            move || walk(&root, depth)
+        });
+        match tokio::time::timeout_at(deadline, walking).await {
+            Ok(Ok(found)) => found,
+            Ok(Err(error)) => {
+                tracing::warn!(root = %root.display(), "cannot look for clones there: {error}");
+                Vec::new()
+            }
+            // Its thread ends on its own.
+            Err(_) => {
+                tracing::warn!(root = %root.display(), "looking for clones there took too long: left out");
+                Vec::new()
+            }
+        }
+    };
+    let roots = shared.git.clones.roots.clone();
+    let mut mine: Vec<PathBuf> =
+        futures::future::join_all(roots.into_iter().map(|root| walked(root, Some(CLONE_DEPTH))))
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+    mine.sort();
+    mine.dedup();
     let connections: Vec<String> = shared
         .sources
         .connections
         .iter()
         .map(|config| config.id.clone())
         .collect();
-    let found = tokio::task::spawn_blocking(move || {
-        let mut mine: Vec<PathBuf> = roots.iter().flat_map(|root| walk(root, Some(CLONE_DEPTH))).collect();
-        mine.sort();
-        mine.dedup();
-        let mut own = Vec::new();
-        for connection in connections {
-            let under = own_root.join(&connection);
-            for path in walk(&under, None) {
-                let repository = path.strip_prefix(&under).ok().and_then(|relative| {
-                    let parts: Vec<String> = relative
-                        .components()
-                        .map(|part| part.as_os_str().to_string_lossy().into_owned())
-                        .collect();
-                    Some(parts.join("/")).filter(|repository| super::valid_repository(repository))
-                });
-                if let Some(repository) = repository {
-                    own.push((path, connection.clone(), repository));
-                }
+    let mut own = Vec::new();
+    for connection in connections {
+        let under = own_root.join(&connection);
+        for path in walked(under.clone(), None).await {
+            let repository = path.strip_prefix(&under).ok().and_then(|relative| {
+                let parts: Vec<String> = relative
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                Some(parts.join("/")).filter(|repository| super::valid_repository(repository))
+            });
+            if let Some(repository) = repository {
+                own.push((path, connection.clone(), repository));
             }
         }
-        own.sort();
-        (mine, own)
-    })
-    .await;
-    let (mine, own) = found.unwrap_or_else(|error| {
-        tracing::warn!("cannot look for clones: {error}");
-        (Vec::new(), Vec::new())
-    });
+    }
+    own.sort();
     let reached = reached(shared);
     let git = &shared.git.git;
     let mut clones: Vec<LocalClone> = futures::stream::iter(mine)
         .map(|path| {
             let reached = &reached;
             async move {
-                let repositories = match remotes(git, &path).await {
-                    Ok(remotes) => matched(reached, &remotes),
-                    Err(error) => {
+                // A git past the deadline is killed with its future.
+                let repositories = match tokio::time::timeout_at(deadline, remotes(git, &path)).await {
+                    Ok(Ok(remotes)) => matched(reached, &remotes),
+                    Ok(Err(error)) => {
                         tracing::debug!(path = %path.display(), "cannot read the clone's remotes: {error}");
+                        Vec::new()
+                    }
+                    Err(_) => {
+                        tracing::warn!(path = %path.display(), "reading the clone's remotes took too long");
                         Vec::new()
                     }
                 };
@@ -232,14 +280,15 @@ fn matched(reached: &[(String, String)], remotes: &[String]) -> Vec<SourceReposi
     repositories
 }
 
-/// The folders under `root` holding a clone (a `.git` folder), `depth` levels deep at most (any
+/// The folders under `root` holding a clone (a `.git` folder or file), `depth` levels deep at most (any
 /// depth: `None`); hidden folders, links and what is inside a clone left out. `root` itself
 /// counts.
 fn walk(root: &Path, depth: Option<usize>) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut folders = vec![(root.to_path_buf(), 0)];
     while let Some((folder, level)) = folders.pop() {
-        if folder.join(".git").is_dir() {
+        // A clone's `.git` is a folder, a linked worktree's (or a separate git dir's) a file.
+        if std::fs::symlink_metadata(folder.join(".git")).is_ok() {
             found.push(folder);
             continue;
         }
@@ -281,45 +330,80 @@ async fn remotes(git: &Git, dir: &Path) -> Result<Vec<String>> {
 /// in any case. `None` when it is not one of its repositories.
 pub(crate) fn repository_at(base_url: &str, url: &str) -> Option<String> {
     let base = location(base_url)?;
-    let base = if base.ends_with('/') { base } else { format!("{base}/") };
     let at = location(url)?;
-    let rest = at.strip_prefix(&base)?.trim_end_matches('/');
+    // Over http, a port is a server of its own; ssh has its own port, whatever the base's.
+    if at.host != base.host || at.port.zip(base.port).is_some_and(|(at, base)| at != base) {
+        return None;
+    }
+    let prefix = match base.path.trim_end_matches('/') {
+        "" => String::new(),
+        path => format!("{path}/"),
+    };
+    let rest = at.path.strip_prefix(&prefix)?.trim_end_matches('/');
     let rest = rest.strip_suffix(".git").unwrap_or(rest);
     super::valid_repository(rest).then(|| rest.to_owned())
 }
 
-/// Where a git URL points, as `host/path` (the host in lower case, without a user or a port; the
-/// path as given), or a `file` URL's path.
-fn location(url: &str) -> Option<String> {
+/// Where a git URL points.
+#[derive(Debug, PartialEq, Eq)]
+struct Location {
+    /// In lower case, without a user; empty for a `file` URL.
+    host: String,
+    /// Over http(s): its port, said or the scheme's own; `None` over any other way.
+    port: Option<u16>,
+    /// As given, without a leading `/`.
+    path: String,
+}
+
+/// Where the git URL `url` points: `https`, `ssh`, scp-like, `file`.
+fn location(url: &str) -> Option<Location> {
     let url = url.trim();
-    let (authority, path) = match url.split_once("://") {
-        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("file") => return Some(rest.to_owned()),
-        Some((_, rest)) => rest.split_once('/').unwrap_or((rest, "")),
+    let (scheme, authority, path) = match url.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("file") => {
+            return Some(Location {
+                host: String::new(),
+                port: None,
+                path: rest.trim_start_matches('/').to_owned(),
+            });
+        }
+        Some((scheme, rest)) => {
+            let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+            (scheme.to_ascii_lowercase(), authority, path)
+        }
         // scp-like: `[user@]host:path`, no slash before the colon.
         None => {
             let (authority, path) = url.split_once(':')?;
             if authority.contains(['/', '\\']) {
                 return None;
             }
-            (authority, path.trim_start_matches('/'))
+            ("ssh".to_owned(), authority, path)
         }
     };
     let host = authority.rsplit('@').next().unwrap_or(authority);
-    let host = match host.rsplit_once(':') {
-        Some((name, port)) if port.chars().all(|c| c.is_ascii_digit()) => name,
-        _ => host,
+    let (host, port) = match host.rsplit_once(':') {
+        Some((name, port)) if port.chars().all(|c| c.is_ascii_digit()) => (name, port.parse().ok()),
+        _ => (host, None),
     };
     if host.is_empty() {
         return None;
     }
-    Some(format!("{}/{path}", host.to_ascii_lowercase()))
+    let port = match scheme.as_str() {
+        "https" => Some(port.unwrap_or(443)),
+        "http" => Some(port.unwrap_or(80)),
+        _ => None,
+    };
+    Some(Location {
+        host: host.to_ascii_lowercase(),
+        port,
+        path: path.trim_start_matches('/').to_owned(),
+    })
 }
 
 /// What a picker lists: the clones ([`local`]), then the repositories the connections list
 /// ([`super::repositories`], read again when `refresh` asks) that no clone is a remote of, each
 /// once. A connection whose repositories cannot be listed lists none.
 pub(crate) async fn choices(shared: &Arc<Shared>, refresh: bool) -> Result<Vec<RepositoryChoice>> {
-    let clones = local(shared, refresh).await?;
+    let clones = local(shared, refresh).await;
     let mut seen: HashSet<(String, String)> = clones
         .iter()
         .flat_map(|clone| &clone.repositories)

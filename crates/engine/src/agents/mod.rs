@@ -736,31 +736,52 @@ pub(crate) async fn start(
     }
 }
 
-/// Starts `draft` with `message`, its first: the session started where it works ([`start`]),
-/// the message made (its text, its attachments, then what its items give) and accepted, then the
-/// turn going on by itself. When any of it fails, nothing is left half-made: the session goes
-/// with its agent, the folder or worktree made for it, its row; the message is given back
-/// ([`Error::Unsent`]).
+/// Starts `draft` with `message`, its first, answering on `answer`: the attachments' files
+/// checked, the session started where it works ([`start`]), the message made (its text, its
+/// attachments, then what its items give) and accepted, then the turn going on by itself. When
+/// any of it fails, nothing is left half-made: the session goes with its agent, the folder or
+/// worktree made for it, its row; the message is given back ([`Error::Unsent`]). Nobody waiting
+/// any more, it stops at its next step and leaves nothing; its answer dropped unkept, the session
+/// goes ([`crate::Started`]).
 pub(crate) async fn start_with_message(
     shared: Arc<Shared>,
     draft: SessionDraft,
     message: FirstMessage,
-) -> Result<crate::Started> {
+    answer: crate::handle::Answer<crate::Started>,
+) {
     let unsent = |error, message| Error::Unsent(Box::new(crate::Unsent { error, message }));
+    // What needs no agent first: nothing starts for a file that is not there.
+    if let Err(error) = attachments::checked(message.attachments.clone()).await {
+        answer.send(Err(unsent(error, message)));
+        return;
+    }
+    if answer.given_up() {
+        return;
+    }
     let key = match start(Arc::clone(&shared), draft.agent, draft.workplace, draft.options).await {
         Ok(key) => key,
-        Err(error) => return Err(unsent(error, message)),
+        Err(error) => return answer.send(Err(unsent(error, message))),
     };
+    let removed = |why: &'static str| {
+        let shared = Arc::clone(&shared);
+        async move {
+            if let Err(error) = delete(shared, key).await {
+                tracing::warn!(%key, "cannot remove a session {why}: {error}");
+            }
+        }
+    };
+    if answer.given_up() {
+        return removed("nobody waits for any more").await;
+    }
     match first_turn(&shared, key, &message).await {
-        Ok(turn) => Ok(crate::Started {
+        Ok(turn) => answer.send(Ok(crate::Started {
             key,
             turn: crate::Handle::spawn(&tokio::runtime::Handle::current(), turn),
-        }),
+            claim: crate::Claim::new(&shared, key),
+        })),
         Err(error) => {
-            if let Err(cleanup) = delete(Arc::clone(&shared), key).await {
-                tracing::warn!(%key, "cannot remove a session whose first message did not go: {cleanup}");
-            }
-            Err(unsent(error, message))
+            removed("whose first message did not go").await;
+            answer.send(Err(unsent(error, message)));
         }
     }
 }

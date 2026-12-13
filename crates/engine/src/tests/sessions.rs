@@ -781,8 +781,9 @@ fn a_draft_session_is_started_by_its_first_message() {
         },
     ))
     .unwrap();
-    assert_eq!(block_on(started.turn).unwrap(), StopReason::EndTurn);
-    let transcript = transcript(&engine, started.key);
+    let (key, turn) = started.keep();
+    assert_eq!(block_on(turn).unwrap(), StopReason::EndTurn);
+    let transcript = transcript(&engine, key);
     assert_eq!(
         transcript.summary.folder.parent(),
         Some(root.as_path()),
@@ -825,8 +826,13 @@ fn a_first_message_that_cannot_go_leaves_nothing_and_is_given_back() {
     assert_eq!(unsent.message, message);
     assert!(matches!(unsent.error, Error::Attachment(_)), "{}", unsent.error);
     assert_eq!(block_on(engine.sessions()).unwrap(), Vec::new(), "nothing stored");
-    assert_eq!(folders_in(&root), Vec::<String>::new(), "its folder removed");
-    assert_eq!(all_ended(&dir), 1, "its agent stopped");
+    assert_eq!(folders_in(&root), Vec::<String>::new(), "no folder left");
+    assert_eq!(
+        all_ended(&dir),
+        0,
+        "a file that is not there is refused before any agent starts"
+    );
+    assert!(!root.exists(), "nor any folder made");
 
     let Err(Error::Unsent(unsent)) = block_on(engine.start_with_message(draft_in(&root, "missing"), message.clone()))
     else {
@@ -834,4 +840,84 @@ fn a_first_message_that_cannot_go_leaves_nothing_and_is_given_back() {
     };
     assert_eq!(unsent.message, message);
     assert_eq!(block_on(engine.sessions()).unwrap(), Vec::new());
+}
+
+/// Waits (5 s at most) until no session is stored and no folder is left under `root`, every
+/// agent started in `dir` having ended; how many agents were started.
+fn nothing_left(engine: &Engine, dir: &TempDir, root: &Path) -> usize {
+    let started = all_ended(dir);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !(block_on(engine.sessions()).unwrap().is_empty() && folders_in(root).is_empty()) {
+        assert!(std::time::Instant::now() < deadline, "a session or its folder stays");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    started
+}
+
+/// A start whose answer nobody waits for any more (its draft closed while it starts) stops at
+/// its next step and leaves nothing: its agent stopped, its folder removed, no session stored.
+#[cfg(unix)]
+#[test]
+fn a_start_nobody_waits_for_leaves_nothing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &[]);
+    // An agent that says it runs (its pid), then takes a while to start.
+    let script = dir.0.join("slow-agent");
+    let sleep = gargouille_platform::find_program("sleep").expect("sleep");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho $$ >> '{}'\n'{}' 0.5\nexec '{}' \"$@\"\n",
+            pid_file(&dir),
+            sleep.display(),
+            super::fake_agent().display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = dir.0.join("agents.toml");
+    let mut file = crate::AgentsFile::open(&path).unwrap();
+    file.set_agent(&crate::NewAgent {
+        id: "slow".into(),
+        name: "Slow".into(),
+        command: script.display().to_string(),
+        args: vec!["--state".into(), state(&dir)],
+        env: Vec::new(),
+    })
+    .unwrap();
+    file.save().unwrap();
+    block_on(engine.set_agents(crate::AgentsConfig::load(&path).unwrap())).unwrap();
+    let root = dir.0.join("sessions");
+    let message = FirstMessage {
+        text: "hello".into(),
+        ..FirstMessage::default()
+    };
+
+    let start = engine.start_with_message(draft_in(&root, "slow"), message);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::fs::read_to_string(pid_file(&dir)).unwrap_or_default().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the agent never started");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Given up while its agent starts.
+    drop(start);
+    assert_eq!(nothing_left(&engine, &dir, &root), 1);
+}
+
+/// A session started by its first message is the caller's only once kept: dropped unkept (its
+/// answer arrived after its draft closed), it goes with its agent and folder.
+#[test]
+fn a_started_session_not_kept_is_removed() {
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &[]);
+    let root = dir.0.join("sessions");
+    let message = FirstMessage {
+        text: "hello".into(),
+        ..FirstMessage::default()
+    };
+    let started = block_on(engine.start_with_message(draft_in(&root, "fake"), message)).unwrap();
+    assert_eq!(block_on(engine.sessions()).unwrap().len(), 1, "started");
+    drop(started);
+    assert_eq!(nothing_left(&engine, &dir, &root), 1);
 }

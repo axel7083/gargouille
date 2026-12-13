@@ -302,13 +302,71 @@ pub struct Unsent {
     pub message: FirstMessage,
 }
 
-/// A session its first message started ([`Engine::start_with_message`]).
+/// A session its first message started ([`Engine::start_with_message`]), the caller's once
+/// kept ([`Started::keep`]). Dropped unkept (its answer came after the caller stopped waiting,
+/// say), the session is deleted as [`Engine::delete_session`] does: its agent stopped, the folder
+/// or worktree made for it removed.
 #[derive(Debug)]
 pub struct Started {
+    key: SessionKey,
+    turn: Handle<StopReason>,
+    claim: Claim,
+}
+
+impl Started {
     /// Its key.
-    pub key: SessionKey,
-    /// Its first turn: resolves when it ends, as [`Engine::prompt`] does.
-    pub turn: Handle<StopReason>,
+    #[must_use]
+    pub fn key(&self) -> SessionKey {
+        self.key
+    }
+
+    /// Keeps it: its key, and its first turn, which resolves when it ends, as [`Engine::prompt`]
+    /// does.
+    pub fn keep(self) -> (SessionKey, Handle<StopReason>) {
+        let Self { key, turn, mut claim } = self;
+        claim.disarm();
+        (key, turn)
+    }
+}
+
+/// A session started for a caller that may not keep it: deleted when dropped armed.
+struct Claim {
+    armed: Option<(std::sync::Weak<Shared>, tokio::runtime::Handle, SessionKey)>,
+}
+
+impl Claim {
+    /// Session `key`, deleted on drop until disarmed. Within the engine's runtime.
+    fn new(shared: &Arc<Shared>, key: SessionKey) -> Self {
+        Self {
+            armed: Some((Arc::downgrade(shared), tokio::runtime::Handle::current(), key)),
+        }
+    }
+
+    /// Kept: nothing happens on drop.
+    fn disarm(&mut self) {
+        self.armed = None;
+    }
+}
+
+impl std::fmt::Debug for Claim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Claim").field("armed", &self.armed.is_some()).finish()
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let Some((shared, runtime, key)) = self.armed.take() else {
+            return;
+        };
+        // The engine gone, nothing is left to delete it from.
+        let Some(shared) = shared.upgrade() else { return };
+        runtime.spawn(async move {
+            if let Err(error) = agents::delete(shared, key).await {
+                tracing::warn!(%key, "cannot remove a session nobody kept: {error}");
+            }
+        });
+    }
 }
 
 impl From<gargouille_agent::Error> for Error {
@@ -713,8 +771,12 @@ impl Engine {
         &self,
         work: impl FnOnce(Arc<Shared>) -> futures::future::BoxFuture<'static, Result<T>>,
     ) -> Handle<T> {
-        let runtime = self.runtime.as_ref().expect("the runtime lives until drop");
-        Handle::spawn(runtime.handle(), work(Arc::clone(&self.shared)))
+        Handle::spawn(self.runtime().handle(), work(Arc::clone(&self.shared)))
+    }
+
+    /// The engine's runtime.
+    fn runtime(&self) -> &tokio::runtime::Runtime {
+        self.runtime.as_ref().expect("the runtime lives until drop")
     }
 
     /// How each known source's items are shown.
@@ -1379,14 +1441,29 @@ impl Engine {
     /// agent runs, no folder or worktree is made, nothing is stored). The session is started where
     /// its workplace says, as [`Engine::start_session`] does; then the message goes, as
     /// [`Engine::send`] sends a text and its attachments, followed by what its items give as a
-    /// session's first message gives them ([`Engine::items_prompt`]). Resolves once the agent was
-    /// asked: the session's key, and its first turn, which goes on.
+    /// session's first message gives them ([`Engine::items_prompt`]). Its attachments' files are
+    /// checked before anything starts. Resolves once the message was checked and its turn began
+    /// (before the agent answers): the session ([`Started`]), to keep, and its first turn, which
+    /// goes on.
     ///
     /// When the session does not start or the message cannot go (an attachment refused, say),
     /// nothing is left of it: no agent runs, no folder or worktree made for it stays, nothing is
-    /// stored; [`Error::Unsent`] says why and gives the message back.
+    /// stored; [`Error::Unsent`] says why and gives the message back. Once its turn has begun the
+    /// session is a real one: a first turn the agent fails keeps it, with the message in its
+    /// transcript, the failure told as any turn's.
+    ///
+    /// The handle dropped before it answers (the draft closed while it starts), the start stops
+    /// at its next step and leaves nothing either; its answer dropped unkept, the session goes
+    /// ([`Started`]).
     pub fn start_with_message(&self, draft: SessionDraft, message: FirstMessage) -> Handle<Started> {
-        self.spawn(move |shared| Box::pin(agents::start_with_message(shared, draft, message)))
+        let (answer, handle) = Handle::pair();
+        self.runtime().spawn(agents::start_with_message(
+            Arc::clone(&self.shared),
+            draft,
+            message,
+            answer,
+        ));
+        handle
     }
 
     /// Every stored session but sub-agents' ([`Engine::subagents`] lists those of a session),

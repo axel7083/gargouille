@@ -109,7 +109,8 @@ folders, links and what is inside a clone; without `clone_roots`, under your hom
 `github`, `gitlab`, `src`, `code`, `projects`, `repos`, `git`, `dev` and `workspace`. Each clone is
 matched by its remotes to your connections' repositories (`origin` first). The list is kept while
 Gargouille runs and looked for again in the background every few minutes; Gargouille's own clones
-(under the data directory's `clones`) are listed after yours.
+(under the data directory's `clones`) are listed after yours. `clone_roots = []` turns it off:
+your clones are not looked for. The paths are whole: `~` is not your home directory there.
 
 `[appearance]` is how every window looks, changed by Settings › Appearance and applied at once to
 every window. `theme = "system"` follows the desktop's light or dark while Gargouille runs;

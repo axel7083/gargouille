@@ -56,6 +56,47 @@ pub(crate) async fn prompt(
     Ok(text.map(PromptContent::Text).into_iter().chain(blocks).collect())
 }
 
+/// What can be told of `attachments` before any agent: each file's path absolute, and a regular
+/// file there. Its size and how it goes are the agent's to say ([`prompt`]).
+pub(crate) async fn checked(attachments: Vec<Attachment>) -> Result<()> {
+    tokio::task::spawn_blocking(move || {
+        for (index, attachment) in attachments.iter().enumerate() {
+            if let Attachment::File { path } = attachment {
+                let name = named(index, path)?;
+                regular_file(path, &|reason| AttachmentError::Unreadable {
+                    index,
+                    name: name.clone(),
+                    reason,
+                })?;
+            }
+        }
+        Ok::<_, AttachmentError>(())
+    })
+    .await
+    .map_err(|error| {
+        // A bug is not a shutdown: its panic goes on.
+        if error.is_panic() {
+            std::panic::resume_unwind(error.into_panic());
+        }
+        Error::Stopped
+    })??;
+    Ok(())
+}
+
+/// The name of the file at `path`, attachment `index`, which must be absolute.
+fn named(index: usize, path: &Path) -> Refused<String> {
+    if !path.is_absolute() {
+        return Err(AttachmentError::NotAbsolute {
+            index,
+            path: path.to_owned(),
+        });
+    }
+    Ok(path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    ))
+}
+
 /// `attachments` as blocks, the prompt's text holding `used` bytes before them.
 fn blocks(support: PromptSupport, mut used: usize, attachments: Vec<Attachment>) -> Refused<Vec<PromptContent>> {
     let mut blocks = Vec::with_capacity(attachments.len());
@@ -105,16 +146,7 @@ fn content(support: PromptSupport, index: usize, attachment: Attachment, used: u
 /// The file at `path` as `delivery` says: its link, its bytes as an image (as any other file when
 /// they are none of the image types models take), or embedded.
 fn file(index: usize, path: &Path, support: PromptSupport, delivery: Delivery, used: usize) -> Refused<PromptContent> {
-    if !path.is_absolute() {
-        return Err(AttachmentError::NotAbsolute {
-            index,
-            path: path.to_owned(),
-        });
-    }
-    let name = path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
+    let name = named(index, path)?;
     let unreadable = |reason: String| AttachmentError::Unreadable {
         index,
         name: name.clone(),

@@ -1274,6 +1274,13 @@ fn the_users_clones_are_found_under_the_roots_and_matched_by_their_remotes() {
     setup.user_repository("one/two/three-x/four", &[]);
     setup.user_repository(".hidden/secret", &[]);
     setup.user_repository("acme/widget/vendor/inner", &[]);
+    // A linked worktree of the user's: its `.git` is a file. Nothing inside it is looked at.
+    let review = setup.code().join("widget-review");
+    setup.git(
+        &widget,
+        &["worktree", "add", "-q", "--detach", review.to_str().unwrap()],
+    );
+    setup.user_repository("widget-review/vendor/inner", &[]);
     // Gargouille's own clone, under its data directory.
     let own = setup.root().join("clones/forge/acme/api");
     std::fs::create_dir_all(&own).unwrap();
@@ -1288,6 +1295,7 @@ fn the_users_clones_are_found_under_the_roots_and_matched_by_their_remotes() {
             cloned(fork, &["acme/api"], false),
             cloned(notes, &[], false),
             cloned(deep, &["acme/api"], false),
+            cloned(review, &["acme/widget"], false),
             cloned(own, &["acme/api"], true),
         ]
     );
@@ -1324,6 +1332,51 @@ fn a_remote_is_matched_whatever_the_form_of_its_url() {
         crate::git::clones::repository_at("https://gitlab.example/", "git@gitlab.example:group/sub/app.git").as_deref(),
         Some("group/sub/app")
     );
+    // A port of its own: an http remote at another port is another server; ssh is its own port.
+    let at = |url| crate::git::clones::repository_at("https://forge.example:8443/", url);
+    assert_eq!(
+        at("https://forge.example:8443/acme/widget.git").as_deref(),
+        Some("acme/widget")
+    );
+    assert_eq!(at("https://forge.example/acme/widget.git"), None, "443");
+    assert_eq!(at("https://forge.example:3000/acme/widget.git"), None);
+    assert_eq!(at("git@forge.example:acme/widget.git").as_deref(), Some("acme/widget"));
+    assert_eq!(
+        crate::git::clones::repository_at("https://forge.example/", "https://forge.example:443/acme/widget").as_deref(),
+        Some("acme/widget"),
+        "https's own port, written"
+    );
+}
+
+/// Looking for clones is bounded in time: a git that never answers costs the remotes of the
+/// clones it was asked about, not the list.
+#[cfg(unix)]
+#[test]
+fn a_git_that_never_answers_does_not_hold_the_list() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let setup = Setup::new();
+    let clone = setup.user_repository("widget", &[("origin", "https://elsewhere.test/a/b.git")]);
+    // `git remote` hangs; anything else is git's.
+    let git = gargouille_platform::find_program("git").unwrap();
+    let sleep = gargouille_platform::find_program("sleep").unwrap();
+    let script = setup.dir.0.join("hanging-git");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do [ \"$arg\" = remote ] && exec '{}' 600; done\nexec '{}' \"$@\"\n",
+            sleep.display(),
+            git.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let sources = "version = 1\n\n[[connection]]\nid = \"forge\"\nkind = \"forge\"\nurl = \"https://forge.test\"\n";
+    let engine = setup.engine_with(sources, Arc::new(ForgeTokens), Some(script));
+    engine.shared.git.limit_clones(Duration::from_millis(500));
+    let asked = std::time::Instant::now();
+    let clones = block_on(engine.local_clones(true)).unwrap();
+    assert!(asked.elapsed() < Duration::from_secs(10), "{:?}", asked.elapsed());
+    assert_eq!(clones, [cloned(clone, &[], false)], "found, its remotes not read");
 }
 
 /// The picker's list: the clones first, then the repositories the connections list that no clone

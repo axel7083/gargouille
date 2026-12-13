@@ -168,8 +168,14 @@ impl VersionedFile for AppSettings {
             ));
         }
         if let Some(relative) = clone_roots.iter().flatten().find(|root| !root.is_absolute()) {
+            // The first thing written for a folder of the home directory.
+            let home = if relative.starts_with("~") {
+                " (`~` is not your home directory here: write the whole path)"
+            } else {
+                ""
+            };
             return Err(format!(
-                "settings.toml: `sessions.clone_roots` holds a path that is not absolute: {}",
+                "settings.toml: `sessions.clone_roots` holds a path that is not absolute: {}{home}",
                 relative.display()
             ));
         }
@@ -281,6 +287,14 @@ mod tests {
             AppSettings::parse("version = 1\n[sessions]\nclone_roots = [\"relative\"]\n"),
             Err(Refused::Invalid(_))
         ));
+        // `~` is not the home directory here: said so.
+        match AppSettings::parse("version = 1\n[sessions]\nclone_roots = [\"~/src\"]\n") {
+            Err(Refused::Invalid(why)) => assert!(why.contains("`~`"), "{why}"),
+            _ => panic!("a path from `~` is refused"),
+        }
+        // None at all: the clones are not looked for.
+        let (none, _) = AppSettings::parse("version = 1\n[sessions]\nclone_roots = []\n").unwrap();
+        assert_eq!(none.clone_roots(Some(&home)), Vec::<PathBuf>::new());
     }
 
     #[test]

@@ -2,14 +2,15 @@ use std::rc::Rc;
 
 use gpui_kit::component::Selectable;
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::Button as KitButton;
 use gpui_kit::component::dialog::{AlertDialog as KitAlertDialog, Dialog as KitDialog};
 use gpui_kit::component::notification::Notification as KitNotification;
 use gpui_kit::component::popover::Popover as KitPopover;
 use gpui_kit::component::sheet::Sheet as KitSheet;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Bounds, ClickEvent, ElementId, FocusHandle, FontWeight, Pixels, SharedString,
-    StyleRefinement, Window, div,
+    Anchor, AnyElement, App, Bounds, ClickEvent, ElementId, FocusHandle, FontWeight, Pixels, Role, SharedString,
+    StyleRefinement, TestSupportExt as _, Window, div,
 };
 
 use crate::tokens::{ActiveDensity as _, Space, Typography, TypographyExt as _, Width};
@@ -82,6 +83,7 @@ pub struct Popover {
     id: ElementId,
     trigger: Option<Button>,
     caret: bool,
+    label: Option<SharedString>,
     content: DismissableContent,
     default_open: bool,
     open: Option<bool>,
@@ -125,6 +127,7 @@ impl Popover {
             id: id.into(),
             trigger: None,
             caret: false,
+            label: None,
             content: Rc::new(move |_: &PopoverDismiss, window: &mut Window, cx: &mut App| content(window, cx)),
             default_open: false,
             open: None,
@@ -134,6 +137,14 @@ impl Popover {
             on_dismiss: None,
             on_open_change: None,
         }
+    }
+
+    /// Names what it holds for assistive technology ("Where it runs"): what is open, as its
+    /// button's name says what it opens.
+    #[must_use]
+    pub(crate) fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     /// A caret after its button's label, as a menu's button has: what it opens comes under it.
@@ -195,6 +206,35 @@ impl Popover {
     }
 }
 
+/// A [`Popover`]'s button, which says whether what it opens is open, to assistive technology
+/// too (`aria-expanded`), not in its look alone.
+#[derive(IntoElement)]
+struct Expanding(KitButton);
+
+impl Selectable for Expanding {
+    fn selected(self, selected: bool) -> Self {
+        Self(self.0.selected(selected))
+    }
+
+    fn is_selected(&self) -> bool {
+        self.0.is_selected()
+    }
+
+    fn open(self, open: bool) -> Self {
+        Self(self.0.open(open).aria_expanded(open))
+    }
+
+    fn is_open(&self) -> bool {
+        self.0.is_open()
+    }
+}
+
+impl RenderOnce for Expanding {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        self.0
+    }
+}
+
 /// The anchor of an anchored [`Popover`]: no size, no interaction.
 #[derive(IntoElement)]
 struct PopoverAnchor(bool);
@@ -217,7 +257,7 @@ impl RenderOnce for PopoverAnchor {
 
 impl RenderOnce for Popover {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let content = self.content;
+        let (content, label) = (self.content, self.label);
         let popover = KitPopover::new(self.id)
             .anchor(match self.side {
                 PopoverSide::Below => Anchor::TopLeft,
@@ -243,12 +283,23 @@ impl RenderOnce for Popover {
             })
             .content(move |_, window, cx| {
                 let dismiss = PopoverDismiss(cx.entity().downgrade());
-                content(&dismiss, window, cx)
+                let content = content(&dismiss, window, cx);
+                // The kit's dialog takes no name: what is in it is a group of that name.
+                match &label {
+                    Some(label) => div()
+                        .id("named")
+                        .test_support()
+                        .role(Role::Group)
+                        .aria_label(label.clone())
+                        .child(content)
+                        .into_any_element(),
+                    None => content,
+                }
             });
         match self.trigger {
             Some(trigger) => {
                 let size = trigger.size_or(cx.density().size());
-                popover.trigger(trigger.into_kit(size).dropdown_caret(self.caret))
+                popover.trigger(Expanding(trigger.into_kit(size).dropdown_caret(self.caret)))
             }
             None => popover
                 .trigger(PopoverAnchor(false))

@@ -1,10 +1,11 @@
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, ElementId, Entity, Role, SharedString, StyleRefinement, TestSupportExt as _, Window, div,
+    AnyElement, App, Bounds, ElementId, Entity, Pixels, Role, SharedString, StyleRefinement, TestSupportExt as _,
+    Window, canvas, div,
 };
 
 use crate::overlays::MenuBuilder;
@@ -75,9 +76,16 @@ impl SessionSetting {
     /// is typed ([`SearchListEvent::Query`]), the current value
     /// [`checked`](crate::SearchListRow::checked).
     ///
-    /// Opening it puts the focus in the field. A choice taken ([`SearchListEvent::Confirm`], its
-    /// owner acting on it) or Escape on an empty field ([`SearchListEvent::Dismiss`]) closes it,
-    /// as a click outside does, the focus back on its button.
+    /// Opening it puts the focus in the field, the arrows on the checked value. A choice taken
+    /// ([`SearchListEvent::Confirm`], its owner acting on it) or Escape ([`SearchListEvent::Dismiss`],
+    /// at once, as every popup) closes it, the focus back on its button; a click outside closes it
+    /// too, the focus where the click put it. However it closes, the field is emptied and its
+    /// owner told ([`SearchListEvent::Query`] with nothing), so it opens next with every value.
+    ///
+    /// The owner finds on `Query` (a remote search debounced there) and `content` only reads
+    /// what was found: it runs each time the popover draws. The list is kept to the room the
+    /// popover has on the side it opens ([`SearchList::within`]), and Escape leaves at once
+    /// ([`SearchList::escape_leaves`]); both are set here.
     #[must_use]
     pub fn search(
         mut self,
@@ -97,17 +105,28 @@ impl SessionSetting {
     }
 }
 
-/// The popover of `id`'s choices found by typing, opened by `trigger`: closed by a choice or by
-/// Escape on an empty field, as by a click outside.
+/// Where a [`SessionSetting`]'s button was last drawn, as its popover's room depends on it.
+type Placed = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+/// The popover of `id`'s choices found by typing, named `name`, opened by `trigger`: closed by
+/// a choice, by Escape or by a click outside. With it, where its button is to be measured.
+#[expect(clippy::too_many_arguments, reason = "the setting's parts, read together")]
 fn search_popover(
     id: &ElementId,
+    name: SharedString,
     trigger: Button,
     list: &Entity<SearchListState>,
     content: SearchBuilder,
     default_open: bool,
     window: &mut Window,
     cx: &mut App,
-) -> Popover {
+) -> (Popover, Placed) {
+    // Where its button was last drawn: the popover's room is on its larger side.
+    let placed = window
+        .use_keyed_state((id.clone(), "placed"), cx, |_, _| Placed::default())
+        .read(cx)
+        .clone();
+    let placed_at = placed.clone();
     // What closes the popover while it is open, given by it as it draws its content.
     let open_popover = window
         .use_keyed_state((id.clone(), "open-popover"), cx, |_, _| {
@@ -124,28 +143,59 @@ fn search_popover(
     let to_close = open_popover.clone();
     let back = button.clone();
     let events = list.clone();
-    window.use_keyed_state((id.clone(), "closes"), cx, move |window, cx| {
-        window.subscribe(&events, cx, move |_, event: &SearchListEvent, window, cx| {
-            if matches!(event, SearchListEvent::Confirm(_) | SearchListEvent::Dismiss)
-                && let Some(dismiss) = to_close.borrow_mut().take()
-            {
-                dismiss.dismiss(window, cx);
-                window.focus(&back, cx);
-            }
-        })
-    });
+    // Keyed by the list too: a new list under the same id is listened to.
+    window.use_keyed_state(
+        (id.clone(), format!("closes-{}", list.entity_id())),
+        cx,
+        move |window, cx| {
+            window.subscribe(&events, cx, move |_, event: &SearchListEvent, window, cx| {
+                if matches!(event, SearchListEvent::Confirm(_) | SearchListEvent::Dismiss)
+                    && let Some(dismiss) = to_close.borrow_mut().take()
+                {
+                    dismiss.dismiss(window, cx);
+                    window.focus(&back, cx);
+                }
+            })
+        },
+    );
     let field = list.read(cx).focus_handle(cx);
-    Popover::dismissable(
+    let reset = list.clone();
+    let popover = Popover::dismissable(
         (id.clone(), "choices"),
         trigger.track_focus(&button),
         move |dismiss, window, cx| {
             *open_popover.borrow_mut() = Some(dismiss.clone());
-            div().w(Width::ListPane).child(content(window, cx)).into_any_element()
+            let room = room(placed.get(), window);
+            div()
+                .w(Width::ListPane)
+                .child(content(window, cx).escape_leaves().within(room))
+                .into_any_element()
         },
     )
     .caret()
+    .label(name)
     .keep_focus(&field)
     .default_open(default_open)
+    // However it closes, it opens next as it first did: nothing typed, every value.
+    .on_open_change(move |open, window, cx| {
+        if !open {
+            reset.update(cx, |list, cx| list.reset(window, cx));
+        }
+    });
+    (popover, placed_at)
+}
+
+/// The room a popover under or over a button at `placed` has, on its larger side, inside it:
+/// the window's height less the button, the gap to it, its padding and an edge.
+fn room(placed: Option<Bounds<Pixels>>, window: &Window) -> Pixels {
+    let rem = window.rem_size();
+    let window_height = window.viewport_size().height;
+    let side = placed.map_or(window_height, |at| (window_height - at.bottom()).max(at.top()));
+    let mut around = Space::Xs.rems();
+    for part in [Space::Md.rems(), Space::Md.rems(), Space::Sm.rems()] {
+        around += part;
+    }
+    (side - around.to_pixels(rem)).max(Pixels::ZERO)
 }
 
 impl RenderOnce for SessionSetting {
@@ -158,9 +208,14 @@ impl RenderOnce for SessionSetting {
             .tooltip(self.value)
             .cut_in_middle(Width::RowTitle)
             .min_w_0();
+        let name = self.name.clone();
+        let mut placed = None;
         let choices = match self.choices {
             Some(Choices::Search(list, content)) => {
-                search_popover(&self.id, trigger, &list, content, self.default_open, window, cx).into_any_element()
+                let (popover, at) =
+                    search_popover(&self.id, name, trigger, &list, content, self.default_open, window, cx);
+                placed = Some(at);
+                popover.into_any_element()
             }
             Some(Choices::Menu(menu)) => {
                 DropdownMenu::new(trigger, move |window, cx| menu(window, cx)).into_any_element()
@@ -168,7 +223,18 @@ impl RenderOnce for SessionSetting {
             None => DropdownMenu::new(trigger, |_, _| Menu::new()).into_any_element(),
         };
         // No wider than its row either: in a narrow column it shrinks, its value cut further.
-        div().flex().min_w_0().max_w_full().child(choices)
+        div()
+            .relative()
+            .flex()
+            .min_w_0()
+            .max_w_full()
+            .child(choices)
+            // Where it is, measured as it is drawn: the room its popover has.
+            .children(placed.map(|placed| {
+                canvas(move |bounds, _, _| placed.set(Some(bounds)), |_, (), _, _| {})
+                    .absolute()
+                    .inset_0()
+            }))
     }
 }
 

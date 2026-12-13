@@ -39,7 +39,7 @@ pub fn headless_app() -> HeadlessAppContext {
     cx
 }
 
-/// Draws `story` in `mode` at its size, the pointer on the element it names
+/// Draws `story` in `mode` at its size, in its settings ([`appearance`](crate::stories::appearance)), the pointer on the element it names
 /// ([`pointer`](crate::stories::pointer)), past the tooltip delay if it says so, and returns the
 /// pixels. With reduced motion, unless the story is [`moving`](crate::stories::moving): then
 /// with motion on, captured [`MOVING_FOR`](crate::stories::MOVING_FOR) after it opens.
@@ -50,6 +50,7 @@ pub fn headless_app() -> HeadlessAppContext {
 pub fn render_story(cx: &mut HeadlessAppContext, story: &Story, mode: ThemeMode) -> anyhow::Result<RgbaImage> {
     let moving = crate::stories::moving(story.name);
     let size = cx.update(|cx| {
+        crate::stories::appearance(story.name).apply(cx);
         crate::theme::set_mode(mode, cx);
         cx.set_reduce_motion(!moving);
         story.size.map(|length| length.to_pixels(cx.theme().font_size))

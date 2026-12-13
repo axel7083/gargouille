@@ -16,6 +16,7 @@ use crate::Label;
 use crate::tokens::{Radius, Space, Typography, TypographyExt as _};
 
 mod actions;
+mod appearance;
 mod background_mode;
 mod commit_picker;
 mod composer_items;
@@ -139,6 +140,42 @@ pub fn moving(name: &str) -> bool {
     MOVING.contains(&name)
 }
 
+/// The user's appearance settings a story is drawn in. Every story is drawn in the defaults but
+/// a few, which show a setting ([`appearance()`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Appearance {
+    /// The code font ([`set_code_font`](crate::theme::set_code_font)); the bundled one when
+    /// `None`.
+    pub code_font: Option<&'static str>,
+}
+
+impl Appearance {
+    /// Sets these settings, the defaults for those it leaves `None`: the next story drawn is in
+    /// them.
+    pub fn apply(self, cx: &mut App) {
+        crate::theme::set_code_font(self.code_font.unwrap_or(crate::theme::MONO_FAMILY), cx);
+    }
+}
+
+/// The stories drawn in other settings than the defaults.
+const APPEARANCES: &[(&str, Appearance)] = &[(
+    "code-font-changed",
+    Appearance {
+        // A bundled family, so the image is the same on every machine: the setting takes any
+        // installed family; the app offers the monospace ones (`theme::monospace_families`).
+        code_font: Some(crate::theme::FAMILY),
+    },
+)];
+
+/// The settings the story `name` is drawn in.
+#[must_use]
+pub fn appearance(name: &str) -> Appearance {
+    APPEARANCES
+        .iter()
+        .find_map(|(story, appearance)| (*story == name).then_some(*appearance))
+        .unwrap_or_default()
+}
+
 /// Binds the keys the stories show, once for the app that draws them (the visual tests, the
 /// gallery): a story's render changes nothing in the app.
 pub fn bind_keys(cx: &mut App) {
@@ -153,6 +190,7 @@ pub fn bind_keys(cx: &mut App) {
 #[must_use]
 pub fn stories() -> Vec<Story> {
     let mut stories = foundations();
+    stories.extend(appearance::stories());
     stories.extend(actions::stories());
     stories.extend(display::stories());
     stories.extend(forms::stories());
@@ -270,8 +308,13 @@ fn typography_scale(_: &mut Window, cx: &mut App) -> AnyElement {
         .flex_col()
         .gap(Space::Sm)
         .children(steps.map(|(step, weight, text)| {
-            Label::new(text)
-                .typography(step)
+            // The code font is the user's: `Label::code` follows it.
+            let label = if step == Typography::Mono {
+                Label::code(text)
+            } else {
+                Label::new(text).typography(step)
+            };
+            label
                 .font_weight(weight)
                 .when(step == Typography::Sm && weight == FontWeight::NORMAL, |label| {
                     label.text_color(muted)
@@ -341,6 +384,14 @@ mod tests {
     use std::collections::{BTreeSet, HashSet};
 
     use super::*;
+
+    #[test]
+    fn every_appearance_is_on_a_story() {
+        let names: Vec<&str> = stories().iter().map(|story| story.name).collect();
+        for (story, _) in APPEARANCES {
+            assert!(names.contains(story), "no story {story}");
+        }
+    }
 
     #[test]
     fn every_pointer_is_on_a_story() {

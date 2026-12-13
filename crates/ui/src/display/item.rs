@@ -408,9 +408,7 @@ impl Item {
             return self.value.take();
         };
         // The same label measured and drawn, cut only where it is drawn.
-        let label = |text: SharedString, id: ElementId| {
-            Label::new(text).id(id).typography(Typography::Mono).whitespace_nowrap()
-        };
+        let label = |text: SharedString, id: ElementId| Label::code(text).id(id).whitespace_nowrap();
         let natural = {
             let (text, id) = (text.clone(), id.clone());
             move |_: &mut Window, _: &mut App| {

@@ -225,13 +225,13 @@ impl KeyValueList {
 impl KeyValueList {
     /// The value's field of a row; a secret masked unless shown, with its button
     /// ([`Input::secret`]).
-    fn value_field(&self, row: &KeyValueRow) -> Input {
+    fn value_field(&self, row: &KeyValueRow, cx: &App) -> Input {
         let field = Input::new(
             row_id(&self.id, row.key(), Some("value")),
             &row.value,
             self.value_head.clone(),
         )
-        .typography(Typography::Mono)
+        .code_font(cx)
         .invalid(row.value_error.is_some())
         .flex_1();
         match &row.secret {
@@ -416,7 +416,7 @@ impl RenderOnce for KeyValueList {
         for (index, row) in rows.iter().enumerate() {
             let key = row.key();
             let name = row.name.read(cx).value();
-            let value_field = self.value_field(row);
+            let value_field = self.value_field(row, cx);
             let button = self.button(index, row, Focus::after_removing(index, &fields, add_focus.as_ref()));
             let errors: Vec<SharedString> = row.name_error.iter().chain(&row.value_error).cloned().collect();
             let under = self.under(row, danger);
@@ -438,7 +438,7 @@ impl RenderOnce for KeyValueList {
                             .gap(Space::Sm)
                             .child(
                                 Input::new(row_id(&id, key, Some("name")), &row.name, self.name_head.clone())
-                                    .typography(Typography::Mono)
+                                    .code_font(cx)
                                     .readonly(row.fixed_name)
                                     .invalid(row.name_error.is_some())
                                     .w(Width::RowTitle)

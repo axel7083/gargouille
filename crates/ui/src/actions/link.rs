@@ -140,7 +140,7 @@ impl RenderOnce for TextLink {
             .flex_shrink_0()
             .typography(self.step)
             // An identifier keeps the size of the text around it, in the monospace font.
-            .when(self.mono, |link| link.font_family(crate::theme::MONO_FAMILY))
+            .when(self.mono, |link| link.font_family(crate::theme::code_font(cx)))
             .when(!self.mono, |link| link.font_weight(FontWeight::MEDIUM))
             .text_color(foreground)
             .rounded(Radius::Sm.get(cx))

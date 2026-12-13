@@ -17,7 +17,7 @@ use std::sync::Arc;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::highlighter::{HighlightTheme, SyntaxColors};
 use gpui_kit::component::theme::{Theme, ThemeMode};
-use gpui_kit::{App, Global, Hsla, rgb, rgba};
+use gpui_kit::{App, Global, Hsla, SharedString, Task, TextSystem, font, px, rgb, rgba};
 
 use crate::tokens::{self, Radius};
 
@@ -30,8 +30,9 @@ pub use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 /// License (`assets/fonts/Inter-LICENSE.txt`).
 pub const FAMILY: &str = "Inter";
 
-/// The family of the monospace font: [JetBrains Mono](https://www.jetbrains.com/lp/mono/), under
-/// the SIL Open Font License (`assets/fonts/JetBrainsMono-LICENSE.txt`).
+/// The family of the bundled monospace font, the code font until the user picks another
+/// ([`set_code_font`]): [JetBrains Mono](https://www.jetbrains.com/lp/mono/), under the SIL Open
+/// Font License (`assets/fonts/JetBrainsMono-LICENSE.txt`).
 pub const MONO_FAMILY: &str = "JetBrains Mono";
 
 /// The family of the emoji drawn by the interface (reactions): a subset of [Noto Color
@@ -95,6 +96,89 @@ fn add_fonts<E: std::fmt::Display>(fonts: &[Bundled], mut add: impl FnMut(&'stat
         }
     }
     added
+}
+
+/// The code font the user chose, kept over theme changes: [`set_mode`] resets gpui-kit's theme.
+struct CodeFont(SharedString);
+
+impl Global for CodeFont {}
+
+/// The family code is drawn in: diffs, code blocks, terminals, inputs that show code, and every
+/// identifier in the [`Mono`](tokens::Typography::Mono) step. [`MONO_FAMILY`] until
+/// [`set_code_font`] picks another.
+#[must_use]
+pub fn code_font(cx: &App) -> SharedString {
+    cx.try_global::<CodeFont>()
+        .map_or_else(|| MONO_FAMILY.into(), |code| code.0.clone())
+}
+
+/// Draws code in `family` from now on, in every window, and keeps it over theme changes.
+///
+/// A family the machine does not have (a font uninstalled since it was chosen) is not used: code
+/// stays in [`MONO_FAMILY`], and the choice is logged. [`code_font`] says which family is in use.
+/// Whether it is installed is read from the installed families, once per call: about a tenth of
+/// a second on macOS, so call it when the setting is read or changed, not on every frame.
+pub fn set_code_font(family: impl Into<SharedString>, cx: &mut App) {
+    let family = family.into();
+    let installed = family.as_ref() == MONO_FAMILY
+        || cx
+            .text_system()
+            .all_font_names()
+            .iter()
+            .any(|name| name.as_str() == family.as_ref());
+    let family = if installed {
+        family
+    } else {
+        tracing::warn!("the code font {family:?} is not installed: {MONO_FAMILY} stays");
+        MONO_FAMILY.into()
+    };
+    cx.set_global(CodeFont(family.clone()));
+    // gpui-kit redraws every window when its theme changes.
+    Theme::update(cx, |theme| theme.mono_font_family = family);
+}
+
+/// The characters whose advances [`is_monospace`] compares: the narrowest and widest Latin
+/// letters, a digit and punctuation.
+const MONOSPACE_PROBE: [char; 6] = ['i', 'l', 'M', 'W', '0', '.'];
+
+/// Whether the installed `family` is monospace: every [`MONOSPACE_PROBE`] character advances the
+/// same width. gpui has no "monospace" flag on a font (its cosmic-text backend reads fontdb's
+/// `monospaced` only to pick fallbacks; Core Text and DirectWrite are not asked), so the advances
+/// decide. A family without one of them (symbols, emoji) is not a code font.
+fn is_monospace(text_system: &TextSystem, family: &str) -> bool {
+    let font_id = text_system.resolve_font(&font(SharedString::from(family.to_owned())));
+    let size = px(16.);
+    let mut advances = MONOSPACE_PROBE.iter().map(|&character| {
+        text_system
+            .advance(font_id, size, character)
+            .map(|advance| advance.width)
+    });
+    let Some(Ok(first)) = advances.next() else {
+        return false;
+    };
+    advances.all(|advance| advance.is_ok_and(|width| (f32::from(width) - f32::from(first)).abs() < 0.01))
+}
+
+/// The installed monospace families, sorted by name, the bundled [`MONO_FAMILY`] among them:
+/// the choices of a code font picker.
+///
+/// gpui cannot tell a monospace font from a proportional one, so each family is loaded and its
+/// advances of `i`, `l`, `M`, `W`, `0` and `.` compared. Loading every installed family takes a
+/// while on a machine with many, and the text system is locked while each one loads (a frame
+/// laid out meanwhile waits for it), and keeps them loaded: the task runs off the main thread,
+/// and is meant to run once, when a picker first opens, never at startup.
+pub fn monospace_families(cx: &App) -> Task<Vec<SharedString>> {
+    let text_system = cx.text_system().clone();
+    cx.background_executor().spawn(async move {
+        text_system
+            .all_font_names()
+            .into_iter()
+            // Hidden system families (macOS's `.SF NS`…), never offered.
+            .filter(|family| !family.starts_with('.'))
+            .filter(|family| is_monospace(&text_system, family))
+            .map(SharedString::from)
+            .collect()
+    })
 }
 
 /// The surfaces of the Islands look that gpui-kit's theme has no role for.
@@ -305,7 +389,7 @@ fn highlight_theme(dark: bool) -> Arc<HighlightTheme> {
 }
 
 /// Switches the theme to `mode`, in the Islands colours, then sets what a theme change resets: the
-/// bundled fonts and the base font size.
+/// bundled interface font, the code font ([`code_font`]) and the base font size.
 pub fn set_mode(mode: ThemeMode, cx: &mut App) {
     Theme::change(mode, None, cx);
     let dark = mode.is_dark();
@@ -314,10 +398,11 @@ pub fn set_mode(mode: ThemeMode, cx: &mut App) {
     let surfaces = Surfaces::of(dark);
     cx.set_global(surfaces);
     let base = tokens::base_font_size();
+    let code = code_font(cx);
     Theme::update(cx, |theme| {
         theme.font_family = FAMILY.into();
         theme.font_size = base;
-        theme.mono_font_family = MONO_FAMILY.into();
+        theme.mono_font_family = code;
         theme.mono_font_size = tokens::Typography::Mono.size().to_pixels(base);
         theme.radius = Radius::Md.pixels();
         theme.radius_lg = Radius::Lg.pixels();

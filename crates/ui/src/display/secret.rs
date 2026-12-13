@@ -6,7 +6,7 @@ use gpui_kit::component::label::Label as KitLabel;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
-use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
+use crate::tokens::{ControlSize, Space, TypographyExt as _};
 use crate::{Button, ButtonVariant, IconName, Label};
 
 type ToggleHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
@@ -92,7 +92,7 @@ impl SecretValue {
 }
 
 impl RenderOnce for SecretValue {
-    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
         let id = self.id;
         let shown = self.value.is_some();
@@ -111,14 +111,13 @@ impl RenderOnce for SecretValue {
             .on_click(move |_, window, cx| handler(&!shown, window, cx))
         });
         let value = match self.value {
-            Some(value) => Label::new(value)
+            Some(value) => Label::code(value)
                 .id((id.clone(), "value"))
-                .typography(Typography::Mono)
                 .truncate()
                 .into_any_element(),
             // Masked, the dots are kept out of the accessibility tree: the group says it is hidden.
             None => div()
-                .typography(Typography::Mono)
+                .code_font(cx)
                 .child(
                     KitLabel::new("x".repeat(MASK_LENGTH))
                         .id((id.clone(), "value"))

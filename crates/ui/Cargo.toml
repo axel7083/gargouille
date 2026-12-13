@@ -175,3 +175,8 @@ required-features = ["test-support"]
 [[test]]
 name = "search_list"
 required-features = ["test-support"]
+
+# The command palette in a window: its keys put the focus in its field, Escape brings it back.
+[[test]]
+name = "command_palette"
+required-features = ["test-support"]

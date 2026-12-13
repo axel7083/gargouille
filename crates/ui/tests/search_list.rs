@@ -1,9 +1,9 @@
 //! A search list in a window: the focus in its field opens its results, the arrows move through
 //! them (bringing them into view) and Enter chooses one, Escape empties the field then brings the
 //! focus back where it was, leaving the list closes them; a failed section's Try again reached by
-//! the pointer and the keys; a combo box over a list box of its results, each an option even with
-//! the same title. Hanging from its field, as the command palette's, or flat under it, as a
-//! picker's in a popover.
+//! the pointer and the keys; hanging, no lower than the window; a combo box over a list box of
+//! its results, each an option even with the same title. Hanging from its field, as the command
+//! palette's, or flat under it, as a picker's in a popover.
 
 use std::rc::Rc;
 
@@ -13,6 +13,7 @@ use gargouille_ui::{
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::TestQueryExt as _;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Context, Entity, FocusHandle, Role, TestAppContext, VisualTestContext, Window, div};
 
 /// What a test's list holds.
@@ -24,6 +25,8 @@ enum Kind {
     Flat,
     /// Hanging: two sections of twelve under headings, four rows tall.
     Many,
+    /// Hanging: two sections of twelve, as tall as it lets them be.
+    Tall,
     /// Hanging: one result, GitHub failed.
     Failed,
     /// Flat: two results with the same title.
@@ -92,6 +95,10 @@ impl Render for Shell {
             Kind::Many => list
                 .hanging()
                 .max_rows(4)
+                .section(commands(12, "first"))
+                .section(commands(12, "second")),
+            Kind::Tall => list
+                .hanging()
                 .section(commands(12, "first"))
                 .section(commands(12, "second")),
             Kind::Failed => {
@@ -409,5 +416,45 @@ fn a_query_set_is_heard_and_escape_empties_the_field_before_it_leaves(cx: &mut T
     cx.update(|window, cx| {
         assert!(shell.read(cx).before.is_focused(window), "the focus back where it was");
         assert_eq!(shell.read(cx).events.last(), Some(&SearchListEvent::Dismiss));
+    });
+}
+
+#[gpui_kit::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a window of a given size, in pixels as a platform gives it"
+)]
+fn hanging_its_results_are_no_lower_than_the_window(cx: &mut TestAppContext) {
+    let (shell, cx) = open(Kind::Tall, cx);
+    // A window lower than ten rows and the count under them.
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(800.), gpui_kit::px(300.)));
+    focus(&shell, cx);
+    cx.update(|window, _| {
+        let bottom = window.viewport_size().height;
+        let list = window.find_by_label("Results").bounds();
+        // The count is the popup's last line.
+        let count = window
+            .try_find((gpui_kit::ElementId::from("list"), "popup"))
+            .expect("the results are drawn")
+            .bounds();
+        assert!(list.size.height > gpui_kit::px(0.), "the list still shows: {list:?}");
+        assert!(
+            count.bottom() <= bottom,
+            "the popup, the count at its end, stays in sight: {count:?}, the window {bottom:?}"
+        );
+    });
+    // The arrows still bring a row past the fold into view, inside the window.
+    for _ in 0..8 {
+        cx.simulate_keystrokes("down");
+    }
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        let option = window
+            .find_all_by_label("Command first 8")
+            .into_iter()
+            .find(|element| element.role() == Some(Role::ListBoxOption))
+            .expect("the option the arrows are on is drawn")
+            .bounds();
+        assert!(option.bottom() <= window.viewport_size().height, "in sight: {option:?}");
     });
 }

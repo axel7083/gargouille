@@ -1106,7 +1106,6 @@ fn composer_attachments_only(window: &mut Window, cx: &mut App) -> AnyElement {
     )));
     Composer::new("composer-attachments-only", &state, "Message to Claude", "Send", "Stop")
         .takes_attachments(true)
-        .has_attachments(true)
         .attachments(
             super::fake::fold_labels(),
             [AttachmentChip::image("only-shot", "screenshot.png", screenshot)

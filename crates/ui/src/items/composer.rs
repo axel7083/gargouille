@@ -228,7 +228,8 @@ impl ComposerState {
 
     /// Asks its owner to send what is written, if anything ([`ComposerEvent::Send`]). The field
     /// keeps it: the owner takes it out with [`ComposerState::accept`] once it takes the message.
-    /// A reference typed in full at its end is an item too.
+    /// A reference typed in full at its end is an item too. Blank text is never sent from here,
+    /// whatever is attached: Send and Enter send what is attached alone.
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.submit(false, window, cx);
     }
@@ -259,9 +260,12 @@ impl ComposerState {
     /// It is taken out in place, as an edit: the caret stays where the user is typing, and
     /// undo keeps working.
     pub fn accept(&mut self, prompt: &Prompt, window: &mut Window, cx: &mut Context<Self>) {
-        self.sent.push(prompt.content.clone());
-        if self.sent.len() > HISTORY {
-            self.sent.remove(0);
+        // What was attached alone leaves nothing to write again.
+        if !prompt.content.text().trim().is_empty() {
+            self.sent.push(prompt.content.clone());
+            if self.sent.len() > HISTORY {
+                self.sent.remove(0);
+            }
         }
         self.explaining = false;
         let written = self.input.read(cx).content();
@@ -537,7 +541,6 @@ pub struct Composer {
     hint: Option<SharedString>,
     min_lines: Option<u16>,
     send_blocked: Option<SharedString>,
-    has_attachments: bool,
     shown: Shown,
 }
 
@@ -576,7 +579,6 @@ impl Composer {
             hint: None,
             min_lines: None,
             send_blocked: None,
-            has_attachments: false,
             shown: Shown::default(),
         }
     }
@@ -615,15 +617,6 @@ impl Composer {
     #[must_use]
     pub fn status(mut self, status: ComposerStatus) -> Self {
         self.status = status;
-        self
-    }
-
-    /// Whether its owner has something attached that goes with the message (an image, a file):
-    /// then Send and Enter send with no text too, as [`ComposerEvent::Send`] with blank text.
-    /// Its chips alone don't say so: an item a session is about is no attachment.
-    #[must_use]
-    pub fn has_attachments(mut self, has: bool) -> Self {
-        self.has_attachments = has;
         self
     }
 
@@ -734,6 +727,8 @@ impl RenderOnce for Composer {
         let working = turn == Turn::Working;
 
         let focus = input.read(cx).focus_handle(cx);
+        // An attachment goes with the message, blank text or not; an item it is about doesn't.
+        let has_attachments = self.attachments.iter().any(ComposerChip::is_attachment);
         let attached = self.attached(&focus, window, cx);
         // The field never laid out yet (its text was just set): place the list on the next frame.
         // Once laid out, a trigger out of view leaves the list at the field's start: no loop.
@@ -761,8 +756,8 @@ impl RenderOnce for Composer {
             &self.state,
             Sendable {
                 turn,
-                empty: empty && !self.has_attachments,
-                attached: self.has_attachments,
+                written: !empty,
+                attached: has_attachments,
                 blocked: self.send_blocked.clone(),
                 explaining,
             },
@@ -1022,11 +1017,11 @@ impl Turn {
     }
 }
 
-/// Whether Send may send: the turn is ready, something is written, nothing is blocked; and
-/// whether Enter was refused while it was blocked (`explaining`).
+/// Whether Send may send: the turn is ready, something is `written` or `attached`, nothing is
+/// blocked; and whether Enter was refused while it was blocked (`explaining`).
 struct Sendable {
     turn: Turn,
-    empty: bool,
+    written: bool,
     attached: bool,
     blocked: Option<SharedString>,
     explaining: bool,
@@ -1045,7 +1040,7 @@ fn send_or_stop(
 ) -> (AnyElement, Gate) {
     let Sendable {
         turn,
-        empty,
+        written,
         attached,
         blocked,
         explaining,
@@ -1062,10 +1057,13 @@ fn send_or_stop(
         id,
         state,
         working,
-        empty || !ready,
-        blocked.as_ref(),
-        attached,
-        (send, stop),
+        SendButton {
+            disabled: !(written || attached) || !ready,
+            blocked: blocked.as_ref(),
+            attached,
+        },
+        send,
+        stop,
     );
     let button = match blocked.clone() {
         Some(reason) => {
@@ -1107,17 +1105,29 @@ fn send_or_stop(
     (button, gate)
 }
 
-/// Send, or stop while the agent works; Send disabled, saying why, while `blocked`; sending
-/// blank text too while something is `attached`.
+/// How Send is: disabled, saying why while `blocked`; sending blank text too while something is
+/// `attached`.
+#[derive(Clone, Copy)]
+struct SendButton<'a> {
+    disabled: bool,
+    blocked: Option<&'a SharedString>,
+    attached: bool,
+}
+
+/// Send, as `button` says, or stop while the agent works.
 fn action_button(
     id: &ElementId,
     state: &Entity<ComposerState>,
     working: bool,
-    disabled: bool,
-    blocked: Option<&SharedString>,
-    attached: bool,
-    (send, stop): (SharedString, SharedString),
+    button: SendButton<'_>,
+    send: SharedString,
+    stop: SharedString,
 ) -> Button {
+    let SendButton {
+        disabled,
+        blocked,
+        attached,
+    } = button;
     let state = state.clone();
     if working {
         Button::icon((id.clone(), "stop"), IconName::Square, stop)
@@ -1154,8 +1164,8 @@ struct Gate {
     field: Option<FocusHandle>,
 }
 
-/// The keys the composer takes before its field: Enter once the field has sent, or before it
-/// while nothing may be sent (`gate`), the arrows for the list and the history, Escape for why
+/// The keys the composer takes before its field: Enter in the field (the list's pick, Send, or
+/// why Send is blocked, as `gate` says), the arrows for the list and the history, Escape for why
 /// Send is blocked, the list or the running turn.
 fn keyboard<E: InteractiveElement>(composer: E, state: &Entity<ComposerState>, working: bool, gate: Gate) -> E {
     let (enter, up, down, escape) = (state.clone(), state.clone(), state.clone(), state.clone());
@@ -1174,13 +1184,15 @@ fn keyboard<E: InteractiveElement>(composer: E, state: &Entity<ComposerState>, w
             if !sends || !in_field {
                 return;
             }
-            cx.stop_propagation();
             // The list open takes it: Enter picks, whatever the status. Picked here, not on the
             // field's event, so a key that follows sees the list as the pick left it.
             if enter.read(cx).mention.is_some() {
+                cx.stop_propagation();
                 enter.update(cx, |state, cx| state.pick(None, window, cx));
                 return;
             }
+            // Else the field has it after: a send gesture, it types no line break, and what is
+            // typed next is undone apart from the message.
             match on_enter {
                 OnEnter::Nothing => {}
                 OnEnter::SayWhy => {
@@ -1194,6 +1206,8 @@ fn keyboard<E: InteractiveElement>(composer: E, state: &Entity<ComposerState>, w
                 OnEnter::Send { attached } => enter.update(cx, |state, cx| state.submit(attached, window, cx)),
             }
         })
+        // The field passes Enter on once it has it: taken here.
+        .on_action(|_: &Enter, _, _| {})
         // The list and the history take the arrows and Escape before the field.
         .capture_action(move |_: &MoveUp, window, cx| {
             let handled = up.update(cx, |state, cx| state.select(-1, cx) || state.recall(window, cx));

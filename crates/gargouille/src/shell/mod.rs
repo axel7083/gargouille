@@ -1178,6 +1178,11 @@ impl Shell {
             .panel
             .update(cx, |panel, cx| panel.follow_turn(turn, window, cx));
         let field = conversation.panel.read(cx).composer().read(cx).input().clone();
+        // What was written after the first message, while the session started, follows.
+        let rest = panel.read(cx).composer().read(cx).input().read(cx).content();
+        if !rest.text().trim().is_empty() {
+            field.update(cx, |field, cx| field.set_value(rest, window, cx));
+        }
         self.tabs.replace(
             id,
             OpenTab::Session(Box::new(SessionTab {

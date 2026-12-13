@@ -11511,21 +11511,17 @@ fn agents_ended(pids: &Path) {
     }
 }
 
-/// A draft closed while its session starts: the start stops and leaves nothing (no session
-/// listed, no folder, its agent stopped).
+/// An agent that says it runs (its pid, in `pids`), then takes `seconds` to start: the fake agent
+/// after a sleep. Its command.
 #[cfg(unix)]
-#[gpui_kit::test]
-fn a_draft_closed_while_its_session_starts_leaves_nothing(cx: &mut TestAppContext) {
+fn slow_agent(dir: &TempDir, pids: &Path, seconds: &str) -> String {
     use std::os::unix::fs::PermissionsExt as _;
-    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    let pids = dir.0.join("agent-pids");
-    // An agent that says it runs (its pid), then takes a while to start.
     let script = dir.0.join("slow-agent");
     let sleep = gargouille_platform::find_program("sleep").expect("sleep");
     std::fs::write(
         &script,
         format!(
-            "#!/bin/sh\necho $$ >> '{}'\n'{}' 0.5\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\necho $$ >> '{}'\n'{}' {seconds}\nexec '{}' \"$@\"\n",
             pids.display(),
             sleep.display(),
             fake_agent().display()
@@ -11533,7 +11529,132 @@ fn a_draft_closed_while_its_session_starts_leaves_nothing(cx: &mut TestAppContex
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    write_named_agents(&dir, &[("slow", "Slow", &script.display().to_string())], "slow");
+    script.display().to_string()
+}
+
+/// While its session starts, a draft says so (a progress, not a warning) and Enter sends nothing
+/// more; what the user writes meanwhile stays, and follows into the session's composer once the
+/// first message left the field.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_draft_starting_sends_nothing_more_and_keeps_what_is_written_meanwhile(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let pids = dir.0.join("agent-pids");
+    write_named_agents(&dir, &[("slow", "Slow", &slow_agent(&dir, &pids, "1"))], "slow");
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    open_draft(cx, window, &workspace);
+
+    send_draft(cx, window, "first");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            painted(window).contains("Starting the session"),
+            "it says so: {}",
+            painted(window)
+        );
+        // Written meanwhile, and Enter pressed: nothing more starts, nothing is lost.
+        window.input(" then more", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    assert_eq!(draft_text(cx, &workspace), "first then more");
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    let key = cx
+        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .unwrap();
+    let field = cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let panel = shell.session_panel(key).unwrap().read(cx);
+        panel.composer().read(cx).input().read(cx).value().to_string()
+    });
+    assert_eq!(field, "then more", "what was written after the message follows");
+    assert_eq!(std::fs::read_to_string(&pids).unwrap().lines().count(), 1, "one start");
+    let mut sent = Vec::new();
+    for _ in 0..300 {
+        sent = user_messages(cx, &workspace, key);
+        if !sent.is_empty() {
+            break;
+        }
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(sent, ["first"]);
+}
+
+/// A first message whose session cannot start stays in the field as it was written, its mention
+/// an item still: sent again (another agent chosen), the item goes with it.
+#[gpui_kit::test]
+fn a_mention_stays_an_item_when_the_session_does_not_start(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(3, Reason::ReviewRequested)];
+    // The default agent fails before any session; "Plain" starts.
+    write_agents(&dir, &["--fail-initialize"]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(3)).is_some());
+    open_draft(cx, window, &workspace);
+
+    send_draft(cx, window, "look at https://example.com/acme/widget/pull/3");
+    wait_until(cx, window, |window, _| {
+        window.try_find(gpui_kit::ElementId::from("draft-problem")).is_some()
+    });
+    let tokens = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let shell = workspace.read(cx).shell().unwrap().read(cx);
+            let draft = shell.active_draft().unwrap().read(cx);
+            draft.composer().read(cx).input().read(cx).tokens().len()
+        })
+    };
+    assert_eq!(tokens(cx), 1, "the mention is still an item");
+
+    click(cx, window, "draft-agent");
+    click_labelled(cx, window, "Plain");
+    let input = cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        shell
+            .active_draft()
+            .unwrap()
+            .read(cx)
+            .composer()
+            .read(cx)
+            .input()
+            .clone()
+    });
+    cx.update_window(window, |_, window, cx| {
+        let focus = gpui_kit::Focusable::focus_handle(input.read(cx), cx);
+        window.focus(&focus, cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    let key = cx
+        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .unwrap();
+    let mut sent = Vec::new();
+    for _ in 0..300 {
+        sent = user_messages(cx, &workspace, key);
+        if !sent.is_empty() {
+            break;
+        }
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        sent[0].contains("This session is about 1 items"),
+        "the item went: {}",
+        sent[0]
+    );
+}
+
+/// A draft closed while its session starts: the start stops and leaves nothing (no session
+/// listed, no folder, its agent stopped).
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_draft_closed_while_its_session_starts_leaves_nothing(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let pids = dir.0.join("agent-pids");
+    write_named_agents(&dir, &[("slow", "Slow", &slow_agent(&dir, &pids, "0.5"))], "slow");
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     open_draft(cx, window, &workspace);

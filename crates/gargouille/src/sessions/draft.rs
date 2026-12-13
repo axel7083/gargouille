@@ -3,7 +3,9 @@
 //! the session ([`Engine::start_with_message`]) with the agent chosen (the default one until the
 //! user chooses) in a new scratch folder under the root Settings names, linked to the items it
 //! was opened with; then its tab shows the session ([`DraftEvent::Started`]). When the session
-//! cannot start, why is said and the message stays in the composer. Closed while its session
+//! cannot start, why is said and the message stays in the composer as it was written (its
+//! mentions items still); while it starts, nothing more is sent, and what is written meanwhile
+//! follows into the session's composer. Closed while its session
 //! starts, the start stops and leaves nothing: the draft's wait on it goes with the draft, and a
 //! session that started meanwhile is not kept ([`Started`]).
 //!
@@ -156,11 +158,11 @@ impl DraftPanel {
         cx.notify();
     }
 
-    /// The first message: the session starts with it. Until it started the message stays in the
-    /// composer, which waits; a message sent meanwhile is not.
+    /// The first message: the session starts with it. The composer keeps it until the session
+    /// started, then the message leaves it (what was written after it stays); while it starts the
+    /// composer says so and sends nothing more. Refused, it stays as it was written.
     fn send(&mut self, prompt: &Prompt, window: &mut Window, cx: &mut Context<Self>) {
-        let input = self.composer.read(cx).input().clone();
-        input.update(cx, |input, cx| input.set_value(prompt.text.clone(), window, cx));
+        // The composer sends nothing while the session starts: this is a refusal all the same.
         if self.starting.is_some() {
             return;
         }
@@ -197,6 +199,7 @@ impl DraftPanel {
         };
         let start = self.engine.start_with_message(draft, message);
         let name = SharedString::from(agent.name);
+        let prompt = prompt.clone();
         self.error = None;
         self.starting = Some(cx.spawn_in(window, async move |draft, cx| {
             let outcome = start.await;
@@ -204,12 +207,13 @@ impl DraftPanel {
                 draft.starting = None;
                 match outcome {
                     Ok(started) => {
-                        let input = draft.composer.read(cx).input().clone();
-                        input.update(cx, |input, cx| input.set_value("", window, cx));
+                        draft
+                            .composer
+                            .update(cx, |composer, cx| composer.accept(&prompt, window, cx));
                         draft.started = Some(DraftStarted { started, agent: name });
                         cx.emit(DraftEvent::Started);
                     }
-                    // The message stays in the composer, as it was sent.
+                    // Refused: the message stays in the composer as it was written.
                     Err(error) => draft.error = Some(explain(&error)),
                 }
                 cx.notify();
@@ -266,7 +270,7 @@ impl Render for DraftPanel {
             None => text("start.composer"),
         };
         let status = if self.starting.is_some() {
-            ComposerStatus::Waiting(text("session.draft.starting"))
+            ComposerStatus::Progress(text("session.draft.starting"))
         } else {
             ComposerStatus::Ready
         };

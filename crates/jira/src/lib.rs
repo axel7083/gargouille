@@ -9,6 +9,7 @@ mod api;
 mod details;
 mod feeds;
 mod notifications;
+mod people;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -343,6 +344,10 @@ impl Connector for JiraConnector {
                 validator: None,
             })
         })
+    }
+
+    fn people<'a>(&'a self, item: &'a ItemKey, text: &'a str) -> BoxFuture<'a, Result<Vec<gargouille_source::Person>>> {
+        Box::pin(people::people(self, item, text))
     }
 
     fn lookup<'a>(&'a self, query: &'a gargouille_source::Lookup) -> BoxFuture<'a, Result<Vec<Item>>> {

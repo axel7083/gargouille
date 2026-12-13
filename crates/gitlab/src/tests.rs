@@ -3380,3 +3380,110 @@ fn a_search_on_demand_keeps_what_one_scope_finds_when_the_other_is_refused() {
     let outcome = block_on(refused.lookup(&gargouille_source::Lookup::Search("crash".into())));
     assert!(matches!(outcome, Err(Error::Other(_))), "{outcome:?}");
 }
+
+// ----- people to mention (what follows an `@` in a comment) -----
+
+/// The project's members (inherited ones too) first, then the instance's users; each person once,
+/// blocked accounts left out.
+#[test]
+fn people_to_mention_are_the_projects_members_first_then_the_instances() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/projects/acme%2Ftools%2Fcli/members/all",
+        ok(
+            r#"[{"id": 2, "username": "grace", "name": "Grace Hopper", "state": "active", "avatar_url": "https://gitlab.example.com/uploads/-/system/user/avatar/2/avatar.png"},
+                {"id": 5, "username": "gregor", "name": "Gregor", "state": "blocked", "avatar_url": null}]"#,
+            &[],
+        ),
+    )
+    .on(
+        Method::Get,
+        "/users",
+        ok(
+            r#"[{"id": 2, "username": "grace", "name": "Grace Hopper", "state": "active", "avatar_url": null},
+                {"id": 7, "username": "grant", "name": "Grant", "state": "active", "avatar_url": "https://secure.gravatar.com/avatar/7"}]"#,
+            &[],
+        ),
+    );
+
+    let found = block_on(connector.people(
+        &ItemKey::change("gitlab", "gitlab.example.com", "acme/tools/cli", 12),
+        " gr ",
+    ))
+    .unwrap();
+
+    let summary: Vec<_> = found
+        .iter()
+        .map(|person| (person.handle.as_str(), person.name.as_deref(), person.avatar.is_some()))
+        .collect();
+    assert_eq!(
+        summary,
+        [("grace", Some("Grace Hopper"), true), ("grant", Some("Grant"), true)]
+    );
+    let asked: Vec<_> = read
+        .sent()
+        .iter()
+        .map(|sent| (sent.path.clone(), sent.query.clone()))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            (
+                "/projects/acme%2Ftools%2Fcli/members/all".to_owned(),
+                vec![
+                    ("query".to_owned(), "gr".to_owned()),
+                    ("per_page".to_owned(), "20".to_owned())
+                ]
+            ),
+            (
+                "/users".to_owned(),
+                vec![
+                    ("search".to_owned(), "gr".to_owned()),
+                    ("per_page".to_owned(), "20".to_owned())
+                ]
+            ),
+        ]
+    );
+}
+
+/// An instance that keeps its user list to admins still finds the project's members.
+#[test]
+fn people_to_mention_when_the_instance_refuses_its_users_are_the_members() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/projects/acme%2Ftools%2Fcli/members/all",
+        ok(
+            r#"[{"id": 2, "username": "grace", "name": "Grace Hopper", "state": "active"}]"#,
+            &[],
+        ),
+    )
+    .on(Method::Get, "/users", status(403));
+    let found = block_on(connector.people(
+        &ItemKey::issue("gitlab", "gitlab.example.com", "acme/tools/cli", 3),
+        "gr",
+    ))
+    .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].handle, "grace");
+}
+
+#[test]
+fn a_people_search_rate_limited_is_rate_limited() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, "/projects/acme%2Ftools%2Fcli/members/all", status(429));
+    let outcome = block_on(connector.people(
+        &ItemKey::issue("gitlab", "gitlab.example.com", "acme/tools/cli", 3),
+        "gr",
+    ));
+    assert!(matches!(outcome, Err(Error::RateLimited { .. })));
+}
+
+#[test]
+fn a_blank_people_search_asks_nothing() {
+    let (connector, read, _) = connector();
+    let key = ItemKey::issue("gitlab", "gitlab.example.com", "acme/tools/cli", 3);
+    assert_eq!(block_on(connector.people(&key, " ")).unwrap(), []);
+    assert_eq!(read.sent().len(), 0, "nothing asked");
+}

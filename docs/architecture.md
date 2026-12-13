@@ -101,6 +101,13 @@ engine.agent_events() ──▶ what each agent says it is doing (running, needs
   (`Lookup::Search`, in its own syntax: GitHub's issue search, GitLab's instance search, Jira's JQL or `text ~`) when the user chooses it, refused without asking while
   it cannot be reached or a search's rate limit met has not reset yet (a search's limit is its own: it passes by searches only, never an item's read, and the connection's quota feeds report does not refuse a search).
   What it finds is stored in no feed, published, and opens like any stored item.
+- **People to mention** (what follows an `@` in a comment): `Engine::people(item, text)` asks
+  `Connector::people` through the first connection of the item's kind and host that may search
+  now, paced as `forge_search` is (the same search limit), never stored. GitHub asks one GraphQL
+  request, the repository's `mentionableUsers` then a `type:user` search; GitLab the project's
+  `members/all` then `/users?search=` (the members alone when the instance keeps its users to
+  admins); Jira who can be assigned the ticket then `/user/search` (`query` on Cloud, `username`
+  on Server). Each person once, the item's own people first.
 - **An open item is one `Entity<ItemModel>`**, shared by every panel showing it; it is dropped
   with the last panel. Opening it reads it, then asks the source for its details, which come
   back as a change.

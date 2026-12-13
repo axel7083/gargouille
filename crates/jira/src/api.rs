@@ -136,6 +136,9 @@ pub(crate) struct User {
     pub display_name: String,
     /// What kind of account (Cloud): `atlassian` (a person), `app` (an app's: a bot), `customer`.
     pub account_type: Option<String>,
+    /// Whether the account may still sign in: `false` once deactivated.
+    #[serde(default)]
+    pub active: Option<bool>,
     /// Their picture in each size, by `"48x48"`.
     #[serde(default, deserialize_with = "null_as_default")]
     pub avatar_urls: std::collections::HashMap<String, String>,

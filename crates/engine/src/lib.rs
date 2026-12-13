@@ -48,6 +48,7 @@ mod live;
 mod login_cli;
 mod models;
 mod palette;
+mod people;
 mod providers;
 mod review;
 mod round;
@@ -921,6 +922,17 @@ impl Engine {
     /// a rate limit met passes the connection by until it resets.
     pub fn forge_search(&self, connection: String, text: String) -> Handle<Vec<Item>> {
         self.spawn(move |shared| Box::pin(async move { palette::forge_search(&shared, connection, text).await }))
+    }
+
+    /// People who can be mentioned in a comment on `item` whose handle or name matches `text`
+    /// ([`Connector::people`]), read from its source through the first connection of its kind and
+    /// host that may be asked; a blank `text` asks nothing.
+    /// Asked as the user types (the caller waits between keys), it is paced as
+    /// [`Engine::forge_search`] is: refused without asking while that connection's searches are
+    /// rate limited or it cannot be reached, a rate limit met passing its searches by until it
+    /// resets. Nothing is stored.
+    pub fn people(&self, item: ItemKey, text: String) -> Handle<Vec<gargouille_source::Person>> {
+        self.spawn(move |shared| Box::pin(async move { people::people(&shared, item, text).await }))
     }
 
     /// The stored items among `keys`, in their order, feeds' or fetched; never reads a source.

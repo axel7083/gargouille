@@ -275,6 +275,27 @@ fn connection_of(shared: &Shared, key: &ItemKey) -> Reader {
         .map_or(Reader::NoneNow, |connection| Reader::Connection(connection.id.clone()))
 }
 
+/// The first connection of `key`'s kind and host that may be asked a search now (a people search
+/// about it, say); when none may, what asking the first would fail with.
+pub(crate) fn searching(shared: &Shared, key: &ItemKey) -> Result<String> {
+    let configured: Vec<String> = shared
+        .sources
+        .connections
+        .iter()
+        .filter(|connection| connection.kind == key.kind())
+        .filter(|connection| connection_host(&connection.url).as_deref() == Some(key.host()))
+        .map(|connection| connection.id.clone())
+        .collect();
+    let Some(first) = configured.first() else {
+        return Err(crate::Error::NotConnected(format!("{}:{}", key.kind(), key.host())));
+    };
+    configured
+        .iter()
+        .find(|connection| may_ask(shared, connection, Asking::Search).is_ok())
+        .cloned()
+        .map_or_else(|| may_ask(shared, first, Asking::Search).map(|()| first.clone()), Ok)
+}
+
 /// Whether `connection` may be asked `asking` now, by a lookup made on demand (a search at its
 /// source): it is connected, can be reached and is not passed by for it; else what asking would
 /// fail with.

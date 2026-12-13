@@ -43,6 +43,12 @@ impl ComposerChip {
         }
     }
 
+    /// Whether it is attached to the message (an image, a file), not an item it is about: it goes
+    /// with the message, blank text or not.
+    pub(crate) fn is_attachment(&self) -> bool {
+        matches!(self.0, Chip::Attachment(_))
+    }
+
     /// The chip, its × focused through `remove`.
     pub(crate) fn into_element(self, remove: FocusHandle) -> AnyElement {
         match self.0 {

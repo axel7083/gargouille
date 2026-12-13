@@ -14384,11 +14384,11 @@ fn a_linked_rows_hover_action_opens_its_item_in_the_browser(cx: &mut TestAppCont
     .unwrap();
 }
 
-/// An item linking nothing: its margin has no list on top, neither one repeating the item nor
-/// the rule under it, but keeps the list's room, so the item stays put when a list comes (#692);
-/// its head's menu opens it in the browser (#441).
+/// An item linking nothing: its margin has no top part, neither a list repeating the item nor
+/// the rule under it; the item starts at the margin's top (#768), and its head's menu opens it in
+/// the browser (#441).
 #[gpui_kit::test]
-fn an_item_linking_nothing_keeps_the_lists_room_on_top_and_opens_in_the_browser_from_its_menu(cx: &mut TestAppContext) {
+fn an_item_linking_nothing_has_no_list_on_top_and_opens_in_the_browser_from_its_menu(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
     *fake.details.lock().unwrap() = Some(vec![Section::Description("Alone.".into())]);
@@ -14421,25 +14421,12 @@ fn an_item_linking_nothing_keeps_the_lists_room_on_top_and_opens_in_the_browser_
             .map(|element| format!("{:?}", element.path().last()))
             .collect();
         assert_eq!(above, Vec::<String>::new(), "nothing in the margin above the item");
-        let (md, sm) = (
-            gargouille_ui::tokens::Space::Md.rems(),
-            gargouille_ui::tokens::Space::Sm.rems(),
-        );
-        let room = [
-            md,
-            gargouille_ui::LinkedItems::height(gargouille_ui::LinkedItems::SMALLEST_ROWS, cx),
-            sm,
-            md,
-        ]
-        .into_iter()
-        .map(|part| part.to_pixels(window.rem_size()))
-        .fold(gpui_kit::Pixels::ZERO, |sum, part| sum + part);
+        let padding = gargouille_ui::tokens::Space::Md.rems().to_pixels(window.rem_size());
         let gap = header.top() - margin.bounds().top();
-        // The empty room of a list and the paddings around it above the item, to the pixel's
-        // rounding.
+        // Only the margin's own padding above the item, to the pixel's rounding.
         assert!(
-            (f32::from(gap) - f32::from(room)).abs() < 1.,
-            "the list's room above the item: {gap:?} for {room:?}"
+            (f32::from(gap) - f32::from(padding)).abs() < 1.,
+            "the item from the margin's top: {gap:?} for {padding:?}"
         );
         assert!(window.try_find("item-open").is_none(), "no open icon in the head");
     })

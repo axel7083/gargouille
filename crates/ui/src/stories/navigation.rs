@@ -862,8 +862,8 @@ fn document(_: &mut Window, _: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-/// A page whose item links nothing: its margin holds only the item, under the room a list would
-/// take, without the rule.
+/// A page whose item links nothing: its margin holds only the item, from the margin's top, with
+/// no empty strip nor rule above it.
 fn document_margin_item(_: &mut Window, _: &mut App) -> AnyElement {
     let tabs = TabBar::new("alone-tabs", "Open items").selected(0).tab(
         Tab::new("acme/widget#42")
@@ -895,14 +895,14 @@ fn document_margin_item(_: &mut Window, _: &mut App) -> AnyElement {
                 .pt(Space::Lg)
                 .child(Label::new("The reading column: the conversation."))
                 .child(Label::secondary(
-                    "The item links nothing: the list's room stays empty above it.",
+                    "The item links nothing: the margin starts with the item itself.",
                 )),
         )
         .into_any_element()
 }
 
-/// An item's page whose margin's list comes (`listed`) or goes: the item under it at the same
-/// top, the list's room kept empty while it links nothing.
+/// An item's page whose margin's list comes (`listed`) or goes: the list takes its own room and
+/// pushes the item down; without it, the item starts at the margin's top.
 fn margin_comes(listed: bool, _: &mut Window, _: &mut App) -> AnyElement {
     let tabs = TabBar::new("comes-tabs", "Open items").selected(0).tab(
         Tab::new("acme/widget#42")
@@ -929,7 +929,12 @@ fn margin_comes(listed: bool, _: &mut Window, _: &mut App) -> AnyElement {
                 .flex_col()
                 .gap(Space::Sm)
                 .pt(Space::Lg)
-                .child(Label::new("The reading column: the conversation.")),
+                .child(Label::new("The reading column: the conversation."))
+                .child(Label::secondary(if listed {
+                    "A linked item came: the list takes its room and pushes the item down."
+                } else {
+                    "It links nothing: the item starts at the margin's top."
+                })),
         );
     if listed {
         document.margin(

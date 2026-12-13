@@ -482,7 +482,7 @@ impl Render for Alone {
 }
 
 #[gpui_kit::test]
-fn a_margin_without_a_top_keeps_the_room_of_a_list_above_its_item(cx: &mut TestAppContext) {
+fn a_margin_without_a_top_starts_with_its_item(cx: &mut TestAppContext) {
     init(cx);
     let (_, cx) = cx.add_window_view(|_, _| Alone);
     cx.update(|window, cx| {
@@ -494,24 +494,15 @@ fn a_margin_without_a_top_keeps_the_room_of_a_list_above_its_item(cx: &mut TestA
             .expect("the margin is still a named complementary landmark");
         assert!(
             window.find_all_by_role(Role::Splitter).is_empty(),
-            "no rule under an empty room"
+            "no rule above the item"
         );
         let item = window.find("alone-item").bounds();
         let gap = item.top() - margin.bounds().top();
-        let room = [
-            Space::Md.rems(),
-            LinkedItems::height(LinkedItems::SMALLEST_ROWS, cx),
-            Space::Sm.rems(),
-            Space::Md.rems(),
-        ]
-        .into_iter()
-        .map(|part| part.to_pixels(window.rem_size()))
-        .fold(gpui_kit::Pixels::ZERO, |sum, part| sum + part);
-        // The room of a list's title and two rows, and the paddings around it, to the pixel's
-        // rounding.
+        let padding = Space::Md.rems().to_pixels(window.rem_size());
+        // Only the item's own padding above it, to the pixel's rounding.
         assert!(
-            (f32::from(gap) - f32::from(room)).abs() < 1.,
-            "the list's room above the item: {gap:?} for {room:?}"
+            (f32::from(gap) - f32::from(padding)).abs() < 1.,
+            "no strip nor rule above the item: {gap:?} for {padding:?}"
         );
     });
 }
@@ -536,9 +527,13 @@ impl Render for Comes {
         div().size_full().child(if self.listed {
             document.margin(
                 "acme/widget#42",
-                LinkedItems::new("comes-linked", "Linked")
-                    .item(LinkedItem::new("comes-own", mark(), "acme/widget#42", "Add a cache").selected(true))
-                    .item(LinkedItem::new("comes-other", mark(), "acme/widget#7", "Crash on start").relation("fixes")),
+                div().id("comes-list").test_support().child(
+                    LinkedItems::new("comes-linked", "Linked")
+                        .item(LinkedItem::new("comes-own", mark(), "acme/widget#42", "Add a cache").selected(true))
+                        .item(
+                            LinkedItem::new("comes-other", mark(), "acme/widget#7", "Crash on start").relation("fixes"),
+                        ),
+                ),
                 item,
             )
         } else {
@@ -548,7 +543,7 @@ impl Render for Comes {
 }
 
 #[gpui_kit::test]
-fn the_margins_item_stays_in_place_when_its_list_comes_or_goes(cx: &mut TestAppContext) {
+fn the_margins_item_is_at_its_top_alone_and_under_a_list_that_comes(cx: &mut TestAppContext) {
     use gargouille_ui::theme::{MAX_TEXT_SIZE, MIN_TEXT_SIZE, set_text_size};
     use gargouille_ui::tokens::{Density, base_font_size};
     use gpui_kit::Pixels;
@@ -564,7 +559,8 @@ fn the_margins_item_stays_in_place_when_its_list_comes_or_goes(cx: &mut TestAppC
                 set_text_size(size, cx);
             });
             let (page, window) = cx.add_window_view(|_, _| Comes { listed: false });
-            let mut top = |listed: bool| {
+            // The margin's top, the list's bottom (none without one) and the item's top.
+            let mut place = |listed: bool| {
                 window.update(|_, cx| {
                     page.update(cx, |page, cx| {
                         page.listed = listed;
@@ -573,15 +569,40 @@ fn the_margins_item_stays_in_place_when_its_list_comes_or_goes(cx: &mut TestAppC
                 });
                 window.update(|window, cx| {
                     window.render_frame(cx);
-                    window.find("comes-item").bounds().top()
+                    let margin = window
+                        .find_all_by_role(Role::Complementary)
+                        .into_iter()
+                        .next()
+                        .expect("the margin is a complementary landmark")
+                        .bounds()
+                        .top();
+                    let list = window.try_find("comes-list").map(|list| list.bounds().bottom());
+                    let padding = Space::Md.rems().to_pixels(window.rem_size());
+                    (margin, list, window.find("comes-item").bounds().top(), padding)
                 })
             };
-            let alone = top(false);
-            let listed = top(true);
-            let gone = top(false);
             let at = format!("at {size:?}, {density:?}");
-            assert_eq!(alone, listed, "the list comes {at}: the item stays where it was");
-            assert_eq!(listed, gone, "the list goes {at}: the item stays where it was");
+            for (moment, listed) in [("before the list", false), ("with the list", true), ("after it", false)] {
+                let (margin, list, item, padding) = place(listed);
+                match list {
+                    None => {
+                        assert!(!listed, "{moment} {at}: the list is drawn");
+                        // Only the item's own padding above it, to the pixel's rounding.
+                        let gap = item - margin;
+                        assert!(
+                            (f32::from(gap) - f32::from(padding)).abs() < 1.,
+                            "{moment} {at}: the item at the margin's top, {gap:?} for {padding:?}"
+                        );
+                    }
+                    Some(bottom) => {
+                        assert!(listed, "{moment} {at}: no list is drawn");
+                        assert!(
+                            item >= bottom + padding,
+                            "{moment} {at}: the item under the list, {item:?} below {bottom:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

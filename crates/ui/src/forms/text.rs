@@ -9,7 +9,7 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ClipboardItem, ElementId, Entity, SharedString, Window, div};
+use gpui_kit::{AnyElement, App, ClipboardItem, ElementId, Entity, Role, SharedString, Window, div};
 
 use crate::SecretLabels;
 use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
@@ -38,6 +38,7 @@ pub struct Input {
     readonly: bool,
     secret: Option<SecretLabels>,
     size: Option<ControlSize>,
+    role: Option<Role>,
 }
 
 impl Input {
@@ -58,7 +59,16 @@ impl Input {
             readonly: false,
             secret: None,
             size: None,
+            role: None,
         }
+    }
+
+    /// What it is to assistive technology, when more than a text field: a
+    /// [`ComboBox`](Role::ComboBox) whose list hangs under it.
+    #[must_use]
+    pub fn role(mut self, role: Role) -> Self {
+        self.role = Some(role);
+        self
     }
 
     /// An icon before the text: a search glass.
@@ -148,6 +158,9 @@ impl RenderOnce for Input {
             .appearance(!self.bare)
             .h(size.height())
             .typography(size.typography());
+        if let Some(role) = self.role {
+            input = input.role(role);
+        }
         if let Some(icon) = self.leading_icon {
             input = input.prefix(Icon::new(icon));
         }

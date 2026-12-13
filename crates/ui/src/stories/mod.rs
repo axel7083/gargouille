@@ -36,6 +36,7 @@ mod overlays;
 mod panel;
 mod review;
 mod review_diff;
+mod search_list;
 mod settings;
 mod tokio_8870;
 mod views;
@@ -231,6 +232,7 @@ pub fn stories() -> Vec<Story> {
     stories.extend(settings::stories());
     stories.extend(views::stories());
     stories.extend(file_tree::stories());
+    stories.extend(search_list::stories());
     stories.extend(commit_picker::stories());
     stories.extend(finish_review::stories());
     stories.extend(review_diff::stories());

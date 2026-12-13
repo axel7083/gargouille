@@ -2,11 +2,12 @@ use gpui_kit::StyleRefinement;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::combobox::{Combobox as KitCombobox, ComboboxState};
-use gpui_kit::component::searchable_list::SearchableListDelegate;
+use gpui_kit::component::searchable_list::{SearchableListDelegate, SearchableListItem};
 use gpui_kit::component::select::{Select as KitSelect, SelectState};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Entity, Role, SharedString, TestSupportExt as _, Window, div};
 
+use super::lazy_select::{LazyOptions, LazySelectState, Waiting, empty_list};
 use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
 
 /// One choice among many, in a menu: a connection kind, a repository.
@@ -35,6 +36,9 @@ use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
 /// )
 /// .searchable(true)
 /// ```
+///
+/// Options that take a while to find come once it opens: see [`LazySelectState`] and
+/// [`Select::lazy`].
 #[derive(IntoElement)]
 pub struct Select<D: SearchableListDelegate + 'static> {
     style: StyleRefinement,
@@ -44,6 +48,8 @@ pub struct Select<D: SearchableListDelegate + 'static> {
     placeholder: Option<SharedString>,
     disabled: bool,
     size: Option<ControlSize>,
+    /// A lazy select's: whether its options are coming, for its list with none.
+    waiting: Option<Waiting>,
 }
 
 impl<D: SearchableListDelegate + 'static> Select<D> {
@@ -57,6 +63,7 @@ impl<D: SearchableListDelegate + 'static> Select<D> {
             placeholder: None,
             disabled: false,
             size: None,
+            waiting: None,
         }
     }
 
@@ -82,6 +89,20 @@ impl<D: SearchableListDelegate + 'static> Select<D> {
     }
 }
 
+impl<D> Select<LazyOptions<D>>
+where
+    D: SearchableListDelegate + 'static,
+    <D::Item as SearchableListItem>::Value: PartialEq + Clone,
+{
+    /// A select showing `state`, whose options come once it opens; `label` is its accessible
+    /// name. While they come, its list shows a loading row, alone if it has no option yet.
+    pub fn lazy(id: impl Into<ElementId>, state: &LazySelectState<D>, label: impl Into<SharedString>) -> Self {
+        let mut select = Self::new(id, state.select(), label);
+        select.waiting = Some(state.waiting().clone());
+        select
+    }
+}
+
 impl<D: SearchableListDelegate + 'static> RenderOnce for Select<D> {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let size = self.size.unwrap_or_else(|| cx.density().size());
@@ -95,6 +116,9 @@ impl<D: SearchableListDelegate + 'static> RenderOnce for Select<D> {
             .typography(size.typography());
         if let Some(placeholder) = self.placeholder {
             select = select.placeholder(placeholder);
+        }
+        if let Some(waiting) = self.waiting {
+            select = select.empty(move |_, cx| empty_list(&waiting, cx));
         }
         select.refine_style(&style)
     }

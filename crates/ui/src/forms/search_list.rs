@@ -15,8 +15,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, Context, Div, Element, ElementId, Entity, EventEmitter, FocusHandle,
     FontWeight, GlobalElementId, HighlightStyle, InspectorElementId, Keystroke, LayoutId, Pixels, Rems, Role,
-    SharedString, Size, Style, StyledText, Subscription, TestSupportExt as _, WeakFocusHandle, Window, deferred, div,
-    relative,
+    SharedString, Size, Stateful, Style, StyledText, Subscription, TestSupportExt as _, WeakFocusHandle, Window,
+    deferred, div, relative,
 };
 
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, TypographyExt as _, Width};
@@ -868,12 +868,10 @@ fn said(
     Some(format!("{name}, {}", (labels.position)(at + 1, targets.len())).into())
 }
 
-/// A section's heading, its count, and what it waits for.
-fn heading_line(section: &SearchListSection, cx: &App) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
-    let id = &section.id;
+/// A heading's line, `id` its name: what heads results, or a select's options while they come.
+pub(crate) fn heading_row(id: ElementId, cx: &App) -> Stateful<Div> {
     div()
-        .id((id.clone(), "title"))
+        .id(id)
         .w_full()
         .h(cx.density().row_height(Row::OneLine))
         .flex()
@@ -881,6 +879,23 @@ fn heading_line(section: &SearchListSection, cx: &App) -> AnyElement {
         .gap(Space::Xs)
         .px(Space::Sm)
         .pb(Space::Xxs)
+}
+
+/// What is waited for, `text` with a spinner before it, muted: its parts' names start with `id`.
+pub(crate) fn waiting_note(id: &ElementId, text: &SharedString) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(Space::Xs)
+        .child(Spinner::new((id.clone(), "spinner"), text.clone()))
+        .child(Label::secondary(text.clone()).id((id.clone(), "waiting")))
+}
+
+/// A section's heading, its count, and what it waits for.
+fn heading_line(section: &SearchListSection, cx: &App) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    let id = &section.id;
+    heading_row((id.clone(), "title").into(), cx)
         .children(section.title.clone().map(|title| {
             Label::new(title)
                 .id((id.clone(), "name"))
@@ -895,14 +910,7 @@ fn heading_line(section: &SearchListSection, cx: &App) -> AnyElement {
                 .text_color(muted)
         }))
         .child(div().flex_1())
-        .children(section.waiting.as_ref().map(|(text, _)| {
-            div()
-                .flex()
-                .items_center()
-                .gap(Space::Xs)
-                .child(Spinner::new((id.clone(), "spinner"), text.clone()))
-                .child(Label::secondary(text.clone()).id((id.clone(), "waiting")))
-        }))
+        .children(section.waiting.as_ref().map(|(text, _)| waiting_note(id, text)))
         .into_any_element()
 }
 
@@ -973,15 +981,7 @@ fn row_line(
         (title.into_any_element(), detail.map(IntoElement::into_any_element))
     };
     let trailing = match (&row.waiting, row.checked, &row.shortcut) {
-        (Some(text), _, _) => Some(
-            div()
-                .flex()
-                .items_center()
-                .gap(Space::Xs)
-                .child(Spinner::new((id.clone(), "spinner"), text.clone()))
-                .child(Label::secondary(text.clone()).id((id.clone(), "waiting")))
-                .into_any_element(),
-        ),
+        (Some(text), _, _) => Some(waiting_note(id, text).into_any_element()),
         (None, true, _) => Some(
             Icon::new(IconName::Check)
                 .text_color(cx.theme().primary)

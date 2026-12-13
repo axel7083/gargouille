@@ -330,8 +330,10 @@ impl Connector for JiraConnector {
 
     fn lookup<'a>(&'a self, query: &'a gargouille_source::Lookup) -> BoxFuture<'a, Result<Vec<Item>>> {
         Box::pin(async move {
-            let gargouille_source::Lookup::Reference(key) = query else {
-                return Err(Error::Unsupported);
+            let key = match query {
+                gargouille_source::Lookup::Reference(key) => key,
+                gargouille_source::Lookup::Search(said) => return feeds::found(self, said).await,
+                gargouille_source::Lookup::Branch { .. } => return Err(Error::Unsupported),
             };
             match key.item() {
                 // The key may come from untrusted text: a ticket's key, nothing else.

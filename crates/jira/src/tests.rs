@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use gargouille_model::{ItemKey, ItemState, ItemType, Reason, Relation, Section, Timestamp, Transition};
-use gargouille_source::http::{Method, Transport};
+use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
 use gargouille_source::{
     Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Secrets, SourceKind as _, TokenUse,
@@ -1163,4 +1163,88 @@ fn a_picture_goes_through_the_connection_only_on_its_own_host() {
             .is_none()
     );
     assert_eq!(read.sent().len(), 1);
+}
+
+// ----- a search on demand (the palette's "Search Jira for …") -----
+
+fn jql_sent(read: &Replay) -> Vec<String> {
+    read.sent()
+        .iter()
+        .filter_map(|sent| {
+            sent.query
+                .iter()
+                .find(|(name, _)| name == "jql")
+                .map(|(_, jql)| jql.clone())
+        })
+        .collect()
+}
+
+/// Words are searched in the tickets' text (`text ~`), the latest updated first, one page; JQL is
+/// asked as written. Lucene's special characters and quotes are escaped as JQL asks.
+#[test]
+fn a_search_on_demand_searches_the_text_or_asks_jql_as_written() {
+    let (connector, read) = connector(Api::Cloud, true);
+    read.on(Method::Get, "/search/jql", ok(fixture!("cloud-search-1.json"), &[]))
+        .on(Method::Get, "/search/jql", ok(fixture!("cloud-search-1.json"), &[]))
+        .on(Method::Get, "/search/jql", ok(fixture!("cloud-search-1.json"), &[]));
+
+    let found = block_on(connector.lookup(&gargouille_source::Lookup::Search(" console crash ".into()))).unwrap();
+    assert_eq!(
+        found.iter().map(|item| item.key.clone()).collect::<Vec<_>>(),
+        [ticket("OCPBUGS-12")],
+        "one page"
+    );
+    assert_eq!(found[0].connection, "jira");
+    block_on(connector.lookup(&gargouille_source::Lookup::Search(
+        "project = OCPBUGS AND status = Open".into(),
+    )))
+    .unwrap();
+    block_on(connector.lookup(&gargouille_source::Lookup::Search(r#"say "hi" [x]: a-b"#.into()))).unwrap();
+    assert_eq!(
+        jql_sent(&read),
+        [
+            r#"text ~ "console crash" ORDER BY updated DESC"#,
+            "project = OCPBUGS AND status = Open",
+            r#"text ~ "say \"hi\" \\[x\\]\\: a\\-b" ORDER BY updated DESC"#,
+        ]
+    );
+    assert_eq!(read.sent().len(), 3, "one request each");
+    assert!(
+        read.sent()[0]
+            .query
+            .contains(&("maxResults".to_owned(), "20".to_owned()))
+    );
+}
+
+#[test]
+fn a_search_on_demand_on_a_server_reads_its_first_page() {
+    let (connector, read) = connector(Api::Server, false);
+    read.on(Method::Get, "/search", ok(fixture!("server-search.json"), &[]));
+    let found = block_on(connector.lookup(&gargouille_source::Lookup::Search("kernel".into()))).unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(read.sent()[0].query.contains(&("startAt".to_owned(), "0".to_owned())));
+}
+
+/// Refused for its rate limit, the search fails with it; a blank text asks nothing.
+#[test]
+fn a_search_on_demand_respects_the_rate_limit_and_a_blank_text_asks_nothing() {
+    let (refused, read) = connector(Api::Cloud, true);
+    read.on(
+        Method::Get,
+        "/search/jql",
+        Response {
+            status: 429,
+            headers: vec![("retry-after".into(), "30".into())],
+            body: Vec::new(),
+        },
+    );
+    let outcome = block_on(refused.lookup(&gargouille_source::Lookup::Search("crash".into())));
+    assert!(matches!(outcome, Err(Error::RateLimited { reset_at: Some(_) })));
+
+    let (blank, read) = connector(Api::Cloud, true);
+    assert_eq!(
+        block_on(blank.lookup(&gargouille_source::Lookup::Search(" ".into()))).unwrap(),
+        []
+    );
+    assert_eq!(read.sent().len(), 0, "nothing asked");
 }

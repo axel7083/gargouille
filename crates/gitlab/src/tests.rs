@@ -3047,3 +3047,87 @@ fn a_picture_goes_through_the_connection_only_on_its_own_host() {
     assert_eq!(read.sent().len(), 1);
     assert!(write.sent().is_empty(), "read with the read token");
 }
+
+// ----- a search on demand (the palette's "Search GitLab for …") -----
+
+const FOUND_ISSUES: &str = r#"[
+  {"iid": 7, "title": "Crash on start", "state": "opened", "web_url": "https://gitlab.example.com/acme/tools/cli/-/issues/7",
+   "author": {"username": "ada"}, "created_at": "2026-11-20T09:00:00Z", "updated_at": "2026-11-29T10:00:00Z",
+   "labels": ["bug"], "references": {"full": "acme/tools/cli#7"}}
+]"#;
+
+const FOUND_REQUESTS: &str = r#"[
+  {"iid": 41, "title": "Fix the crash on start", "state": "merged", "web_url": "https://gitlab.example.com/acme/tools/cli/-/merge_requests/41",
+   "author": {"username": "octocat"}, "created_at": "2026-11-28T09:00:00Z", "updated_at": "2026-11-30T11:00:00Z",
+   "labels": [], "references": {"full": "acme/tools/cli!41"}}
+]"#;
+
+/// The instance's search, for issues and merge requests, one page each; the latest updated first.
+#[test]
+fn a_search_on_demand_finds_issues_and_merge_requests_on_the_instance() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, "/search", ok(FOUND_ISSUES, &[]))
+        .on(Method::Get, "/search", ok(FOUND_REQUESTS, &[]));
+
+    let found = block_on(connector.lookup(&gargouille_source::Lookup::Search(" crash on start ".into()))).unwrap();
+
+    let summary: Vec<_> = found
+        .iter()
+        .map(|item| (item.key.clone(), item.item_type, item.state))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (request(41), ItemType::MergeRequest, ItemState::Merged),
+            (issue(7), ItemType::Issue, ItemState::Open),
+        ]
+    );
+    assert_eq!(found[1].labels[0].name, "bug");
+    assert_eq!(found[1].connection, "work");
+    let asked: Vec<Vec<(String, String)>> = read.sent().iter().map(|sent| sent.query.clone()).collect();
+    let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    assert_eq!(
+        asked,
+        [
+            vec![
+                pair("scope", "issues"),
+                pair("search", "crash on start"),
+                pair("per_page", "20")
+            ],
+            vec![
+                pair("scope", "merge_requests"),
+                pair("search", "crash on start"),
+                pair("per_page", "20")
+            ],
+        ]
+    );
+}
+
+/// Refused for its rate limit, the search fails with it; a blank text asks nothing.
+#[test]
+fn a_search_on_demand_respects_the_rate_limit_and_a_blank_text_asks_nothing() {
+    let (refused, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/search",
+        Response {
+            status: 429,
+            headers: vec![
+                ("ratelimit-remaining".into(), "0".into()),
+                ("ratelimit-limit".into(), "10".into()),
+                ("ratelimit-reset".into(), "1800000000".into()),
+            ],
+            body: Vec::new(),
+        },
+    );
+    let outcome = block_on(refused.lookup(&gargouille_source::Lookup::Search("crash".into())));
+    assert!(matches!(outcome, Err(Error::RateLimited { reset_at: Some(_) })));
+    assert_eq!(read.sent().len(), 1, "the merge requests not asked");
+
+    let (connector, read, _) = connector();
+    assert_eq!(
+        block_on(connector.lookup(&gargouille_source::Lookup::Search(" ".into()))).unwrap(),
+        []
+    );
+    assert_eq!(read.sent().len(), 0, "nothing asked");
+}

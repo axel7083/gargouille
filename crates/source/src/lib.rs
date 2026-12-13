@@ -394,7 +394,8 @@ pub enum Lookup {
         /// The branch.
         branch: String,
     },
-    /// A search in the source's own syntax.
+    /// A search in the source's own syntax (GitHub's issue search, GitLab's, JQL): one page, the
+    /// best first, asked only when the user chooses it; nothing is asked for a blank text.
     Search(String),
 }
 

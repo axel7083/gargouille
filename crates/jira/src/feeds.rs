@@ -138,23 +138,7 @@ async fn search(
     let mut quota = None;
     let mut token: Option<String> = None;
     for _ in 0..MAX_PAGES {
-        let request = match connector.api {
-            Api::Cloud => {
-                let request = Request::get("/search/jql")
-                    .query("jql", jql)
-                    .query("fields", FIELDS)
-                    .query("maxResults", PER_PAGE.to_string());
-                match &token {
-                    Some(token) => request.query("nextPageToken", token.clone()),
-                    None => request,
-                }
-            }
-            Api::Server => Request::get("/search")
-                .query("jql", jql)
-                .query("fields", FIELDS)
-                .query("maxResults", PER_PAGE.to_string())
-                .query("startAt", issues.len().to_string()),
-        };
+        let request = search_page(connector, jql, PER_PAGE, token.as_deref(), issues.len());
         let response = connector.read.send(request).await?;
         quota = response.quota().or(quota);
         let page: api::Search = response.json()?;
@@ -176,6 +160,76 @@ async fn search(
         "more than {MAX_PAGES} pages of tickets; the rest are left out"
     );
     Ok((issues, quota))
+}
+
+/// The request for a page of `jql`'s tickets, `per_page` at most: Cloud's after page `token`
+/// (the first without), Server's from ticket `start`.
+fn search_page(connector: &JiraConnector, jql: &str, per_page: u64, token: Option<&str>, start: usize) -> Request {
+    match connector.api {
+        Api::Cloud => {
+            let request = Request::get("/search/jql")
+                .query("jql", jql)
+                .query("fields", FIELDS)
+                .query("maxResults", per_page.to_string());
+            match token {
+                Some(token) => request.query("nextPageToken", token),
+                None => request,
+            }
+        }
+        Api::Server => Request::get("/search")
+            .query("jql", jql)
+            .query("fields", FIELDS)
+            .query("maxResults", per_page.to_string())
+            .query("startAt", start.to_string()),
+    }
+}
+
+/// How many tickets a search on demand reads: one page.
+const FOUND_PER_PAGE: u64 = 20;
+
+/// A search on demand (`Lookup::Search`, the palette's "Search Jira for …"), one page: JQL as
+/// written when `said` is JQL (it holds an operator, `=`, `~`, `<`, `>`, or an `ORDER BY`), else
+/// its words in the tickets' text (`text ~ "…"`), the latest updated first. Nothing is asked for a
+/// blank text.
+pub(crate) async fn found(connector: &JiraConnector, said: &str) -> Result<Vec<Item>> {
+    let said = said.trim();
+    if said.is_empty() {
+        return Ok(Vec::new());
+    }
+    let jql = if is_jql(said) {
+        said.to_owned()
+    } else {
+        format!("text ~ \"{}\" ORDER BY updated DESC", text_query(said))
+    };
+    let page: api::Search = connector
+        .read
+        .send(search_page(connector, &jql, FOUND_PER_PAGE, None, 0))
+        .await?
+        .json()?;
+    Ok(page.issues.into_iter().map(|issue| item(connector, issue)).collect())
+}
+
+/// Whether `said` is JQL rather than words: it holds one of JQL's operators or an `ORDER BY`.
+fn is_jql(said: &str) -> bool {
+    said.contains(['=', '~', '<', '>']) || said.to_ascii_lowercase().contains("order by")
+}
+
+/// `said` inside a JQL string searched by `text ~`: each of Lucene's special characters escaped
+/// for Lucene (`\[`), and that and the string's quotes escaped for JQL.
+fn text_query(said: &str) -> String {
+    let mut escaped = String::with_capacity(said.len());
+    for c in said.chars() {
+        match c {
+            '+' | '-' | '&' | '|' | '!' | '(' | ')' | '{' | '}' | '[' | ']' | '^' | '~' | '*' | '?' | '\\' | ':'
+            | '/' => {
+                escaped.push_str("\\\\");
+                escaped.push(c);
+            }
+            '"' => escaped.push_str("\\\""),
+            c => escaped.push(c),
+        }
+    }
+    escaped
 }
 
 /// The entries of every card of board `id`, in the board's order, at most [`MAX_PAGES`] pages.

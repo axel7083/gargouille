@@ -3603,3 +3603,119 @@ fn a_picture_goes_through_the_connection_only_on_its_own_host() {
         .expect("its own host, however written");
     assert_eq!(block_on(picture).unwrap().body, b"png");
 }
+
+// ----- a search on demand (the palette's "Search GitHub for …") -----
+
+fn searched(read: &Replay) -> Vec<String> {
+    read.sent()
+        .iter()
+        .filter(|sent| sent.path == "/search/issues")
+        .filter_map(|sent| sent.query.iter().find(|(name, _)| name == "q").map(|(_, q)| q.clone()))
+        .collect()
+}
+
+/// A text naming neither issues nor pull requests searches both, one page each, best match
+/// first across them.
+#[test]
+fn a_search_on_demand_finds_issues_and_pull_requests_best_match_first() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, "/search/issues", ok(fixture!("lookup-issues.json"), &[]))
+        .on(Method::Get, "/search/issues", ok(fixture!("lookup-pulls.json"), &[]));
+
+    let found = block_on(connector.lookup(&gargouille_source::Lookup::Search(" crash on start ".into()))).unwrap();
+
+    let summary: Vec<_> = found
+        .iter()
+        .map(|item| (item.key.to_string(), item.state, item.title.as_str()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                "github:github.com/acme/widget!12".to_owned(),
+                ItemState::Merged,
+                "Fix the crash on start"
+            ),
+            (
+                "github:github.com/acme/infra#7".to_owned(),
+                ItemState::Open,
+                "Crash on start"
+            ),
+        ],
+        "the higher score first"
+    );
+    assert_eq!(found[1].labels[0].name, "bug");
+    assert_eq!(found[1].connection, "github");
+    assert_eq!(searched(&read), ["is:issue crash on start", "is:pr crash on start"]);
+    let first = &read.sent()[0];
+    assert!(
+        first
+            .query
+            .iter()
+            .any(|(name, value)| name == "per_page" && value == "20"),
+        "one page: {:?}",
+        first.query
+    );
+}
+
+/// A text saying which is asked once, as written.
+#[test]
+fn a_search_on_demand_saying_which_is_asked_as_written() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, "/search/issues", ok(fixture!("lookup-pulls.json"), &[]));
+    let found = block_on(connector.lookup(&gargouille_source::Lookup::Search(
+        "is:pr repo:acme/widget crash".into(),
+    )))
+    .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(searched(&read), ["is:pr repo:acme/widget crash"]);
+}
+
+/// The search's quota spent by the first search, the second is not asked: what the first found
+/// is the answer. Refused for its quota, the search fails with the rate limit.
+#[test]
+fn a_search_on_demand_respects_the_search_quota() {
+    let (spending, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/search/issues",
+        ok(
+            fixture!("lookup-issues.json"),
+            &[
+                ("x-ratelimit-remaining", "0"),
+                ("x-ratelimit-limit", "30"),
+                ("x-ratelimit-reset", "1800000000"),
+            ],
+        ),
+    );
+    let found = block_on(spending.lookup(&gargouille_source::Lookup::Search("crash".into()))).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(searched(&read), ["is:issue crash"], "the second not asked");
+
+    let (refused, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/search/issues",
+        Response {
+            status: 403,
+            headers: vec![
+                ("x-ratelimit-remaining".into(), "0".into()),
+                ("x-ratelimit-limit".into(), "30".into()),
+                ("x-ratelimit-reset".into(), "1800000000".into()),
+            ],
+            body: Vec::new(),
+        },
+    );
+    let outcome = block_on(refused.lookup(&gargouille_source::Lookup::Search("crash".into())));
+    assert!(matches!(outcome, Err(Error::RateLimited { reset_at: Some(_) })));
+}
+
+#[test]
+fn a_blank_search_on_demand_asks_nothing() {
+    let (connector, read, _) = connector();
+    assert_eq!(
+        block_on(connector.lookup(&gargouille_source::Lookup::Search("  ".into()))).unwrap(),
+        []
+    );
+    assert_eq!(read.sent().len(), 0, "nothing asked");
+}

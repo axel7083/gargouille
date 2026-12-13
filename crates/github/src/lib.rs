@@ -423,7 +423,7 @@ impl Connector for GitHubConnector {
             let (repository, branch) = match query {
                 Lookup::Branch { repository, branch } => (repository, branch),
                 Lookup::Reference(key) => return self.read_item(key).await,
-                Lookup::Search(_) => return Err(Error::Unsupported),
+                Lookup::Search(said) => return search::lookup(self, said).await,
             };
             // GitHub names a head `owner:branch`: the repository's own branches, not a fork's.
             let owner = repository.split('/').next().unwrap_or_default();

@@ -256,3 +256,17 @@ fn a_click_on_cancel_gives_the_focus_back_without_a_ring(cx: &mut TestAppContext
         "no ring after a click"
     );
 }
+
+#[gpui_kit::test]
+fn enter_right_after_it_opens_cancels(cx: &mut TestAppContext) {
+    let (rows, cx) = open(cx, Confirming::default());
+    ask(&rows, cx);
+    assert!(
+        focused(cx, "cancel"),
+        "it opens with the focus on Cancel, no Tab pressed"
+    );
+    press(cx, "enter");
+    settle(cx);
+    assert_eq!(cx.update(|_, cx| rows.read(cx).confirmed.get()), 0, "nothing confirmed");
+    assert!(focused(cx, "delete"), "Delete has the focus again");
+}

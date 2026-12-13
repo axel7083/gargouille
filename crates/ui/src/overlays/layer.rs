@@ -469,6 +469,15 @@ pub fn close_sheet(window: &mut Window, cx: &mut App) {
     window.close_sheet(cx);
 }
 
+/// Makes Enter on the focused dialog control `element` press it (`press`), rather than confirm
+/// the dialog: gpui-kit binds Enter to `Confirm` across a dialog, and a binding runs before
+/// gpui's Enter on the focused control
+/// ([#788](https://github.com/axel7083/gargouille/issues/788)). Handling `Confirm` on the
+/// control itself, deeper on the focus path than the dialog, wins. Space still reaches its click.
+fn enter_presses<E: InteractiveElement>(element: E, press: ConfirmHandler) -> E {
+    element.on_action(move |_: &Confirm, window, cx| press(window, cx))
+}
+
 /// A question that must be answered before going on: "Delete this connection?".
 ///
 /// Follows [shadcn-svelte's alert dialog](https://www.shadcn-svelte.com/docs/components/alert-dialog):
@@ -535,7 +544,8 @@ impl AlertDialog {
 
     /// The kit's alert, its footer its own: gpui-kit's binds Enter to confirm anywhere in the
     /// dialog, even on a focused Cancel, and a confirm closes it after a fixed delay, the focus
-    /// on nothing until then. Here each button takes Enter for itself, and both close at once,
+    /// on nothing until then ([#788](https://github.com/axel7083/gargouille/issues/788): drop
+    /// this when the kit no longer does). Here each button takes Enter for itself, and both close at once,
     /// the focus handed back ([`AlertDialog`]). `open` holds the dialog's id while it is open
     /// and not answered: taken by the first answer, so a press while it leaves does nothing.
     fn into_kit(self, dialog: KitAlertDialog, open: &Rc<Cell<Option<DialogId>>>) -> KitAlertDialog {
@@ -573,14 +583,14 @@ impl AlertDialog {
             }
         });
         let button = |id: &'static str, label: SharedString, variant: KitVariant, press: &ConfirmHandler| {
-            let (on_click, on_enter) = (press.clone(), press.clone());
-            KitButton::new(id)
-                .label(label)
-                .with_variant(variant)
-                .on_click(move |_, window, cx| on_click(window, cx))
-                // Enter on the focused button is its own: the dialog's Enter confirms only from
-                // elsewhere.
-                .on_action(move |_: &Confirm, window, cx| on_enter(window, cx))
+            let on_click = press.clone();
+            enter_presses(
+                KitButton::new(id)
+                    .label(label)
+                    .with_variant(variant)
+                    .on_click(move |_, window, cx| on_click(window, cx)),
+                press.clone(),
+            )
         };
         let footer = DialogFooter::new()
             .child(button("cancel", self.cancel, KitVariant::default(), &cancel))

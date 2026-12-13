@@ -4,6 +4,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+#[cfg(not(target_os = "macos"))]
+use gargouille_ui::tokens::{Space, Typography};
 use gargouille_ui::{TitleBar, WindowControlLabels};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
@@ -231,23 +233,25 @@ fn a_long_title_leaves_the_window_buttons_in_view(cx: &mut TestAppContext) {
     });
 }
 
-/// What is in the middle is centred between the bar's ends, whatever the title's length.
+/// What is in the middle is in the window's middle, whatever the title's length.
+#[cfg(not(target_os = "macos"))]
 #[gpui_kit::test]
 #[expect(clippy::disallowed_methods, reason = "a test's positions, not sizes drawn")]
-fn the_center_is_centred_between_the_ends(cx: &mut TestAppContext) {
-    let (_, cx) = window_with(cx, "Gargouille", true);
-    cx.update(|window, _| {
-        let start = window.find((gpui_kit::ElementId::from("window-bar"), "start")).bounds();
-        let end = window.find((gpui_kit::ElementId::from("window-bar"), "end")).bounds();
-        let search = window.find("search").bounds();
-        let middle = (start.left() + end.right()) / 2.;
-        let off = (search.center().x - middle).abs();
-        assert!(
-            off < gpui_kit::px(1.),
-            "centred: {:?} against {middle:?}",
-            search.center().x
-        );
-    });
+fn the_center_is_the_window_s_middle(cx: &mut TestAppContext) {
+    let long = "A very long window title ".repeat(40);
+    for title in ["Gargouille", long.as_str()] {
+        let (_, cx) = window_with(cx, title, true);
+        cx.update(|window, _| {
+            let middle = window.viewport_size().width / 2.;
+            let search = window.find("search").bounds();
+            let off = (search.center().x - middle).abs();
+            assert!(
+                off < gpui_kit::px(1.),
+                "centred: {:?} against {middle:?}",
+                search.center().x
+            );
+        });
+    }
 }
 
 /// The test platform's `start_window_move` is `unimplemented!()`: a press in the middle that
@@ -260,6 +264,26 @@ fn a_press_in_the_center_is_its_own_not_a_move(cx: &mut TestAppContext) {
     cx.simulate_mouse_down(at, gpui_kit::MouseButton::Left, gpui_kit::Modifiers::default());
     cx.simulate_mouse_move(drift, Some(gpui_kit::MouseButton::Left), gpui_kit::Modifiers::default());
     cx.simulate_mouse_up(drift, gpui_kit::MouseButton::Left, gpui_kit::Modifiers::default());
+}
+
+/// In a narrow window the title gives way first: the middle keeps its width while the title can
+/// still shrink.
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "a test's window and sizes, not sizes drawn")]
+fn the_title_gives_way_before_the_center(cx: &mut TestAppContext) {
+    let (_, cx) = window_with(cx, &"A very long window title ".repeat(4), true);
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(200.)));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let search = window.find("search").bounds();
+        let own = gpui_kit::rems(20.).to_pixels(window.rem_size());
+        assert!(
+            (search.size.width - own).abs() < gpui_kit::px(0.5),
+            "the middle keeps its width: {:?}",
+            search.size.width
+        );
+    });
 }
 
 /// In a narrow window the title gives way, then the middle: it shrinks, never over the app's icon,
@@ -290,7 +314,17 @@ fn a_narrow_window_shrinks_the_center_not_the_buttons(cx: &mut TestAppContext) {
             "the middle shrinks"
         );
         let start = window.find((gpui_kit::ElementId::from("window-bar"), "start")).bounds();
-        assert!(start.size.width > gpui_kit::px(0.), "the app's icon stays");
+        let icon = Typography::Md.line_height().to_pixels(window.rem_size());
+        assert!(start.size.width >= icon, "the app's icon stays: {:?}", start.size.width);
         assert!(search.left() >= start.right(), "the middle never covers the start");
+        let buttons = window
+            .find((gpui_kit::ElementId::from("window-bar"), "end-controls"))
+            .bounds();
+        let gap = Space::Sm.rems().to_pixels(window.rem_size());
+        assert!(
+            buttons.left() - search.right() >= gap - gpui_kit::px(0.5),
+            "a gap between the middle and the buttons: {:?}",
+            buttons.left() - search.right()
+        );
     });
 }

@@ -244,19 +244,24 @@ impl RenderOnce for TitleBar {
                 KitTitleBar::new()
                     .window_controls(false)
                     .h(ControlSize::Lg.height())
+                    // The same inset at both ends, so the middle is the window's middle; macOS keeps
+                    // the kit's, room for its traffic lights.
+                    .when(cfg!(not(target_os = "macos")), |bar| bar.pl(Space::Xs))
                     .pr(Space::Xs)
                     .bg(cx.surfaces().canvas)
                     .border_color(cx.surfaces().canvas)
                     .child(
                         // Ours, in one row with no width of its own: gpui-kit's bar never shrinks
-                        // below what it holds, so what it holds must not ask for its text's or
-                        // the middle's width, or the bar would widen past the window.
+                        // below what it holds (it has no `min_w_0`), so what it holds must not ask
+                        // for its text's or the middle's width, or the bar would widen past the
+                        // window. Contained here, not fixed in the kit.
                         div()
                             .flex_1()
                             .w_0()
                             .h_full()
                             .flex()
                             .items_center()
+                            .gap(Space::Sm)
                             .child(
                                 // A long title shrinks and truncates; the buttons keep their place,
                                 // and so does the icon: the middle never covers it.

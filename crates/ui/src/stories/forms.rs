@@ -118,6 +118,12 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             component: "Select",
+            name: "select-lazy-grouped-loading",
+            size: size(rems(32.), rems(16.)),
+            render: select_lazy_grouped_loading,
+        },
+        Story {
+            component: "Select",
             name: "select-lazy-loaded",
             size: size(rems(32.), rems(22.)),
             render: select_lazy_loaded,
@@ -378,19 +384,50 @@ fn select_lazy(key: &'static str, found: bool, window: &mut Window, cx: &mut App
         }
         fonts
     });
-    // Opened by the keys, once, as the first frame is drawn.
+    open_once(key, &fonts.read(cx).select().clone(), window, cx);
+    column()
+        .w(Width::ListPane)
+        .child(Select::lazy(key, fonts.read(cx), "Code font"))
+        .into_any_element()
+}
+
+/// Opens `select` by the keys, once, as the first frame is drawn.
+fn open_once<D>(key: &'static str, select: &gpui_kit::Entity<SelectState<D>>, window: &mut Window, cx: &mut App)
+where
+    D: crate::SearchableListDelegate + 'static,
+    <D::Item as crate::SearchableListItem>::Value: PartialEq + Clone,
+{
     let opened = window.use_keyed_state((gpui_kit::ElementId::from(key), "opened"), cx, |_, _| false);
     if !*opened.read(cx) {
         opened.write(cx, true);
-        let trigger = gpui_kit::Focusable::focus_handle(fonts.read(cx).select().read(cx), cx);
+        let trigger = gpui_kit::Focusable::focus_handle(select.read(cx), cx);
         window.defer(cx, move |window, cx| {
             window.focus(&trigger, cx);
             window.dispatch_action(Box::new(gpui_kit::base::actions::SelectDown), cx);
         });
     }
+}
+
+/// Models grouped by their provider, their list just opened while the others are looked for:
+/// the loading row ends the first group's heading, every heading drawn alike.
+fn select_lazy_grouped_loading(window: &mut Window, cx: &mut App) -> AnyElement {
+    let key = "lazy-grouped";
+    let models = window.use_keyed_state(key, cx, |window, cx| {
+        LazySelectState::new(
+            SearchableVec::new(vec![
+                SelectGroup::new("Acme LiteLLM").items(["claude-haiku-5-5", "gpt-5.4-mini"]),
+                SelectGroup::new("Ollama").items(["qwen3"]),
+            ]),
+            "Looking for models…",
+            window,
+            cx,
+            |options, window, cx| SelectState::new(options, Some(IndexPath::default().section(1)), window, cx),
+        )
+    });
+    open_once(key, &models.read(cx).select().clone(), window, cx);
     column()
         .w(Width::ListPane)
-        .child(Select::lazy(key, fonts.read(cx), "Code font"))
+        .child(Select::lazy(key, models.read(cx), "Model"))
         .into_any_element()
 }
 

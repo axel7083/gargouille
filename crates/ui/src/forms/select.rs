@@ -7,7 +7,7 @@ use gpui_kit::component::select::{Select as KitSelect, SelectState};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Entity, Role, SharedString, TestSupportExt as _, Window, div};
 
-use super::lazy_select::{LazyOptions, LazySelectState, Waiting, empty_list};
+use super::lazy_select::{LazyOptions, LazySelectState, Waiting, empty_list, no_options};
 use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
 
 /// One choice among many, in a menu: a connection kind, a repository.
@@ -117,9 +117,11 @@ impl<D: SearchableListDelegate + 'static> RenderOnce for Select<D> {
         if let Some(placeholder) = self.placeholder {
             select = select.placeholder(placeholder);
         }
-        if let Some(waiting) = self.waiting {
-            select = select.empty(move |_, cx| empty_list(&waiting, cx));
-        }
+        // One "nothing" for every select; a lazy one's says when its options are coming.
+        select = match self.waiting {
+            Some(waiting) => select.empty(move |_, cx| empty_list(&waiting, cx)),
+            None => select.empty(|_, cx| no_options(cx)),
+        };
         select.refine_style(&style)
     }
 }

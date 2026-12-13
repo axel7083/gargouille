@@ -27,7 +27,7 @@ impl SearchableListItem for Font {
     }
 
     fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        Label::new(self.0)
+        Label::new(self.0).id(self.0)
     }
 
     fn value(&self) -> &&'static str {
@@ -377,6 +377,20 @@ fn grouped_the_loading_row_ends_the_first_heading(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(loading_shown(cx));
+    cx.update(|window, _| {
+        let title = window.find(("lazy-title", 0usize)).bounds();
+        let row = window
+            .find_all_by_role(Role::Status)
+            .into_iter()
+            .find(|region| region.label() == Some(WAITING))
+            .expect("the loading row")
+            .bounds();
+        assert!(
+            row.top() < title.bottom() && title.top() < row.bottom(),
+            "on the first group's heading line"
+        );
+        assert!(row.left() > title.right(), "after its title");
+    });
     cx.simulate_keystrokes("up enter");
     cx.run_until_parked();
     assert_eq!(
@@ -391,4 +405,106 @@ fn grouped_the_loading_row_ends_the_first_heading(cx: &mut TestAppContext) {
         Some("claude-haiku-5-5"),
         "the arrows go across the groups, over the headings"
     );
+}
+
+fn chosen_value(owner: &Entity<Owner>, cx: &mut VisualTestContext) -> Option<&'static str> {
+    cx.update(|_, cx| {
+        owner
+            .read(cx)
+            .fonts
+            .read(cx)
+            .select()
+            .read(cx)
+            .selected_value()
+            .copied()
+    })
+}
+
+#[gpui_kit::test]
+fn what_is_typed_stays_when_the_options_come_and_the_choice_matches_it(cx: &mut TestAppContext) {
+    let (owner, cx) = open_window(cx, vec!["JetBrains Mono"], Some(0), true);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_input("mono");
+    cx.run_until_parked();
+    give_all(&owner, cx);
+    assert_eq!(
+        options(cx),
+        2,
+        "DejaVu Sans Mono and JetBrains Mono: still found by what is typed"
+    );
+    assert_eq!(
+        cursor(&owner, cx),
+        Some(IndexPath::default().row(1)),
+        "the arrows on the choice"
+    );
+    assert_eq!(chosen_value(&owner, cx), Some("JetBrains Mono"));
+}
+
+#[gpui_kit::test]
+fn a_choice_the_search_hides_empties_it_rather_than_be_lost(cx: &mut TestAppContext) {
+    let (owner, cx) = open_window(cx, vec!["JetBrains Mono"], Some(0), true);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_input("fira");
+    cx.run_until_parked();
+    give_all(&owner, cx);
+    assert_eq!(
+        chosen_value(&owner, cx),
+        Some("JetBrains Mono"),
+        "the choice kept (#771)"
+    );
+    assert_eq!(options(cx), ALL.len());
+    assert_eq!(cursor(&owner, cx), Some(IndexPath::default().row(3)));
+}
+
+#[gpui_kit::test]
+fn options_given_before_it_opens_are_not_asked_for_again(cx: &mut TestAppContext) {
+    let (owner, cx) = open_window(cx, vec!["JetBrains Mono"], Some(0), false);
+    give_all(&owner, cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        heard(&owner, cx),
+        [LazySelectEvent::Opened],
+        "no Load: the options are here"
+    );
+    assert!(!loading_shown(cx));
+}
+
+#[gpui_kit::test]
+fn a_press_on_it_opens_it_and_is_told(cx: &mut TestAppContext) {
+    let (owner, cx) = open_window(cx, vec!["JetBrains Mono"], Some(0), false);
+    let at = cx.update(|window, _| window.find("font").bounds().center());
+    cx.simulate_click(at, gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(heard(&owner, cx), [LazySelectEvent::Opened, LazySelectEvent::Load]);
+    assert!(loading_shown(cx));
+}
+
+#[gpui_kit::test]
+fn a_choice_far_down_is_scrolled_into_view_when_the_options_come(cx: &mut TestAppContext) {
+    const MANY: [&str; 40] = [
+        "Font 00", "Font 01", "Font 02", "Font 03", "Font 04", "Font 05", "Font 06", "Font 07", "Font 08", "Font 09",
+        "Font 10", "Font 11", "Font 12", "Font 13", "Font 14", "Font 15", "Font 16", "Font 17", "Font 18", "Font 19",
+        "Font 20", "Font 21", "Font 22", "Font 23", "Font 24", "Font 25", "Font 26", "Font 27", "Font 28", "Font 29",
+        "Font 30", "Font 31", "Font 32", "Font 33", "Font 34", "Font 35", "Font 36", "Font 37", "Font 38", "Font 39",
+    ];
+    let (owner, cx) = open_window(cx, vec!["Font 35"], Some(0), false);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let fonts = owner.read(cx).fonts.clone();
+        fonts.update(cx, |fonts, cx| fonts.set_options(self::fonts(&MANY), window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let window_bottom = window.bounds().size.height;
+        let chosen = window.try_find("Font 35").expect("the choice is drawn");
+        assert!(chosen.bounds().bottom() <= window_bottom, "in view");
+        assert!(window.try_find("Font 00").is_none(), "the list scrolled to it");
+    });
+    assert_eq!(cursor(&owner, cx), Some(IndexPath::default().row(35)));
 }

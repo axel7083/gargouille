@@ -126,6 +126,8 @@ impl<D: SearchableListDelegate> SearchableListDelegate for LazyOptions<D> {
             Some(title) => row
                 .child(
                     div()
+                        .id(("lazy-title", section))
+                        .test_support()
                         .typography(Typography::Xs)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(cx.theme().muted_foreground)
@@ -175,7 +177,7 @@ fn loading_row(text: &SharedString) -> impl IntoElement {
 }
 
 /// What a lazy select's list shows with no option: the loading row while options come, else
-/// that nothing matches, as gpui-kit's select shows it.
+/// what every select shows ([`no_options`]).
 pub(crate) fn empty_list(waiting: &Waiting, cx: &App) -> AnyElement {
     match waiting.text() {
         // Alone, the row is centred in its line rather than heading what follows.
@@ -184,14 +186,19 @@ pub(crate) fn empty_list(waiting: &Waiting, cx: &App) -> AnyElement {
             .pb_0()
             .child(loading_row(&text))
             .into_any_element(),
-        None => div()
-            .flex()
-            .justify_center()
-            .py(Space::Lg)
-            .text_color(cx.theme().muted_foreground)
-            .child(Icon::new(IconName::Inbox).size(IconSize::Lg))
-            .into_any_element(),
+        None => no_options(cx),
     }
+}
+
+/// What a select's list shows when it has no option, or none matches its search: every select's.
+pub(crate) fn no_options(cx: &App) -> AnyElement {
+    div()
+        .flex()
+        .justify_center()
+        .py(Space::Xl)
+        .text_color(cx.theme().muted_foreground)
+        .child(Icon::new(IconName::Inbox).size(IconSize::Lg))
+        .into_any_element()
 }
 
 /// The state of a [`Select`](crate::Select) whose options come once it opens: a long list found
@@ -285,9 +292,9 @@ where
             waiting: waiting.clone(),
         };
         let select = cx.new(|cx| select(options, window, cx));
-        // gpui-kit's select says neither when it opens nor whether it is open; its focus handle
-        // is its trigger's while closed and its list's while open, and it tells its observers of
-        // both.
+        // gpui-kit's select says neither when it opens nor whether it is open (#770, until it
+        // does): its focus handle is its trigger's while closed and its list's while open, and it
+        // tells its observers of both.
         let trigger = select.read(cx).focus_handle(cx);
         let observe = cx.observe(&select, |this, select, cx| {
             let open = select.read(cx).focus_handle(cx) != this.trigger;
@@ -333,25 +340,29 @@ where
         self.waiting.on.get()
     }
 
-    /// Gives its options, the loading row gone: its choice stays chosen if they have it, and
-    /// the arrows go to it (the search emptied to show it); with no choice, what is typed finds
-    /// among them.
+    /// Gives its options, the loading row gone, and asks for none at the next opening. What is
+    /// typed still finds among them; the choice stays chosen if they have it, and the arrows go
+    /// to it. Only a choice the search hides empties the search, to keep the choice
+    /// ([#771](https://github.com/axel7083/gargouille/issues/771)).
     pub fn set_options(&mut self, options: D, window: &mut Window, cx: &mut Context<Self>) {
         self.waiting.on.set(false);
+        self.load = false;
         let mut options = LazyOptions {
             items: options,
             waiting: self.waiting.clone(),
         };
         let chosen = self.select.read(cx).selected_value().cloned();
-        let query = self.waiting.query.borrow().clone();
-        self.search = None;
-        if chosen.is_none() && !query.trim().is_empty() {
-            self.search = Some(options.items.perform_search(query.trim(), window, cx));
-        }
+        let query = self.waiting.query.borrow().trim().to_owned();
+        self.search = (!query.is_empty()).then(|| options.items.perform_search(&query, window, cx));
+        let found = chosen.as_ref().and_then(|chosen| options.items.position(chosen));
         self.select.update(cx, |select, cx| {
             select.set_items(options, window, cx);
-            if let Some(chosen) = &chosen {
-                select.set_selected_value(chosen, window, cx);
+            match (&chosen, found) {
+                // The choice among what the search finds: kept by `set_items`, the arrows on it.
+                (Some(_), Some(row)) => select.set_selected_index(Some(row), window, cx),
+                // gpui-kit's `set_items` would drop it (#771): the search goes, the choice stays.
+                (Some(chosen), None) => select.set_selected_value(chosen, window, cx),
+                (None, _) => {}
             }
             cx.notify();
         });

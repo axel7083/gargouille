@@ -1270,13 +1270,54 @@ fn ctrl_f_puts_the_focus_in_the_inbox_search_its_text_selected(cx: &mut TestAppC
     cx.run_until_parked();
     assert!(focused(cx, window, &search), "from a composer");
 
-    // Another place shown: not the inbox's.
+    // The side panel collapsed: shown again, the field focused, its text selected.
+    cx.simulate_input(window, "change");
+    tab_to(cx, window, &"item-done".into());
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-b"));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("inbox-panel").is_none(), "collapsed");
+    })
+    .unwrap();
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-f"));
+    cx.run_until_parked();
+    assert!(focused(cx, window, &search), "the panel shown, the field focused");
+    cx.simulate_input(window, "two");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            inbox_search_value(window).as_deref(),
+            Some("two"),
+            "the text was selected"
+        );
+    })
+    .unwrap();
+
+    // Another place shown: the keys are left where the focus is.
     click(cx, window, "place-agents");
+    let rail: gpui_kit::ElementId = "place-agents".into();
+    tab_to(cx, window, &rail);
+    let searching = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            workspace
+                .read(cx)
+                .shell()
+                .unwrap()
+                .read(cx)
+                .inbox()
+                .read(cx)
+                .is_searching()
+        })
+    };
+    let was_searching = searching(cx);
     cx.simulate_keystrokes(window, &format!("{SECONDARY}-f"));
     cx.run_until_parked();
     let place = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).place());
     assert_eq!(place, gargouille::shell::Place::Agents, "it stays where it is");
-    assert!(!focused(cx, window, &search));
+    assert!(focused(cx, window, &rail), "the focus stays where it was");
+    assert_eq!(searching(cx), was_searching, "the inbox's search is left as it was");
 }
 
 /// The palette lists "Search the inbox" with its keys while the inbox is shown; chosen, it does

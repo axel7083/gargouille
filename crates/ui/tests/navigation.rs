@@ -1182,3 +1182,93 @@ fn delete_on_a_tab_known_by_its_key_leaves_the_focus_on_the_chosen_one(cx: &mut 
     assert_eq!(names(cx, &tabs), ["A", "C"]);
     assert!(shows_ring(cx, 1), "C took B's place and is chosen: it has the focus");
 }
+
+/// One tab whose menu closes every tab and gives the focus to the empty place's action, drawn
+/// once no tab is left; a button given the view's focus handle.
+struct LastTab {
+    open: bool,
+    start: gpui_kit::FocusHandle,
+}
+
+impl Render for LastTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        if !self.open {
+            return div().size_full().child(
+                gargouille_ui::Empty::new("none", IconName::Inbox, "Nothing open")
+                    .action(gargouille_ui::Button::new("start", "New session").track_focus(&self.start)),
+            );
+        }
+        let tab = Tab::new("Inbox").key("Inbox").context_menu(move |_, _| {
+            let close = this.clone();
+            gargouille_ui::Menu::new().item(gargouille_ui::MenuItem::new("Close all tabs").on_click(
+                move |_, window, cx| {
+                    close
+                        .update(cx, |view, cx| {
+                            view.open = false;
+                            window.focus(&view.start, cx);
+                            cx.notify();
+                        })
+                        .ok();
+                },
+            ))
+        });
+        div()
+            .size_full()
+            .child(TabBar::new("closing", "Open").tab(tab).selected(0))
+    }
+}
+
+#[gpui_kit::test]
+fn a_button_takes_the_focus_its_owner_gives_it(cx: &mut TestAppContext) {
+    init(cx);
+    let start = cx.update(|cx| cx.focus_handle());
+    let (_, cx) = cx.add_window_view({
+        let start = start.clone();
+        |_, _| LastTab { open: false, start }
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.focus(&start, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("start").focused(),
+            Some(true),
+            "the owner's handle focuses it"
+        );
+        assert!(
+            !window.last_input_was_keyboard(),
+            "focused by its owner without a key: no ring"
+        );
+    });
+    cx.simulate_keystrokes("shift");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.find("start").focused() == Some(true) && window.last_input_was_keyboard(),
+            "after a key, its ring shows"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn a_tab_menu_entry_moving_the_focus_out_of_the_bar_keeps_it_there(cx: &mut TestAppContext) {
+    init(cx);
+    let start = cx.update(|cx| cx.focus_handle());
+    let (_, cx) = cx.add_window_view({
+        let start = start.clone();
+        |_, _| LastTab { open: true, start }
+    });
+    tab_to(cx, 0);
+    cx.simulate_keystrokes("shift-f10");
+    assert!(menu_shows(cx, "Close all tabs"));
+    choose_by_keys(cx, 0);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.find("start").focused() == Some(true) && window.last_input_was_keyboard(),
+            "the empty place's action keeps the focus the entry gave it, with its ring: a close by keys"
+        );
+    });
+}

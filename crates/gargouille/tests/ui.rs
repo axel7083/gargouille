@@ -11333,10 +11333,30 @@ fn open_draft(cx: &mut TestAppContext, window: AnyWindowHandle, workspace: &gpui
     .unwrap();
 }
 
-/// Writes `message` in the open draft's composer and sends it.
-fn send_draft(cx: &mut TestAppContext, window: AnyWindowHandle, message: &str) {
-    tab_to(cx, window, &"draft-composer".into());
+/// What the active draft's composer holds.
+fn draft_text(cx: &mut TestAppContext, workspace: &gpui_kit::Entity<Workspace>) -> String {
+    cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let draft = shell.active_draft().expect("a draft is the active tab").read(cx);
+        draft.composer().read(cx).input().read(cx).value().to_string()
+    })
+}
+
+/// Writes `message` in the active draft's composer and sends it.
+fn send_draft(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    workspace: &gpui_kit::Entity<Workspace>,
+    message: &str,
+) {
+    let input = cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let draft = shell.active_draft().expect("a draft is the active tab").read(cx);
+        draft.composer().read(cx).input().clone()
+    });
     cx.update_window(window, |_, window, cx| {
+        let focus = gpui_kit::Focusable::focus_handle(input.read(cx), cx);
+        window.focus(&focus, cx);
         window.input(message, cx);
         window.press("enter", cx);
     })
@@ -11402,7 +11422,7 @@ fn a_drafts_first_message_starts_its_session_in_a_scratch_folder_in_the_same_tab
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     open_draft(cx, window, &workspace);
 
-    send_draft(cx, window, "hello");
+    send_draft(cx, window, &workspace, "hello");
     wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
     let key = cx
         .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
@@ -11442,7 +11462,7 @@ fn a_drafts_first_message_that_fails_keeps_its_text_and_leaves_nothing(cx: &mut 
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     open_draft(cx, window, &workspace);
 
-    send_draft(cx, window, "keep this");
+    send_draft(cx, window, &workspace, "keep this");
     wait_until(cx, window, |window, _| {
         window
             .try_find(gpui_kit::ElementId::from(("draft-problem", 0usize)))
@@ -11450,7 +11470,6 @@ fn a_drafts_first_message_that_fails_keeps_its_text_and_leaves_nothing(cx: &mut 
     });
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(value_in(window, "draft-composer"), "keep this", "the text stays");
         assert!(window.try_find("session-panel").is_none(), "still a draft");
         assert_eq!(
             window.find(gpui_kit::ElementId::from(("draft-problem", 0usize))).role(),
@@ -11458,6 +11477,7 @@ fn a_drafts_first_message_that_fails_keeps_its_text_and_leaves_nothing(cx: &mut 
         );
     })
     .unwrap();
+    assert_eq!(draft_text(cx, &workspace), "keep this", "the text stays");
     let sessions = futures::executor::block_on(engine(cx, &workspace).sessions()).unwrap();
     assert_eq!(sessions.len(), 0, "no session stored");
     let made = std::fs::read_dir(dir.0.join("sessions")).map_or(0, Iterator::count);
@@ -11509,7 +11529,7 @@ fn a_draft_closed_while_its_session_starts_leaves_nothing(cx: &mut TestAppContex
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     open_draft(cx, window, &workspace);
 
-    send_draft(cx, window, "hello");
+    send_draft(cx, window, &workspace, "hello");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while std::fs::read_to_string(&pids).unwrap_or_default().is_empty() {
         assert!(std::time::Instant::now() < deadline, "the agent never started");
@@ -11547,7 +11567,7 @@ fn the_agent_chosen_starts_even_when_two_share_a_name(cx: &mut TestAppContext) {
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     open_draft(cx, window, &workspace);
-    send_draft(cx, window, "hello");
+    send_draft(cx, window, &workspace, "hello");
     wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
     let key = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session());
     let agent = futures::executor::block_on(engine(cx, &workspace).sessions())
@@ -18233,7 +18253,7 @@ fn start_with_chosen(
     numbers: &[u64],
 ) -> SessionKey {
     draft_with_chosen(cx, window, workspace, numbers);
-    send_draft(cx, window, "what do they share?");
+    send_draft(cx, window, workspace, "what do they share?");
     let mut started = None;
     wait_until(cx, window, |_, cx| {
         started = workspace.read(cx).shell().unwrap().read(cx).active_session();
@@ -18285,7 +18305,7 @@ fn items_chosen_together_open_a_draft_reading_them_and_its_first_message_starts_
         assert!(window.try_find(draft_chip(3)).is_some() && window.try_find(draft_chip(1)).is_some());
     })
     .unwrap();
-    send_draft(cx, window, "what do they share?");
+    send_draft(cx, window, &workspace, "what do they share?");
     let mut session = None;
     wait_until(cx, window, |_, cx| {
         session = workspace.read(cx).shell().unwrap().read(cx).active_session();
@@ -18412,12 +18432,12 @@ fn a_chip_removed_unlinks_its_item_and_stays_removed_after_a_restart(cx: &mut Te
     .unwrap();
 }
 
-/// The fold's button under the chips of a session's start, if it shows: its name and whether it
+/// The fold's button under the chips of a draft, if it shows: its name and whether it
 /// has the focus.
-fn session_fold_button(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<(String, bool)> {
+fn draft_fold_button(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<(String, bool)> {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        window.try_find("session-composer-attachments-more").map(|button| {
+        window.try_find("draft-composer-attachments-more").map(|button| {
             (
                 button.label().unwrap_or_default().to_owned(),
                 button.focused() == Some(true),
@@ -18428,11 +18448,11 @@ fn session_fold_button(cx: &mut TestAppContext, window: AnyWindowHandle) -> Opti
 }
 
 /// The items of `count` whose chip is drawn on a session's start.
-fn session_chips_drawn(cx: &mut TestAppContext, window: AnyWindowHandle, count: u64) -> Vec<u64> {
+fn draft_chips_drawn(cx: &mut TestAppContext, window: AnyWindowHandle, count: u64) -> Vec<u64> {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         (1..=count)
-            .filter(|&n| window.try_find(session_chip(n)).is_some())
+            .filter(|&n| window.try_find(draft_chip(n)).is_some())
             .collect()
     })
     .unwrap()
@@ -18448,20 +18468,20 @@ fn thirty_items_chosen_together_fold_into_two_lines_of_chips_on_the_composer(cx:
         let shell = workspace.read(cx).shell().unwrap().read(cx);
         !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
-    // The 30 started together, as the selection bar does.
+    // The 30 chosen together, as the selection bar gives them.
     cx.update_window(window, |_, window, cx| {
         let shell = workspace.read(cx).shell().unwrap().clone();
         shell.update(cx, |shell, cx| {
-            shell.start_with((1..=30).map(key).collect(), |_, _| {}, window, cx);
+            shell.open_draft((1..=30).map(key).collect(), window, cx)
         });
     })
     .unwrap();
     wait_until(cx, window, |window, _| {
-        window.try_find("session-start").is_some() && window.try_find(session_chip(1)).is_some()
+        window.try_find("draft-start").is_some() && window.try_find(draft_chip(1)).is_some()
     });
 
     // The chips are the composer's, folded past two lines: the first ones show, then "+N more".
-    let shown = session_chips_drawn(cx, window, 30);
+    let shown = draft_chips_drawn(cx, window, 30);
     assert!(!shown.is_empty() && shown.len() < 30, "some fold: {shown:?}");
     assert_eq!(
         shown,
@@ -18471,56 +18491,56 @@ fn thirty_items_chosen_together_fold_into_two_lines_of_chips_on_the_composer(cx:
     let more = format!("+{} more", 30 - shown.len());
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        let composer = gpui_kit::ElementId::Name("session-composer".into());
+        let composer = gpui_kit::ElementId::Name("draft-composer".into());
         assert!(
-            window.find(session_chip(1)).path().contains(&composer),
+            window.find(draft_chip(1)).path().contains(&composer),
             "a chip of the composer"
         );
         let mut tops: Vec<_> = shown
             .iter()
-            .map(|&n| window.find(session_chip(n)).bounds().top())
-            .chain([window.find("session-composer-attachments-more").bounds().top()])
+            .map(|&n| window.find(draft_chip(n)).bounds().top())
+            .chain([window.find("draft-composer-attachments-more").bounds().top()])
             .collect();
         tops.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         tops.dedup();
         assert_eq!(tops.len(), 2, "two lines, the button on the second");
         // What #603 is about: the composer, field and all, stays in the window.
-        let composer = window.find("session-composer").bounds();
+        let composer = window.find("draft-composer").bounds();
         assert!(
             composer.top() >= gpui_kit::Pixels::ZERO && composer.bottom() <= window.viewport_size().height,
             "the composer is in the window: {composer:?}"
         );
     })
     .unwrap();
-    assert_eq!(session_fold_button(cx, window), Some((more.clone(), false)));
+    assert_eq!(draft_fold_button(cx, window), Some((more.clone(), false)));
 
     // Keyboard reachable: Tab gets to it, Enter shows every chip, Space folds them back.
     tab_to(
         cx,
         window,
-        &gpui_kit::ElementId::Name("session-composer-attachments-more".into()),
+        &gpui_kit::ElementId::Name("draft-composer-attachments-more".into()),
     );
-    assert_eq!(session_fold_button(cx, window), Some((more.clone(), true)));
+    assert_eq!(draft_fold_button(cx, window), Some((more.clone(), true)));
     press(cx, window, "enter");
-    assert_eq!(session_chips_drawn(cx, window, 30).len(), 30, "Enter shows them all");
+    assert_eq!(draft_chips_drawn(cx, window, 30).len(), 30, "Enter shows them all");
     assert_eq!(
-        session_fold_button(cx, window),
+        draft_fold_button(cx, window),
         Some(("Show fewer".to_owned(), true)),
         "the focus stays on it"
     );
     press(cx, window, "space");
-    assert_eq!(session_chips_drawn(cx, window, 30), shown, "Space folds them back");
-    assert_eq!(session_fold_button(cx, window), Some((more, true)));
+    assert_eq!(draft_chips_drawn(cx, window, 30), shown, "Space folds them back");
+    assert_eq!(draft_fold_button(cx, window), Some((more, true)));
 
     // × on a chip while folded: the next one takes its room, the count follows.
-    click(cx, window, session_chip_remove(1));
-    wait_until(cx, window, |window, _| window.try_find(session_chip(1)).is_none());
-    let now = session_chips_drawn(cx, window, 30);
+    click(cx, window, gpui_kit::ElementId::from((draft_chip(1), "remove")));
+    wait_until(cx, window, |window, _| window.try_find(draft_chip(1)).is_none());
+    let now = draft_chips_drawn(cx, window, 30);
     let next = shown.len() as u64 + 1;
     assert!(now.contains(&next), "the next chip shows: {now:?}");
     let more = format!("+{} more", 29 - now.len());
     assert_eq!(
-        session_fold_button(cx, window).map(|(name, _)| name),
+        draft_fold_button(cx, window).map(|(name, _)| name),
         Some(more),
         "the count drops"
     );
@@ -18561,7 +18581,7 @@ fn items_chosen_open_their_draft_even_when_its_agent_cannot_start_and_its_first_
 ) {
     let (dir, window, workspace) = inbox_of_three_with_agent(cx, &|_| "gargouille-no-such-agent".into());
     draft_with_chosen(cx, window, &workspace, &[3, 1]);
-    send_draft(cx, window, "keep this");
+    send_draft(cx, window, &workspace, "keep this");
     wait_until(cx, window, |window, _| {
         window
             .try_find(gpui_kit::ElementId::from(("draft-problem", 0usize)))
@@ -18569,10 +18589,10 @@ fn items_chosen_open_their_draft_even_when_its_agent_cannot_start_and_its_first_
     });
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(value_in(window, "draft-composer"), "keep this", "the text stays");
         assert!(window.try_find(draft_chip(3)).is_some() && window.try_find(draft_chip(1)).is_some());
     })
     .unwrap();
+    assert_eq!(draft_text(cx, &workspace), "keep this", "the text stays");
     let sessions = futures::executor::block_on(engine(cx, &workspace).sessions()).unwrap();
     assert_eq!(sessions.len(), 0, "no session");
     assert!(!dir.0.join("sessions").exists(), "no folder made");

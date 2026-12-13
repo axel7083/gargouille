@@ -736,6 +736,15 @@ impl Shell {
         self.tabs.active().and_then(OpenTab::session)
     }
 
+    /// The draft the active tab shows, if it shows one.
+    #[must_use]
+    pub fn active_draft(&self) -> Option<&Entity<DraftPanel>> {
+        match self.tabs.active() {
+            Some(OpenTab::Draft(tab)) => Some(&tab.panel),
+            _ => None,
+        }
+    }
+
     /// The place shown.
     #[must_use]
     pub fn place(&self) -> Place {

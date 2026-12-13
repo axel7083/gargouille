@@ -1932,10 +1932,15 @@ fn the_discussions_order_is_chosen_in_settings_not_on_the_page(cx: &mut TestAppC
     let window = open_with_actions(cx, &dir, &fake);
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert!(
-            window.try_find("item-discussion-order").is_none(),
-            "nothing on the page chooses the order"
-        );
+        // Nothing in the discussion chooses anything: no group, nothing pressed.
+        let discussion = gpui_kit::ElementId::from("item-discussion".to_owned());
+        let chooses: Vec<_> = window
+            .elements()
+            .into_iter()
+            .filter(|element| element.path().contains(&discussion))
+            .filter(|element| element.role() == Some(Role::Group) || element.checked().is_some())
+            .collect();
+        assert!(chooses.is_empty(), "nothing on the page chooses the order: {chooses:?}");
         assert_eq!(
             comment_authors(window),
             ["ci-bot", "grace"],
@@ -1949,6 +1954,11 @@ fn the_discussions_order_is_chosen_in_settings_not_on_the_page(cx: &mut TestAppC
         window.render_frame(cx);
         let row = window.find("appearance-discussion-order");
         assert_eq!(row.label(), Some("Order of the discussion"));
+        assert_eq!(
+            row.description(),
+            Some("Newest first puts the comment box on top. Oldest first reads top to bottom, the box at the end."),
+            "what both orders do"
+        );
         assert!(
             row.path()
                 .contains(&gpui_kit::ElementId::from("appearance-layout-rows".to_owned())),

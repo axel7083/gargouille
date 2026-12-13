@@ -1161,7 +1161,7 @@ settings.appearance.code_font.looking:
 settings.appearance.discussion_order:
   en: Order of the discussion
 settings.appearance.discussion_order.description:
-  en: Newest first puts the comment editor on top, as a forge's timeline reads now.
+  en: Newest first puts the comment box on top. Oldest first reads top to bottom, the box at the end.
 settings.appearance.discussion_order.newest_first:
   en: Newest first
 settings.appearance.discussion_order.oldest_first:

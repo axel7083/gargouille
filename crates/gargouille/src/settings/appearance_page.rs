@@ -1,7 +1,7 @@
 //! The Appearance page, as round 9 chose it (`settings-appearance`): the theme's cards, then the
 //! text and layout (text size, density, code font, the discussions' order), then the language and
-//! motion. Each change
-//! holds at once in every window and is written to `settings.toml` ([`SharedSettings`]).
+//! motion. Each change holds at once in every window and is written to `settings.toml`
+//! ([`SharedSettings`]).
 
 use gargouille_ui::theme::{self, ThemeMode};
 use gargouille_ui::tokens::{ControlSize, Width};

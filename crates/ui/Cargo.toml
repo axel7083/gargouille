@@ -142,6 +142,11 @@ required-features = ["test-support"]
 name = "menu"
 required-features = ["test-support"]
 
+# An alert dialog giving the focus back as it closes, in a window.
+[[test]]
+name = "alert_dialog"
+required-features = ["test-support"]
+
 [lints]
 workspace = true
 

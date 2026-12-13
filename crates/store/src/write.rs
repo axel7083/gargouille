@@ -219,6 +219,7 @@ impl<'a> Writer<'a> {
         )?;
         let labels_changed = self.put_labels(&key, item)?;
         if changed > 0 || labels_changed {
+            self.index_item(&key, item)?;
             self.touch(Entity::Item, key);
         }
         Ok(())
@@ -276,6 +277,7 @@ impl<'a> Writer<'a> {
         )?;
         if changed > 0 {
             self.prune_comment_folds(&key, sections)?;
+            self.index_details(&key, sections)?;
             self.touch(Entity::Details, key);
         } else {
             // Same sections: only remember when they were last confirmed.

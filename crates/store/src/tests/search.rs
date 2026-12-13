@@ -1,0 +1,358 @@
+//! The full-text index of stored items: what the command palette searches.
+
+use std::time::{Duration, Instant};
+
+use gargouille_model::{Comment, Discussion, Item, ItemKey, ItemType, Label, Section, Timestamp};
+
+use super::{TempDir, item, key, open};
+use crate::{CACHE_VERSION, SearchField, Store, TextHit};
+
+fn search(store: &Store, text: &str) -> Vec<TextHit> {
+    store.read(|r| r.search_text(text, 20)).unwrap()
+}
+
+fn keys(hits: &[TextHit]) -> Vec<ItemKey> {
+    hits.iter().map(|hit| hit.item.key.clone()).collect()
+}
+
+/// What a snippet marks, as text.
+fn marked(hit: &TextHit) -> Vec<&str> {
+    hit.snippet
+        .marks
+        .iter()
+        .map(|range| &hit.snippet.text[range.clone()])
+        .collect()
+}
+
+fn comment(author: &str, body: &str) -> Comment {
+    Comment {
+        id: format!("{author}-1"),
+        author: author.into(),
+        author_is_bot: false,
+        body: body.into(),
+        at: Timestamp(10),
+        avatar: None,
+    }
+}
+
+fn details(description: &str, comments: &[Comment]) -> Vec<Section> {
+    vec![
+        Section::Description(description.into()),
+        Section::Discussion(Discussion {
+            comments: comments.to_vec(),
+            total: None,
+        }),
+    ]
+}
+
+fn titled(number: u64, title: &str) -> Item {
+    Item {
+        title: title.into(),
+        ..item(number, 100)
+    }
+}
+
+#[test]
+fn a_stored_item_is_found_by_its_title_reference_author_repository_and_labels() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let mut ticket = titled(2, "Something else");
+    ticket.key = ItemKey::ticket("jira", "issues.example.com", "KAFKA-77");
+    ticket.item_type = ItemType::Ticket;
+    ticket.author = Some("ada".into());
+    ticket.labels = vec![Label {
+        name: "flaky-test".into(),
+        color: None,
+    }];
+    store
+        .write(|w| {
+            w.put_item(&titled(1, "Crash when the cache is cold"))?;
+            w.put_item(&ticket)
+        })
+        .unwrap();
+
+    let hits = search(&store, "cold");
+    assert_eq!(keys(&hits), [key(1)]);
+    assert_eq!(hits[0].field, SearchField::Title);
+    assert_eq!(marked(&hits[0]), ["cold"]);
+    assert_eq!(
+        hits[0].snippet.text, "Crash when the cache is cold",
+        "a short field whole"
+    );
+
+    let ticket_key = ItemKey::ticket("jira", "issues.example.com", "KAFKA-77");
+    assert_eq!(
+        keys(&search(&store, "KAFKA-77")),
+        std::slice::from_ref(&ticket_key),
+        "its reference"
+    );
+    assert_eq!(search(&store, "KAFKA-77")[0].field, SearchField::Reference);
+    let by_author = search(&store, "ada");
+    assert_eq!(
+        (keys(&by_author), by_author[0].field),
+        (vec![ticket_key.clone()], SearchField::Author)
+    );
+    let by_repository = search(&store, "acme/widget");
+    assert_eq!(
+        (keys(&by_repository), by_repository[0].field),
+        (vec![key(1)], SearchField::Repository)
+    );
+    let by_label = search(&store, "flaky");
+    assert_eq!(
+        (keys(&by_label), by_label[0].field),
+        (vec![ticket_key], SearchField::Labels)
+    );
+    // Every word must match, each as a word's start, whatever the case.
+    assert_eq!(keys(&search(&store, "CRASH co")), [key(1)]);
+    assert_eq!(keys(&search(&store, "crash ada")), [], "every word must match");
+    assert!(search(&store, "rash").is_empty(), "inside a word is no match");
+}
+
+#[test]
+fn a_deep_match_in_a_comment_says_so_with_its_snippet() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store.write(|w| w.put_item(&titled(1, "Widget crashes"))).unwrap();
+    store
+        .write(|w| {
+            w.put_details(
+                &key(1),
+                &details(
+                    "Steps: open the widget and wait.",
+                    &[
+                        comment("ada", "I can reproduce it."),
+                        comment(
+                            "bob",
+                            "It only happens when the segfault handler runs twice, after a reload of the whole page.",
+                        ),
+                    ],
+                ),
+                None,
+                Timestamp(100),
+                Timestamp(1),
+            )
+        })
+        .unwrap();
+
+    let hits = search(&store, "segfault");
+    assert_eq!(keys(&hits), [key(1)]);
+    assert_eq!(hits[0].field, SearchField::Comments);
+    assert_eq!(marked(&hits[0]), ["segfault"]);
+    assert!(
+        hits[0].snippet.text.contains("the segfault handler"),
+        "around the match"
+    );
+
+    // A word of its title and one of a comment: found too.
+    assert_eq!(keys(&search(&store, "widget segfault")), [key(1)]);
+
+    let hits = search(&store, "steps");
+    assert_eq!(hits[0].field, SearchField::Description);
+    assert_eq!(marked(&hits[0]), ["Steps"]);
+}
+
+#[test]
+fn a_match_in_the_title_ranks_above_one_deep_in_the_text() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| {
+            w.put_item(&titled(1, "Docs typo"))?;
+            w.put_item(&titled(2, "Memory leak in the parser"))?;
+            w.put_details(
+                &key(1),
+                &details("", &[comment("ada", "Looks like a memory leak to me, not a typo.")]),
+                None,
+                Timestamp(100),
+                Timestamp(1),
+            )
+        })
+        .unwrap();
+    assert_eq!(keys(&search(&store, "memory leak")), [key(2), key(1)]);
+}
+
+#[test]
+fn the_index_follows_an_item_and_its_details_when_they_change() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store.write(|w| w.put_item(&titled(1, "Old title"))).unwrap();
+    store
+        .write(|w| {
+            w.put_details(
+                &key(1),
+                &details("", &[comment("ada", "first thought")]),
+                None,
+                Timestamp(100),
+                Timestamp(1),
+            )
+        })
+        .unwrap();
+    assert_eq!(keys(&search(&store, "old")), [key(1)]);
+
+    let mut renamed = titled(1, "New title");
+    renamed.updated_at = Timestamp(200);
+    store
+        .write(|w| {
+            w.put_item(&renamed)?;
+            w.put_details(
+                &key(1),
+                &details("", &[comment("ada", "second thought")]),
+                None,
+                Timestamp(200),
+                Timestamp(2),
+            )
+        })
+        .unwrap();
+    assert!(search(&store, "old").is_empty(), "its old title is gone");
+    assert!(search(&store, "first").is_empty(), "its old comments too");
+    assert_eq!(keys(&search(&store, "new")), [key(1)]);
+    assert_eq!(keys(&search(&store, "second")), [key(1)]);
+    assert_eq!(search(&store, "thought").len(), 1, "one row per item");
+}
+
+#[test]
+fn a_wiped_cache_wipes_its_index_and_items_stored_again_are_found() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store.write(|w| w.put_item(&titled(1, "Searchable"))).unwrap();
+    drop(store);
+    let connection = rusqlite::Connection::open(dir.db()).unwrap();
+    connection
+        .execute(
+            "UPDATE meta SET value = ?1 WHERE name = 'cache_version'",
+            [(CACHE_VERSION - 1).to_string()],
+        )
+        .unwrap();
+    drop(connection);
+
+    let store = open(&dir.db());
+    assert!(search(&store, "searchable").is_empty(), "nothing left of the old cache");
+    store.write(|w| w.put_item(&titled(2, "Searchable again"))).unwrap();
+    assert_eq!(keys(&search(&store, "searchable")), [key(2)]);
+}
+
+#[test]
+fn what_the_query_language_reads_is_plain_text() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| w.put_item(&titled(1, "Say \"NOT\" AND mean it: col*umn (yes)")))
+        .unwrap();
+    for text in [
+        "\"",
+        "NOT",
+        "AND",
+        "mean OR",
+        "col*",
+        "(yes",
+        "title:say",
+        "-mean",
+        "#",
+        "!",
+        "",
+        "   ",
+        "^say",
+        "NEAR(say mean)",
+    ] {
+        let hits = store.read(|r| r.search_text(text, 20));
+        assert!(hits.is_ok(), "{text:?} reads as text: {hits:?}");
+    }
+    assert_eq!(keys(&search(&store, "NOT and")), [key(1)]);
+    assert!(search(&store, "#").is_empty(), "no word: nothing");
+}
+
+#[test]
+fn items_are_found_by_their_number_whatever_the_case() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let mut ticket = titled(2, "A ticket");
+    ticket.key = ItemKey::ticket("jira", "issues.example.com", "KAFKA-12");
+    ticket.item_type = ItemType::Ticket;
+    store
+        .write(|w| {
+            w.put_item(&titled(12, "A change"))?;
+            w.put_item(&ticket)
+        })
+        .unwrap();
+    let numbered = |number: &str| -> Vec<ItemKey> {
+        store
+            .read(|r| r.items_numbered(number))
+            .unwrap()
+            .into_iter()
+            .map(|item| item.key)
+            .collect()
+    };
+    assert_eq!(numbered("12"), [key(12)]);
+    assert_eq!(
+        numbered("kafka-12"),
+        [ItemKey::ticket("jira", "issues.example.com", "KAFKA-12")]
+    );
+    assert_eq!(numbered("13"), []);
+}
+
+/// One query over 10 000 items with their descriptions and comments answers well within a frame
+/// (16 ms): the best of a few runs, so that a busy machine does not fail it.
+#[test]
+fn one_search_over_ten_thousand_items_answers_within_a_frame() {
+    const ITEMS: u64 = 10_000;
+    let words = [
+        "parser", "widget", "cache", "render", "network", "timeout", "crash", "layout", "theme", "token", "review",
+        "branch", "commit", "release", "docs", "memory", "thread", "socket", "config", "import",
+    ];
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| {
+            for number in 1..=ITEMS {
+                let word = |n: u64| words[usize::try_from((number * n) % 20).unwrap()];
+                w.put_item(&titled(
+                    number,
+                    &format!("{} {} fails in {}", word(1), word(3), word(7)),
+                ))?;
+                let comments: Vec<Comment> = (0..5)
+                    .map(|c| {
+                        comment(
+                            "ada",
+                            &format!(
+                                "Seen with {} and {} again, comment {c} of item {number}; the {} looks fine.",
+                                word(11 + c),
+                                word(13 + c),
+                                word(17 + c)
+                            ),
+                        )
+                    })
+                    .collect();
+                w.put_details(
+                    &key(number),
+                    &details(
+                        &format!("When the {} meets the {}, the {} breaks.", word(5), word(9), word(19)),
+                        &comments,
+                    ),
+                    None,
+                    Timestamp(100),
+                    Timestamp(1),
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    for text in [
+        "parser",
+        "mem",
+        "crash layout",
+        "socket timeout config",
+        "item 9999",
+        "looks",
+        "lo",
+    ] {
+        let mut best = Duration::MAX;
+        for _ in 0..5 {
+            let start = Instant::now();
+            let hits = search(&store, text);
+            best = best.min(start.elapsed());
+            assert!(!hits.is_empty(), "{text:?} finds something");
+        }
+        assert!(best < Duration::from_millis(16), "{text:?} took {best:?}");
+    }
+}

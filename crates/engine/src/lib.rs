@@ -47,6 +47,7 @@ mod inbox;
 mod live;
 mod login_cli;
 mod models;
+mod palette;
 mod providers;
 mod review;
 mod round;
@@ -96,13 +97,15 @@ pub use gargouille_model::agent::AgentFailure;
 pub use gargouille_source::http::{Fetch, HttpFetch};
 pub use gargouille_source::{Container, Found, ReferenceContext, SourceHost};
 pub use gargouille_store::{
-    Change, CommentFold, Commit, Entity as Changed, LlmCallRow, NewPrice, Origin, OutcomeRow, SpendRow,
+    Change, CommentFold, Commit, Entity as Changed, LlmCallRow, NewPrice, Origin, OutcomeRow, SearchField, Snippet,
+    SpendRow,
 };
 pub use git::{GitOptions, REPOSITORIES_FRESH};
 pub use handle::Handle;
 pub use inbox::{InboxList, InboxQuery, InboxRow, ItemView};
 pub use live::DetailsWatch;
 pub use login_cli::{FoundLoginCli, LoginCliError, LoginClis};
+pub use palette::{PALETTE_ITEMS, PaletteItem, PaletteMatch, PaletteResults};
 pub use providers::{ConfiguredProvider, KeyChange};
 pub use round::{Round, RoundQuery, SessionWindow};
 pub use search::{Filter as SearchFilter, Is as SearchIs, Search, Term as SearchTerm};
@@ -776,6 +779,35 @@ impl Engine {
     /// or unreachable (see the `fetch` module's bounds).
     pub fn fetch_item(&self, key: ItemKey) -> Handle<Option<Item>> {
         self.spawn(move |shared| Box::pin(async move { fetch::item(&shared, key).await }))
+    }
+
+    /// The command palette's search over items, `text` as typed or pasted (#686), the best first
+    /// and [`PALETTE_ITEMS`] at most:
+    ///
+    /// - a link (`https://github.com/acme/widget/pull/12`), as a source kind reads it
+    ///   ([`SourceKind::parse_link`]), gives its item alone: stored, or read from its source and
+    ///   stored ([`Engine::fetch_item`]'s bounds), nothing when it cannot be read;
+    /// - otherwise, the stored items whose reference, as their source writes it, is the text
+    ///   (`acme/widget#12`, `!88`, `KEY-12`, whatever the case; a bare `#12` of any repository)
+    ///   come first, then those the full-text index finds ([`gargouille_store::Reader::search_text`]):
+    ///   each with the field it matched in (title, description, a comment…) and a snippet.
+    ///
+    /// Free text and references read the store only, never a source: what is not stored is
+    /// searched at its source with [`Engine::forge_search`], when the user asks. The store part is
+    /// a round's ([`RoundQuery::palette`]): one state of the store.
+    pub fn palette_search(&self, text: String) -> Handle<PaletteResults> {
+        self.spawn(move |shared| Box::pin(async move { palette::search(&shared, text).await }))
+    }
+
+    /// Searches `connection`'s source for `text`, in the source's own syntax
+    /// ([`Lookup::Search`](gargouille_source::Lookup::Search)): only when called, never while the
+    /// user types. What it finds is stored (in no feed, as [`Engine::fetch_item`] stores) and the
+    /// change published, so it opens like any stored item and the palette finds it next. Refused
+    /// without asking while the connection's quota is spent or it cannot be reached
+    /// ([`gargouille_source::Error::RateLimited`], [`gargouille_source::Error::Unreachable`]);
+    /// a rate limit met passes the connection by until it resets.
+    pub fn forge_search(&self, connection: String, text: String) -> Handle<Vec<Item>> {
+        self.spawn(move |shared| Box::pin(async move { palette::forge_search(&shared, connection, text).await }))
     }
 
     /// The stored items among `keys`, in their order, feeds' or fetched; never reads a source.

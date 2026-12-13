@@ -112,10 +112,14 @@ gpui-kit-assets = { opt-level = 3 }
 gpui-pre-platform = { opt-level = 3 }
 taffy = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
+# SQLite as the app ships it: the store's tests measure its queries (the palette's search over
+# 10 000 items answers within a frame), which SQLite's C built without optimisation runs 2-3
+# times slower. One C file: built once, cached.
+libsqlite3-sys = { opt-level = 3 }
 
 
 # CI builds everything once and runs little of it: no debug info (faster links, smaller caches)
-# and none of the dev profile's optimisation of the UI stack.
+# and none of the dev profile's optimisation of the UI stack (SQLite's stays: its tests measure it).
 [profile.ci]
 inherits = "dev"
 debug = false

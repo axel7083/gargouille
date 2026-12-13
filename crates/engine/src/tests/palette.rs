@@ -1,0 +1,346 @@
+//! The command palette's search: references typed, links pasted, free text over the full-text
+//! index of stored items, and a search at the source only when asked.
+
+use std::sync::Arc;
+
+use futures::executor::block_on;
+use gargouille_model::{Comment, Discussion, Item, ItemKey, ItemType, Reason, Section, Timestamp};
+use gargouille_source::Error as SourceError;
+
+use super::{Script, TempDir, entry, key, poll, start_idle};
+use crate::{AgentsConfig, Engine, PaletteMatch, PaletteResults, RoundQuery, SearchField};
+
+fn titled(number: u64, title: &str) -> Item {
+    Item {
+        title: title.into(),
+        ..entry(number, Reason::Other, Timestamp(100)).item
+    }
+}
+
+fn store(engine: &Engine, items: &[Item]) {
+    engine
+        .shared
+        .store
+        .write(|w| items.iter().try_for_each(|item| w.put_item(item)))
+        .unwrap();
+}
+
+fn search(engine: &Engine, text: &str) -> PaletteResults {
+    block_on(engine.palette_search(text.into())).unwrap()
+}
+
+fn found(results: &PaletteResults) -> Vec<(ItemKey, PaletteMatch)> {
+    results
+        .items
+        .iter()
+        .map(|found| (found.item.key.clone(), found.found.clone()))
+        .collect()
+}
+
+fn keys(results: &PaletteResults) -> Vec<ItemKey> {
+    results.items.iter().map(|found| found.item.key.clone()).collect()
+}
+
+/// What each item was found by: its reference, its link, or the field the text matched in.
+fn by(results: &PaletteResults) -> Vec<(ItemKey, Option<SearchField>)> {
+    results
+        .items
+        .iter()
+        .map(|found| {
+            let field = match &found.found {
+                PaletteMatch::Text { field, .. } => Some(*field),
+                PaletteMatch::Reference | PaletteMatch::Link => None,
+            };
+            (found.item.key.clone(), field)
+        })
+        .collect()
+}
+
+fn ticket(id: &str, title: &str) -> Item {
+    Item {
+        key: ItemKey::ticket("fake", "example.com", id),
+        item_type: ItemType::Ticket,
+        ..titled(0, title)
+    }
+}
+
+#[test]
+fn a_typed_reference_comes_first_exactly() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let engine = start_idle(&dir, &script);
+    store(
+        &engine,
+        &[
+            titled(12, "Cache is cold"),
+            titled(120, "Mentions 12 in its title"),
+            Item {
+                key: ItemKey::change("fake", "example.com", "other/thing", 12),
+                ..titled(12, "Another twelve")
+            },
+            ticket("KEY-12", "A ticket"),
+        ],
+    );
+
+    let results = search(&engine, "acme/widget#12");
+    assert_eq!(found(&results)[0], (key(12), PaletteMatch::Reference));
+    assert_eq!(
+        keys(&results).iter().filter(|found| **found == key(12)).count(),
+        1,
+        "listed once"
+    );
+
+    let results = search(&engine, "#12");
+    let references: Vec<ItemKey> = found(&results)
+        .into_iter()
+        .filter(|(_, by)| *by == PaletteMatch::Reference)
+        .map(|(key, _)| key)
+        .collect();
+    assert_eq!(references.len(), 2, "#12 of every repository, not #120: {references:?}");
+    assert!(references.contains(&key(12)));
+
+    assert_eq!(
+        found(&search(&engine, "widget#12"))[0],
+        (key(12), PaletteMatch::Reference)
+    );
+    assert_eq!(
+        found(&search(&engine, "key-12"))[0],
+        (
+            ItemKey::ticket("fake", "example.com", "KEY-12"),
+            PaletteMatch::Reference
+        ),
+        "whatever the case"
+    );
+    assert!(
+        script.looked_up.lock().unwrap().is_empty(),
+        "a reference typed never reads the source"
+    );
+}
+
+#[test]
+fn a_pasted_link_opens_its_item_stored_or_not() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script.found.lock().unwrap().push(titled(9, "Read from the source"));
+    let engine = start_idle(&dir, &script);
+    store(&engine, &[titled(1, "Stored already")]);
+
+    let results = search(&engine, "  https://example.com/acme/widget/pull/1#issuecomment-3 ");
+    assert_eq!(found(&results), [(key(1), PaletteMatch::Link)]);
+    assert!(
+        script.looked_up.lock().unwrap().is_empty(),
+        "stored: read from the store"
+    );
+
+    let mut changes = engine.changes();
+    let results = search(&engine, "https://example.com/acme/widget/pull/9");
+    assert_eq!(found(&results), [(key(9), PaletteMatch::Link)]);
+    assert_eq!(results.items[0].item.title, "Read from the source");
+    assert_eq!(*script.looked_up.lock().unwrap(), [key(9)]);
+    let commit = block_on(changes.recv()).unwrap();
+    assert!(
+        commit.changes.iter().any(|change| change.key == key(9).to_string()),
+        "stored and published"
+    );
+    assert_eq!(
+        block_on(engine.stored_items(vec![key(9)])).unwrap().len(),
+        1,
+        "it opens like any stored item"
+    );
+
+    // A link nobody has: nothing, and no free text matched against the link's words.
+    let results = search(&engine, "https://example.com/acme/widget/pull/404");
+    assert_eq!(keys(&results), []);
+}
+
+#[test]
+fn free_text_is_ranked_through_the_index_with_where_it_matched() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let engine = start_idle(&dir, &script);
+    store(
+        &engine,
+        &[
+            titled(1, "Docs typo"),
+            titled(2, "Memory leak in the parser"),
+            titled(3, "Unrelated"),
+        ],
+    );
+    engine
+        .shared
+        .store
+        .write(|w| {
+            w.put_details(
+                &key(1),
+                &[
+                    Section::Description("Found while chasing a memory leak.".into()),
+                    Section::Discussion(Discussion {
+                        comments: vec![Comment {
+                            id: "c1".into(),
+                            author: "ada".into(),
+                            author_is_bot: false,
+                            body: "Fixed by the leak sanitizer run on the nightly build.".into(),
+                            at: Timestamp(5),
+                            avatar: None,
+                        }],
+                        total: Some(1),
+                    }),
+                ],
+                None,
+                Timestamp(100),
+                Timestamp(1),
+            )
+        })
+        .unwrap();
+
+    let results = search(&engine, "memory leak");
+    assert_eq!(
+        by(&results),
+        [
+            (key(2), Some(SearchField::Title)),
+            (key(1), Some(SearchField::Description))
+        ]
+    );
+    let PaletteMatch::Text { snippet, .. } = &results.items[0].found else {
+        panic!("a text match")
+    };
+    let marked: Vec<&str> = snippet.marks.iter().map(|range| &snippet.text[range.clone()]).collect();
+    assert_eq!(marked, ["Memory", "leak"]);
+
+    // Deep: a word only one of its comments holds, with the comment around it.
+    let results = search(&engine, "sanitizer");
+    assert_eq!(by(&results), [(key(1), Some(SearchField::Comments))]);
+    let PaletteMatch::Text { snippet, .. } = &results.items[0].found else {
+        panic!("a text match")
+    };
+    assert!(snippet.text.contains("the leak sanitizer run"), "{snippet:?}");
+    assert_eq!(&snippet.text[snippet.marks[0].clone()], "sanitizer");
+
+    assert!(search(&engine, "   ").items.is_empty(), "nothing typed, nothing found");
+    assert!(script.looked_up.lock().unwrap().is_empty() && script.searched.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_round_reads_the_palette_with_the_rest_at_one_revision() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let engine = start_idle(&dir, &script);
+    store(&engine, &[titled(1, "Searchable")]);
+    let round = block_on(engine.round(RoundQuery {
+        palette: Some("searchable".into()),
+        stored_items: vec![key(1)],
+        ..RoundQuery::default()
+    }))
+    .unwrap();
+    let palette = round.palette.expect("asked").unwrap();
+    assert_eq!(palette.revision, round.revision);
+    assert_eq!(keys(&palette), [key(1)]);
+    assert_eq!(palette, search(&engine, "searchable"), "what palette_search answers");
+}
+
+#[test]
+fn a_search_at_the_source_runs_only_when_asked_and_its_items_open_like_stored_ones() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script
+        .search_found
+        .lock()
+        .unwrap()
+        .extend([titled(31, "Crash on start"), titled(32, "Crash on exit")]);
+    let engine = start_idle(&dir, &script);
+
+    assert!(search(&engine, "crash").items.is_empty(), "nothing stored yet");
+    assert!(
+        script.searched.lock().unwrap().is_empty(),
+        "typing never searches the source"
+    );
+
+    let mut changes = engine.changes();
+    let items = block_on(engine.forge_search("fake".into(), "crash is:open".into())).unwrap();
+    assert_eq!(
+        items.iter().map(|item| item.key.clone()).collect::<Vec<_>>(),
+        [key(31), key(32)]
+    );
+    assert_eq!(
+        *script.searched.lock().unwrap(),
+        ["crash is:open"],
+        "in the source's own syntax"
+    );
+    block_on(changes.recv()).unwrap();
+    let view = block_on(engine.item(key(31)))
+        .unwrap()
+        .expect("it opens like a stored item");
+    assert_eq!(view.row.item.title, "Crash on start");
+    let mut found = keys(&search(&engine, "crash"));
+    found.sort();
+    assert_eq!(found, [key(31), key(32)], "and the palette finds them now");
+
+    assert!(matches!(
+        block_on(engine.forge_search("nowhere".into(), "crash".into())),
+        Err(crate::Error::NotConnected(_))
+    ));
+}
+
+#[test]
+fn a_search_at_the_source_rate_limited_waits_for_its_quota() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    *script.lookup_error.lock().unwrap() = Some(SourceError::RateLimited {
+        reset_at: Some(Timestamp(Timestamp::now().0 + 3_600_000)),
+    });
+    let engine = start_idle(&dir, &script);
+    assert!(matches!(
+        block_on(engine.forge_search("fake".into(), "crash".into())),
+        Err(crate::Error::Source(SourceError::RateLimited { .. }))
+    ));
+    assert!(matches!(
+        block_on(engine.forge_search("fake".into(), "crash".into())),
+        Err(crate::Error::Source(SourceError::RateLimited { .. }))
+    ));
+    assert_eq!(
+        script.searched.lock().unwrap().len(),
+        1,
+        "not asked again before its quota resets"
+    );
+}
+
+/// The index follows what the feeds store: an item renamed is found by its new title only, and
+/// after the cache is wiped (a new cache version) by what is read again.
+#[test]
+fn the_index_follows_an_update_and_a_cache_wipe() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let renamed = |title: &str, updated_at: i64| {
+        let mut entry = entry(1, Reason::Mention, Timestamp(updated_at));
+        entry.item.title = title.into();
+        entry
+    };
+    script.polls.lock().unwrap().extend([
+        Ok(poll(vec![renamed("Alpha", 100)], "e1")),
+        Ok(poll(vec![renamed("Beta", 200)], "e2")),
+    ]);
+    let engine = start_idle(&dir, &script);
+    block_on(engine.sync_once()).unwrap();
+    assert_eq!(keys(&search(&engine, "alpha")), [key(1)]);
+    block_on(engine.sync_once()).unwrap();
+    assert!(search(&engine, "alpha").items.is_empty(), "its old title is gone");
+    assert_eq!(keys(&search(&engine, "beta")), [key(1)]);
+    drop(engine);
+
+    rusqlite::Connection::open(dir.0.join("gargouille.db"))
+        .unwrap()
+        .execute(
+            "UPDATE meta SET value = ?1 WHERE name = 'cache_version'",
+            [(gargouille_store::CACHE_VERSION - 1).to_string()],
+        )
+        .unwrap();
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![renamed("Beta", 200)], "e3")));
+    let engine = super::start_with_agents(&dir, &script, AgentsConfig::default());
+    assert!(search(&engine, "beta").items.is_empty(), "wiped with the cache");
+    block_on(engine.sync_once()).unwrap();
+    assert_eq!(keys(&search(&engine, "beta")), [key(1)], "read again, found again");
+}

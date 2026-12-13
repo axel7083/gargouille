@@ -63,6 +63,10 @@ struct Script {
     looked_up_by: Mutex<Vec<String>>,
     /// What the next lookup fails with.
     lookup_error: Mutex<Option<SourceError>>,
+    /// What a search at the source finds (`Lookup::Search`).
+    search_found: Mutex<Vec<Item>>,
+    /// The searches asked of the source, in order.
+    searched: Mutex<Vec<String>>,
     /// The connections that cannot connect.
     refused: Mutex<Vec<String>>,
     /// What `live` answers when the item has a running check: re-read that often.
@@ -156,6 +160,15 @@ impl SourceKind for FakeKind {
 
     fn id(&self) -> &'static str {
         "fake"
+    }
+
+    /// `https://example.com/<owner>/<repo>/pull/<n>`, with anything after the number.
+    fn parse_link(&self, text: &str) -> Option<ItemKey> {
+        let rest = text.trim().strip_prefix("https://example.com/")?;
+        let mut parts = rest.split(['/', '#', '?']);
+        let (owner, repo, kind, number) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+        let number = number.parse().ok()?;
+        (kind == "pull").then(|| ItemKey::change("fake", "example.com", &format!("{owner}/{repo}"), number))
     }
 
     fn feed_kinds(&self) -> &'static [FeedKind] {
@@ -288,6 +301,12 @@ impl Connector for FakeConnector {
         &'a self,
         query: &'a gargouille_source::Lookup,
     ) -> BoxFuture<'a, gargouille_source::Result<Vec<Item>>> {
+        if let gargouille_source::Lookup::Search(text) = query {
+            self.0.searched.lock().unwrap().push(text.clone());
+            let error = self.0.lookup_error.lock().unwrap().take();
+            let found = self.0.search_found.lock().unwrap().clone();
+            return Box::pin(async move { error.map_or(Ok(found), Err) });
+        }
         let gargouille_source::Lookup::Reference(key) = query else {
             return Box::pin(async { Err(SourceError::Unsupported) });
         };
@@ -2969,6 +2988,7 @@ mod git;
 mod item_events;
 mod live;
 mod models;
+mod palette;
 mod prompt;
 mod providers;
 mod review;

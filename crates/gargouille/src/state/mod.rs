@@ -976,6 +976,8 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
                     .map(|(key, _)| *key)
                     .collect(),
                 windows: windows.iter().map(|(key, read)| (*key, read.window())).collect(),
+                // The palette reads its own (#689).
+                palette: None,
             };
             let round = engine.round(asked.clone()).await;
             let agents = read_agents(&engine, first_round || everything, &touched).await;
@@ -1089,6 +1091,8 @@ impl Bridge {
             sessions,
             subagents,
             windows: read,
+            // Never asked (see `follow_changes`).
+            palette: _,
         } = round;
         let fetched = match stored_items {
             Ok(stored) => items_outside(stored, inbox.as_ref()),

@@ -2452,6 +2452,7 @@ mod folds;
 mod item_events;
 mod llm_calls;
 mod review;
+mod search;
 mod subagents;
 mod views;
 mod worktrees;

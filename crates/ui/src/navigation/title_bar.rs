@@ -84,18 +84,23 @@ impl TitleBarMode {
         }
     }
 
-    /// The bar's height: a control's in the comfortable density, a compact one's when slim, and
-    /// on macOS never lower than the strip the traffic lights sit in.
+    /// The bar's height: a control's in the comfortable density, a compact one's when slim. On
+    /// macOS the strip the traffic lights sit in, as the system's own title bar: gpui keeps them
+    /// at a fixed height, so a bar growing with the text would leave them above its centre line.
     fn height(self, window: &Window) -> Pixels {
         let rem = window.rem_size();
         match self {
             Self::ClientSide | Self::Windows => ControlSize::Lg.height().to_pixels(rem),
-            Self::MacOs => ControlSize::Lg
-                .height()
-                .to_pixels(rem)
-                .max(TrafficLights::strip_height()),
+            Self::MacOs => TrafficLights::strip_height(),
             Self::Slim => ControlSize::Md.height().to_pixels(rem),
         }
+    }
+
+    /// The inset at the bar's ends, the same at both so the middle is the window's middle. None
+    /// on Windows, whose caption buttons are flush with the window's corner; its start keeps the
+    /// inset inside it ([`start_part`]).
+    fn inset(self) -> Option<Space> {
+        (self != Self::Windows).then_some(INSET)
     }
 
     /// The buttons the bar draws, on each side: the desktop's layout when the app decorates the
@@ -137,10 +142,25 @@ fn at_the_end() -> WindowButtonLayout {
     }
 }
 
+/// Windows' caption buttons, as Windows draws them: 46 effective pixels wide, the title bar's
+/// height, flush with each other and the window's corner.
+struct CaptionButton;
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Windows' own metric, in the window's pixels: not the app's sizes"
+)]
+impl CaptionButton {
+    fn width() -> Pixels {
+        px(46.)
+    }
+}
+
 /// macOS's window buttons, the traffic lights, as `AppKit` draws them since macOS 11: each 14
 /// points wide and 16 high, 6 apart. gpui moves them together to gpui-kit's
-/// `traffic_light_position` and never says how big they are; points are the window's pixels,
-/// whatever the app's text size.
+/// `traffic_light_position` and never says how big they are
+/// ([#773](https://github.com/axel7083/gargouille/issues/773)); points are the
+/// window's pixels, whatever the app's text size.
 struct TrafficLights;
 
 #[expect(
@@ -182,7 +202,8 @@ impl TrafficLights {
 /// the desktop's sides; on macOS it leaves room for the system's traffic lights; on Windows it
 /// draws the caption buttons at the right; where the system decorates the window it is a slim
 /// strip with neither title nor buttons. The buttons are named and are tab stops, as any
-/// button; the bar is a title bar named by the title, in every mode.
+/// button. The bar is a title bar named by the title, but when slim: under the system's own
+/// title bar it is a group, named so.
 ///
 /// Something can sit in its middle ([`TitleBar::center`]): a search field. It stays centred on
 /// the window while the window is wide enough, and gives way first when it is not.
@@ -302,14 +323,20 @@ fn controls(
             WindowButton::Close => ("close", IconName::WindowClose, &labels.close, WindowControlArea::Close),
         };
         let on_close = on_close.cloned();
+        let caption = mode == TitleBarMode::Windows;
         div()
             // On Windows the system's hit test names these areas (snap layouts show over
             // maximise); the press itself stops at the group, so the click still comes here.
-            .when(mode == TitleBarMode::Windows, |this| this.window_control_area(area))
+            .when(caption, |this| this.window_control_area(area).h_full())
             .child(
                 Button::icon((id.clone(), name), icon, label.clone())
                     .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Sm)
+                    // Windows' caption buttons: the bar's height, Windows' width, square, so the
+                    // window's corner is Close.
+                    .when(caption, |button| {
+                        button.w(CaptionButton::width()).h_full().rounded_none()
+                    })
                     .on_click(move |event, window, cx| match button {
                         WindowButton::Minimize => window.minimize_window(),
                         WindowButton::Maximize => window.zoom_window(),
@@ -327,7 +354,8 @@ fn controls(
             .role(Role::Group)
             .flex()
             .items_center()
-            .gap(Space::Xs)
+            .when(mode == TitleBarMode::Windows, |group| group.h_full())
+            .when(mode != TitleBarMode::Windows, |group| group.gap(Space::Xs))
             .flex_shrink_0()
             // Over the bar's drag area: the system's hit test finds the buttons' areas, not a
             // drag.
@@ -357,6 +385,10 @@ fn start_part(
 ) -> impl IntoElement {
     let lights = (mode == TitleBarMode::MacOs && !window.is_fullscreen())
         .then(|| (TrafficLights::right() - INSET.rems().to_pixels(window.rem_size())).max(Pixels::ZERO));
+    // Windows' bar has no inset at its ends (the caption buttons are in the corner): the icon,
+    // first at the start there, keeps it as a margin. A margin, not the start's padding: the
+    // ends' equal shares leave padding out, so the middle stays the window's.
+    let own_inset = mode.inset().is_none();
     let icon = matches!(mode, TitleBarMode::ClientSide | TitleBarMode::Windows);
     let title = (mode != TitleBarMode::Slim).then_some(title);
     div()
@@ -383,6 +415,7 @@ fn start_part(
                 div()
                     .id((id.clone(), "icon"))
                     .test_support()
+                    .when(own_inset, |icon| icon.ml(INSET))
                     .flex_shrink_0()
                     .child(img(APP_ICON.clone()).size(Typography::Md.line_height())),
             )
@@ -440,7 +473,12 @@ impl RenderOnce for TitleBar {
         (div()
             .id(self.id.clone())
             .test_support()
-            .role(Role::TitleBar)
+            // Under the system's own title bar, the slim strip is not a second one.
+            .role(if mode == TitleBarMode::Slim {
+                Role::Group
+            } else {
+                Role::TitleBar
+            })
             .aria_label(self.title)
             .w_full()
             .flex_shrink_0()
@@ -448,8 +486,10 @@ impl RenderOnce for TitleBar {
                 KitTitleBar::new()
                     .window_controls(false)
                     .h(mode.height(window))
-                    .pl(INSET)
-                    .pr(INSET)
+                    .map(|bar| match mode.inset() {
+                        Some(inset) => bar.pl(inset).pr(inset),
+                        None => bar.pl_0().pr_0(),
+                    })
                     .bg(cx.surfaces().canvas)
                     .border_color(cx.surfaces().canvas)
                     .child(
@@ -488,10 +528,19 @@ impl RenderOnce for TitleBar {
                                     // what it holds.
                                     .when(has_center, |end| end.flex_1().justify_end())
                                     .flex_shrink_0()
+                                    // The bar's height: Windows' caption buttons fill it.
+                                    .h_full()
                                     .flex()
                                     .items_center()
                                     .gap(Space::Sm)
-                                    .children(self.end)
+                                    .children(self.end.into_iter().map(|element| {
+                                        // Over the bar's drag area (the system's caption on
+                                        // Windows): a press here is the element's, never a move.
+                                        div()
+                                            .occlude()
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                            .child(element)
+                                    }))
                                     .children(end),
                             ),
                     ),

@@ -13,6 +13,18 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{Context, Role, TestAppContext, TestSupportExt as _, VisualTestContext, Window, div};
 use gpui_kit::{Modifiers, MouseButton, point};
 
+thread_local! {
+    /// Clicks on what is at the bar's end.
+    static END_CLICKS: Cell<usize> = const { Cell::new(0) };
+}
+
+const ALL_MODES: [TitleBarMode; 4] = [
+    TitleBarMode::ClientSide,
+    TitleBarMode::MacOs,
+    TitleBarMode::Windows,
+    TitleBarMode::Slim,
+];
+
 struct Window_ {
     closed: Rc<Cell<usize>>,
     title: String,
@@ -47,6 +59,14 @@ impl Render for Window_ {
                         .w(gpui_kit::rems(20.))
                         .h(gpui_kit::rems(1.5))
                         .on_click(|_, _, _| {}),
+                )
+                .end(
+                    div()
+                        .id("end-action")
+                        .test_support()
+                        .w(gpui_kit::rems(1.5))
+                        .h(gpui_kit::rems(1.5))
+                        .on_click(|_, _, _| END_CLICKS.with(|clicks| clicks.set(clicks.get() + 1))),
                 )
             }),
         )
@@ -348,16 +368,16 @@ fn part(window: &Window, name: &'static str) -> Option<gpui_kit::Bounds<gpui_kit
 #[gpui_kit::test]
 #[expect(clippy::disallowed_methods, reason = "a test's positions, not sizes drawn")]
 fn in_every_mode_the_center_is_the_window_s_middle(cx: &mut TestAppContext) {
-    for mode in [
-        TitleBarMode::ClientSide,
-        TitleBarMode::MacOs,
-        TitleBarMode::Windows,
-        TitleBarMode::Slim,
-    ] {
+    for mode in ALL_MODES {
         let (_, cx) = window_in(cx, "Gargouille", true, Some(mode));
         cx.update(|window, _| {
             let bar = window.find("window-bar");
-            assert_eq!(bar.role(), Some(Role::TitleBar), "{mode:?}");
+            let role = if mode == TitleBarMode::Slim {
+                Role::Group
+            } else {
+                Role::TitleBar
+            };
+            assert_eq!(bar.role(), Some(role), "{mode:?}: not a second title bar when slim");
             assert_eq!(bar.label(), Some("Gargouille"), "{mode:?}: named by its title");
             let middle = window.viewport_size().width / 2.;
             let search = window.find("search").bounds();
@@ -370,11 +390,10 @@ fn in_every_mode_the_center_is_the_window_s_middle(cx: &mut TestAppContext) {
     }
 }
 
-/// macOS: the system's traffic lights are over the bar's start, three 14-point lights 6 apart
-/// from where gpui-kit puts them; the bar leaves them their room, draws no buttons and no icon,
-/// and is as high as their strip.
+/// macOS: the system's traffic lights are over the bar's start; the bar leaves them room from
+/// its inset, puts the title after it, draws no buttons and no icon. The room's width is `AppKit`'s
+/// metrics, copied until gpui gives the lights' frame (#773): not checked again here.
 #[gpui_kit::test]
-#[expect(clippy::disallowed_methods, reason = "macOS's own metrics, not sizes drawn")]
 fn on_macos_the_traffic_lights_have_their_room(cx: &mut TestAppContext) {
     let (_, cx) = window_in(cx, "Gargouille", true, Some(TitleBarMode::MacOs));
     cx.update(|window, _| {
@@ -387,24 +406,41 @@ fn on_macos_the_traffic_lights_have_their_room(cx: &mut TestAppContext) {
             Space::Xs.rems().to_pixels(window.rem_size()),
             "from the bar's inset",
         );
-        assert_near(
-            room.right(),
-            lights.x + gpui_kit::px(3. * 14. + 2. * 6.),
-            "up to the last light",
-        );
+        assert!(room.right() > lights.x, "past where the first light starts");
         let title = part(window, "title").expect("the title");
         assert!(title.left() > room.right(), "the title after the lights");
         assert!(part(window, "icon").is_none(), "no app icon on macOS");
         for name in BUTTONS {
             assert!(window.try_find_by_label(name).is_none(), "no {name} of ours");
         }
-        let bar = window.find("window-bar").bounds();
-        assert!(
-            bar.size.height >= lights.y * 2. + gpui_kit::px(16.),
-            "the lights' strip fits: {:?}",
-            bar.size.height
-        );
     });
+}
+
+/// macOS: gpui keeps the traffic lights at gpui-kit's fixed `y`, so the bar is their strip (as
+/// high above them as below) at every text size, and the title shares their centre line.
+#[gpui_kit::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a text size and macOS's own metric, not sizes drawn"
+)]
+fn on_macos_the_lights_are_on_the_bar_s_centre_line_at_any_text_size(cx: &mut TestAppContext) {
+    let (_, cx) = window_in(cx, "Gargouille", true, Some(TitleBarMode::MacOs));
+    let lights = gpui_kit::component::TitleBar::title_bar_options()
+        .traffic_light_position
+        .expect("gpui-kit places the traffic lights");
+    for text_size in [12., 14., 18.] {
+        cx.update(|window, cx| {
+            window.set_rem_size(gpui_kit::px(text_size));
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let bar = window.find("window-bar").bounds();
+            // A light is 16 points high, AppKit's.
+            let lights_centre = bar.top() + lights.y + gpui_kit::px(8.);
+            assert_near(bar.center().y, lights_centre, "the lights on the bar's centre line");
+            let title = part(window, "title").expect("the title");
+            assert_near(title.center().y, lights_centre, "the title on the lights' line");
+        });
+    }
 }
 
 /// macOS in full screen: the traffic lights go with the menu bar, and so does their room.
@@ -421,17 +457,16 @@ fn on_macos_in_full_screen_the_room_goes(cx: &mut TestAppContext) {
 }
 
 /// Windows: the app's icon and the title at the start, the caption buttons (minimise, maximise,
-/// close) at the end, the last against the window's edge but for the bar's inset.
+/// close) at the end as Windows draws them: the bar's height, flush with each other and with
+/// the window's corner, so throwing the pointer there lands on Close.
 #[gpui_kit::test]
 fn on_windows_the_caption_buttons_are_at_the_end(cx: &mut TestAppContext) {
     let (_, cx) = window_in(cx, "Gargouille", true, Some(TitleBarMode::Windows));
     cx.update(|window, _| {
         assert!(part(window, "start-controls").is_none(), "nothing at the start");
         assert!(part(window, "icon").is_some() && part(window, "title").is_some());
-        let buttons = part(window, "end-controls").expect("the caption buttons");
-        let inset = Space::Xs.rems().to_pixels(window.rem_size());
-        assert_near(buttons.right(), window.viewport_size().width - inset, "against the end");
-        let lefts: Vec<_> = BUTTONS
+        let bar = window.find("window-bar").bounds();
+        let buttons: Vec<_> = BUTTONS
             .iter()
             .map(|name| {
                 window
@@ -440,10 +475,19 @@ fn on_windows_the_caption_buttons_are_at_the_end(cx: &mut TestAppContext) {
                     .find(|element| element.role() == Some(Role::Button))
                     .unwrap_or_else(|| panic!("a button {name}"))
                     .bounds()
-                    .left()
             })
             .collect();
-        assert!(lefts.is_sorted(), "minimise, maximise, close: {lefts:?}");
+        let close = buttons[2];
+        assert_near(close.right(), window.viewport_size().width, "Close in the corner");
+        assert_near(close.top(), bar.top(), "Close at the window's top");
+        for pair in buttons.windows(2) {
+            assert_near(pair[0].right(), pair[1].left(), "minimise, maximise, close, flush");
+        }
+        // gpui-kit's bar keeps a one-pixel bottom border (the canvas's colour) under them.
+        let border = gpui_kit::Pixels::from(1.0_f32);
+        for button in &buttons {
+            assert_near(button.size.height, bar.size.height - border, "the bar's height");
+        }
     });
 }
 
@@ -496,4 +540,25 @@ fn the_window_options_are_gpui_kit_s_with_the_title() {
     assert_eq!(titlebar.traffic_light_position, kit.traffic_light_position);
     assert!(options.app_owns_titlebar_drag, "the bar moves the window");
     assert_eq!(options.window_decorations, Some(gpui_kit::WindowDecorations::Client));
+}
+
+/// What is at the bar's end takes its own presses in every mode (on Windows it is over the
+/// system's caption, which would start a move): the test platform's `start_window_move` is
+/// `unimplemented!()`, so a press that started one would panic here.
+#[gpui_kit::test]
+fn a_press_at_the_end_is_its_own_not_a_move(cx: &mut TestAppContext) {
+    for mode in ALL_MODES {
+        let (_, cx) = window_in(cx, "Gargouille", true, Some(mode));
+        let before = END_CLICKS.with(Cell::get);
+        let at = cx.update(|window, _| window.find("end-action").bounds().center());
+        let drift = point(at.x - gpui_kit::Pixels::from(1.0_f32), at.y);
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(drift, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(drift, MouseButton::Left, Modifiers::default());
+        assert_eq!(
+            END_CLICKS.with(Cell::get),
+            before + 1,
+            "{mode:?}: the click is the element's"
+        );
+    }
 }

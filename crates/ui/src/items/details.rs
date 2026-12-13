@@ -8,12 +8,12 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
+    AnyElement, App, ClickEvent, ElementId, FontWeight, Rems, Role, SharedString, TestSupportExt as _, Window, div,
 };
 
 use super::facts::check_icon;
 use super::{CheckState, ItemMark, LinkedItem};
-use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _};
+use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, TypographyExt as _};
 use crate::{Avatar, Collapsible, Item, ItemGroup, ItemSize, Label, Menu, TextLink};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -319,6 +319,23 @@ impl LinkedItems {
             empty: None,
             actions: Vec::new(),
         }
+    }
+
+    /// The rows of the smallest list a margin shows on top: the item's own and one it links. A
+    /// [`Document`](crate::Document)'s margin keeps the room of that list.
+    pub const SMALLEST_ROWS: u16 = 2;
+
+    /// The height of a list of `rows` items still going on under its title, nothing folded nor
+    /// suggested: its title and every [`LinkedItem`] one [`Row::OneLine`] high, the rows
+    /// [`Space::Xxs`] apart. In tokens only, so it follows the density and the text size.
+    #[must_use]
+    pub fn height(rows: u16, cx: &App) -> Rems {
+        let mut height = cx.density().rows_height(Row::OneLine, rows + 1);
+        // The gaps between the rows.
+        for _ in 1..rows {
+            height += Space::Xxs.rems();
+        }
+        height
     }
 
     /// Adds an item still going on; repeat for several.

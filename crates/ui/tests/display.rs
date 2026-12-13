@@ -1884,3 +1884,70 @@ fn a_label_longer_than_its_line_is_cut_inside_it(cx: &mut TestAppContext) {
         assert!(window.try_find("bug-tip").is_none(), "a whole label has no tooltip");
     });
 }
+
+/// Linked items of every kind: titled, untitled, loading, with an action, a suggestion with its
+/// two buttons.
+struct EveryLink;
+
+impl Render for EveryLink {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mark = || {
+            gargouille_ui::ItemMark::new(
+                gargouille_model::ItemType::Issue,
+                gargouille_model::ItemState::Open,
+                gargouille_ui::samples::GITHUB,
+            )
+        };
+        div().w(gargouille_ui::tokens::Width::Margin).child(
+            gargouille_ui::LinkedItems::new("every", "Linked")
+                .item(
+                    gargouille_ui::LinkedItem::new("titled", mark(), "acme/widget#1", "Crash on start")
+                        .relation("fixes"),
+                )
+                .item(gargouille_ui::LinkedItem::untitled("loading", mark(), "acme/widget#2").loading("Loading"))
+                .item(
+                    gargouille_ui::LinkedItem::new("acting", mark(), "acme/widget#3", "Flaky test").action(
+                        gargouille_ui::Button::new("acting-rerun", "Rerun")
+                            .size(gargouille_ui::tokens::ControlSize::Sm),
+                    ),
+                )
+                .suggested(
+                    "Suggested",
+                    [
+                        gargouille_ui::LinkedItem::new("offered", mark(), "acme/widget#4", "Found in the session")
+                            .suggestion(
+                                "Link acme/widget#4",
+                                |_, _, _| {},
+                                "Dismiss acme/widget#4",
+                                |_, _, _| {},
+                            ),
+                    ],
+                ),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn every_linked_row_is_one_row_of_the_density_high(cx: &mut TestAppContext) {
+    use gargouille_ui::tokens::{Density, Row};
+    for density in [Density::Compact, Density::Comfortable] {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+            gargouille_ui::tokens::set_density(density, cx);
+        });
+        let (_, window) = cx.add_window_view(|_, _| EveryLink);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let row = density.row_height(Row::OneLine).to_pixels(window.rem_size());
+            for id in ["titled", "loading", "acting", "offered"] {
+                let height = window.find(id).bounds().size.height;
+                // To the layout's rounding, half a pixel.
+                assert!(
+                    (f32::from(height) - f32::from(row)).abs() <= 0.5,
+                    "{id} at {density:?}: {height:?}, a row is {row:?}"
+                );
+            }
+        });
+    }
+}

@@ -66,6 +66,8 @@ pub struct Item {
     label: Option<SharedString>,
     variant: ItemVariant,
     size: ItemSize,
+    /// The density's row it is always as high as, whatever it holds ([`Item::row`]).
+    row: Option<Row>,
     media: Option<AnyElement>,
     title: Option<AnyElement>,
     title_text: Option<SharedString>,
@@ -121,6 +123,7 @@ impl Item {
             label: None,
             variant: ItemVariant::default(),
             size: ItemSize::default(),
+            row: None,
             media: None,
             title: None,
             title_text: None,
@@ -187,6 +190,14 @@ impl Item {
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title_text = Some(title.into());
         self.title = None;
+        self
+    }
+
+    /// Always as high as the density's `row`, whatever it holds (a spinner, small buttons): a
+    /// list of such items is as tall as its rows say, so what is under it can keep its place.
+    #[must_use]
+    pub fn row(mut self, row: Row) -> Self {
+        self.row = Some(row);
         self
     }
 
@@ -683,6 +694,7 @@ impl RenderOnce for Item {
             .when(self.size == ItemSize::Xs, |item| {
                 item.min_h(cx.density().row_height(Row::OneLine)).justify_center()
             })
+            .when_some(self.row, |item, row| item.h(cx.density().row_height(row)))
             .rounded(radius)
             .border_1()
             .border_color(if self.variant == ItemVariant::Outline {

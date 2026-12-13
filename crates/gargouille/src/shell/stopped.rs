@@ -4,7 +4,7 @@ use gargouille_ui::{AppFrame, Button, ButtonVariant, DocumentHead, Empty, IconNa
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, Context, Entity, Role, SharedString, Subscription, TestSupportExt as _, Window, div};
 
-use super::tabs::Tabs;
+use super::tabs::{CenterFocus, Tabs};
 use super::{SettingsCarry, SidePanelCollapsed, rail, settings_entry};
 use crate::settings::{OpenPage, Section, Settings, SettingsPage, SettingsTab, sections_panel};
 use crate::{OpenSettings, text};
@@ -17,6 +17,8 @@ pub struct Stopped {
     /// The Settings place is shown: its sections in the list.
     showing: bool,
     tabs: Tabs<SettingsTab>,
+    /// Where the focus goes once the last tab closes: the Settings action.
+    focus: CenterFocus,
     _settings: Subscription,
 }
 
@@ -31,13 +33,19 @@ impl std::fmt::Debug for Stopped {
 
 impl Stopped {
     /// The frame saying `error`, with `settings` and the settings' tabs `carry` brings.
-    pub fn new(error: SharedString, settings: Entity<Settings>, carry: SettingsCarry, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        error: SharedString,
+        settings: Entity<Settings>,
+        carry: SettingsCarry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // A connection removed takes its tab with it, as in a running frame.
-        let observe = cx.observe(&settings, |frame, settings, cx| {
+        let observe = cx.observe_in(&settings, window, |frame, settings, window, cx| {
             let gone = settings.read(cx).gone(frame.tabs.iter().map(|tab| Some(tab.page())));
-            for index in gone.into_iter().rev() {
-                frame.tabs.close(index);
-            }
+            frame.focus.close(&mut frame.tabs, window, cx, |tabs| {
+                gone.into_iter().rev().filter_map(|index| tabs.close(index)).count() > 0
+            });
             cx.notify();
         });
         let mut tabs = Tabs::default();
@@ -53,6 +61,7 @@ impl Stopped {
             settings,
             showing: carry.showing,
             tabs,
+            focus: CenterFocus::new(cx),
             _settings: observe,
         }
     }
@@ -100,8 +109,9 @@ impl Stopped {
     }
 
     /// Closes the tab at `index`.
-    pub fn close(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.tabs.close(index);
+    pub fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus
+            .close(&mut self.tabs, window, cx, |tabs| tabs.close(index).is_some());
         cx.notify();
     }
 
@@ -113,6 +123,7 @@ impl Stopped {
                 .action(
                     Button::new("engine-failed-settings", text("place.settings"))
                         .variant(ButtonVariant::Primary)
+                        .track_focus(&self.focus.action)
                         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
                 )
                 .into_any_element(),
@@ -129,7 +140,7 @@ impl Stopped {
                 }));
             for (index, tab) in self.tabs.iter().enumerate() {
                 let close = rust_i18n::t!("tabs.close", tab = tab.name(settings)).into_owned();
-                let on_close = cx.listener(move |frame, _: &ClickEvent, _, cx| frame.close(index, cx));
+                let on_close = cx.listener(move |frame, _: &ClickEvent, window, cx| frame.close(index, window, cx));
                 bar = bar.tab(tab.tab(settings).on_close(close, on_close));
             }
             island = island.child(DocumentHead::new("head", bar));
@@ -137,6 +148,7 @@ impl Stopped {
         div()
             .id("center")
             .test_support()
+            .track_focus(&self.focus.center)
             .role(Role::Main)
             .aria_label(text("engine.failed"))
             .size_full()

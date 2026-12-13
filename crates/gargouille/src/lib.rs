@@ -434,7 +434,7 @@ impl Workspace {
             }
             Err(error) => {
                 let settings = self.settings.clone();
-                self.content = Content::Failed(cx.new(|cx| Stopped::new(error, settings, carry, cx)));
+                self.content = Content::Failed(cx.new(|cx| Stopped::new(error, settings, carry, window, cx)));
                 self.show_count(None, window, cx);
             }
         }

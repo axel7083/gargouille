@@ -1,5 +1,42 @@
 //! The open tabs and which one is active: the same whatever the place shown.
 
+use gpui_kit::{App, FocusHandle, Window};
+
+/// Where a frame's focus goes once its last tab closes: `center` is tracked by its centre (the
+/// tab bar and the tab's page), `action` by the empty centre's action alone.
+#[derive(Debug)]
+pub(crate) struct CenterFocus {
+    pub(crate) center: FocusHandle,
+    pub(crate) action: FocusHandle,
+}
+
+impl CenterFocus {
+    pub(crate) fn new(cx: &mut App) -> Self {
+        Self {
+            center: cx.focus_handle(),
+            action: cx.focus_handle(),
+        }
+    }
+
+    /// Closes some of `tabs` with `close`, saying whether one closed. When none is left and the
+    /// focus was in the centre, the empty centre's action takes it: the keyboard keeps a place,
+    /// its ring shown after a key. A focus elsewhere (the side panel's list) stays.
+    pub(crate) fn close<T>(
+        &self,
+        tabs: &mut Tabs<T>,
+        window: &mut Window,
+        cx: &mut App,
+        close: impl FnOnce(&mut Tabs<T>) -> bool,
+    ) -> bool {
+        let in_center = self.center.contains_focused(window, cx);
+        let closed = close(tabs);
+        if closed && in_center && tabs.is_empty() {
+            window.focus(&self.action, cx);
+        }
+        closed
+    }
+}
+
 /// A tab, whatever its place: the tabs before it closing move it, not its id. A tab opened
 /// never takes the id of one closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

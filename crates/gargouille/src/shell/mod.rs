@@ -32,13 +32,13 @@ use gargouille_ui::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable as _, Pixels, Role,
-    SharedString, Subscription, TestSupportExt as _, WeakEntity, Window, div,
+    Action, AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable as _, Pixels, Role, SharedString,
+    Subscription, TestSupportExt as _, WeakEntity, Window, div,
 };
 
 pub(crate) use self::commands::{Command, Run, keys_of};
 pub use self::stopped::Stopped;
-use self::tabs::{TabId, Tabs};
+use self::tabs::{CenterFocus, TabId, Tabs};
 use crate::inbox::{AddConnection, InboxView, OpenItem, StartWith};
 use crate::item::{ItemPanel, Placement};
 use crate::palette::Palette;
@@ -332,11 +332,8 @@ pub struct Shell {
     list_wanted: bool,
     /// The command palette, in the title bar.
     palette: Entity<Palette>,
-    /// Tracked by the centre: whether the focus is in its tab bar or a tab's page.
-    center_focus: FocusHandle,
-    /// Tracked by the empty centre's action alone ("New session"): it takes the focus the centre
-    /// had once the user closed its last tab.
-    start_focus: FocusHandle,
+    /// Where the focus goes once the last tab closes: "New session".
+    focus: CenterFocus,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -382,11 +379,11 @@ impl Shell {
                 shell.open_draft(items.clone(), window, cx);
             }),
             // A connection removed takes its tab with it; the tabs say what the settings say.
-            cx.observe(&settings, |shell, settings, cx| {
+            cx.observe_in(&settings, window, |shell, settings, window, cx| {
                 let gone = settings.read(cx).gone(shell.tabs.iter().map(OpenTab::settings));
-                for index in gone.into_iter().rev() {
-                    shell.close(index, cx);
-                }
+                shell.close_with(window, cx, |tabs| {
+                    gone.into_iter().rev().filter_map(|index| tabs.close(index)).count() > 0
+                });
                 cx.notify();
             }),
             cx.subscribe_in(&sessions, window, |shell, _, OpenSession(key), window, cx| {
@@ -436,8 +433,7 @@ impl Shell {
             pending_view: None,
             list_wanted: false,
             palette,
-            center_focus: cx.focus_handle(),
-            start_focus: cx.focus_handle(),
+            focus: CenterFocus::new(cx),
             _subscriptions: subscriptions,
         }
     }
@@ -600,9 +596,9 @@ impl Shell {
                 _ => None,
             })
             .collect();
-        for index in gone.into_iter().rev() {
-            self.close(index, cx);
-        }
+        self.close_with(window, cx, |tabs| {
+            gone.into_iter().rev().filter_map(|index| tabs.close(index)).count() > 0
+        });
     }
 
     /// Makes a view in the dialog, filled in as `start` says when given; or edits view
@@ -1381,9 +1377,9 @@ impl Shell {
         ];
         // Its tab shows the session as it is now; a session deleted closes its tab, or leaves
         // its item's.
-        let observe = cx.observe(&model, |shell, model, cx| {
+        let observe = cx.observe_in(&model, window, |shell, model, window, cx| {
             if model.read(cx).deleted() {
-                shell.forget(model.read(cx).key(), cx);
+                shell.forget(model.read(cx).key(), window, cx);
                 return;
             }
             shell.mark_read(cx);
@@ -1402,7 +1398,7 @@ impl Shell {
     }
 
     /// Session `key` was deleted: its tab closes, an item's tab showing it starts again.
-    fn forget(&mut self, key: SessionKey, cx: &mut Context<Self>) {
+    fn forget(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
         for tab in self.tabs.iter_mut() {
             if let OpenTab::Item(tab) = tab
                 && tab
@@ -1418,7 +1414,7 @@ impl Shell {
             .tabs
             .find(|tab| matches!(tab, OpenTab::Session(tab) if tab.conversation.key == key));
         if let Some(index) = session_tab {
-            self.close(index, cx);
+            self.close(index, window, cx);
         }
         cx.notify();
     }
@@ -1597,47 +1593,40 @@ impl Shell {
     }
 
     /// Closes the tab at `index`.
-    pub fn close(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.tabs.close(index).is_some() {
-            self.follow_active(cx);
-        }
+    pub fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_with(window, cx, |tabs| tabs.close(index).is_some());
     }
 
-    /// Closes tabs as the user asked (`close`, saying whether one closed). When none is left and
-    /// the focus was in the centre (its tab bar or a tab's page), the empty centre's action takes
-    /// it: the keyboard keeps a place. A focus elsewhere (the side panel's list) stays.
-    fn user_close(
+    /// Closes tabs with `close`, saying whether one closed: every close goes through here, so
+    /// the focus the centre had goes to its action once none is left ([`CenterFocus::close`]).
+    fn close_with(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
         close: impl FnOnce(&mut Tabs<OpenTab>) -> bool,
     ) {
-        let in_center = self.center_focus.contains_focused(window, cx);
-        if close(&mut self.tabs) {
+        if self.focus.close(&mut self.tabs, window, cx, close) {
             self.follow_active(cx);
-            if in_center && self.tabs.is_empty() {
-                window.focus(&self.start_focus, cx);
-            }
         }
     }
 
     /// Closes the tab `id`, where it is now: nothing once it closed.
     fn close_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
-        self.user_close(window, cx, |tabs| {
+        self.close_with(window, cx, |tabs| {
             tabs.index_of(id).is_some_and(|index| tabs.close(index).is_some())
         });
     }
 
     /// Closes every tab but `id`, each as its close button does.
     fn close_others(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
-        self.user_close(window, cx, |tabs| {
+        self.close_with(window, cx, |tabs| {
             tabs.index_of(id).is_some_and(|index| tabs.close_others(index) > 0)
         });
     }
 
     /// Closes the tabs to the right of `id`, each as its close button does.
     fn close_to_the_right(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
-        self.user_close(window, cx, |tabs| {
+        self.close_with(window, cx, |tabs| {
             tabs.index_of(id)
                 .is_some_and(|index| tabs.close_to_the_right(index) > 0)
         });
@@ -1645,12 +1634,12 @@ impl Shell {
 
     /// Closes every tab, each as its close button does.
     fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.user_close(window, cx, |tabs| tabs.close_all() > 0);
+        self.close_with(window, cx, |tabs| tabs.close_all() > 0);
     }
 
     /// Closes the active tab.
     pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.user_close(window, cx, |tabs| {
+        self.close_with(window, cx, |tabs| {
             tabs.active_index().is_some_and(|index| tabs.close(index).is_some())
         });
     }
@@ -1895,7 +1884,7 @@ impl Shell {
                 .action(
                     Button::new("center-none-start", text("session.new.title"))
                         .leading_icon(IconName::Plus)
-                        .track_focus(&self.start_focus)
+                        .track_focus(&self.focus.action)
                         .on_click(start),
                 );
             let empty = commands::main_shortcuts(&self.commands(window, cx))
@@ -1906,7 +1895,7 @@ impl Shell {
         div()
             .id("center")
             .test_support()
-            .track_focus(&self.center_focus)
+            .track_focus(&self.focus.center)
             .role(Role::Main)
             .aria_label(text("center.label"))
             .size_full()

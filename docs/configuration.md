@@ -111,9 +111,11 @@ folder and storing the session (a crash), that empty folder stays under the root
 longer: nothing removes it. Settings › Agents shows the folder and changes it; writing the default
 there removes the key.
 
-Gargouille looks for your own git clones, for a new session to work in (the picker under the
-composer comes with [#694](https://github.com/axel7083/gargouille/issues/694); until then a new
-session about no item works in its scratch folder). It looks under `clone_roots`, three folders deep
+Gargouille looks for your own git clones, for a new session to work in: a new session's
+"Where it runs" under its composer lists them, after the scratch folder, and, once you type, the
+repositories your connections list that are not cloned. One of those is cloned when the session's
+first message is sent, under the first of the clone roots that exists, at its path at the forge
+(`~/github/acme/widget`); with none there, under the data directory's `clones`. It looks under `clone_roots`, three folders deep
 at most (`~/src/github.com/acme/widget`), leaving out hidden folders, links and what is inside a
 clone; without `clone_roots`, under your home directory's `github`, `gitlab`, `src`, `code`,
 `projects`, `repos`, `git`, `dev` and `workspace`. Each clone is matched by its remotes to your

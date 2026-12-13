@@ -669,6 +669,38 @@ fn a_repository_is_cloned_on_demand_under_the_root() {
     assert!(block_on(engine.cloned("forge".into(), "acme/../x".into())).is_err());
 }
 
+/// A repository picked for a new session is cloned where the user keeps theirs: under the first
+/// clone root there is, at its path at the source; said before, found among the clones after.
+/// Picked again, the clone there is used. With no clone root there, it goes with Gargouille's own.
+#[test]
+fn a_repository_picked_for_a_session_is_cloned_under_the_first_clone_root_there_is() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    // No root there yet: Gargouille's own clones.
+    assert_eq!(
+        engine.clone_destination("forge", "acme/widget").unwrap(),
+        setup.root().join("clones/forge/acme/widget")
+    );
+    std::fs::create_dir_all(setup.code()).unwrap();
+    let destination = engine.clone_destination("forge", "acme/widget").unwrap();
+    assert_eq!(destination, setup.code().join("acme/widget"));
+    assert!(!destination.exists(), "nothing cloned before it is asked");
+    assert!(engine.clone_destination("forge", "acme/../x").is_err());
+
+    let path = block_on(engine.clone_for_session("forge".into(), "acme/widget".into())).unwrap();
+    assert_eq!(path, destination);
+    assert!(path.join("README.md").exists());
+    let clones = block_on(engine.local_clones(false)).unwrap();
+    assert!(
+        clones.iter().any(|clone| clone.path == path
+            && clone.repositories.iter().any(|found| found.repository == "acme/widget")),
+        "the new clone is among the user's at once: {clones:?}"
+    );
+    // Asked again: the clone there is used.
+    let again = block_on(engine.clone_for_session("forge".into(), "acme/widget".into())).unwrap();
+    assert_eq!(again, path);
+}
+
 /// On the user's click: the worktree's branch is pushed with Gargouille's token, logged, and a
 /// pull request opened through the source, logged after it and linked to the session.
 #[test]

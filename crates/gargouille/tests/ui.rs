@@ -11774,7 +11774,7 @@ fn new_session_opens_a_draft_at_once_and_closing_it_leaves_nothing(cx: &mut Test
     assert_eq!(tabs(cx, window), [("New session".to_owned(), true)]);
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find("draft-agent").label(), Some("Fake"));
+        assert_eq!(window.find("draft-agent").label(), Some("Agent: Fake"));
     })
     .unwrap();
     nothing_started(cx, &workspace, &dir, &pids);
@@ -11870,6 +11870,378 @@ fn a_drafts_first_message_that_fails_keeps_its_text_and_leaves_nothing(cx: &mut 
     let made = std::fs::read_dir(dir.0.join("sessions")).map_or(0, Iterator::count);
     assert_eq!(made, 0, "its folder removed");
     agents_ended(&pids);
+}
+
+/// `settings.toml` looking for the user's clones under `roots` only.
+fn write_clone_roots(dir: &TempDir, roots: &[&Path]) {
+    let roots: Vec<String> = roots.iter().map(|root| format!("'{}'", root.display())).collect();
+    std::fs::write(
+        dir.0.join("settings.toml"),
+        format!("version = 1\n\n[sessions]\nclone_roots = [{}]\n", roots.join(", ")),
+    )
+    .unwrap();
+}
+
+/// The choices of the workplace picker open: their accessible names, in order.
+fn workplace_choices(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .find_all_by_role(Role::ListBoxOption)
+            .into_iter()
+            .filter_map(|option| option.label().map(str::to_owned))
+            .collect()
+    })
+    .unwrap()
+}
+
+/// Presses Tab (Shift-Tab when `back`) until element `id` has the focus.
+#[track_caller]
+fn tab_until(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str, back: bool) {
+    let id = gpui_kit::ElementId::Name(id.to_owned().into());
+    for _ in 0..20 {
+        if focused(cx, window, &id) {
+            return;
+        }
+        cx.update_window(window, |_, window, cx| {
+            window.press(if back { "shift-tab" } else { "tab" }, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    panic!("Tab never reached {id:?}");
+}
+
+/// The draft's place picker opened from the keyboard, `typed` written in its field, once its
+/// choices are read: what it lists then.
+fn find_workplace(cx: &mut TestAppContext, window: AnyWindowHandle, typed: &str, wanted: usize) -> Vec<String> {
+    tab_until(cx, window, "draft-place", false);
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    // Nothing typed: the scratch folder and the clones, once looked for.
+    let mut listed = Vec::new();
+    wait_until(cx, window, |window, _| {
+        listed = window
+            .find_all_by_role(Role::ListBoxOption)
+            .into_iter()
+            .filter_map(|option| option.label().map(str::to_owned))
+            .collect();
+        listed.len() >= wanted
+    });
+    if typed.is_empty() {
+        return listed;
+    }
+    cx.update_window(window, |_, window, cx| window.input(typed, cx))
+        .unwrap();
+    cx.run_until_parked();
+    workplace_choices(cx, window)
+}
+
+/// The label of the draft's setting `id`.
+fn setting_label(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option<String> {
+    let id = id.to_owned();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).and_then(|found| found.label().map(str::to_owned))
+    })
+    .unwrap()
+}
+
+/// Back in the draft's field, sends `message`; the session its tab then shows.
+fn send_draft_from_settings(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    workspace: &gpui_kit::Entity<Workspace>,
+    message: &str,
+) -> SessionKey {
+    tab_to_field(cx, window, "draft-composer");
+    send_draft(cx, window, message);
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .expect("its tab shows the session")
+}
+
+/// The same folder, whatever links lead to it.
+fn same_folder(one: &Path, other: &Path) -> bool {
+    std::fs::canonicalize(one).unwrap() == std::fs::canonicalize(other).unwrap()
+}
+
+#[gpui_kit::test]
+fn a_clone_found_from_the_keyboard_is_where_the_drafts_session_starts_in_a_new_worktree(cx: &mut TestAppContext) {
+    let forge = Forge::new();
+    let roots = TempDir::new();
+    forge.run(
+        &roots.0,
+        &["clone", "-q", &format!("{}acme/widget.git", forge.base_url()), "widget"],
+    );
+    // A clone of no connection's repository too.
+    std::fs::create_dir_all(roots.0.join("notes")).unwrap();
+    forge.run(&roots.0.join("notes"), &["init", "-q"]);
+    let (_dir, _fake, window, workspace) = open_on_forge_with(cx, &forge, Vec::new(), &[], |dir, _| {
+        write_clone_roots(dir, &[&roots.0]);
+    });
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    open_draft(cx, window, &workspace);
+    assert_eq!(setting_label(cx, window, "draft-agent").as_deref(), Some("Agent: Fake"));
+    assert_eq!(
+        setting_label(cx, window, "draft-place").as_deref(),
+        Some("Where it runs: Scratch folder"),
+        "a scratch folder until another is chosen"
+    );
+    assert_eq!(
+        setting_label(cx, window, "draft-worktree"),
+        None,
+        "no worktree for a scratch folder"
+    );
+
+    let widget = roots.0.join("widget").display().to_string();
+    let notes = roots.0.join("notes").display().to_string();
+    assert_eq!(
+        find_workplace(cx, window, "", 3),
+        [
+            "Scratch folder, a new empty folder, current".to_owned(),
+            format!("notes, in {notes}"),
+            format!("acme/widget, in {widget}"),
+        ],
+        "the scratch folder, then the clones (by path)"
+    );
+    // Found by its name, whatever its case.
+    cx.update_window(window, |_, window, cx| window.input("WIDG", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(workplace_choices(cx, window), [format!("acme/widget, in {widget}")]);
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(workplace_choices(cx, window).is_empty(), "the choice closes the list");
+    assert!(
+        focused(cx, window, &gpui_kit::ElementId::from("draft-place")),
+        "the focus back on its button"
+    );
+    assert_eq!(
+        setting_label(cx, window, "draft-place").as_deref(),
+        Some("Where it runs: acme/widget")
+    );
+    assert_eq!(
+        setting_label(cx, window, "draft-worktree").as_deref(),
+        Some("Worktree: New worktree"),
+        "a new worktree, unless the user says"
+    );
+
+    let key = send_draft_from_settings(cx, window, &workspace, "hello");
+    let worktree = futures::executor::block_on(engine(cx, &workspace).worktree(key))
+        .unwrap()
+        .expect("it works in git");
+    assert!(
+        same_folder(&worktree.clone, &roots.0.join("widget")),
+        "a worktree of the clone chosen"
+    );
+    assert!(worktree.created, "a new worktree");
+    assert!(!same_folder(&worktree.path, &worktree.clone), "not the clone itself");
+    assert_eq!(worktree.repository, "acme/widget");
+}
+
+/// What the head's parts say, in order.
+fn head_parts(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        (0..)
+            .map_while(|at| window.try_find(format!("head-part-{at}")))
+            .map(|part| part.value().or(part.label()).unwrap_or_default().to_owned())
+            .collect()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn a_drafts_head_says_its_agent_and_where_it_will_run_as_a_sessions_does(cx: &mut TestAppContext) {
+    let forge = Forge::new();
+    let roots = TempDir::new();
+    forge.run(
+        &roots.0,
+        &["clone", "-q", &format!("{}acme/widget.git", forge.base_url()), "widget"],
+    );
+    let (_dir, _fake, window, workspace) = open_on_forge_with(cx, &forge, Vec::new(), &[], |dir, _| {
+        write_clone_roots(dir, &[&roots.0]);
+    });
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    open_draft(cx, window, &workspace);
+    // No empty row under the tabs (#800): its agent and its scratch folder.
+    assert_eq!(head_parts(cx, window), ["Fake", "Scratch folder"]);
+
+    find_workplace(cx, window, "widget", 2);
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(head_parts(cx, window), ["Fake", "acme/widget", "New worktree"]);
+    let items = menu_items(cx, window, "draft-worktree");
+    choose_in_menu(cx, window, &items, "Local");
+    wait_until(cx, window, |window, _| {
+        window.find("draft-worktree").label() == Some("Worktree: Local")
+    });
+    assert_eq!(head_parts(cx, window), ["Fake", "acme/widget", "Local"]);
+}
+
+#[gpui_kit::test]
+fn local_runs_the_drafts_session_in_the_clone_itself(cx: &mut TestAppContext) {
+    let forge = Forge::new();
+    let roots = TempDir::new();
+    forge.run(
+        &roots.0,
+        &["clone", "-q", &format!("{}acme/widget.git", forge.base_url()), "widget"],
+    );
+    let (_dir, _fake, window, workspace) = open_on_forge_with(cx, &forge, Vec::new(), &[], |dir, _| {
+        write_clone_roots(dir, &[&roots.0]);
+    });
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    open_draft(cx, window, &workspace);
+    find_workplace(cx, window, "widget", 2);
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    let items = menu_items(cx, window, "draft-worktree");
+    assert_eq!(labels(&items), ["New worktree", "Local"]);
+    assert_eq!(checked_items(cx, window), ["New worktree"]);
+    choose_in_menu(cx, window, &items, "Local");
+    wait_until(cx, window, |window, _| {
+        window.find("draft-worktree").label() == Some("Worktree: Local")
+    });
+
+    let key = send_draft_from_settings(cx, window, &workspace, "hello");
+    let worktree = futures::executor::block_on(engine(cx, &workspace).worktree(key))
+        .unwrap()
+        .expect("it works in git");
+    assert!(
+        same_folder(&worktree.path, &roots.0.join("widget")),
+        "in the clone itself"
+    );
+    assert!(!worktree.created, "no worktree made");
+}
+
+#[gpui_kit::test]
+fn a_clone_of_no_connections_repository_runs_the_session_in_its_folder(cx: &mut TestAppContext) {
+    let forge = Forge::new();
+    let roots = TempDir::new();
+    std::fs::create_dir_all(roots.0.join("notes")).unwrap();
+    forge.run(&roots.0.join("notes"), &["init", "-q"]);
+    let (_dir, _fake, window, workspace) = open_on_forge_with(cx, &forge, Vec::new(), &[], |dir, _| {
+        write_clone_roots(dir, &[&roots.0]);
+    });
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    open_draft(cx, window, &workspace);
+    find_workplace(cx, window, "notes", 2);
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    // Gargouille's git reaches no repository of it: no worktree of its own.
+    assert_eq!(
+        setting_label(cx, window, "draft-worktree").as_deref(),
+        Some("Worktree: Local")
+    );
+    let items = menu_items(cx, window, "draft-worktree");
+    let new = cx
+        .update_window(window, |_, window, _| {
+            window
+                .find_all_by_role(Role::MenuItem)
+                .into_iter()
+                .find(|item| item.label().is_some_and(|label| label.starts_with("New worktree")))
+                .map(|item| item.disabled())
+        })
+        .unwrap();
+    assert_eq!(
+        new,
+        Some(Some(true)),
+        "a new worktree can't be chosen: {:?}",
+        labels(&items)
+    );
+    close_menu(cx, window);
+
+    let key = send_draft_from_settings(cx, window, &workspace, "hello");
+    let summary = futures::executor::block_on(engine(cx, &workspace).sessions())
+        .unwrap()
+        .into_iter()
+        .find(|summary| summary.key == key)
+        .unwrap();
+    assert!(same_folder(&summary.folder, &roots.0.join("notes")), "in its folder");
+    assert_eq!(
+        futures::executor::block_on(engine(cx, &workspace).worktree(key)).unwrap(),
+        None,
+        "not in git"
+    );
+}
+
+#[gpui_kit::test]
+fn a_forge_repository_not_cloned_is_cloned_under_the_clone_root_when_the_drafts_first_message_is_sent(
+    cx: &mut TestAppContext,
+) {
+    let forge = Forge::new();
+    // Where the user keeps their clones: none of acme/widget there yet.
+    let roots = TempDir::new();
+    let (_dir, _fake, window, workspace) = open_on_forge_with(cx, &forge, Vec::new(), &[], |dir, fake| {
+        write_clone_roots(dir, &[&roots.0]);
+        // The fake connection lists it.
+        *fake.repositories.lock().unwrap() = vec!["acme/widget".into()];
+    });
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    open_draft(cx, window, &workspace);
+    // What is not cloned shows once something is typed.
+    assert_eq!(
+        find_workplace(cx, window, "", 1),
+        ["Scratch folder, a new empty folder, current"]
+    );
+    let destination = roots.0.join("acme").join("widget");
+    cx.update_window(window, |_, window, cx| window.input("widget", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.find_all_by_role(Role::ListBoxOption).len() == 1
+    });
+    assert_eq!(
+        workplace_choices(cx, window),
+        [format!("Clone acme/widget into {}", destination.display())],
+        "the connection's repository, and where it would be cloned"
+    );
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        setting_label(cx, window, "draft-place").as_deref(),
+        Some("Where it runs: acme/widget")
+    );
+    assert_eq!(
+        setting_label(cx, window, "draft-worktree").as_deref(),
+        Some("Worktree: New worktree")
+    );
+    assert!(!destination.exists(), "nothing cloned before the first message");
+
+    tab_to_field(cx, window, "draft-composer");
+    send_draft(cx, window, "hello");
+    // The composer says it clones, before the session starts.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            painted(window).contains("Cloning acme/widget…"),
+            "the progress says it clones"
+        );
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    let key = cx
+        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .expect("its tab shows the session");
+    let worktree = futures::executor::block_on(engine(cx, &workspace).worktree(key))
+        .unwrap()
+        .expect("it works in git");
+    assert!(
+        same_folder(&worktree.clone, &destination),
+        "cloned under the clone root"
+    );
+    assert!(worktree.created, "in a new worktree of the clone");
+    let clones = futures::executor::block_on(engine(cx, &workspace).local_clones(false)).unwrap();
+    assert!(
+        clones.iter().any(|clone| same_folder(&clone.path, &destination)),
+        "the new clone is among the user's"
+    );
 }
 
 /// Every agent process whose pid is in `pids` ended (within 5 s). Not on Linux: assumed.
@@ -12986,7 +13358,20 @@ fn open_on_forge(
     entries: Vec<FeedEntry>,
     args: &[&str],
 ) -> (TempDir, Arc<Fake>, AnyWindowHandle, gpui_kit::Entity<Workspace>) {
+    open_on_forge_with(cx, forge, entries, args, |_, _| {})
+}
+
+/// [`open_on_forge`], `before` given the app's folder and the fake source before the window
+/// opens: to write `settings.toml`, to list repositories.
+fn open_on_forge_with(
+    cx: &mut TestAppContext,
+    forge: &Forge,
+    entries: Vec<FeedEntry>,
+    args: &[&str],
+    before: impl FnOnce(&TempDir, &Fake),
+) -> (TempDir, Arc<Fake>, AnyWindowHandle, gpui_kit::Entity<Workspace>) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    before(&dir, &fake);
     *fake.entries.lock().unwrap() = entries;
     *fake.git_base.lock().unwrap() = Some(forge.base_url());
     let mut file = gargouille_engine::AgentsFile::open(&dir.0.join("agents.toml")).unwrap();

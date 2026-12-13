@@ -869,6 +869,46 @@ impl Engine {
         self.spawn(move |shared| Box::pin(async move { clone_repository(&shared, &connection, &repository).await }))
     }
 
+    /// Where [`Engine::clone_for_session`] clones `repository` (`acme/widget`) of `connection`,
+    /// said before it does: where the user keeps their clones, at its path at the source under
+    /// the first clone root that is there ([`GitOptions::clone_roots`]: `~/github/acme/widget`),
+    /// else with Gargouille's own clones.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Config`] for a path that is not a repository's, [`Error::NotConnected`] for a
+    /// connection id no folder can be.
+    pub fn clone_destination(&self, connection: &str, repository: &str) -> Result<PathBuf> {
+        let own = clone_path(&self.shared, connection, repository)?;
+        Ok(match self.shared.git.clones.first_root() {
+            Some(root) => root.join(repository),
+            None => own,
+        })
+    }
+
+    /// Clones `repository` of `connection` for a new session to work in, where
+    /// [`Engine::clone_destination`] says, with the connection's read token (never written
+    /// anywhere), unless a clone is there already: its path. The clones found are read again,
+    /// the new one among them ([`Engine::local_clones`]).
+    pub fn clone_for_session(&self, connection: String, repository: String) -> Handle<PathBuf> {
+        let path = self.clone_destination(&connection, &repository);
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                let path = path?;
+                crate::ready(&shared).await?;
+                let forge = forge(&shared, &connection, &repository, TokenUse::Read)?;
+                {
+                    let _cloning = shared.git.cloning.lock().await;
+                    if !path.join(".git").exists() {
+                        repo::clone(&shared.git.git, &forge.url, &path, forge.credentials.as_ref()).await?;
+                    }
+                }
+                clones::local(&shared, true).await;
+                Ok(path)
+            })
+        })
+    }
+
     /// Whether Gargouille's git reaches the repositories of `connection` (its kind says how): a
     /// session about one of its items can work in a worktree. Whether it connected is not said.
     #[must_use]

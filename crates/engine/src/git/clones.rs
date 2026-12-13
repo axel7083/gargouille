@@ -156,6 +156,13 @@ async fn read_again(shared: &Arc<Shared>) -> Arc<Vec<LocalClone>> {
     list
 }
 
+impl Clones {
+    /// The first root that is there: where a repository picked for a session is cloned.
+    pub(crate) fn first_root(&self) -> Option<&Path> {
+        self.roots.iter().map(PathBuf::as_path).find(|root| root.is_dir())
+    }
+}
+
 /// Looks for the clones, within the read's time limit: under the roots, then under Gargouille's
 /// own root. A root not read in time is left out, said so; a clone whose remotes are not read in
 /// time is listed matched to nothing.

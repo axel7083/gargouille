@@ -87,6 +87,7 @@ version = 1
 
 [sessions]
 root = "/home/me/work/sessions" # where new sessions' folders are made; absolute
+clone_roots = ["/home/me/work", "/home/me/oss"] # where your git clones are looked for; absolute
 
 [appearance]
 theme = "dark"                  # "system" (the default), "light" or "dark"
@@ -102,6 +103,15 @@ stays. Should Gargouille stop between making the folder and storing the session 
 empty folder stays under the root, Gargouille's no longer: nothing removes it. Settings › Agents
 shows the folder and changes it; writing the default there removes the key.
 
+A new session can work in one of your own git clones. Gargouille looks for them under
+`clone_roots`, three folders deep at most (`~/src/github.com/acme/widget`), leaving out hidden
+folders, links and what is inside a clone; without `clone_roots`, under your home directory's
+`github`, `gitlab`, `src`, `code`, `projects`, `repos`, `git`, `dev` and `workspace`. Each clone is
+matched by its remotes to your connections' repositories (`origin` first). The list is kept while
+Gargouille runs and looked for again in the background every few minutes; Gargouille's own clones
+(under the data directory's `clones`) are listed after yours. `clone_roots = []` turns it off:
+your clones are not looked for. The paths are whole: `~` is not your home directory there.
+
 `[appearance]` is how every window looks, changed by Settings › Appearance and applied at once to
 every window. `theme = "system"` follows the desktop's light or dark while Gargouille runs;
 `density` is how tightly the lists and controls are packed. A default is no key. A Light or Dark
@@ -109,7 +119,7 @@ theme is forced on the native windows too (their title bar, on macOS); System le
 desktop.
 
 Without the file, the defaults hold. A file without a `version`, with one there is none of, of
-another shape, with a `root` that is not an absolute path, a `theme` or `density` there is none
+another shape, with a `root` or a `clone_roots` path that is not absolute, a `theme` or `density` there is none
 of, or written by a newer Gargouille (its `version` is read first) is not read: Gargouille goes
 on with the defaults and never writes over it (Settings › Agents and Settings › Appearance say
 so, and why: changes there hold until it quits). Gargouille changes the file in place: your

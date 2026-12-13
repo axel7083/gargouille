@@ -774,7 +774,7 @@ async fn read_agents(
 /// The entities a change of `entity` touches in the inbox's list.
 fn touches_inbox(entity: Changed) -> bool {
     // Details touch it too: the rules read an item's reviews; pictures, as its rows show their
-    // authors'. Sessions and agents have their own lists; how
+    // authors'. Sessions, agents and clones have their own lists; how
     // the user left an item's comments bears on no list.
     !matches!(
         entity,
@@ -785,6 +785,7 @@ fn touches_inbox(entity: Changed) -> bool {
             | Changed::Discussion
             | Changed::View
             | Changed::Agents
+            | Changed::LocalClones
     )
 }
 

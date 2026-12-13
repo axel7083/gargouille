@@ -16,13 +16,16 @@
 //! - `repo`: worktrees, fetching, pushing, cloning, remote-tracking refs;
 //! - `snapshot`: snapshots under `refs/gargouille/<session>/<n>` and diffs between them;
 //! - `background`: snapshots when an idle session's background work ends (ACP v2);
-//! - `links`: what a turn opened or pushed, found.
+//! - `links`: what a turn opened or pushed, found;
+//! - `clones`: the clones already on this machine, the user's and Gargouille's own, matched to
+//!   the connections' repositories, for a new session to work in.
 //!
 //! Each session's git work is one at a time (a lock per session): a turn's end (its snapshot, its
 //! links) is done before the next turn starts, and before its snapshots or links are read; so is
 //! a snapshot when background work ends ([`Watcher`]).
 
 mod background;
+pub(crate) mod clones;
 mod links;
 mod process;
 mod repo;
@@ -36,8 +39,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use gargouille_model::agent::{
-    LinkFound, LinkState, ListedRepository, OpenChange, PushOptions, Pushed, RepositoryList, SessionKey, SessionLink,
-    Snapshot, SnapshotPoint, UnsavedWork, Update, Worktree, WorktreeAt, WorktreeRequest,
+    LinkFound, LinkState, ListedRepository, LocalClone, OpenChange, PushOptions, Pushed, RepositoryChoice,
+    RepositoryList, SessionKey, SessionLink, Snapshot, SnapshotPoint, UnsavedWork, Update, Worktree, WorktreeAt,
+    WorktreeRequest,
 };
 use gargouille_model::{ItemKey, Timestamp};
 use gargouille_source::{Auth, ChangeRequest, ConnectionConfig, GitAccess, Secrets as _, SourceKind, TokenUse};
@@ -58,6 +62,9 @@ pub struct GitOptions {
     /// Added to the environment of every git process Gargouille runs: tests keep the user's
     /// configuration out with it. Never a token.
     pub environment: Vec<(String, String)>,
+    /// Where the user's own clones are looked for ([`Engine::local_clones`]): none by default;
+    /// the app gives `settings.toml`'s, else [`default_clone_roots`](clones::default_clone_roots).
+    pub clone_roots: Vec<PathBuf>,
 }
 
 impl GitOptions {
@@ -68,6 +75,7 @@ impl GitOptions {
             root,
             program: None,
             environment: Vec::new(),
+            clone_roots: Vec::new(),
         }
     }
 }
@@ -89,6 +97,8 @@ pub(crate) struct Worktrees {
     background: Arc<background::Background>,
     /// Names worktrees apart.
     next: AtomicU64,
+    /// The clones on this machine, as last found.
+    clones: clones::Clones,
 }
 
 impl std::fmt::Debug for Worktrees {
@@ -110,6 +120,7 @@ impl Worktrees {
             cloning: tokio::sync::Mutex::const_new(()),
             background: Arc::default(),
             next: AtomicU64::new(0),
+            clones: clones::Clones::new(options.clone_roots),
         }
     }
 
@@ -160,6 +171,18 @@ impl Worktrees {
     #[cfg(test)]
     pub(crate) fn background_settled(&self) -> bool {
         self.background.settled()
+    }
+
+    /// The clones found are stale.
+    #[cfg(test)]
+    pub(crate) fn age_clones(&self) {
+        self.clones.age();
+    }
+
+    /// Looking for clones may take `limit`.
+    #[cfg(test)]
+    pub(crate) fn limit_clones(&self, limit: std::time::Duration) {
+        self.clones.set_limit(limit);
     }
 
     /// How many background snapshots were attempted.
@@ -806,6 +829,25 @@ impl Engine {
     /// `refresh` asks. [`Error::Config`] for a connection Gargouille's git does not reach.
     pub fn repositories(&self, connection: String, refresh: bool) -> Handle<RepositoryList> {
         self.spawn(move |shared| Box::pin(async move { repositories(&shared, connection, refresh).await }))
+    }
+
+    /// The git clones on this machine, for a new session to work in: the user's, found under
+    /// [`GitOptions::clone_roots`] ([`CLONE_DEPTH`](clones::CLONE_DEPTH) deep at most, hidden
+    /// folders and links left out), by path, then Gargouille's own; each with the repositories
+    /// its remotes are among the connections'. Kept in memory: looked for again when `refresh`
+    /// asks, and in the background once older than [`CLONES_FRESH`](clones::CLONES_FRESH) (the
+    /// list kept answering meanwhile; a new one published as a
+    /// [`Changed::LocalClones`](crate::Changed::LocalClones)).
+    pub fn local_clones(&self, refresh: bool) -> Handle<Vec<LocalClone>> {
+        self.spawn(move |shared| Box::pin(async move { Ok(clones::local(&shared, refresh).await) }))
+    }
+
+    /// What a repository picker lists: the clones on this machine ([`Engine::local_clones`]),
+    /// then the repositories the connections list ([`Engine::repositories`]) that no clone is a
+    /// remote of; both read again when `refresh` asks. A connection whose repositories cannot be
+    /// listed (not connected, say) lists none.
+    pub fn repository_choices(&self, refresh: bool) -> Handle<Vec<RepositoryChoice>> {
+        self.spawn(move |shared| Box::pin(async move { clones::choices(&shared, refresh).await }))
     }
 
     /// Where Gargouille's clone of `repository` of `connection` is, when it was cloned

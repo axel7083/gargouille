@@ -149,6 +149,43 @@ pub struct RepositoryList {
     pub read_at: Timestamp,
 }
 
+/// A repository at a source, as a connection reaches it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SourceRepository {
+    /// The connection.
+    pub connection: String,
+    /// Its path at the source: `acme/widget`, `group/sub/app`.
+    pub repository: String,
+}
+
+/// A git clone already on this machine: one of the user's, found under the folders where they
+/// keep them, or one of Gargouille's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalClone {
+    /// Its folder, absolute.
+    pub path: PathBuf,
+    /// The repositories its remotes are, among the connections' (none when no remote is one of
+    /// theirs): `origin`'s first, the others by remote name.
+    pub repositories: Vec<SourceRepository>,
+    /// Gargouille's own clone (under its data directory), rather than one of the user's.
+    pub gargouille: bool,
+}
+
+/// A repository a new session can work in, as a picker lists it: a clone on this machine, or a
+/// repository a connection lists that is not cloned here yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RepositoryChoice {
+    /// A clone on this machine.
+    Cloned(LocalClone),
+    /// A repository a connection lists, no clone here being one of its remotes.
+    NotCloned {
+        /// The connection.
+        connection: String,
+        /// The repository.
+        repository: ListedRepository,
+    },
+}
+
 /// An item linked to a session, or offered for linking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionLink {

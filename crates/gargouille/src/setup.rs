@@ -14,6 +14,8 @@ use gargouille_platform::desktop::{Desktop, SystemDesktop};
 use gargouille_platform::{AppIdentity, Keychain, Paths, Programs};
 use gargouille_source::SourceKind;
 
+use crate::app_settings::AppSettingsFile;
+
 /// Where tokens are kept: read by the engine, written and removed by the settings.
 pub trait Vault: TokenStore {
     /// Stores `secret` under `account`.
@@ -123,6 +125,11 @@ pub struct Setup {
     pub programs: Programs,
     /// The desktop: its tray. The system's for the user, a fake in tests.
     pub desktop: Arc<dyn Desktop>,
+    /// The user's home directory: their own git clones are looked for in its usual folders,
+    /// unless `settings.toml` says where
+    /// ([`AppSettings::clone_roots`](crate::app_settings::AppSettings::clone_roots)). `None` in tests: none
+    /// looked for there.
+    pub home: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Setup {
@@ -168,6 +175,7 @@ impl Setup {
             git_environment: Vec::new(),
             programs: Programs::login_shell(),
             desktop: Arc::new(SystemDesktop),
+            home: std::env::home_dir(),
         })
     }
 
@@ -193,6 +201,9 @@ impl Setup {
             poll_interval: self.poll_interval,
             git: GitOptions {
                 environment: self.git_environment.clone(),
+                clone_roots: AppSettingsFile::load(self.settings.clone())
+                    .settings()
+                    .clone_roots(self.home.as_deref()),
                 ..GitOptions::new(data)
             },
             avatars: self.avatars.clone(),

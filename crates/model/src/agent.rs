@@ -53,16 +53,18 @@ pub use requests::{
 };
 pub use sign_in::{Account, SignInState, SignInStatus};
 pub use stored::{
-    AgentDeletion, AgentSession, Entry, SessionAbout, SessionEvent, SessionKey, SessionStatus, SessionSummary,
-    StartOptions, SystemPromptSent, ToolCallContent, Transcript, TranscriptEntry, Usage, Window, Workplace,
+    AgentDeletion, AgentSession, Entry, FirstMessage, SessionAbout, SessionDraft, SessionEvent, SessionKey,
+    SessionStatus, SessionSummary, StartOptions, SystemPromptSent, ToolCallContent, Transcript, TranscriptEntry, Usage,
+    Window, Workplace,
 };
 pub use subagent::{
     MAX_SUBAGENTS, SessionContent, SessionMessage, Subagent, SubagentCapabilities, SubagentState, SubagentStop,
     SubagentUpdate,
 };
 pub use worktree::{
-    LinkFound, LinkState, ListedRepository, OpenChange, PushOptions, Pushed, RepositoryList, SessionLink, Snapshot,
-    SnapshotPoint, UnsavedWork, Worktree, WorktreeAt, WorktreeRequest,
+    LinkFound, LinkState, ListedRepository, LocalClone, OpenChange, PushOptions, Pushed, RepositoryChoice,
+    RepositoryList, SessionLink, Snapshot, SnapshotPoint, SourceRepository, UnsavedWork, Worktree, WorktreeAt,
+    WorktreeRequest,
 };
 
 /// A session, as the agent named it.

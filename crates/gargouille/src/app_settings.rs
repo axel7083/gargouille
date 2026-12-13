@@ -1,6 +1,7 @@
 //! `settings.toml`, in the config directory: the app's own settings that belong to no other file,
 //! as Settings shows them: the folder new sessions about several items are made in
-//! (`[sessions] root`), and how the windows look (`[appearance]`). Read at start, written by the
+//! (`[sessions] root`), the folders the user's own git clones are looked for in
+//! (`[sessions] clone_roots`), and how the windows look (`[appearance]`). Read at start, written by the
 //! app when the user changes it; like every file of Gargouille's, it has a required `version`
 //! (docs/configuration.md).
 
@@ -23,6 +24,9 @@ pub struct AppSettings {
     /// Where a session started with several items gets its new empty folder; `None`: the data
     /// directory's `sessions` ([`AppSettings::sessions_root`]).
     pub sessions_root: Option<PathBuf>,
+    /// Where the user's own git clones are looked for, for a new session to work in; `None`: the
+    /// home directory's usual folders ([`AppSettings::clone_roots`]).
+    pub clone_roots: Option<Vec<PathBuf>>,
     /// How every window looks.
     pub appearance: Appearance,
 }
@@ -89,6 +93,17 @@ impl AppSettings {
             .clone()
             .unwrap_or_else(|| default_sessions_root(data))
     }
+
+    /// Where the user's own git clones are looked for: the roots set, or `home`'s usual folders
+    /// ([`gargouille_engine::default_clone_roots`]); none without a home.
+    #[must_use]
+    pub fn clone_roots(&self, home: Option<&Path>) -> Vec<PathBuf> {
+        match (&self.clone_roots, home) {
+            (Some(roots), _) => roots.clone(),
+            (None, Some(home)) => gargouille_engine::default_clone_roots(home),
+            (None, None) => Vec::new(),
+        }
+    }
 }
 
 /// Where new sessions' folders are made when `settings.toml` does not say: `data`'s `sessions`.
@@ -114,6 +129,7 @@ struct File {
 #[derive(Deserialize)]
 struct Sessions {
     root: Option<PathBuf>,
+    clone_roots: Option<Vec<PathBuf>>,
     #[serde(flatten)]
     other: toml::Table,
 }
@@ -131,17 +147,17 @@ impl VersionedFile for AppSettings {
     const FILE: &'static str = "settings.toml";
     const VERSION: u32 = SETTINGS_VERSION;
 
-    /// A root that is not an absolute path is refused with the file, as is a theme or a density
+    /// A root or a clone root that is not an absolute path is refused with the file, as is a theme or a density
     /// there is none of.
     fn read(table: toml::Table) -> Result<(Self, Vec<String>), String> {
         let file: File = table.try_into().map_err(|error| format!("settings.toml: {error}"))?;
         let mut warnings = unknown_keys(Self::FILE, "", &file.other);
-        let root = match file.sessions {
+        let (root, clone_roots) = match file.sessions {
             Some(sessions) => {
                 warnings.extend(unknown_keys(Self::FILE, "sessions.", &sessions.other));
-                sessions.root
+                (sessions.root, sessions.clone_roots)
             }
-            None => None,
+            None => (None, None),
         };
         if let Some(root) = &root
             && !root.is_absolute()
@@ -149,6 +165,18 @@ impl VersionedFile for AppSettings {
             return Err(format!(
                 "settings.toml: `sessions.root` is not an absolute path: {}",
                 root.display()
+            ));
+        }
+        if let Some(relative) = clone_roots.iter().flatten().find(|root| !root.is_absolute()) {
+            // The first thing written for a folder of the home directory.
+            let home = if relative.starts_with("~") {
+                " (`~` is not your home directory here: write the whole path)"
+            } else {
+                ""
+            };
+            return Err(format!(
+                "settings.toml: `sessions.clone_roots` holds a path that is not absolute: {}{home}",
+                relative.display()
             ));
         }
         let appearance = match file.appearance {
@@ -165,6 +193,7 @@ impl VersionedFile for AppSettings {
         Ok((
             Self {
                 sessions_root: root,
+                clone_roots,
                 appearance,
             },
             warnings,
@@ -183,6 +212,15 @@ impl VersionedFile for AppSettings {
             .as_ref()
             .map(|root| toml_edit::value(root.display().to_string()));
         set_or_remove(document, "sessions", "root", root);
+        let clone_roots = self.clone_roots.as_ref().map(|roots| {
+            toml_edit::value(
+                roots
+                    .iter()
+                    .map(|root| root.display().to_string())
+                    .collect::<toml_edit::Array>(),
+            )
+        });
+        set_or_remove(document, "sessions", "clone_roots", clone_roots);
     }
 }
 
@@ -217,6 +255,46 @@ mod tests {
     /// An absolute path on every platform.
     fn absolute(name: &str) -> PathBuf {
         std::env::temp_dir().join(name)
+    }
+
+    #[test]
+    fn the_clone_roots_are_the_homes_usual_folders_unless_set_and_must_be_absolute() {
+        let home = absolute("home");
+        let defaults = AppSettings::default().clone_roots(Some(&home));
+        assert!(defaults.contains(&home.join("github")) && defaults.contains(&home.join("src")));
+        assert_eq!(
+            AppSettings::default().clone_roots(None),
+            Vec::<PathBuf>::new(),
+            "no home"
+        );
+        let mine = vec![absolute("work"), absolute("oss")];
+        let toml = format!(
+            "version = 1\n[sessions]\nclone_roots = [{}]\n",
+            mine.iter()
+                .map(|root| format!("{:?}", root.display().to_string()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let (set, warnings) = AppSettings::parse(&toml).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(set.clone_roots(Some(&home)), mine);
+        assert_eq!(
+            AppSettings::parse(&set.to_toml()).unwrap().0,
+            set,
+            "what it writes it reads"
+        );
+        assert!(matches!(
+            AppSettings::parse("version = 1\n[sessions]\nclone_roots = [\"relative\"]\n"),
+            Err(Refused::Invalid(_))
+        ));
+        // `~` is not the home directory here: said so.
+        match AppSettings::parse("version = 1\n[sessions]\nclone_roots = [\"~/src\"]\n") {
+            Err(Refused::Invalid(why)) => assert!(why.contains("`~`"), "{why}"),
+            _ => panic!("a path from `~` is refused"),
+        }
+        // None at all: the clones are not looked for.
+        let (none, _) = AppSettings::parse("version = 1\n[sessions]\nclone_roots = []\n").unwrap();
+        assert_eq!(none.clone_roots(Some(&home)), Vec::<PathBuf>::new());
     }
 
     #[test]

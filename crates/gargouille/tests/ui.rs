@@ -881,6 +881,8 @@ fn setup_full(
         // the login shell's `PATH`, as resolved, without a shell.
         programs: Programs::fixed(ProgramPath::new(dir.0.join("bin").into_os_string(), None)),
         desktop,
+        // The user's clones are never looked for in a test.
+        home: None,
     })
 }
 

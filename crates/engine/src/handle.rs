@@ -31,6 +31,33 @@ impl<T: Send + 'static> Handle<T> {
     }
 }
 
+impl<T> Handle<T> {
+    /// A handle and the answer it waits for, given by work spawned apart: that work can tell when
+    /// nobody waits any more ([`Answer::given_up`]).
+    pub(crate) fn pair() -> (Answer<T>, Self) {
+        let (sender, receiver) = oneshot::channel();
+        (Answer { sender }, Self { receiver })
+    }
+}
+
+/// The answer a [`Handle`] waits for ([`Handle::pair`]).
+#[derive(Debug)]
+pub(crate) struct Answer<T> {
+    sender: oneshot::Sender<Result<T>>,
+}
+
+impl<T> Answer<T> {
+    /// The handle was dropped: nobody waits for the answer any more.
+    pub(crate) fn given_up(&self) -> bool {
+        self.sender.is_closed()
+    }
+
+    /// Gives `answer`; dropped when nobody waits for it.
+    pub(crate) fn send(self, answer: Result<T>) {
+        drop(self.sender.send(answer));
+    }
+}
+
 impl<T> Future for Handle<T> {
     type Output = Result<T>;
 

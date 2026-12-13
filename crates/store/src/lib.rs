@@ -160,6 +160,10 @@ pub enum Entity {
     /// published by the engine once it took the new file, so that what lists the agents reads
     /// them again.
     Agents,
+    /// The git clones found on this machine changed (read again in the background). Never
+    /// recorded by the store (they are folders): published by the engine once it read them, so
+    /// that what lists them reads them again.
+    LocalClones,
 }
 
 impl Entity {
@@ -179,6 +183,7 @@ impl Entity {
             Self::View => "view",
             Self::Avatars => "avatars",
             Self::Agents => "agents",
+            Self::LocalClones => "local_clones",
         }
     }
 
@@ -198,6 +203,7 @@ impl Entity {
             Self::View,
             Self::Avatars,
             Self::Agents,
+            Self::LocalClones,
         ]
         .into_iter()
         .find(|entity| entity.as_str() == text)

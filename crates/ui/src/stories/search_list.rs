@@ -1,5 +1,6 @@
 //! The search list on its own, as a picker holds it in a popover: flat with an action among the
-//! results and the current one checked, in sections, a section coming, one failing, nothing
+//! results and the current one checked, rows led by an icon or a mark with their titles lined up
+//! and paths cut in their middle, in sections, a section coming, one failing, nothing
 //! found, a match deep in a comment, a pasted link looked up; and hanging from its field, as the
 //! command palette's, commands with their keys. Real public repositories and items, as GitHub
 //! listed them on 13 December 2026.
@@ -16,13 +17,14 @@ use super::Story;
 use crate::samples;
 use crate::tokens::Space;
 use crate::{
-    Empty, IconName, ItemMark, Kbd, SearchList, SearchListLabels, SearchListRow, SearchListSection, SearchListState,
-    SourceMark,
+    Cut, Empty, IconName, ItemMark, Kbd, SearchList, SearchListLabels, SearchListRow, SearchListSection,
+    SearchListState, SourceMark,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Flat,
+    Mixed,
     Sections,
     Waiting,
     Problem,
@@ -46,6 +48,7 @@ macro_rules! search_list_stories {
 pub(super) fn stories() -> Vec<Story> {
     search_list_stories! {
         "search-list-flat" => Flat;
+        "search-list-mixed" => Mixed;
         "search-list-sections" => Sections;
         "search-list-waiting" => Waiting;
         "search-list-problem" => Problem;
@@ -76,7 +79,7 @@ fn query(state: State) -> &'static str {
         State::Nothing => "containers/podman",
         State::Deep => "systemd restart",
         State::Link => LINK,
-        State::Hanging => "",
+        State::Mixed | State::Hanging => "",
     }
 }
 
@@ -113,6 +116,38 @@ fn clone(name: &str) -> SearchListRow {
     SearchListRow::new(format!("Clone {name}")).icon(IconName::FolderGit2)
 }
 
+/// Clones, each where it is on the disk: a path longer than its row.
+const CLONES: [(&str, &str); 3] = [
+    (
+        "podman-desktop/extension-bootc",
+        "~/Documents/projects/go/src/github.com/podman-desktop/extension-bootc",
+    ),
+    (
+        "podman-container-tools/podman",
+        "~/Documents/projects/go/src/github.com/podman-container-tools/podman",
+    ),
+    ("kubernetes-sigs/kind", "~/go/src/sigs.k8s.io/kind"),
+];
+
+/// A picker's rows, each led by something else: an icon, a source's smaller mark. Their titles
+/// line up; the paths are cut in their middle, so the name at their end shows.
+fn mixed() -> Vec<SearchListRow> {
+    let scratch = SearchListRow::new("Scratch folder")
+        .icon(IconName::Folder)
+        .checked(true)
+        .label("Scratch folder, current");
+    let clones = CLONES.iter().map(|(name, path)| {
+        SearchListRow::new(*name)
+            .detail(*path)
+            .detail_cut(Cut::Middle)
+            .media(move |_, _| SourceMark::new(*name, samples::GITHUB))
+    });
+    let action = SearchListRow::new("Clone containers/crun")
+        .icon(IconName::Download)
+        .detail("On GitHub");
+    std::iter::once(scratch).chain(clones).chain([action]).collect()
+}
+
 /// The rows of `state`, how many there are in words, and the one the arrows are on.
 fn draw_list(state: State, list: SearchList) -> SearchList {
     let q = query(state);
@@ -122,6 +157,7 @@ fn draw_list(state: State, list: SearchList) -> SearchList {
             .rows(repositories())
             .rows([clone("podman-container-tools/podman")])
             .status("5 results"),
+        State::Mixed => list.rows(mixed()).status("5 results"),
         State::Sections => list
             .section(
                 SearchListSection::new("items")

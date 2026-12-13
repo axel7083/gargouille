@@ -8,7 +8,8 @@
 use std::rc::Rc;
 
 use gargouille_ui::{
-    Button, IconName, SearchList, SearchListEvent, SearchListLabels, SearchListRow, SearchListSection, SearchListState,
+    Button, Icon, IconName, IconSize, SearchList, SearchListEvent, SearchListLabels, SearchListRow, SearchListSection,
+    SearchListState,
 };
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
@@ -31,6 +32,8 @@ enum Kind {
     Failed,
     /// Flat: two results with the same title.
     Twins,
+    /// Flat: rows led by an icon and by a smaller mark.
+    Mixed,
 }
 
 struct Shell {
@@ -111,6 +114,13 @@ impl Render for Shell {
                     ),
                 )
             }
+            Kind::Mixed => list.rows([
+                SearchListRow::new("Scratch folder").icon(IconName::Folder),
+                SearchListRow::new("podman-desktop/podman-desktop")
+                    .media(|_, _| Icon::new(IconName::Github).size(IconSize::Sm))
+                    .detail("~/src/podman-desktop"),
+                SearchListRow::new("Clone containers/crun").icon(IconName::Download),
+            ]),
             Kind::Twins => list.rows([
                 SearchListRow::new("Bump dependencies").detail("podman-desktop#1"),
                 SearchListRow::new("Bump dependencies").detail("podman#2"),
@@ -457,4 +467,22 @@ fn hanging_its_results_are_no_lower_than_the_window(cx: &mut TestAppContext) {
             .bounds();
         assert!(option.bottom() <= window.viewport_size().height, "in sight: {option:?}");
     });
+}
+
+#[gpui_kit::test]
+fn titles_line_up_whatever_comes_before_them(cx: &mut TestAppContext) {
+    let (shell, cx) = open(Kind::Mixed, cx);
+    focus(&shell, cx);
+    let starts: Vec<_> = cx.update(|window, _| {
+        window
+            .find_all("title")
+            .iter()
+            .map(|title| title.bounds().left())
+            .collect()
+    });
+    assert_eq!(starts.len(), 3, "a title per row");
+    assert!(
+        starts.iter().all(|start| *start == starts[0]),
+        "an icon, a smaller mark: the titles start at the same place {starts:?}"
+    );
 }

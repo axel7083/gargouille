@@ -20,8 +20,8 @@ use gpui_kit::{
 
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, TypographyExt as _, Width};
 use crate::{
-    Button, ButtonVariant, Icon, IconName, Input, Item, ItemSize, Kbd, Label, ListBox, ListOption, ListScroll,
-    Skeleton, Spinner,
+    Button, ButtonVariant, Cut, Icon, IconName, IconSize, Input, Item, ItemSize, Kbd, Label, ListBox, ListOption,
+    ListScroll, Skeleton, Spinner,
 };
 
 /// Draws an element its owner gives: a row's mark, what shows when nothing matches.
@@ -317,6 +317,7 @@ pub struct SearchListRow {
     detail: Option<SharedString>,
     detail_matches: Vec<Range<usize>>,
     detail_icon: Option<IconName>,
+    detail_cut: Cut,
     media: Option<Draw>,
     shortcut: Option<Keystroke>,
     waiting: Option<SharedString>,
@@ -342,6 +343,7 @@ impl SearchListRow {
             detail: None,
             detail_matches: Vec::new(),
             detail_icon: None,
+            detail_cut: Cut::End,
             media: None,
             shortcut: None,
             waiting: None,
@@ -378,7 +380,17 @@ impl SearchListRow {
         self
     }
 
-    /// What it is, before it: an [`ItemMark`](crate::ItemMark), a source's mark.
+    /// Where its detail is cut when too long: at its end, unless told otherwise; in its middle
+    /// for a path, whose start and end tell it apart.
+    #[must_use]
+    pub fn detail_cut(mut self, cut: Cut) -> Self {
+        self.detail_cut = cut;
+        self
+    }
+
+    /// What it is, before it: an [`ItemMark`](crate::ItemMark), a source's mark. It sits in the
+    /// same room as an [`icon`](Self::icon), centred, so the titles of a list line up whatever
+    /// leads them.
     #[must_use]
     pub fn media<E: IntoElement>(mut self, media: impl Fn(&mut Window, &mut App) -> E + 'static) -> Self {
         self.media = Some(Rc::new(move |window, cx| media(window, cx).into_any_element()));
@@ -814,11 +826,13 @@ fn row_line(
     cx: &mut App,
 ) -> AnyElement {
     let muted = cx.theme().muted_foreground;
-    let title = div().min_w_0().truncate().typography(Typography::Sm).child(highlighted(
-        row.title.clone(),
-        &row.title_matches,
-        cx,
-    ));
+    let title = div()
+        .id("title")
+        .test_support()
+        .min_w_0()
+        .truncate()
+        .typography(Typography::Sm)
+        .child(highlighted(row.title.clone(), &row.title_matches, cx));
     let detail = row.detail.clone().map(|detail| {
         div()
             .min_w_0()
@@ -829,9 +843,8 @@ fn row_line(
             .typography(Typography::Sm)
             .children(row.detail_icon.map(|icon| Icon::new(icon).flex_shrink_0()))
             .child(
-                div()
-                    .min_w_0()
-                    .truncate()
+                row.detail_cut
+                    .apply(div())
                     .child(highlighted(detail, &row.detail_matches, cx)),
             )
     });
@@ -861,7 +874,17 @@ fn row_line(
         .label(row.label.clone())
         .title_element(title)
         .when_some(detail, Item::description_element)
-        .when_some(row.media.as_ref(), |item, media| item.media(media(window, cx)))
+        // One room before every title, an icon's: a smaller mark is centred in it.
+        .when_some(row.media.as_ref(), |item, media| {
+            item.media(
+                div()
+                    .flex_shrink_0()
+                    .w(IconSize::Md.space())
+                    .flex()
+                    .justify_center()
+                    .child(media(window, cx)),
+            )
+        })
         .when_some(trailing, Item::value_element)
         .on_click(move |_, _, cx| {
             state.update(cx, |_, cx| cx.emit(SearchListEvent::Confirm(result)));

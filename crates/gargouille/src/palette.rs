@@ -8,7 +8,7 @@
 //!   comment apart), and a row per connection to search its forge for the text.
 //! - Local first, the forges on demand: nothing goes over the network while typing. A forge is
 //!   searched ([`Engine::forge_search`]) when its row is chosen, and a pasted link to an item not
-//!   stored is read ([`Engine::fetch_item`]) when it is opened.
+//!   stored is read ([`Engine::read_item`]) when it is opened.
 //!
 //! Chosen, an item opens in a tab and a command runs, the palette closing and the focus going
 //! back where it was; a forge's search shows its answer in place, the focus staying in the field.
@@ -50,6 +50,11 @@ pub struct Palette {
     found: Option<PaletteResults>,
     /// The engine's search for `query`; replaced (so its answer dropped) at each change.
     searching: Option<Task<()>>,
+    /// Why the engine could not search for `query`.
+    failed: Option<SharedString>,
+    /// A result chosen while the engine searched for `query`: its place, chosen once it answers,
+    /// among what it found.
+    pending: Option<usize>,
     /// The forges searched for `query`, in the order chosen.
     forges: Vec<Forge>,
     /// The pasted link being read, or why it could not be.
@@ -119,7 +124,7 @@ impl Palette {
         let state = cx.new(|cx| SearchListState::new(text("palette.placeholder"), window, cx));
         let events = cx.subscribe_in(&state, window, |palette, _, event: &SearchListEvent, window, cx| {
             match event {
-                SearchListEvent::Query(query) => palette.find(query.trim(), cx),
+                SearchListEvent::Query(query) => palette.find(query.trim(), window, cx),
                 SearchListEvent::Confirm(at) => palette.choose(*at, window, cx),
                 // The focus is already back where it was.
                 SearchListEvent::Dismiss => {}
@@ -134,6 +139,8 @@ impl Palette {
             query: String::new(),
             found: None,
             searching: None,
+            failed: None,
+            pending: None,
             forges: Vec::new(),
             link: None,
             _events: events,
@@ -153,13 +160,15 @@ impl Palette {
 
     /// `query` is typed: the stored items are searched for it, what was searched or read for the
     /// last text forgotten.
-    fn find(&mut self, query: &str, cx: &mut Context<Self>) {
+    fn find(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
         if query == self.query {
             return;
         }
         query.clone_into(&mut self.query);
         self.forges.clear();
         self.link = None;
+        self.failed = None;
+        self.pending = None;
         if query.is_empty() {
             self.found = None;
             self.searching = None;
@@ -168,9 +177,9 @@ impl Palette {
         }
         let asked = query.to_owned();
         let search = self.engine.palette_search(asked.clone());
-        self.searching = Some(cx.spawn(async move |palette, cx| {
+        self.searching = Some(cx.spawn_in(window, async move |palette, cx| {
             let found = search.await;
-            let _ = palette.update(cx, |palette, cx| {
+            let _ = palette.update_in(cx, |palette, window, cx| {
                 if palette.query != asked {
                     return;
                 }
@@ -180,7 +189,15 @@ impl Palette {
                     Err(error) => {
                         tracing::warn!("the palette's search failed: {error}");
                         palette.found = None;
+                        palette.failed = Some(
+                            rust_i18n::t!("palette.status.search_failed", error = error.to_string())
+                                .into_owned()
+                                .into(),
+                        );
                     }
+                }
+                if let Some(at) = palette.pending.take() {
+                    palette.choose(at, window, cx);
                 }
                 cx.notify();
             });
@@ -190,6 +207,11 @@ impl Palette {
 
     /// The `at`-th result is chosen: an item opens, a command runs, a forge is searched.
     fn choose(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // What shows is what the last text found: chosen once the engine answers for this one.
+        if self.searching.is_some() {
+            self.pending = Some(at);
+            return;
+        }
         let Some(target) = self.results(window, cx).targets.into_iter().nth(at) else {
             return;
         };
@@ -205,7 +227,9 @@ impl Palette {
                     }
                 }
             }
-            Target::Open(key) => self.open(key, window, cx),
+            Target::Open(key) => self.open(&key, window, cx),
+            // Being read: once is enough.
+            Target::ReadLink(_) if matches!(self.link, Some(LinkRead::Reading(_))) => {}
             Target::ReadLink(key) => self.read_link(&key, window, cx),
             Target::Search(connection) => self.search(connection, cx),
         }
@@ -216,15 +240,17 @@ impl Palette {
         self.state.update(cx, |state, cx| state.dismiss(window, cx));
     }
 
-    /// Opens item `key` in a tab, the palette closed.
-    fn open(&self, key: ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens item `key` in a tab, the palette closed: the keys go to what opened.
+    fn open(&self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
         self.close(window, cx);
-        let _ = self.shell.update(cx, |shell, cx| shell.open_item(key, window, cx));
+        let _ = self
+            .shell
+            .update(cx, |shell, cx| shell.open_item_focused(key, window, cx));
     }
 
     /// Reads the linked item `key` from its source, then opens it; says why when it cannot.
     fn read_link(&mut self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
-        let read = self.engine.fetch_item(key.clone());
+        let read = self.engine.read_item(key.clone());
         let source = self.source_name(key);
         let asked = self.query.clone();
         self.link = Some(LinkRead::Reading(cx.spawn_in(window, async move |palette, cx| {
@@ -236,7 +262,7 @@ impl Palette {
                 match read {
                     Ok(Some(item)) => {
                         palette.link = None;
-                        palette.open(item.key, window, cx);
+                        palette.open(&item.key, window, cx);
                     }
                     Ok(None) => {
                         let why = rust_i18n::t!("palette.link.not_found", source = source);
@@ -405,6 +431,9 @@ impl Palette {
                 Asked::Found(_) => {}
             }
         }
+        if let Some(failed) = &self.failed {
+            status = failed.to_string();
+        }
         if matches!(self.link, Some(LinkRead::Reading(_))) {
             status = text("palette.status.reading").to_string();
         }
@@ -516,17 +545,26 @@ impl Palette {
                         .push(section.waiting(waiting.into_owned(), WAITING_ROWS));
                 }
                 Asked::Found(items) => {
-                    let section = items
-                        .iter()
-                        .fold(section.count(items.len().to_string()), |section, item| {
-                            // The forge's own matching is not said: the words typed, where they are.
-                            let marks = marks(&item.title, &words).unwrap_or_default();
-                            section.row(self.item_row(item, now).title_matches(marks))
-                        });
+                    // What is listed above it already (stored, found here too) is not again.
+                    let above = |item: &&Item| {
+                        self.found
+                            .as_ref()
+                            .is_some_and(|found| found.items.iter().any(|listed| listed.item.key == item.key))
+                    };
+                    let new: Vec<&Item> = items.iter().filter(|item| !above(item)).collect();
+                    let count = match items.len() - new.len() {
+                        0 => new.len().to_string(),
+                        listed => rust_i18n::t!("palette.forge.count", count = new.len(), above = listed).into_owned(),
+                    };
+                    let section = new.iter().fold(section.count(count), |section, item| {
+                        // The forge's own matching is not said: the words typed, where they are.
+                        let marks = marks(&item.title, &words).unwrap_or_default();
+                        section.row(self.item_row(item, now).title_matches(marks))
+                    });
                     results.sections.push(section);
                     results
                         .targets
-                        .extend(items.iter().map(|item| Target::Open(item.key.clone())));
+                        .extend(new.iter().map(|item| Target::Open(item.key.clone())));
                 }
                 Asked::Failed(why) => {
                     let (palette, connection) = (cx.weak_entity(), forge.connection.clone());

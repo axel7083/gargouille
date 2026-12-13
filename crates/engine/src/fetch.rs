@@ -7,6 +7,9 @@
 //! [`AT_ONCE`] reads at a time, and none through a connection not connected, whose quota is spent
 //! or that cannot be reached (another of the same host is asked instead; with none, the key is
 //! asked again later, not cached as missing).
+//!
+//! A read the user asks for (a pasted link opened: [`item_asked`]) is not bounded so: it is
+//! asked whatever was missed lately, and joins a read of the same key in flight.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
@@ -26,6 +29,8 @@ pub(crate) const MISS_FOR: Duration = Duration::from_mins(10);
 pub(crate) struct Fetches {
     slots: tokio::sync::Semaphore,
     state: Mutex<State>,
+    /// Told each time a read ends: who waits for a key being read looks again.
+    ended: tokio::sync::Notify,
 }
 
 #[derive(Default)]
@@ -77,6 +82,7 @@ impl Default for Fetches {
         Self {
             slots: tokio::sync::Semaphore::new(AT_ONCE),
             state: Mutex::default(),
+            ended: tokio::sync::Notify::new(),
         }
     }
 }
@@ -85,11 +91,17 @@ impl Fetches {
     /// Whether `key` may be read now: not being read, not missed lately. When it may, it is
     /// being read until [`Fetches::end`].
     fn begin(&self, key: &ItemKey) -> bool {
+        self.begin_as(key, false)
+    }
+
+    /// Whether `key` may be read now: not being read and, unless the user `asked` for it, not
+    /// missed lately. When it may, it is being read until [`Fetches::end`].
+    fn begin_as(&self, key: &ItemKey, asked: bool) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.reading.contains(key) {
             return false;
         }
-        if state.missed.get(key).is_some_and(|at| at.elapsed() < MISS_FOR) {
+        if !asked && state.missed.get(key).is_some_and(|at| at.elapsed() < MISS_FOR) {
             return false;
         }
         state.missed.remove(key);
@@ -134,6 +146,8 @@ impl Fetches {
             state.missed.retain(|_, at| now.duration_since(*at) < MISS_FOR);
             state.missed.insert(key.clone(), now);
         }
+        drop(state);
+        self.ended.notify_waiters();
     }
 }
 
@@ -159,6 +173,31 @@ pub(crate) async fn item(shared: &Shared, key: ItemKey) -> Result<Option<Item>> 
     if !shared.fetches.begin(&key) {
         return Ok(None);
     }
+    read_begun(shared, key).await
+}
+
+/// Item `key`, as the user asked for it (a pasted link opened): stored, or read from its source
+/// and stored, whatever was missed lately; while it is being read, once that read ends. `None`
+/// when no connection reads it, its source does not have it, or its connection is limited now.
+pub(crate) async fn item_asked(shared: &Shared, key: ItemKey) -> Result<Option<Item>> {
+    loop {
+        let ended = shared.fetches.ended.notified();
+        let mut ended = std::pin::pin!(ended);
+        // Told of every read ending from here on, before looking.
+        ended.as_mut().enable();
+        let lookup = key.clone();
+        if let Some(item) = shared.store(move |store| store.read(|r| r.item(&lookup))).await? {
+            return Ok(Some(item));
+        }
+        if shared.fetches.begin_as(&key, true) {
+            return read_begun(shared, key).await;
+        }
+        ended.await;
+    }
+}
+
+/// Reads `key`, whose read [`Fetches::begin_as`] let begin, and ends it.
+async fn read_begun(shared: &Shared, key: ItemKey) -> Result<Option<Item>> {
     let read = read(shared, &key).await;
     let missed = match &read {
         Ok(Read::Stored(item)) => item.key != key,

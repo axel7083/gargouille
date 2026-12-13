@@ -68,6 +68,8 @@ struct Fake {
     search: Mutex<Option<Result<Vec<Item>, String>>>,
     /// The texts searched, in order.
     searched: Mutex<Vec<String>>,
+    /// What the next lookup by key fails with, once.
+    refuse_lookup: Mutex<Option<String>>,
     /// The repositories it lists, for the clone picker.
     repositories: Mutex<Vec<String>>,
     /// The checks a live read answers while one runs; none read live when unset.
@@ -337,7 +339,13 @@ impl Connector for FakeConnector {
         query: &'a gargouille_source::Lookup,
     ) -> BoxFuture<'a, gargouille_source::Result<Vec<Item>>> {
         let key = match query {
-            gargouille_source::Lookup::Reference(key) => key,
+            gargouille_source::Lookup::Reference(key) => {
+                if let Some(why) = self.0.refuse_lookup.lock().unwrap().take() {
+                    self.0.looked_up.lock().unwrap().push(key.clone());
+                    return Box::pin(async move { Err(gargouille_source::Error::Other(why)) });
+                }
+                key
+            }
             gargouille_source::Lookup::Search(text) => {
                 self.0.searched.lock().unwrap().push(text.clone());
                 let answer = self.0.search.lock().unwrap().clone();
@@ -20290,7 +20298,22 @@ fn the_open_item_s_actions_are_commands_while_it_is_open(cx: &mut TestAppContext
         .unwrap();
     wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
 
-    palette_find(cx, window, "done");
+    // Nothing typed, the first result is no write: the item's commands follow the app's.
+    palette_find(cx, window, "");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let rows = palette_rows(window, "commands");
+        assert_eq!(rows[0], "Go to the inbox", "{rows:?}");
+        assert!(rows.contains(&"Done, acme/widget#1".to_owned()), "{rows:?}");
+        assert!(rows.contains(&"Close the tab".to_owned()), "{rows:?}");
+        assert!(
+            !rows.contains(&"Next tab".to_owned()),
+            "one tab: nowhere to go {rows:?}"
+        );
+    })
+    .unwrap();
+    cx.simulate_input(window, "done");
+    cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
@@ -20410,8 +20433,8 @@ fn the_forges_are_searched_only_when_chosen_and_what_they_find_opens(cx: &mut Te
     .unwrap();
     assert!(fake.searched.lock().unwrap().is_empty(), "nothing asked while typing");
 
-    cx.update_window(window, |_, window, cx| window.click("palette-forges-0", cx))
-        .unwrap();
+    // Its only result: Enter chooses it.
+    cx.simulate_keystrokes(window, "enter");
     wait_until(cx, window, |window, _| !palette_rows(window, "forge-fake").is_empty());
     assert_eq!(*fake.searched.lock().unwrap(), ["crash"], "asked once chosen");
     cx.update_window(window, |_, window, _| {
@@ -20453,4 +20476,114 @@ fn a_forge_search_that_fails_says_why_and_tries_again(cx: &mut TestAppContext) {
     click_palette_button(cx, window, "Try again");
     wait_until(cx, window, |window, _| !palette_rows(window, "forge-fake").is_empty());
     assert_eq!(*fake.searched.lock().unwrap(), ["crash", "crash"]);
+}
+
+/// Whether what has the focus is within `id`.
+fn focus_within(window: &Window, id: &str) -> bool {
+    let id = gpui_kit::ElementId::from(id.to_owned());
+    window
+        .elements()
+        .iter()
+        .any(|element| element.focused() == Some(true) && element.path().contains(&id))
+}
+
+#[gpui_kit::test]
+fn enter_before_the_search_answers_opens_what_the_text_typed_finds(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let mut cold = entry(2, Reason::Mention);
+    cold.item.title = "Cache is cold".into();
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), cold];
+    let window = open_with_palette(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
+
+    palette_find(cx, window, "cache");
+    wait_until(cx, window, |window, _| palette_rows(window, "items").len() == 1);
+    // A new text, and Enter at once: what it finds opens, not what the last one found.
+    cx.simulate_keystrokes(window, "escape");
+    cx.simulate_input(window, "acme/widget#1");
+    cx.simulate_keystrokes(window, "enter");
+    wait_until(cx, window, |window, _| !window.find_all_by_role(Role::Tab).is_empty());
+    assert_eq!(tabs(cx, window), [("acme/widget#1".to_owned(), true)]);
+}
+
+#[gpui_kit::test]
+fn an_item_opened_from_the_palette_takes_the_keys_and_escape_gives_them_back(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    let window = open_with_palette(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+
+    palette_find(cx, window, "acme/widget#1");
+    wait_until(cx, window, |window, _| !palette_rows(window, "items").is_empty());
+    cx.simulate_keystrokes(window, "enter");
+    wait_until(cx, window, |window, _| focus_within(window, "start-composer"));
+
+    // A click into the field, then Escape: the keys go back to the composer.
+    cx.update_window(window, |_, window, cx| window.click(child("palette", "field"), cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(palette_open(window), "the click opened it");
+    })
+    .unwrap();
+    cx.simulate_keystrokes(window, "escape");
+    wait_until(cx, window, |window, _| {
+        !palette_open(window) && focus_within(window, "start-composer")
+    });
+}
+
+#[gpui_kit::test]
+fn a_link_that_could_not_be_read_is_read_again_by_try_again(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    fake.found.lock().unwrap().push(entry(7, Reason::Mention).item);
+    *fake.refuse_lookup.lock().unwrap() = Some("the forge is down".into());
+    let window = open_with_palette(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+
+    palette_find(cx, window, "https://example.com/acme/widget/pull/7");
+    wait_until(cx, window, |window, _| !palette_rows(window, "link").is_empty());
+    cx.simulate_keystrokes(window, "enter");
+    wait_until(cx, window, |window, _| {
+        window
+            .find_all_by_role(Role::ListBoxOption)
+            .iter()
+            .any(|line| line.label().is_some_and(|said| said.contains("the forge is down")))
+    });
+    click_palette_button(cx, window, "Try again");
+    wait_until(cx, window, |window, _| {
+        window
+            .find_all_by_role(Role::Tab)
+            .iter()
+            .any(|tab| tab.label() == Some("acme/widget#7"))
+    });
+    assert_eq!(*fake.looked_up.lock().unwrap(), [key(7), key(7)], "asked again");
+}
+
+#[gpui_kit::test]
+fn a_forge_s_results_leave_out_the_items_listed_above_them(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let mut stored = entry(3, Reason::Mention);
+    stored.item.title = "Crash in the parser".into();
+    *fake.entries.lock().unwrap() = vec![stored.clone()];
+    let mut far = entry(40, Reason::Mention).item;
+    far.title = "Crash on start".into();
+    *fake.search.lock().unwrap() = Some(Ok(vec![stored.item, far]));
+    let window = open_with_palette(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(3)).is_some());
+
+    palette_find(cx, window, "crash");
+    wait_until(cx, window, |window, _| !palette_rows(window, "forges").is_empty());
+    cx.update_window(window, |_, window, cx| window.click("palette-forges-0", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| !palette_rows(window, "forge-fake").is_empty());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(palette_rows(window, "items"), ["acme/widget#3, Crash in the parser"]);
+        assert_eq!(
+            palette_rows(window, "forge-fake"),
+            ["acme/widget#40, Crash on start"],
+            "listed once"
+        );
+    })
+    .unwrap();
 }

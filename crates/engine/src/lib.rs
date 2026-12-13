@@ -867,6 +867,15 @@ impl Engine {
         self.spawn(move |shared| Box::pin(async move { fetch::item(&shared, key).await }))
     }
 
+    /// Item `key` as the user asked for it (a pasted link opened in the palette): stored, or read
+    /// from its source and stored, as [`Engine::fetch_item`] reads, but asked whatever failed or
+    /// was not found lately, and joining a read of the same key in flight rather than refused by
+    /// it. `None` when no connection reads it, its source does not have it, or its connection's
+    /// quota is spent or it is unreachable now.
+    pub fn read_item(&self, key: ItemKey) -> Handle<Option<Item>> {
+        self.spawn(move |shared| Box::pin(async move { fetch::item_asked(&shared, key).await }))
+    }
+
     /// The command palette's search over items, `text` as typed or pasted (#686), the best first
     /// and [`PALETTE_ITEMS`] at most:
     ///

@@ -63,11 +63,11 @@ pub(crate) fn keys_of(window: &Window, action: &dyn Action) -> Option<Keystroke>
 }
 
 impl Shell {
-    /// The commands, in the palette's order: what the open item can do now, then the app's: the
-    /// rail's places in its order, a new session, the side panel, the tabs (while some are open),
-    /// quitting.
+    /// The commands, in the palette's order: the app's (the rail's places in its order, a new
+    /// session, the side panel, the tabs while some are open, quitting), then what the open item
+    /// can do now. The first is never a write: Enter at once only goes somewhere.
     pub(crate) fn commands(&self, window: &Window, cx: &App) -> Vec<Command> {
-        let mut commands = self.item_commands(cx);
+        let mut commands = Vec::new();
         for place in Place::RAIL {
             let mut command = Command::app(
                 text(&format!("command.place.{}", place.id())),
@@ -98,8 +98,9 @@ impl Shell {
             &crate::ToggleSidePanel,
             window,
         ));
-        if self.tabs.active().is_some() {
-            let tabs = text("command.group.tabs");
+        let tabs = text("command.group.tabs");
+        // Another tab to go to.
+        if self.tabs.len() > 1 {
             commands.extend([
                 Command::app(
                     text("command.tab.next"),
@@ -115,14 +116,16 @@ impl Shell {
                     &crate::PreviousTab,
                     window,
                 ),
-                Command::app(
-                    text("command.tab.close"),
-                    tabs,
-                    IconName::Close,
-                    &crate::CloseTab,
-                    window,
-                ),
             ]);
+        }
+        if self.tabs.active().is_some() {
+            commands.push(Command::app(
+                text("command.tab.close"),
+                tabs,
+                IconName::Close,
+                &crate::CloseTab,
+                window,
+            ));
         }
         commands.push(Command::app(
             text("menu.quit"),
@@ -131,6 +134,7 @@ impl Shell {
             &crate::Quit,
             window,
         ));
+        commands.extend(self.item_commands(cx));
         commands
     }
 

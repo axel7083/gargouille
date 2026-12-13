@@ -720,6 +720,20 @@ impl Shell {
         }
     }
 
+    /// Opens `key` in a tab (or brings its tab forward), the keys in its composer: where its
+    /// conversation starts, or its conversation's.
+    pub(crate) fn open_item_focused(&mut self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_item(key.clone(), window, cx);
+        let composer = self.item_tab(key).map(|tab| match &tab.conversation {
+            Some(conversation) => conversation.panel.read(cx).composer().clone(),
+            None => tab.start.composer.clone(),
+        });
+        if let Some(composer) = composer {
+            let focus = composer.read(cx).input().read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+    }
+
     /// The conversation of session `key`, when a tab shows it.
     fn conversation_of(&self, key: SessionKey) -> Option<&Conversation> {
         self.tabs

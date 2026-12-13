@@ -2562,3 +2562,7 @@ palette.status.failed:
   en: ", %{source} failed"
 palette.status.reading:
   en: Reading the link
+palette.forge.count:
+  en: "%{count} · %{above} above"
+palette.status.search_failed:
+  en: "Your items could not be searched: %{error}"

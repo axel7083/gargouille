@@ -2,7 +2,8 @@
 //! as Settings shows them: the folder new sessions about several items are made in
 //! (`[sessions] root`), the folders the user's own git clones are looked for in
 //! (`[sessions] clone_roots`), and how the windows look (`[appearance]`: the theme, the density,
-//! the text size, the code font and whether motion is reduced). Read at start, written by the
+//! the text size, the code font and whether motion is reduced), and the order an item's
+//! discussion reads in (`[discussion] order`). Read at start, written by the
 //! app when the user changes it; like every file of Gargouille's, it has a required `version`
 //! (docs/configuration.md).
 
@@ -39,6 +40,29 @@ pub struct AppSettings {
     pub clone_roots: Option<Vec<PathBuf>>,
     /// How every window looks.
     pub appearance: Appearance,
+    /// The order an item's discussion reads in, the comment editor on the side of the newest.
+    pub discussion_order: DiscussionOrder,
+}
+
+/// The order an item's discussion reads in: `[discussion] order`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiscussionOrder {
+    /// The newest comment first, under the editor: as a forge's timeline reads now.
+    #[default]
+    NewestFirst,
+    /// The oldest comment first, the editor under the newest.
+    OldestFirst,
+}
+
+impl DiscussionOrder {
+    /// As `settings.toml` writes it.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::NewestFirst => "newest-first",
+            Self::OldestFirst => "oldest-first",
+        }
+    }
 }
 
 /// How every window looks: `[appearance]`.
@@ -151,6 +175,7 @@ pub type AppSettingsFile = TomlFile<AppSettings>;
 struct File {
     sessions: Option<Sessions>,
     appearance: Option<AppearanceTable>,
+    discussion: Option<DiscussionTable>,
     /// Anything else (`version` included, read first): a newer version's additions, or a typo.
     #[serde(flatten)]
     other: toml::Table,
@@ -161,6 +186,14 @@ struct File {
 struct Sessions {
     root: Option<PathBuf>,
     clone_roots: Option<Vec<PathBuf>>,
+    #[serde(flatten)]
+    other: toml::Table,
+}
+
+/// Its `[discussion]` table.
+#[derive(Deserialize)]
+struct DiscussionTable {
+    order: Option<DiscussionOrder>,
     #[serde(flatten)]
     other: toml::Table,
 }
@@ -246,11 +279,19 @@ impl VersionedFile for AppSettings {
             }
             None => Appearance::default(),
         };
+        let discussion_order = match file.discussion {
+            Some(table) => {
+                warnings.extend(unknown_keys(Self::FILE, "discussion.", &table.other));
+                table.order.unwrap_or_default()
+            }
+            None => DiscussionOrder::default(),
+        };
         Ok((
             Self {
                 sessions_root: root,
                 clone_roots,
                 appearance,
+                discussion_order,
             },
             warnings,
         ))
@@ -292,6 +333,8 @@ impl VersionedFile for AppSettings {
             )
         });
         set_or_remove(document, "sessions", "clone_roots", clone_roots);
+        let order = (self.discussion_order != DiscussionOrder::default()).then(|| self.discussion_order.as_str());
+        set_or_remove(document, "discussion", "order", order.map(toml_edit::value));
     }
 }
 
@@ -522,6 +565,36 @@ mod tests {
     }
 
     #[test]
+    fn the_discussions_order_round_trips_and_newest_first_is_no_key() {
+        let (settings, warnings) = AppSettings::parse("version = 1\n[discussion]\norder = \"oldest-first\"\n").unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(settings.discussion_order, DiscussionOrder::OldestFirst);
+        assert_eq!(
+            settings.to_toml(),
+            "version = 1\n\n[discussion]\norder = \"oldest-first\"\n",
+            "a new key: the version stays"
+        );
+        assert_eq!(AppSettings::parse(&settings.to_toml()).unwrap().0, settings);
+        assert_eq!(
+            AppSettings::default().discussion_order,
+            DiscussionOrder::NewestFirst,
+            "as a forge's timeline reads now"
+        );
+        let (newest, _) = AppSettings::parse("version = 1\n[discussion]\norder = \"newest-first\"\n").unwrap();
+        assert_eq!(
+            newest.to_toml(),
+            "version = 1\n",
+            "the default is no key, its table gone"
+        );
+        let (unknown, warnings) = AppSettings::parse("version = 1\n[discussion]\nfolded = true\n").unwrap();
+        assert_eq!(unknown, AppSettings::default());
+        assert_eq!(
+            warnings,
+            ["settings.toml: `discussion.folded` is unknown to this version, left out"]
+        );
+    }
+
+    #[test]
     fn the_text_sizes_are_the_kits_and_the_default_is_its_base() {
         assert_eq!(
             f32::from(DEFAULT_TEXT_SIZE),
@@ -546,6 +619,8 @@ mod tests {
             "version = 1\n[appearance]\ncode_font = \"\"\n",
             "version = 1\n[appearance]\ncode_font = 1\n",
             "version = 1\n[appearance]\nreduce_motion = \"yes\"\n",
+            "version = 1\n[discussion]\norder = \"by-votes\"\n",
+            "version = 1\ndiscussion = \"oldest-first\"\n",
         ] {
             assert!(matches!(AppSettings::parse(text), Err(Refused::Invalid(_))), "{text}");
         }

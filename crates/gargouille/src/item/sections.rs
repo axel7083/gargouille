@@ -25,6 +25,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, TestSupportExt as _, div};
 
 use super::actions::{ActionShown, CheckMenu, Entry};
+use crate::app_settings::DiscussionOrder;
 use crate::text;
 
 /// The description lines shown (blank ones aside); the rest is in the browser.
@@ -748,8 +749,12 @@ pub(crate) struct Extras {
     pub(crate) checks: Option<AnyElement>,
     /// A tool at the end of the reviews' title.
     pub(crate) reviews: Option<AnyElement>,
-    /// The comment editor, at the top of the discussion.
+    /// The comment editor, on the side of the discussion's newest comment.
     pub(crate) editor: Option<AnyElement>,
+    /// The order the discussion reads in.
+    pub(crate) order: DiscussionOrder,
+    /// What chooses that order, at the end of the discussion's title.
+    pub(crate) order_toggles: Option<AnyElement>,
     /// The newest comment the user saw: the ones said after it came while the discussion was
     /// read, and are not drawn yet. `None`: all are drawn.
     pub(crate) seen: Option<Timestamp>,
@@ -782,6 +787,10 @@ pub(crate) fn render(index: usize, part: &Part, extras: &mut Extras, cx: &App) -
         Part::Rules(rules) => render_rules(rules),
         Part::Discussion(comments) => render_discussion(
             comments,
+            Order {
+                order: extras.order,
+                toggles: extras.order_toggles.take(),
+            },
             extras.seen,
             extras.editor.take(),
             extras.reply.as_ref(),
@@ -969,27 +978,40 @@ fn reviewer_group(id: &'static str, label: &str, prefix: &str, rows: &[ReviewSho
     }))
 }
 
-/// The conversation as a forge's timeline reads now: `editor` on top, then `comments` (given
-/// oldest first) newest first, each replied to with `reply`; the ones said after `seen` are not
-/// drawn, `show_held` at the end of its title draws them. Its title counts them all. A comment's
-/// id is its place from the oldest, so one that comes later moves no other's (one taken away
-/// does). Each folds and opens with `fold`, a folded one drawn on one line. Drawn for the editor
-/// alone when nobody said anything yet.
+/// The order a discussion reads in, and what chooses it (at the end of its title).
+pub(crate) struct Order {
+    pub(crate) order: DiscussionOrder,
+    pub(crate) toggles: Option<AnyElement>,
+}
+
+/// The conversation: `comments` (given oldest first) in `order`, `editor` on the side of the
+/// newest (on top newest first, as a forge's timeline reads now; under them oldest first), each
+/// replied to with `reply`. The ones said after `seen` are not drawn: `show_held` draws them, where
+/// they will come (at the end of the title newest first, above the editor oldest first). Its title
+/// counts them all and ends with what chooses the order. A comment's id is its place from the
+/// oldest, so one that comes later moves no other's (one taken away does). Each folds and opens
+/// with `fold`, a folded one drawn on one line. Drawn for the editor alone when nobody said
+/// anything yet.
 pub(crate) fn render_discussion(
     comments: &[CommentShown],
+    order: Order,
     seen: Option<Timestamp>,
     editor: Option<AnyElement>,
     reply: Option<&ReplyHandler>,
     fold: Option<&FoldHandler>,
     show_held: Option<AnyElement>,
 ) -> AnyElement {
+    let Order { order, toggles } = order;
     let count = comments.len();
-    let drawn = comments
+    let mut drawn: Vec<(usize, &CommentShown)> = comments
         .iter()
         .enumerate()
-        .rev()
-        .filter(|(_, comment)| seen.is_none_or(|seen| comment.at <= seen));
-    let comments = drawn.map(|(index, comment)| {
+        .filter(|(_, comment)| seen.is_none_or(|seen| comment.at <= seen))
+        .collect();
+    if order == DiscussionOrder::NewestFirst {
+        drawn.reverse();
+    }
+    let comments = drawn.into_iter().map(|(index, comment)| {
         let id = format!("comment-{index}");
         let mut view = gargouille_ui::Comment::new(ElementId::Name(id.clone().into()), comment.author.clone())
             .size(ControlSize::Sm)
@@ -1037,15 +1059,29 @@ pub(crate) fn render_discussion(
             view
         }
     });
+    // The editor on the side of the newest comment, what came waiting between them: above it
+    // newest first (the button in the title, right above), under it oldest first.
+    let (content, show_in_title) = match order {
+        DiscussionOrder::NewestFirst => (column(Space::Md).children(editor).children(comments), show_held),
+        DiscussionOrder::OldestFirst => (
+            column(Space::Md)
+                .children(comments)
+                .children(show_held.map(|show| div().flex().child(show)))
+                .children(editor),
+            None,
+        ),
+    };
     let section = section(
         "item-discussion",
         "section.discussion",
         (count > 0).then_some(count),
-        column(Space::Md).children(editor).children(comments),
+        content,
     );
-    match show_held {
-        Some(show) => section.trailing(show),
-        None => section,
+    let tools: Vec<AnyElement> = show_in_title.into_iter().chain(toggles).collect();
+    if tools.is_empty() {
+        section
+    } else {
+        section.trailing(div().flex().items_center().gap(Space::Xs).children(tools))
     }
     .into_any_element()
 }

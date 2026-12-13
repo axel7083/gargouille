@@ -674,6 +674,12 @@ item.event.added:
   en: "%{who} added %{value} to %{field}"
 item.event.removed:
   en: "%{who} removed %{value} from %{field}"
+item.comments.order:
+  en: "Order of the discussion"
+item.comments.order.newest_first:
+  en: "Newest first"
+item.comments.order.oldest_first:
+  en: "Oldest first"
 item.more:
   en: "More"
 item.copy_link:

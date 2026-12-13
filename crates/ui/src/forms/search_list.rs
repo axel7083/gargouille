@@ -17,7 +17,7 @@ use gpui_kit::{
     Pixels, Role, SharedString, StyledText, Subscription, TestSupportExt as _, WeakFocusHandle, Window, deferred, div,
 };
 
-use crate::tokens::{ActiveDensity as _, ControlSize, Row, Space, Typography, TypographyExt as _, Width};
+use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, TypographyExt as _, Width};
 use crate::{
     Button, ButtonVariant, Icon, IconName, Input, Item, ItemSize, Kbd, Label, ListBox, ListOption, ListScroll,
     Skeleton, Spinner,
@@ -35,26 +35,50 @@ const MAX_ROWS: u16 = 10;
 /// What happens in a [`SearchListState`], for its owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SearchListEvent {
-    /// The text in the field changed: what to find.
+    /// The text in the field changed (typed, set, emptied): what to find.
     Query(SharedString),
     /// A result was chosen (Enter, a click): its place among the results, in order, from 0.
     Confirm(usize),
-    /// The field was left with Escape: the results closed, the field emptied, the focus back
-    /// where it was before.
+    /// The field was left with Escape: the results closed, the field empty, the focus back
+    /// where it was before [`SearchListState::focus`].
     Dismiss,
 }
 
-/// The field of a [`SearchList`]: what is typed in it, whether its results are open, the result
-/// the arrows are on, and where the focus was before it.
+/// What the arrows can be on: a result (its place among the results), or a section's Try
+/// again. Each on its line of the list.
+#[derive(Clone)]
+enum Target {
+    Result { line: usize, at: usize },
+    Retry { line: usize, press: Press },
+}
+
+impl Target {
+    fn line(&self) -> usize {
+        match self {
+            Self::Result { line, .. } | Self::Retry { line, .. } => *line,
+        }
+    }
+}
+
+/// The field of a [`SearchList`]: what is typed in it, whether its results are open, what the
+/// arrows are on, and where the focus was before it.
 ///
 /// Its results open as the field takes the focus or its text changes, and close as the focus
-/// leaves it (the focus stays where it went) or with Escape (the focus goes back where it was).
+/// leaves the list (the focus stays where it went) or with Escape. The first Escape empties a
+/// field that is not; the next leaves, the focus back where it was before
+/// [`focus`](Self::focus). A field the pointer put the focus in has no such place: its owner
+/// puts the focus where it belongs on [`SearchListEvent::Dismiss`].
 pub struct SearchListState {
     input: Entity<InputState>,
+    /// The whole list's: its results and their buttons are within, the field too.
+    root: FocusHandle,
     open: bool,
-    selected: Option<usize>,
-    /// How many results there are, as they last drew.
-    options: usize,
+    /// What the arrows are on, among the targets.
+    cursor: Option<usize>,
+    /// What the arrows go through, as the list last drew.
+    targets: Rc<[Target]>,
+    /// Whether the result the arrows are on is said: once they moved, not while typing.
+    announce: bool,
     back: Option<WeakFocusHandle>,
     scroll: ListScroll,
     _subscriptions: Vec<Subscription>,
@@ -66,7 +90,7 @@ impl std::fmt::Debug for SearchListState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SearchListState")
             .field("open", &self.open)
-            .field("selected", &self.selected)
+            .field("cursor", &self.cursor)
             .finish_non_exhaustive()
     }
 }
@@ -76,29 +100,31 @@ impl SearchListState {
     pub fn new(placeholder: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let placeholder = placeholder.into();
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        let subscription = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| match event {
+        let root = cx.focus_handle();
+        let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| match event {
             InputEvent::Change => {
                 this.open = true;
-                this.selected = Some(0);
-                this.scroll.reveal(0);
-                cx.emit(SearchListEvent::Query(input.read(cx).value().clone()));
-                cx.notify();
+                this.changed(cx);
             }
             InputEvent::Focus => {
                 this.open = true;
-                this.selected = this.selected.or(Some(0));
+                this.cursor = this.cursor.or(Some(0));
                 cx.notify();
             }
             InputEvent::Blur | InputEvent::PressEnter { .. } => {}
         });
-        // Its results close as the focus leaves the field; the focus stays where it went.
-        let field = input.read(cx).focus_handle(cx);
-        let left = cx.on_focus_out(&field, window, |this, _, window, cx| {
+        // A press on the list itself, not on a result or a button: the field keeps the keys.
+        let inside = cx.on_focus(&root, window, |this, window, cx| {
+            this.input.update(cx, |input, cx| input.focus(window, cx));
+        });
+        // Its results close as the focus leaves the list (a Try again keeps them); the focus
+        // stays where it went.
+        let left = cx.on_focus_out(&root, window, |this, _, window, cx| {
             // Told while the frame is drawn, when a change does not ask for another: closed
             // right after it, so the results go at once, unless the focus came back.
-            let field = this.focus_handle(cx);
+            let root = this.root.clone();
             cx.defer_in(window, move |this, window, cx| {
-                if field.contains_focused(window, cx) {
+                if root.contains_focused(window, cx) {
                     return;
                 }
                 this.open = false;
@@ -108,25 +134,34 @@ impl SearchListState {
         });
         Self {
             input,
+            root,
             open: false,
-            selected: None,
-            options: 0,
+            cursor: None,
+            targets: Rc::from([]),
+            announce: false,
             back: None,
             scroll: ListScroll::new(),
-            _subscriptions: vec![subscription, left],
+            _subscriptions: vec![subscription, inside, left],
         }
+    }
+
+    /// The text changed: the arrows back on the first result, its owner told.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.cursor = Some(0);
+        self.announce = false;
+        self.scroll.reveal(0);
+        cx.emit(SearchListEvent::Query(self.query(cx)));
+        cx.notify();
     }
 
     /// Puts the focus in the field, its results open; Escape brings it back where it is now.
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let field = self.input.read(cx).focus_handle(cx);
-        let now = window.focused(cx).filter(|focused| *focused != field);
-        if let Some(now) = now {
-            self.back = Some(now.downgrade());
+        if !self.root.contains_focused(window, cx) {
+            self.back = window.focused(cx).map(|now| now.downgrade());
         }
         self.input.update(cx, |input, cx| input.focus(window, cx));
         self.open = true;
-        self.selected = self.selected.or(Some(0));
+        self.cursor = self.cursor.or(Some(0));
         cx.notify();
     }
 
@@ -140,10 +175,11 @@ impl SearchListState {
         self.input.read(cx).value().clone()
     }
 
-    /// Replaces what is typed (as a paste would): its owner hears of it.
+    /// Replaces what is typed (a pasted link the app puts there): its owner hears of it.
     pub fn set_query(&mut self, text: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.into();
         self.input.update(cx, |input, cx| input.set_value(text, window, cx));
+        self.changed(cx);
     }
 
     /// Whether its results are open: a [`SearchList::hanging`] draws them only then.
@@ -152,76 +188,111 @@ impl SearchListState {
         self.open
     }
 
-    /// The result the arrows are on, by its place among the results.
-    #[must_use]
-    pub fn selected(&self) -> Option<usize> {
-        self.selected
-            .filter(|_| self.options > 0)
-            .map(|at| at.min(self.options - 1))
+    /// The target the arrows are on, kept among those drawn.
+    fn current(&self) -> Option<(usize, &Target)> {
+        let last = self.targets.len().checked_sub(1)?;
+        let at = self.cursor?.min(last);
+        Some((at, &self.targets[at]))
     }
 
-    /// Opens or closes its results, whatever the focus: for a story or a test.
+    /// The result the arrows are on, by its place among the results; none when they are on a
+    /// Try again.
+    #[must_use]
+    pub fn selected(&self) -> Option<usize> {
+        match self.current()?.1 {
+            Target::Result { at, .. } => Some(*at),
+            Target::Retry { .. } => None,
+        }
+    }
+
+    /// Opens or closes its results, whatever the focus.
+    #[doc(hidden)]
     pub fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.open == open {
             return;
         }
         self.open = open;
         if open {
-            self.selected = self.selected.or(Some(0));
+            self.cursor = self.cursor.or(Some(0));
         }
         cx.notify();
     }
 
-    /// Puts the arrows on the result at `at`.
+    /// Puts the arrows on the result at `at`, its place among the results.
     pub fn select(&mut self, at: usize, cx: &mut Context<Self>) {
-        if self.selected == Some(at) {
+        let found = self
+            .targets
+            .iter()
+            .position(|target| matches!(target, Target::Result { at: result, .. } if *result == at));
+        // Before the list drew: on the result's place, put right as it draws.
+        let cursor = found.unwrap_or(at);
+        if self.cursor == Some(cursor) {
             return;
         }
-        self.selected = Some(at);
-        self.scroll.reveal(at);
+        self.cursor = Some(cursor);
+        if let Some(target) = self.targets.get(cursor) {
+            self.scroll.reveal(target.line());
+        }
         cx.notify();
     }
 
-    /// Moves the arrows by `by` results, opening the results if they were closed.
+    /// What the list drew: the arrows stay among its targets.
+    fn drew(&mut self, targets: Rc<[Target]>) {
+        self.targets = targets;
+    }
+
+    /// Moves the arrows by `by`, opening the results if they were closed.
     fn step(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
-        if self.options == 0 {
+        let Some(last) = self.targets.len().checked_sub(1) else {
             return false;
-        }
-        let to = match self.selected() {
-            Some(at) if self.open => at.saturating_add_signed(by).min(self.options - 1),
+        };
+        let to = match self.current() {
+            Some((at, _)) if self.open => at.saturating_add_signed(by).min(last),
             // Closed, the first press opens them where the arrows were.
-            Some(at) => at,
+            Some((at, _)) => at,
             None => 0,
         };
         self.open = true;
-        self.selected = Some(to);
-        self.scroll.reveal(to);
+        self.cursor = Some(to);
+        self.announce = true;
+        self.scroll.reveal(self.targets[to].line());
         cx.notify();
         true
     }
 
-    /// Chooses the result at `at`, or with none given the one the arrows are on while the
-    /// results are open.
-    fn confirm(&mut self, at: Option<usize>, cx: &mut Context<Self>) -> bool {
-        let at = match at {
-            Some(at) => Some(at),
-            None if self.open => self.selected(),
-            None => None,
-        };
-        let Some(at) = at.filter(|at| *at < self.options) else {
+    /// Chooses what the arrows are on while the results are open: a result, or a Try again.
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.open {
             return false;
-        };
-        cx.emit(SearchListEvent::Confirm(at));
+        }
+        match self.current().map(|(_, target)| target.clone()) {
+            Some(Target::Result { at, .. }) => cx.emit(SearchListEvent::Confirm(at)),
+            Some(Target::Retry { press, .. }) => press(window, cx),
+            None => return false,
+        }
         true
     }
 
-    /// Closes its results, empties the field and brings the focus back where it was before it
-    /// (Escape).
+    /// Escape: empties the field first, then leaves.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.query(cx).is_empty() {
+            self.dismiss(window, cx);
+        } else {
+            self.input.update(cx, |input, cx| input.set_value("", window, cx));
+            self.changed(cx);
+        }
+    }
+
+    /// Closes its results, empties the field and brings the focus back where it was before
+    /// [`focus`](Self::focus).
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let back = self.back.take().and_then(|back| back.upgrade());
         self.open = false;
-        self.selected = None;
-        self.input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.cursor = None;
+        if !self.query(cx).is_empty() {
+            self.input.update(cx, |input, cx| input.set_value("", window, cx));
+            cx.emit(SearchListEvent::Query(SharedString::default()));
+        }
         if let Some(back) = back {
             window.focus(&back, cx);
         }
@@ -243,6 +314,7 @@ pub struct SearchListRow {
     media: Option<Draw>,
     shortcut: Option<Keystroke>,
     waiting: Option<SharedString>,
+    checked: bool,
 }
 
 impl std::fmt::Debug for SearchListRow {
@@ -267,6 +339,7 @@ impl SearchListRow {
             media: None,
             shortcut: None,
             waiting: None,
+            checked: false,
         }
     }
 
@@ -316,6 +389,14 @@ impl SearchListRow {
     #[must_use]
     pub fn shortcut(mut self, keystroke: Keystroke) -> Self {
         self.shortcut = Some(keystroke);
+        self
+    }
+
+    /// Whether it is the current one, a check at its end: a picker's choice. Its
+    /// [`label`](Self::label) says so too.
+    #[must_use]
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
         self
     }
 
@@ -526,7 +607,7 @@ impl SearchList {
         self
     }
 
-    /// Adds results with no heading, after the sections: a flat list.
+    /// Adds results with no heading, after what was added before: a flat list.
     #[must_use]
     pub fn rows(mut self, rows: impl IntoIterator<Item = SearchListRow>) -> Self {
         let id = ElementId::Name(format!("{}-rows-{}", self.id, self.sections.len()).into());
@@ -621,21 +702,53 @@ fn height(line: Line, sections: &[SearchListSection], window: &Window, cx: &App)
     cx.density().row_height(row).to_pixels(window.rem_size())
 }
 
-/// What is said of the result the arrows are on (`selected`, among `options`, the places of the
-/// results among the `lines`): its name and place, "Go to the agents, 2 of 3".
-fn current(
+/// What the arrows go through, in order: the results, and the Try again of a section that
+/// failed. Its press puts the focus back in `field`, the keys with it.
+fn targets(sections: &[SearchListSection], lines: &[Line], field: Option<&FocusHandle>) -> Vec<Target> {
+    let mut results = 0;
+    lines
+        .iter()
+        .enumerate()
+        .filter_map(|(line, kind)| match *kind {
+            Line::Row(..) => {
+                results += 1;
+                Some(Target::Result { line, at: results - 1 })
+            }
+            Line::Problem(section) => {
+                let on_retry = sections.get(section)?.problem.as_ref()?.on_retry.clone();
+                let field = field.cloned();
+                let press: Press = Rc::new(move |window, cx| {
+                    on_retry(window, cx);
+                    if let Some(field) = &field {
+                        window.focus(field, cx);
+                    }
+                });
+                Some(Target::Retry { line, press })
+            }
+            Line::Heading(_) | Line::Waiting => None,
+        })
+        .collect()
+}
+
+/// What is said of the target the arrows are on (`cursor`, among `targets`): its name and
+/// place, "Go to the agents, 2 of 3", or a failed section's message and its Try again.
+fn said(
     sections: &[SearchListSection],
     lines: &[Line],
-    options: &[usize],
-    selected: Option<usize>,
+    targets: &[Target],
+    cursor: Option<usize>,
     labels: &SearchListLabels,
 ) -> Option<SharedString> {
-    let at = selected?;
-    let Line::Row(section, row) = *lines.get(*options.get(at)?)? else {
-        return None;
+    let at = cursor?;
+    let name = match *lines.get(targets.get(at)?.line())? {
+        Line::Row(section, row) => sections.get(section)?.rows.get(row)?.label.clone(),
+        Line::Problem(section) => {
+            let problem = sections.get(section)?.problem.as_ref()?;
+            format!("{}, {}", problem.message, problem.retry).into()
+        }
+        Line::Heading(_) | Line::Waiting => return None,
     };
-    let row = sections.get(section)?.rows.get(row)?;
-    Some(format!("{}, {}", row.label, (labels.position)(at + 1, options.len())).into())
+    Some(format!("{name}, {}", (labels.position)(at + 1, targets.len())).into())
 }
 
 /// A section's heading, its count, and what it waits for.
@@ -676,14 +789,20 @@ fn heading_line(section: &SearchListSection, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// One result, its place among them `position` of `count`.
-#[expect(clippy::too_many_arguments, reason = "a row's place, look and click, read together")]
-fn row_line(
-    id: &ElementId,
-    row: &SearchListRow,
+/// Where an option is among what the arrows go through, and whether they are on it.
+#[derive(Clone, Copy)]
+struct Place {
     position: usize,
     count: usize,
     selected: bool,
+}
+
+/// One result, the `result`-th, at `place`.
+fn row_line(
+    id: &ElementId,
+    row: &SearchListRow,
+    place: Place,
+    result: usize,
     state: &Entity<SearchListState>,
     window: &mut Window,
     cx: &mut App,
@@ -710,8 +829,8 @@ fn row_line(
                     .child(highlighted(detail, &row.detail_matches, cx)),
             )
     });
-    let trailing = match (&row.waiting, &row.shortcut) {
-        (Some(text), _) => Some(
+    let trailing = match (&row.waiting, row.checked, &row.shortcut) {
+        (Some(text), _, _) => Some(
             div()
                 .flex()
                 .items_center()
@@ -720,30 +839,38 @@ fn row_line(
                 .child(Label::secondary(text.clone()).id((id.clone(), "waiting")))
                 .into_any_element(),
         ),
-        (None, Some(keys)) => Some(Kbd::new((id.clone(), "keys"), keys.clone()).into_any_element()),
-        (None, None) => None,
+        (None, true, _) => Some(
+            Icon::new(IconName::Check)
+                .text_color(cx.theme().primary)
+                .into_any_element(),
+        ),
+        (None, false, Some(keys)) => Some(Kbd::new((id.clone(), "keys"), keys.clone()).into_any_element()),
+        (None, false, None) => None,
     };
     let state = state.clone();
     let item = Item::new(id.clone())
         .size(ItemSize::Xs)
         .option()
-        .selected(selected)
+        .selected(place.selected)
         .label(row.label.clone())
         .title_element(title)
         .when_some(detail, Item::description_element)
         .when_some(row.media.as_ref(), |item, media| item.media(media(window, cx)))
         .when_some(trailing, Item::value_element)
         .on_click(move |_, _, cx| {
-            state.update(cx, |state, cx| {
-                state.confirm(Some(position - 1), cx);
-            });
+            state.update(cx, |_, cx| cx.emit(SearchListEvent::Confirm(result)));
         });
     div()
         .w_full()
         .h(cx.density().row_height(row.height()))
         .flex()
         .items_center()
-        .child(ListOption::position(item, position, count).flex_1())
+        // No wider than its row: a long title truncates.
+        .child(
+            ListOption::position(item, place.position, place.count)
+                .flex_1()
+                .min_w_0(),
+        )
         .into_any_element()
 }
 
@@ -781,30 +908,36 @@ fn waiting_line(id: &ElementId, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// What a section could not get, and its button to try again.
-fn problem_line(id: &ElementId, problem: &Problem, cx: &App) -> AnyElement {
-    let on_retry = problem.on_retry.clone();
+/// What a section could not get, and its button to try again: an option the arrows reach,
+/// Enter pressing it.
+fn problem_line(id: &ElementId, problem: &Problem, press: &Press, place: Place, cx: &App) -> AnyElement {
+    let press = press.clone();
+    let theme = cx.theme();
     div()
         .id(id.clone())
         .test_support()
-        .role(Role::Alert)
-        .aria_label(problem.message.clone())
+        .role(Role::ListBoxOption)
+        .aria_label(SharedString::from(format!("{}, {}", problem.message, problem.retry)))
+        .aria_selected(place.selected)
+        .aria_position_in_set(place.position)
+        .aria_size_of_set(place.count)
         .w_full()
         .h(cx.density().row_height(Row::TwoLines))
         .flex()
         .items_center()
         .gap(Space::Sm)
         .px(Space::Sm)
-        .child(
-            Icon::new(IconName::CircleX)
-                .text_color(cx.theme().danger)
-                .flex_shrink_0(),
-        )
+        .rounded(Radius::Md.get(cx))
+        .when(place.selected, |line| line.bg(theme.list_active))
+        .child(Icon::new(IconName::CircleX).text_color(theme.danger).flex_shrink_0())
         .child(
             div()
+                .id((id.clone(), "message"))
+                .role(Role::Alert)
+                .aria_label(problem.message.clone())
                 .flex_1()
                 .min_w_0()
-                .text_color(cx.theme().danger)
+                .text_color(theme.danger)
                 .typography(Typography::Sm)
                 .line_clamp(2)
                 .child(problem.message.clone()),
@@ -814,7 +947,7 @@ fn problem_line(id: &ElementId, problem: &Problem, cx: &App) -> AnyElement {
                 .leading_icon(IconName::RefreshCw)
                 .variant(ButtonVariant::Outline)
                 .size(ControlSize::Sm)
-                .on_click(move |_, window, cx| on_retry(window, cx)),
+                .on_click(move |_, window, cx| press(window, cx)),
         )
         .into_any_element()
 }
@@ -822,17 +955,12 @@ fn problem_line(id: &ElementId, problem: &Problem, cx: &App) -> AnyElement {
 impl SearchList {
     /// The results as a list box, drawn only as far as they show: as tall as they are, up to
     /// `max_rows` two-line rows.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "what the results are and where the arrows are, read together"
-    )]
     fn list(
         &self,
         sections: &Rc<Vec<SearchListSection>>,
         lines: &Rc<[Line]>,
-        options: &Rc<[usize]>,
-        selected: Option<usize>,
-        scroll: &ListScroll,
+        targets: &Rc<[Target]>,
+        cursor: Option<usize>,
         window: &Window,
         cx: &App,
     ) -> ListBox {
@@ -842,38 +970,44 @@ impl SearchList {
             .rows_height(Row::TwoLines, self.max_rows)
             .to_pixels(window.rem_size());
         let state = self.state.clone();
-        let (sections, lines, all) = (sections.clone(), lines.clone(), options.clone());
+        let scroll = self.state.read(cx).scroll.clone();
+        let options: Rc<[usize]> = targets.iter().map(Target::line).collect();
+        let (sections, lines, targets) = (sections.clone(), lines.clone(), targets.clone());
         let list_id = self.id.clone();
         ListBox::new((self.id.clone(), "results"), self.labels.results.clone())
             .rows(lines.len(), move |at, window, cx| {
                 let line_id = ElementId::Name(format!("{list_id}-line-{at}").into());
-                match lines[at] {
-                    Line::Heading(section) => heading_line(&sections[section], cx),
-                    Line::Row(section, row) => {
-                        let option = all.binary_search(&at).unwrap_or_default();
+                // Its place among what the arrows go through.
+                let place = targets.iter().position(|target| target.line() == at);
+                let option = |place: usize| Place {
+                    position: place + 1,
+                    count: targets.len(),
+                    selected: cursor == Some(place),
+                };
+                match (lines[at], place) {
+                    (Line::Heading(section), _) => heading_line(&sections[section], cx),
+                    (Line::Row(section, row), Some(place)) => {
+                        let Target::Result { at: result, .. } = targets[place] else {
+                            return div().into_any_element();
+                        };
                         let section = &sections[section];
-                        row_line(
-                            // Named by its section and label: the same as results come and go.
-                            &ElementId::Name(format!("{}-{}", section.id, section.rows[row].label).into()),
-                            &section.rows[row],
-                            option + 1,
-                            all.len(),
-                            selected == Some(option),
-                            &state,
-                            window,
-                            cx,
-                        )
+                        // Named by its section and place: two results may have the same title.
+                        let id = ElementId::Name(format!("{}-{row}", section.id).into());
+                        row_line(&id, &section.rows[row], option(place), result, &state, window, cx)
                     }
-                    Line::Waiting => waiting_line(&line_id, cx),
-                    Line::Problem(section) => match &sections[section].problem {
-                        Some(problem) => problem_line(&line_id, problem, cx),
-                        None => div().into_any_element(),
+                    (Line::Problem(section), Some(place)) => match (&sections[section].problem, &targets[place]) {
+                        (Some(problem), Target::Retry { press, .. }) => {
+                            problem_line(&line_id, problem, press, option(place), cx)
+                        }
+                        _ => div().into_any_element(),
                     },
+                    (Line::Waiting, _) => waiting_line(&line_id, cx),
+                    _ => div().into_any_element(),
                 }
             })
-            .options(options.clone())
-            .selected(selected)
-            .track_scroll(scroll)
+            .options(options)
+            .selected(cursor)
+            .track_scroll(&scroll)
             .h(height.min(most))
     }
 
@@ -908,20 +1042,26 @@ impl RenderOnce for SearchList {
         let id = self.id.clone();
         let sections = Rc::new(std::mem::take(&mut self.sections));
         let lines: Rc<[Line]> = lines(&sections).into();
-        let options: Rc<[usize]> = lines
-            .iter()
-            .enumerate()
-            .filter_map(|(at, line)| matches!(line, Line::Row(..)).then_some(at))
-            .collect();
-        let count = options.len();
-        // The results as they draw: the arrows stay among them.
-        self.state.update(cx, |state, _| state.options = count);
-        let (open, selected, input, scroll) = {
+        let field_focus = self.state.read(cx).focus_handle(cx);
+        let targets: Rc<[Target]> = targets(&sections, &lines, Some(&field_focus)).into();
+        // What the list draws: the arrows stay among it.
+        self.state.update(cx, |state, _| state.drew(targets.clone()));
+        let (open, cursor, announce, input, root) = {
             let state = self.state.read(cx);
-            (state.open, state.selected(), state.input.clone(), state.scroll.clone())
+            let cursor = state.current().map(|(at, _)| at);
+            (
+                state.open,
+                cursor,
+                state.announce,
+                state.input.clone(),
+                state.root.clone(),
+            )
         };
-        // What the arrows are on, said as they move: its name and place.
-        let current = current(&sections, &lines, &options, selected, &self.labels);
+        // What the arrows are on, said as they move (not as the text changes): its name and
+        // place.
+        let current = announce
+            .then(|| said(&sections, &lines, &targets, cursor, &self.labels))
+            .flatten();
 
         let field = Input::new((id.clone(), "field"), &input, self.labels.field.clone())
             .role(Role::ComboBox)
@@ -931,7 +1071,7 @@ impl RenderOnce for SearchList {
             .when_some(self.trailing.take(), Input::trailing);
 
         let results = (open || !self.hanging).then(|| {
-            let list = self.list(&sections, &lines, &options, selected, &scroll, window, cx);
+            let list = self.list(&sections, &lines, &targets, cursor, window, cx);
             let empty = self.empty.as_ref().map(|empty| empty(window, cx));
             let results = div()
                 .id((id.clone(), "popup"))
@@ -968,6 +1108,7 @@ impl RenderOnce for SearchList {
         div()
             .id(id.clone())
             .test_support()
+            .track_focus(&root)
             .relative()
             .flex()
             .flex_col()
@@ -982,13 +1123,13 @@ impl RenderOnce for SearchList {
                     cx.stop_propagation();
                 }
             })
-            .capture_action(move |_: &Enter, _, cx| {
-                if enter.update(cx, |state, cx| state.confirm(None, cx)) {
+            .capture_action(move |_: &Enter, window, cx| {
+                if enter.update(cx, |state, cx| state.confirm(window, cx)) {
                     cx.stop_propagation();
                 }
             })
             .capture_action(move |_: &Escape, window, cx| {
-                escape.update(cx, |state, cx| state.dismiss(window, cx));
+                escape.update(cx, |state, cx| state.escape(window, cx));
                 cx.stop_propagation();
             })
             .child(field)
@@ -1024,41 +1165,50 @@ mod tests {
             SearchListSection::new("github")
                 .title("GitHub")
                 .waiting("Searching GitHub…", 2),
+            SearchListSection::new("gitlab")
+                .title("GitLab")
+                .problem("GitLab is unreachable.", "Try again", |_, _| {}),
             SearchListSection::new("flat").row(SearchListRow::new("Fix").label("podman#30495, Fix")),
         ]
     }
 
-    fn options(lines: &[Line]) -> Vec<usize> {
-        lines
-            .iter()
-            .enumerate()
-            .filter_map(|(at, line)| matches!(line, Line::Row(..)).then_some(at))
-            .collect()
-    }
-
     #[test]
-    fn headings_and_outlines_are_lines_but_not_results() {
+    fn headings_and_outlines_are_lines_but_not_targets() {
         let sections = sections();
         let lines = lines(&sections);
-        // Commands and its two; GitHub and its two outlines; the untitled one's one, no heading.
-        assert_eq!(lines.len(), 7);
-        assert_eq!(options(&lines).len(), 3);
-        assert!(
-            matches!(lines[6], Line::Row(2, 0)),
-            "an untitled section has no heading"
+        // Commands and its two; GitHub and its two outlines; GitLab and its problem; the
+        // untitled one's one, no heading.
+        assert_eq!(lines.len(), 9);
+        let targets = targets(&sections, &lines, None);
+        let kinds: Vec<_> = targets
+            .iter()
+            .map(|target| match target {
+                Target::Result { line, at } => format!("result {at} at {line}"),
+                Target::Retry { line, .. } => format!("retry at {line}"),
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            ["result 0 at 1", "result 1 at 2", "retry at 7", "result 2 at 8"],
+            "the results numbered apart from the Try again, each on its line"
         );
     }
 
     #[test]
-    fn the_result_the_arrows_are_on_is_said_by_name_and_place() {
+    fn what_the_arrows_are_on_is_said_by_name_and_place() {
         let sections = sections();
         let lines = lines(&sections);
-        let options = options(&lines);
-        let said = |at| current(&sections, &lines, &options, at, &labels());
-        assert_eq!(said(Some(1)).as_deref(), Some("Go to the agents, 2 of 3"));
+        let targets = targets(&sections, &lines, None);
+        let said = |at| said(&sections, &lines, &targets, at, &labels());
+        assert_eq!(said(Some(1)).as_deref(), Some("Go to the agents, 2 of 4"));
         assert_eq!(
             said(Some(2)).as_deref(),
-            Some("podman#30495, Fix, 3 of 3"),
+            Some("GitLab is unreachable., Try again, 3 of 4"),
+            "a failed section: its message and its button"
+        );
+        assert_eq!(
+            said(Some(3)).as_deref(),
+            Some("podman#30495, Fix, 4 of 4"),
             "its label when it has one"
         );
         assert_eq!(said(None), None);

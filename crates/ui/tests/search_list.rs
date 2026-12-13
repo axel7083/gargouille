@@ -1,7 +1,9 @@
 //! A search list in a window: the focus in its field opens its results, the arrows move through
-//! them and Enter chooses one, Escape brings the focus back where it was, leaving the field closes
-//! them; a combo box over a list box of its results. Hanging from its field, as the command
-//! palette's, or flat under it, as a picker's in a popover.
+//! them (bringing them into view) and Enter chooses one, Escape empties the field then brings the
+//! focus back where it was, leaving the list closes them; a failed section's Try again reached by
+//! the pointer and the keys; a combo box over a list box of its results, each an option even with
+//! the same title. Hanging from its field, as the command palette's, or flat under it, as a
+//! picker's in a popover.
 
 use std::rc::Rc;
 
@@ -13,15 +15,31 @@ use gpui_kit::prelude::*;
 use gpui_kit::test::TestQueryExt as _;
 use gpui_kit::{Context, Entity, FocusHandle, Role, TestAppContext, VisualTestContext, Window, div};
 
+/// What a test's list holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Hanging: three commands under a heading, GitHub coming.
+    Hanging,
+    /// Flat under its field, an action among the results: a picker's.
+    Flat,
+    /// Hanging: two sections of twelve under headings, four rows tall.
+    Many,
+    /// Hanging: one result, GitHub failed.
+    Failed,
+    /// Flat: two results with the same title.
+    Twins,
+}
+
 struct Shell {
     list: Entity<SearchListState>,
     before: FocusHandle,
     events: Vec<SearchListEvent>,
-    hanging: bool,
+    kind: Kind,
+    retried: Rc<std::cell::Cell<usize>>,
 }
 
 impl Shell {
-    fn new(hanging: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(kind: Kind, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let list = cx.new(|cx| SearchListState::new("Type a command or an item", window, cx));
         cx.subscribe(&list, |shell, _, event: &SearchListEvent, cx| {
             shell.events.push(event.clone());
@@ -32,7 +50,8 @@ impl Shell {
             list,
             before: cx.focus_handle(),
             events: Vec::new(),
-            hanging,
+            kind,
+            retried: Rc::default(),
         }
     }
 }
@@ -48,31 +67,47 @@ fn labels() -> SearchListLabels {
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let list = SearchList::new("list", &self.list, labels()).status("3 results");
-        let list = if self.hanging {
-            // Sections under headings, one still coming.
-            list.hanging()
-                .section(
-                    ["Go to the inbox", "Go to the agents", "Go to the views"]
-                        .into_iter()
-                        .fold(
-                            SearchListSection::new("commands").title("Commands"),
-                            |section, title| {
-                                section.row(SearchListRow::new(title).icon(IconName::Inbox).detail("A place"))
-                            },
-                        ),
-                )
-                .section(
-                    SearchListSection::new("github")
-                        .title("GitHub")
-                        .waiting("Searching GitHub…", 2),
-                )
-        } else {
-            // Flat, an action among the results: a picker's.
-            list.rows([
+        let commands = |count: usize, id: &'static str| {
+            let titles = ["Go to the inbox", "Go to the agents", "Go to the views"];
+            (0..count).fold(SearchListSection::new(id).title("Commands"), |section, at| {
+                let title = if count <= 3 {
+                    titles[at].to_owned()
+                } else {
+                    format!("Command {id} {at}")
+                };
+                section.row(SearchListRow::new(title).icon(IconName::Inbox).detail("A place"))
+            })
+        };
+        let list = match self.kind {
+            Kind::Hanging => list.hanging().section(commands(3, "commands")).section(
+                SearchListSection::new("github")
+                    .title("GitHub")
+                    .waiting("Searching GitHub…", 2),
+            ),
+            Kind::Flat => list.rows([
                 SearchListRow::new("podman-desktop/podman-desktop"),
                 SearchListRow::new("podman-container-tools/podman"),
                 SearchListRow::new("Clone containers/podman").icon(IconName::Download),
-            ])
+            ]),
+            Kind::Many => list
+                .hanging()
+                .max_rows(4)
+                .section(commands(12, "first"))
+                .section(commands(12, "second")),
+            Kind::Failed => {
+                let retried = self.retried.clone();
+                list.hanging().section(commands(1, "commands")).section(
+                    SearchListSection::new("github").title("GitHub").problem(
+                        "GitHub refused the search.",
+                        "Try again",
+                        move |_, _| retried.set(retried.get() + 1),
+                    ),
+                )
+            }
+            Kind::Twins => list.rows([
+                SearchListRow::new("Bump dependencies").detail("podman-desktop#1"),
+                SearchListRow::new("Bump dependencies").detail("podman#2"),
+            ]),
         };
         div()
             .size_full()
@@ -81,12 +116,12 @@ impl Render for Shell {
     }
 }
 
-fn open(hanging: bool, cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+fn open(kind: Kind, cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
     });
-    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(hanging, window, cx));
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(kind, window, cx));
     cx.update(|window, cx| {
         // In front, as the platform puts a window just opened: focus changes are told.
         window.activate_window();
@@ -115,7 +150,7 @@ fn results(cx: &mut VisualTestContext) -> usize {
 
 #[gpui_kit::test]
 fn the_focus_in_the_field_opens_it_and_escape_brings_the_focus_back(cx: &mut TestAppContext) {
-    let (shell, cx) = open(true, cx);
+    let (shell, cx) = open(Kind::Hanging, cx);
     assert_eq!(results(cx), 0, "hanging, its results wait for the focus");
     focus(&shell, cx);
     assert!(open_now(&shell, cx), "the results open");
@@ -139,7 +174,7 @@ fn the_focus_in_the_field_opens_it_and_escape_brings_the_focus_back(cx: &mut Tes
 
 #[gpui_kit::test]
 fn typing_is_heard_the_arrows_move_and_enter_chooses(cx: &mut TestAppContext) {
-    let (shell, cx) = open(true, cx);
+    let (shell, cx) = open(Kind::Hanging, cx);
     focus(&shell, cx);
     cx.simulate_input("go");
     cx.run_until_parked();
@@ -163,7 +198,7 @@ fn typing_is_heard_the_arrows_move_and_enter_chooses(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn leaving_the_field_closes_the_results(cx: &mut TestAppContext) {
-    let (shell, cx) = open(true, cx);
+    let (shell, cx) = open(Kind::Hanging, cx);
     focus(&shell, cx);
     cx.update(|window, cx| {
         let before = shell.read(cx).before.clone();
@@ -176,7 +211,7 @@ fn leaving_the_field_closes_the_results(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_click_on_a_result_chooses_it(cx: &mut TestAppContext) {
-    let (shell, cx) = open(true, cx);
+    let (shell, cx) = open(Kind::Hanging, cx);
     focus(&shell, cx);
     let at = cx.update(|window, _| {
         window
@@ -196,7 +231,7 @@ fn a_click_on_a_result_chooses_it(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_combo_box_over_a_list_box_of_its_results(cx: &mut TestAppContext) {
-    let (shell, cx) = open(true, cx);
+    let (shell, cx) = open(Kind::Hanging, cx);
     focus(&shell, cx);
     cx.update(|window, _| {
         let field = window
@@ -215,7 +250,7 @@ fn a_combo_box_over_a_list_box_of_its_results(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn flat_under_its_field_its_results_show_and_an_action_is_one_of_them(cx: &mut TestAppContext) {
-    let (shell, cx) = open(false, cx);
+    let (shell, cx) = open(Kind::Flat, cx);
     assert_eq!(results(cx), 3, "a picker's results show before the field has the focus");
     focus(&shell, cx);
     cx.simulate_keystrokes("down down enter");
@@ -231,7 +266,7 @@ fn flat_under_its_field_its_results_show_and_an_action_is_one_of_them(cx: &mut T
 
 #[gpui_kit::test]
 fn closed_the_arrows_open_it_again(cx: &mut TestAppContext) {
-    let (shell, cx) = open(true, cx);
+    let (shell, cx) = open(Kind::Hanging, cx);
     focus(&shell, cx);
     cx.update(|_, cx| {
         let list = shell.read(cx).list.clone();
@@ -253,4 +288,126 @@ fn closed_the_arrows_open_it_again(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("down");
     cx.run_until_parked();
     assert!(open_now(&shell, cx), "an arrow opens them");
+}
+
+#[gpui_kit::test]
+fn the_arrows_bring_what_they_are_on_into_view(cx: &mut TestAppContext) {
+    let (shell, cx) = open(Kind::Many, cx);
+    focus(&shell, cx);
+    // Past the fold, and past the second section's heading.
+    for _ in 0..14 {
+        cx.simulate_keystrokes("down");
+    }
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert_eq!(shell.read(cx).list.read(cx).selected(), Some(14));
+        let list = window.find_by_label("Results").bounds();
+        let option = window
+            .find_all_by_label("Command second 2")
+            .into_iter()
+            .find(|element| element.role() == Some(Role::ListBoxOption))
+            .expect("the option the arrows are on is drawn")
+            .bounds();
+        assert!(
+            option.top() >= list.top() && option.bottom() <= list.bottom(),
+            "in view: {option:?} in {list:?}"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn a_failed_section_s_try_again_by_the_pointer_or_the_keys(cx: &mut TestAppContext) {
+    let (shell, cx) = open(Kind::Failed, cx);
+    focus(&shell, cx);
+    let at = cx.update(|window, _| {
+        window
+            .find_all_by_label("Try again")
+            .into_iter()
+            .find(|element| element.role() == Some(Role::Button))
+            .expect("Try again is drawn")
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(at, gpui_kit::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| shell.read(cx).retried.get()),
+        1,
+        "the click tried again"
+    );
+    assert!(open_now(&shell, cx), "and the results stay open");
+    cx.update(|window, cx| {
+        let field = shell.read(cx).list.read(cx).focus_handle(cx);
+        assert!(field.is_focused(window), "the keys back in the field");
+    });
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| shell.read(cx).retried.get()),
+        2,
+        "the arrows reach it, Enter tries again"
+    );
+    cx.update(|_, cx| {
+        assert!(
+            !shell
+                .read(cx)
+                .events
+                .iter()
+                .any(|event| matches!(event, SearchListEvent::Confirm(_))),
+            "a Try again is not a result"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn results_with_the_same_title_are_each_an_option(cx: &mut TestAppContext) {
+    let (_, cx) = open(Kind::Twins, cx);
+    cx.update(|window, _| {
+        let twins = window
+            .find_all_by_label("Bump dependencies")
+            .into_iter()
+            .filter(|element| element.role() == Some(Role::ListBoxOption))
+            .count();
+        assert_eq!(twins, 2);
+    });
+}
+
+#[gpui_kit::test]
+fn a_query_set_is_heard_and_escape_empties_the_field_before_it_leaves(cx: &mut TestAppContext) {
+    let (shell, cx) = open(Kind::Hanging, cx);
+    focus(&shell, cx);
+    cx.update(|window, cx| {
+        let list = shell.read(cx).list.clone();
+        list.update(cx, |list, cx| {
+            list.set_query(
+                "https://github.com/podman-container-tools/podman/issues/30499",
+                window,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(
+            shell.read(cx).events.last(),
+            Some(&SearchListEvent::Query(
+                "https://github.com/podman-container-tools/podman/issues/30499".into()
+            )),
+            "its owner hears of a query set"
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(open_now(&shell, cx), "the first Escape only empties the field");
+    cx.update(|_, cx| {
+        assert_eq!(shell.read(cx).events.last(), Some(&SearchListEvent::Query("".into())));
+        assert!(shell.read(cx).list.read(cx).query(cx).is_empty());
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!open_now(&shell, cx), "the next leaves");
+    cx.update(|window, cx| {
+        assert!(shell.read(cx).before.is_focused(window), "the focus back where it was");
+        assert_eq!(shell.read(cx).events.last(), Some(&SearchListEvent::Dismiss));
+    });
 }

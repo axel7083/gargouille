@@ -1,9 +1,13 @@
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::Selectable;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button as KitButton;
-use gpui_kit::component::dialog::{AlertDialog as KitAlertDialog, Dialog as KitDialog};
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::dialog::{
+    AlertDialog as KitAlertDialog, Confirm, Dialog as KitDialog, DialogFooter, DialogId,
+};
 use gpui_kit::component::notification::Notification as KitNotification;
 use gpui_kit::component::popover::Popover as KitPopover;
 use gpui_kit::component::sheet::Sheet as KitSheet;
@@ -465,10 +469,26 @@ pub fn close_sheet(window: &mut Window, cx: &mut App) {
     window.close_sheet(cx);
 }
 
+/// Makes Enter on the focused dialog control `element` press it (`press`), rather than confirm
+/// the dialog: gpui-kit binds Enter to `Confirm` across a dialog, and a binding runs before
+/// gpui's Enter on the focused control
+/// ([#788](https://github.com/axel7083/gargouille/issues/788)). Handling `Confirm` on the
+/// control itself, deeper on the focus path than the dialog, wins. Space still reaches its click.
+fn enter_presses<E: InteractiveElement>(element: E, press: ConfirmHandler) -> E {
+    element.on_action(move |_: &Confirm, window, cx| press(window, cx))
+}
+
 /// A question that must be answered before going on: "Delete this connection?".
 ///
 /// Follows [shadcn-svelte's alert dialog](https://www.shadcn-svelte.com/docs/components/alert-dialog):
 /// a title, the consequence, Cancel and a verb.
+///
+/// Enter or Space on a focused button presses that button: Cancel cancels. Enter elsewhere in
+/// the dialog confirms. As it closes, the focus goes back to what had it when it opened (the
+/// WAI-ARIA dialog pattern), at once, its ring shown when a key closed it: after Cancel, Escape
+/// or a confirm. A confirm that removes what opened it (a row's Delete) names where the focus
+/// goes instead ([`after_confirm_focus`](Self::after_confirm_focus)); a confirm handler that
+/// moves the focus itself keeps it where it put it.
 #[derive(Clone)]
 pub struct AlertDialog {
     title: SharedString,
@@ -477,6 +497,7 @@ pub struct AlertDialog {
     cancel: SharedString,
     destructive: bool,
     on_confirm: Option<ConfirmHandler>,
+    after_confirm_focus: Option<FocusHandle>,
 }
 
 impl AlertDialog {
@@ -494,6 +515,7 @@ impl AlertDialog {
             cancel: cancel.into(),
             destructive: false,
             on_confirm: None,
+            after_confirm_focus: None,
         }
     }
 
@@ -511,30 +533,98 @@ impl AlertDialog {
         self
     }
 
-    fn into_kit(self, dialog: KitAlertDialog) -> KitAlertDialog {
+    /// Gives the focus to `focus` after a confirm, instead of back to what opened the dialog:
+    /// for a confirm that removes it (a row's Delete, the row gone), the place the keyboard goes
+    /// on from (the next row, the list). Unless the confirm handler moved the focus itself.
+    #[must_use]
+    pub fn after_confirm_focus(mut self, focus: &FocusHandle) -> Self {
+        self.after_confirm_focus = Some(focus.clone());
+        self
+    }
+
+    /// The kit's alert, its footer its own: gpui-kit's binds Enter to confirm anywhere in the
+    /// dialog, even on a focused Cancel, and a confirm closes it after a fixed delay, the focus
+    /// on nothing until then ([#788](https://github.com/axel7083/gargouille/issues/788): drop
+    /// this when the kit no longer does). Here each button takes Enter for itself, and both close at once,
+    /// the focus handed back ([`AlertDialog`]). `open` holds the dialog's id while it is open
+    /// and not answered: taken by the first answer, so a press while it leaves does nothing.
+    fn into_kit(self, dialog: KitAlertDialog, open: &Rc<Cell<Option<DialogId>>>) -> KitAlertDialog {
         use gpui_kit::component::button::ButtonVariant as KitVariant;
-        let dialog = dialog
+        let on_confirm = self.on_confirm;
+        let after_confirm_focus = self.after_confirm_focus;
+        let confirm: ConfirmHandler = Rc::new({
+            let open = open.clone();
+            move |window, cx| {
+                let Some(id) = open.take() else {
+                    return;
+                };
+                let before = window.focused(cx);
+                if let Some(handler) = &on_confirm {
+                    handler(window, cx);
+                }
+                let after = window.focused(cx);
+                // Closing gives the focus back to what had it when the dialog opened.
+                window.close_dialog_by_id(id, cx);
+                if after != before {
+                    if let Some(after) = after {
+                        window.focus(&after, cx);
+                    }
+                } else if let Some(focus) = &after_confirm_focus {
+                    window.focus(focus, cx);
+                }
+            }
+        });
+        let cancel: ConfirmHandler = Rc::new({
+            let open = open.clone();
+            move |window, cx| {
+                if let Some(id) = open.take() {
+                    window.close_dialog_by_id(id, cx);
+                }
+            }
+        });
+        let button = |id: &'static str, label: SharedString, variant: KitVariant, press: &ConfirmHandler| {
+            let on_click = press.clone();
+            enter_presses(
+                KitButton::new(id)
+                    .label(label)
+                    .with_variant(variant)
+                    .on_click(move |_, window, cx| on_click(window, cx)),
+                press.clone(),
+            )
+        };
+        let footer = DialogFooter::new()
+            .child(button("cancel", self.cancel, KitVariant::default(), &cancel))
+            .child(button(
+                "ok",
+                self.confirm,
+                if self.destructive {
+                    KitVariant::Danger
+                } else {
+                    KitVariant::Primary
+                },
+                &confirm,
+            ));
+        dialog
             .title(
                 Label::new(self.title)
                     .typography(Typography::Lg)
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .when_some(description(Some(self.description)), KitAlertDialog::description)
-            .ok_text(self.confirm)
-            .cancel_text(self.cancel)
-            .show_cancel(true)
-            .ok_variant(if self.destructive {
-                KitVariant::Danger
-            } else {
-                KitVariant::Primary
-            });
-        match self.on_confirm {
-            Some(handler) => dialog.on_ok(move |_, window, cx| {
-                handler(window, cx);
-                true
-            }),
-            None => dialog,
-        }
+            .footer(footer)
+            // Enter on the dialog, not on a button: confirms, closed here rather than by the kit.
+            .on_ok(move |_, window, cx| {
+                confirm(window, cx);
+                false
+            })
+            // Escape or a press on the backdrop: the kit closes it, the focus back at once.
+            .on_cancel({
+                let open = open.clone();
+                move |_, _, _| {
+                    open.take();
+                    true
+                }
+            })
     }
 }
 
@@ -542,7 +632,8 @@ impl AlertDialog {
     /// Drawn open in place: for the stories.
     #[cfg(feature = "stories")]
     pub(crate) fn preview(self, cx: &mut App) -> AnyElement {
-        self.into_kit(KitAlertDialog::new(cx)).into_any_element()
+        self.into_kit(KitAlertDialog::new(cx), &Rc::default())
+            .into_any_element()
     }
 }
 
@@ -554,13 +645,19 @@ impl std::fmt::Debug for AlertDialog {
     }
 }
 
-/// Opens the question `build` makes.
+/// Opens the question `build` makes. As it closes, the focus goes back to what had it when it
+/// opened ([`AlertDialog`]).
 pub fn open_alert_dialog(
     window: &mut Window,
     cx: &mut App,
     build: impl Fn(&mut Window, &mut App) -> AlertDialog + 'static,
 ) {
-    window.open_alert_dialog(cx, move |dialog, window, cx| build(window, cx).into_kit(dialog));
+    let id = Rc::new(Cell::new(None));
+    let opened = window.open_alert_dialog(cx, {
+        let id = id.clone();
+        move |dialog, window, cx| build(window, cx).into_kit(dialog, &id)
+    });
+    id.set(Some(opened));
 }
 
 /// A panel sliding over the side of the window: an item's details without leaving the list.

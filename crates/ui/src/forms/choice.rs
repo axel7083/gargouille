@@ -6,12 +6,12 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::checkbox::Checkbox as KitCheckbox;
 use gpui_kit::component::radio::{Radio, RadioGroup as KitRadioGroup};
 use gpui_kit::component::switch::Switch as KitSwitch;
-use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Axis, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div};
 
 use crate::keyboard;
+use crate::theme::ThemeMode;
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Space, TypographyExt as _};
 use crate::{Kbd, Label};
 
@@ -555,7 +555,8 @@ pub struct ThemePreview {
 }
 
 impl ThemePreview {
-    /// The `mode`'s picture, or the system's (`None`).
+    /// The `mode`'s picture, or the system's (`None`). The app names the mode
+    /// [`theme::ThemeMode`](crate::theme::ThemeMode).
     #[must_use]
     pub fn new(mode: Option<ThemeMode>) -> Self {
         Self { mode }

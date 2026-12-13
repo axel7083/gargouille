@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::highlighter::{HighlightTheme, SyntaxColors};
-use gpui_kit::component::theme::{Theme, ThemeMode};
+use gpui_kit::component::theme::Theme;
 use gpui_kit::{App, Global, Hsla, Pixels, SharedString, Task, TextSystem, font, px, rgb, rgba};
 
 use crate::tokens::{self, Radius};
@@ -25,6 +25,14 @@ use crate::tokens::{self, Radius};
 /// `gpui_kit::init` on (docs/design.md, Motion): [`ReduceMotionPreference::System`] follows the
 /// desktop, `Reduce` and `Allow` override it. Read with `cx.reduce_motion()`.
 pub use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
+
+/// Reads the system's reduced-motion setting again, for a desktop whose changes the app isn't told
+/// of live; a [`set_reduce_motion_preference`] other than `System` still wins.
+pub use gpui_kit::base::apply_system_reduce_motion;
+
+/// The light or the dark mode, as [`set_mode`] and [`ThemePreview::new`](crate::ThemePreview::new)
+/// take it: gpui-kit's own, so the app names it here without reaching into gpui-kit's components.
+pub use gpui_kit::component::theme::ThemeMode;
 
 /// The family of the interface font: [Inter](https://rsms.me/inter/), under the SIL Open Font
 /// License (`assets/fonts/Inter-LICENSE.txt`).

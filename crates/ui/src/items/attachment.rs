@@ -7,8 +7,8 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, ElementId, ImageSource, ObjectFit, Role, SharedString, StyleRefinement, TestSupportExt as _,
-    Window, div, img,
+    App, ClickEvent, ElementId, FocusHandle, ImageSource, ObjectFit, Role, SharedString, StyleRefinement,
+    TestSupportExt as _, Window, div, img,
 };
 
 use crate::Label;
@@ -41,6 +41,7 @@ pub struct AttachmentChip {
     detail: Option<SharedString>,
     problem: Option<SharedString>,
     remove: Option<(SharedString, ClickHandler)>,
+    remove_focus: Option<FocusHandle>,
 }
 
 impl AttachmentChip {
@@ -63,7 +64,20 @@ impl AttachmentChip {
             detail: None,
             problem: None,
             remove: None,
+            remove_focus: None,
         }
+    }
+
+    /// Its id.
+    pub(crate) fn id(&self) -> &ElementId {
+        &self.id
+    }
+
+    /// Its ×'s focus, given by the [`Composer`](crate::Composer) it is in, which moves the focus
+    /// when it goes.
+    pub(crate) fn remove_focus(mut self, focus: FocusHandle) -> Self {
+        self.remove_focus = Some(focus);
+        self
     }
 
     /// What it is, under its name: its kind and size ("PNG · 240 KB").
@@ -82,9 +96,9 @@ impl AttachmentChip {
     }
 
     /// A × that removes it, named `label` ("Remove screenshot.png"), its tooltip too, and what it
-    /// does: Enter, Space, Backspace or Delete on it removes it too. The owner should move the
-    /// focus to the next attachment's × (the previous one's for the last), so the keyboard keeps
-    /// its place.
+    /// does: Enter, Space, Backspace or Delete on it removes it too. In a
+    /// [`Composer`](crate::Composer), the focus then goes to the previous chip's × (else the
+    /// next one's, else the field), so the keyboard keeps its place.
     #[must_use]
     pub fn on_remove(
         mut self,
@@ -182,11 +196,13 @@ impl RenderOnce for AttachmentChip {
                     .children(second),
             )
             .children(self.remove.map(|(label, handler)| {
+                let remove = ChipRemove::new((id, "remove"), label, handler);
+                let remove = match &self.remove_focus {
+                    Some(focus) => remove.track_focus(focus),
+                    None => remove,
+                };
                 // The × a line of the chip's text tall, in its quiet colour.
-                div()
-                    .typography(Typography::Sm)
-                    .text_color(muted)
-                    .child(ChipRemove::new((id, "remove"), label, handler))
+                div().typography(Typography::Sm).text_color(muted).child(remove)
             })))
         .refine_style(&style)
     }

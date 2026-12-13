@@ -5,8 +5,10 @@
 //! past two lines behind a "+N more", so 30 items take no more room than a few; nothing is listed
 //! above it.
 
+use std::rc::Rc;
+
 use gargouille_model::ItemKey;
-use gargouille_ui::{Composer, ContextChip, ConversationStart};
+use gargouille_ui::{ChipFoldLabels, Composer, ContextChip, ConversationStart};
 use gpui_kit::{App, ClickEvent, ElementId, SharedString, Window};
 
 use crate::state::Bridge;
@@ -33,18 +35,25 @@ where
     R: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
     let engine = bridge.engine();
-    let composer = items.iter().fold(composer, |composer, key| {
+    let chips = items.iter().map(|key| {
         let reference = engine.reference(key);
-        composer.attachment(
-            ContextChip::new(ElementId::Name(format!("{chips}-{key}").into()), reference.clone())
-                .leading(crate::item::mark_of(bridge, key, cx))
-                .on_remove(
-                    rust_i18n::t!("start.leave_out", item = reference).into_owned(),
-                    remove(key.clone()),
-                ),
-        )
+        ContextChip::new(ElementId::Name(format!("{chips}-{key}").into()), reference.clone())
+            .leading(crate::item::mark_of(bridge, key, cx))
+            .on_remove(
+                rust_i18n::t!("start.leave_out", item = reference).into_owned(),
+                remove(key.clone()),
+            )
     });
+    let composer = composer.attachments(fold_labels(), chips);
     ConversationStart::new(id, label, composer)
+}
+
+/// The words of the composer's folded chips.
+fn fold_labels() -> ChipFoldLabels {
+    ChipFoldLabels {
+        more: Rc::new(|hidden| rust_i18n::t!("start.more", count = hidden).into_owned().into()),
+        fewer: text("start.fewer"),
+    }
 }
 
 /// The name of a session's start about `items`, chosen together: about the one item, about how

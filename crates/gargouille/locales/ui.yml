@@ -360,6 +360,10 @@ start.agent.settings:
   en: Agents in Settings
 start.leave_out:
   en: "Leave out %{item}"
+start.more:
+  en: "+%{count} more"
+start.fewer:
+  en: Show fewer
 start.label_items:
   en: "Start a conversation about %{count} items"
 start.suggest.sum_up:

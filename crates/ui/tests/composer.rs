@@ -7,7 +7,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gargouille_ui::{Attached, AttachmentChip, Composer, ComposerEvent, ComposerState, ComposerStatus, Prompt};
+use gargouille_ui::{
+    Attached, AttachmentChip, ChipFoldLabels, Composer, ComposerChip, ComposerEvent, ComposerState, ComposerStatus,
+    Prompt,
+};
 use gpui_kit::component::input::Paste;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
@@ -50,9 +53,10 @@ impl Render for Session {
                 } else {
                     ComposerStatus::Ready
                 })
-                .attachment(
-                    AttachmentChip::file("file", "release.yaml")
-                        .on_remove("Remove release.yaml", move |_, _, _| removed.set(true)),
+                .attachments(
+                    labels(),
+                    [AttachmentChip::file("file", "release.yaml")
+                        .on_remove("Remove release.yaml", move |_, _, _| removed.set(true))],
                 ),
         )
     }
@@ -232,7 +236,7 @@ impl Render for Attaching {
             } else {
                 ComposerStatus::Ready
             });
-        div().size_full().child(chips.fold(composer, Composer::attachment))
+        div().size_full().child(composer.attachments(labels(), chips))
     }
 }
 
@@ -428,6 +432,7 @@ struct Items {
     composer: Entity<ComposerState>,
     attached: Vec<usize>,
     width: gargouille_ui::tokens::Width,
+    labels: ChipFoldLabels,
 }
 
 /// The reference of the `index`-th attached item: real and public, long ones among them.
@@ -442,31 +447,38 @@ fn item_reference(index: usize) -> String {
 impl Render for Items {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
-        let composer = self.attached.iter().copied().fold(
-            Composer::new("composer", &self.composer, "Message to Claude", "Send", "Stop"),
-            |composer, index| {
-                let reference = item_reference(index);
-                let this = this.clone();
-                composer.attachment(
-                    gargouille_ui::ContextChip::new(("item", index), reference.clone()).on_remove(
-                        format!("Leave out {reference}"),
-                        move |_, _, cx| {
-                            this.update(cx, |items, cx| {
-                                items.attached.retain(|item| *item != index);
-                                cx.notify();
-                            })
-                            .ok();
-                        },
-                    ),
-                )
-            },
-        );
+        let chips = self.attached.iter().copied().map(|index| {
+            let reference = item_reference(index);
+            let this = this.clone();
+            ComposerChip::from(
+                gargouille_ui::ContextChip::new(("item", index), reference.clone()).on_remove(
+                    format!("Leave out {reference}"),
+                    move |_, _, cx| {
+                        this.update(cx, |items, cx| {
+                            items.attached.retain(|item| *item != index);
+                            cx.notify();
+                        })
+                        .ok();
+                    },
+                ),
+            )
+        });
+        let composer = Composer::new("composer", &self.composer, "Message to Claude", "Send", "Stop")
+            .attachments(self.labels.clone(), chips);
         div()
             .size_full()
             .flex()
             .flex_col()
             .justify_end()
             .child(div().w(self.width).child(composer))
+    }
+}
+
+/// The fold's words, as an app gives them: English here.
+fn labels() -> ChipFoldLabels {
+    ChipFoldLabels {
+        more: Rc::new(|hidden| format!("+{hidden} more").into()),
+        fewer: "Show fewer".into(),
     }
 }
 
@@ -483,6 +495,7 @@ fn items(
         composer: cx.new(|cx| ComposerState::new("Ask Claude", window, cx)),
         attached: (0..count).collect(),
         width,
+        labels: labels(),
     });
     cx.run_until_parked();
     (view, cx)
@@ -614,6 +627,174 @@ fn removing_an_item_while_folded_updates_the_count(cx: &mut TestAppContext) {
         Some(more.as_str()),
         "the count follows: {shown:?} then {now:?}"
     );
+}
+
+/// Tab until the × of the `index`-th item has the focus.
+fn tab_to_remove(cx: &mut gpui_kit::VisualTestContext, index: usize) {
+    let remove = format!("Leave out {}", item_reference(index));
+    for _ in 0..40 {
+        tab(cx);
+        if focused_name(cx).as_deref() == Some(remove.as_str()) {
+            return;
+        }
+    }
+    panic!("Tab never reached {remove}");
+}
+
+/// Whether the field of the composer of `view` has the focus.
+fn field_focused(view: &Entity<Items>, cx: &mut gpui_kit::VisualTestContext) -> bool {
+    cx.update(|window, cx| {
+        let input = view.read(cx).composer.read(cx).input().clone();
+        gpui_kit::Focusable::focus_handle(input.read(cx), cx).is_focused(window)
+    })
+}
+
+#[gpui_kit::test]
+fn removing_a_chip_moves_the_focus_to_the_previous_ones_remove(cx: &mut TestAppContext) {
+    let (_, cx) = items(cx, 3, gargouille_ui::tokens::Width::Reading);
+    tab_to_remove(cx, 1);
+    key(cx, "delete");
+    assert_eq!(drawn_items(cx, 3), [0, 2], "removed");
+    let previous = format!("Leave out {}", item_reference(0));
+    assert_eq!(focused_name(cx).as_deref(), Some(previous.as_str()));
+}
+
+#[gpui_kit::test]
+fn removing_the_first_chip_moves_the_focus_to_the_next_ones_remove(cx: &mut TestAppContext) {
+    let (_, cx) = items(cx, 3, gargouille_ui::tokens::Width::Reading);
+    tab_to_remove(cx, 0);
+    key(cx, "enter");
+    assert_eq!(drawn_items(cx, 3), [1, 2], "removed");
+    let next = format!("Leave out {}", item_reference(1));
+    assert_eq!(focused_name(cx).as_deref(), Some(next.as_str()));
+}
+
+#[gpui_kit::test]
+fn removing_the_last_chip_left_moves_the_focus_to_the_field(cx: &mut TestAppContext) {
+    let (view, cx) = items(cx, 1, gargouille_ui::tokens::Width::Reading);
+    tab_to_remove(cx, 0);
+    key(cx, "backspace");
+    assert!(drawn_items(cx, 1).is_empty(), "removed");
+    assert!(field_focused(&view, cx), "the field has the focus");
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_remove_leaves_the_focus_where_it_was(cx: &mut TestAppContext) {
+    // A click doesn't focus the ×: the field keeps the focus, nothing moves it.
+    let (view, cx) = items(cx, 3, gargouille_ui::tokens::Width::Reading);
+    cx.update(|window, cx| {
+        let input = view.read(cx).composer.read(cx).input().clone();
+        input.update(cx, |input, cx| input.focus(window, cx));
+    });
+    cx.run_until_parked();
+    let remove = cx.update(|window, _| {
+        window
+            .find((ElementId::from(("item", 2usize)), "remove"))
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(remove, gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(drawn_items(cx, 3), [0, 1], "removed");
+    assert!(field_focused(&view, cx), "the field keeps the focus");
+}
+
+#[gpui_kit::test]
+fn removing_the_last_chip_shown_while_folded_keeps_the_focus_among_those_shown(cx: &mut TestAppContext) {
+    // As #715 found it: 30 items folded, the × of the last one shown from the keyboard, Delete:
+    // the next one slides in, the count changes, the focus goes to the one before.
+    let (_, cx) = items(cx, 30, gargouille_ui::tokens::Width::Reading);
+    let shown = drawn_items(cx, 30);
+    let last = *shown.last().expect("some show");
+    let more = fold_button(cx);
+    tab_to_remove(cx, last);
+    key(cx, "delete");
+    let now = drawn_items(cx, 30);
+    assert!(!now.contains(&last), "removed: {now:?}");
+    assert!(
+        now.contains(&(last + 1)),
+        "the next one slid in: {shown:?} then {now:?}"
+    );
+    assert_ne!(fold_button(cx), more, "the count changed");
+    let previous = format!("Leave out {}", item_reference(last - 1));
+    assert_eq!(focused_name(cx).as_deref(), Some(previous.as_str()));
+}
+
+#[gpui_kit::test]
+fn removing_an_attached_file_moves_the_focus_to_the_previous_ones_remove(cx: &mut TestAppContext) {
+    let (owner, cx) = attaching(cx);
+    drop_files(cx, &["release.yaml", "notes.md"]);
+    for _ in 0..10 {
+        tab(cx);
+        if focused_name(cx).as_deref() == Some("Remove attachment 1") {
+            break;
+        }
+    }
+    assert_eq!(
+        focused_name(cx).as_deref(),
+        Some("Remove attachment 1"),
+        "Tab reaches it"
+    );
+    key(cx, "delete");
+    cx.read(|cx| assert_eq!(owner.read(cx).attached, [Attached::File(PathBuf::from("release.yaml"))]));
+    assert_eq!(focused_name(cx).as_deref(), Some("Remove attachment 0"));
+}
+
+/// A composer given its chips in two calls: what the user attached, then the items.
+struct TwoCalls {
+    composer: Entity<ComposerState>,
+}
+
+impl Render for TwoCalls {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let composer = Composer::new("composer", &self.composer, "Message to Claude", "Send", "Stop")
+            .attachments(labels(), [AttachmentChip::file("file", "release.yaml")])
+            .attachments(
+                labels(),
+                [gargouille_ui::ContextChip::new(("item", 0usize), item_reference(0))],
+            );
+        div().size_full().child(composer)
+    }
+}
+
+#[gpui_kit::test]
+fn attachments_given_twice_add_up_in_their_order(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| TwoCalls {
+        composer: cx.new(|cx| ComposerState::new("Ask Claude", window, cx)),
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        let file = window.find("file").bounds();
+        let item = window.find(ElementId::from(("item", 0usize))).bounds();
+        assert!(file.left() < item.left(), "the file, then the item: {file:?} {item:?}");
+    });
+}
+
+#[gpui_kit::test]
+fn the_fold_says_what_its_owner_gives_it(cx: &mut TestAppContext) {
+    let (view, cx) = items(cx, 30, gargouille_ui::tokens::Width::Reading);
+    view.update(cx, |items, cx| {
+        items.labels = ChipFoldLabels {
+            more: Rc::new(|hidden| format!("{hidden} de plus").into()),
+            fewer: "Afficher moins".into(),
+        };
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let hidden = 30 - drawn_items(cx, 30).len();
+    assert_eq!(
+        fold_button(cx),
+        Some(format!("{hidden} de plus")),
+        "the count passed in"
+    );
+    let button = cx.update(|window, _| window.find("composer-attachments-more").bounds().center());
+    cx.simulate_click(button, gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(fold_button(cx).as_deref(), Some("Afficher moins"));
 }
 
 #[gpui_kit::test]

@@ -14,6 +14,24 @@ use crate::measure::{natural, natural_width};
 use crate::tokens::{ControlSize, Space, Width};
 use crate::{Button, ButtonVariant};
 
+/// The words of a row of chips folded past two lines, translated by its owner: the count too, so
+/// each language says it its own way.
+#[derive(Clone)]
+pub struct ChipFoldLabels {
+    /// The button that shows the chips folded away, given how many: "+25 more".
+    pub more: Rc<dyn Fn(usize) -> SharedString>,
+    /// The button that folds them back: "Show fewer".
+    pub fewer: SharedString,
+}
+
+impl std::fmt::Debug for ChipFoldLabels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChipFoldLabels")
+            .field("fewer", &self.fewer)
+            .finish_non_exhaustive()
+    }
+}
+
 /// How many lines the chips take at most, folded.
 const LINES: usize = 2;
 
@@ -30,15 +48,17 @@ const LINES: usize = 2;
 pub(crate) struct ChipFold {
     id: ElementId,
     chips: Vec<AnyElement>,
+    labels: ChipFoldLabels,
     unfolded: bool,
 }
 
 impl ChipFold {
-    /// The row `id` of `chips`.
-    pub(crate) fn new(id: impl Into<ElementId>, chips: Vec<AnyElement>) -> Self {
+    /// The row `id` of `chips`, its button saying `labels`.
+    pub(crate) fn new(id: impl Into<ElementId>, chips: Vec<AnyElement>, labels: ChipFoldLabels) -> Self {
         Self {
             id: id.into(),
             chips,
+            labels,
             unfolded: false,
         }
     }
@@ -58,12 +78,14 @@ fn button(id: &ElementId, label: SharedString, unfolded: bool) -> Button {
         .aria_expanded(unfolded)
 }
 
-/// The label of the fold's button with `hidden` chips folded away, or to fold them back.
-fn label(hidden: usize, unfolded: bool) -> SharedString {
-    if unfolded {
-        "Show fewer".into()
-    } else {
-        format!("+{hidden} more").into()
+impl ChipFoldLabels {
+    /// The label of the fold's button with `hidden` chips folded away, or to fold them back.
+    fn label(&self, hidden: usize, unfolded: bool) -> SharedString {
+        if unfolded {
+            self.fewer.clone()
+        } else {
+            (self.more)(hidden)
+        }
     }
 }
 
@@ -86,10 +108,11 @@ impl RenderOnce for ChipFold {
                 cx,
             )
         };
-        let more = width("more-width", self::label(count, false), false);
-        let fewer = width("fewer-width", self::label(count, true), true);
+        let more = width("more-width", self.labels.label(count, false), false);
+        let fewer = width("fewer-width", self.labels.label(count, true), true);
         let id = self.id.clone();
         let toggle = expanded.clone();
+        let labels = self.labels;
         let build = move |hidden: usize, unfolded: bool| {
             let expanded = toggle.clone();
             // In the middle of its line's height.
@@ -98,7 +121,7 @@ impl RenderOnce for ChipFold {
                 .items_center()
                 .h_full()
                 .child(
-                    button(&id, label(hidden, unfolded), unfolded).on_click(move |_, _, cx| {
+                    button(&id, labels.label(hidden, unfolded), unfolded).on_click(move |_, _, cx| {
                         expanded.update(cx, |expanded, cx| {
                             *expanded = !*expanded;
                             cx.notify();

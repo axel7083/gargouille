@@ -6,6 +6,7 @@ mod attachment;
 mod background;
 mod comment_editor;
 mod composer;
+mod composer_chip;
 mod details;
 mod facts;
 mod field_suggestions;
@@ -30,10 +31,12 @@ pub use attachment::AttachmentChip;
 pub use background::{BackgroundTask, BackgroundTasks};
 pub use comment_editor::{CommentEditor, CommentEditorEvent, CommentEditorState, Person};
 pub use composer::{Attached, Composer, ComposerEvent, ComposerState, ComposerStatus, Prompt};
+pub use composer_chip::ComposerChip;
 pub use details::{ItemHeader, LinkedItems, MergeBox, ReviewState, Reviewer};
 pub use facts::{
     CheckRow, CheckState, ChecksStatus, Comment, CommentCount, LabelTag, RelativeTime, Segment, TimelineEvent,
 };
+pub use fold::ChipFoldLabels;
 pub use icon::{ItemIcon, StateTag};
 pub use linked::{ItemMark, LinkedItem};
 pub use question::{QuestionEvent, QuestionForm, QuestionFormState, QuestionLabels};

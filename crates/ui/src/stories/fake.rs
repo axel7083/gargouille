@@ -16,6 +16,14 @@ use crate::{
     MessageScrollerState, Questionnaire, RelativeTime, Segment, SourceMark, StatusBar, TextLink, Trace, TraceLine,
 };
 
+/// The words of a composer's folded chips, as an app gives them.
+pub(super) fn fold_labels() -> crate::ChipFoldLabels {
+    crate::ChipFoldLabels {
+        more: std::rc::Rc::new(|hidden| format!("+{hidden} more").into()),
+        fewer: "Show fewer".into(),
+    }
+}
+
 /// How the agent sorted an item.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Group {

@@ -59,15 +59,22 @@ too, never a literal. The app reads the roles it draws with itself (a status lin
 text) through `ActiveColors` (`cx.colors().danger`), never gpui-kit's `ActiveTheme`. Shadows only for what floats above the window: popovers, menus,
 notifications, dialogs, sheets.
 
-Motion has one switch, gpui's: `cx.set_reduce_motion(true)` (read with `cx.reduce_motion()`).
-Everything that moves in the kit moves through gpui's animation element, which reads it: a
-`Spinner` and the marker of a row with work running, a `Skeleton`'s shimmer, a menu or a select
-opening, a `Sheet`, a `Dialog`, a `Notification`, a tooltip. With it on, each shows its end state
-from its first frame and asks for no other: a spinner holds still, named as when it turns; a
-transition starts where it ends. The kit adds no motion of its own: a new animation goes through
-gpui's element too. gpui reads no system preference for it (gpui 0.3.16: it starts off, on every
-platform); following the system is the app's to do. The `-moving` stories are drawn with it off
-(`stories::moving`), beside their still twins.
+Motion follows the system's reduced-motion setting by default: `gpui_kit::init` reads it on
+macOS (`NSWorkspace.accessibilityDisplayShouldReduceMotion`) and Windows
+(`SPI_GETCLIENTAREAANIMATION`) when the app starts, and on Linux follows the XDG portal's
+`org.freedesktop.appearance` `reduced-motion` live. The user's choice over it is
+`theme::set_reduce_motion_preference` (`ReduceMotionPreference::System`, `Reduce`, `Allow`,
+re-exported from gpui-kit's Base): `System` follows the desktop again, the others override it even
+when the value is the same. What moves reads `cx.reduce_motion()`; `cx.set_reduce_motion` is for
+tests, as a direct call cannot tell a choice equal to the system's from the system's. Every
+animation reads it: gpui's animation element (a `Spinner` and the marker of a row with work
+running, a `Skeleton`'s shimmer, a menu or a select opening, a `Sheet`, a `Dialog`, a
+`Notification`, a tooltip), Base's springs and transitions, and scroll bounce. With it on, each
+shows its end state from its first frame and asks for no other: a spinner holds still, named as
+when it turns. The one exception is a text caret's blink, which follows the theme's
+`cursor_blink`. The kit adds no motion of its own: a new animation goes through gpui's element
+too. The `-moving` stories are drawn with motion on (`stories::moving`), beside their still
+twins.
 
 ## Rules
 

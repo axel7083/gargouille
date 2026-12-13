@@ -126,9 +126,11 @@ pub fn pointer(name: &str) -> Option<Pointer> {
 const MOVING: &[&str] = &["spinners-moving"];
 
 /// How long a [`moving`] story runs before it is captured: past every entrance of the kit
-/// (gpui-kit's longest, a notification's, takes 0.4 s), and not a whole turn of a spinner
-/// (0.8 s), which would look still.
-pub const MOVING_FOR: std::time::Duration = std::time::Duration::from_millis(1_000);
+/// (gpui-kit's longest, a notification's, takes 0.4 s), and where a spinner looks turned. Its
+/// `Loader` has 8 rays, so a turn of a whole eighth (as at 1 s: 1.25 turns of 0.8 s, eased to
+/// 0.125) looks still; at 0.94 s it is 0.175 into a turn, eased to about a sixteenth, between
+/// two rays.
+pub const MOVING_FOR: std::time::Duration = std::time::Duration::from_millis(940);
 
 /// Whether the story `name` is drawn with motion on.
 #[must_use]

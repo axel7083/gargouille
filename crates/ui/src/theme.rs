@@ -21,6 +21,11 @@ use gpui_kit::{App, Global, Hsla, rgb, rgba};
 
 use crate::tokens::{self, Radius};
 
+/// The user's choice over the system's reduced-motion setting, which the app follows from
+/// `gpui_kit::init` on (docs/design.md, Motion): [`ReduceMotionPreference::System`] follows the
+/// desktop, `Reduce` and `Allow` override it. Read with `cx.reduce_motion()`.
+pub use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
+
 /// The family of the interface font: [Inter](https://rsms.me/inter/), under the SIL Open Font
 /// License (`assets/fonts/Inter-LICENSE.txt`).
 pub const FAMILY: &str = "Inter";

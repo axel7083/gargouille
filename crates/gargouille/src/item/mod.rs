@@ -752,7 +752,10 @@ impl ItemPanel {
                 .people(people)
         });
         let submitted = cx.subscribe_in(&editor, window, |panel, _, event: &CommentEditorEvent, window, cx| {
-            let CommentEditorEvent::Submit(body) = event;
+            // Looking for people as `@` is typed is #804.
+            let CommentEditorEvent::Submit(body) = event else {
+                return;
+            };
             let comment = Action::Comment { body: body.clone() };
             panel.perform(
                 vec![comment],

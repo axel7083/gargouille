@@ -6,6 +6,7 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div};
 
+use crate::forms::waiting_note;
 use crate::tokens::{ActiveDensity as _, Row, Space, Typography, TypographyExt as _, Width};
 use crate::{Item, ItemSize, Label};
 
@@ -67,6 +68,7 @@ pub struct SuggestionList {
     on_pick: Option<PickHandler>,
     hint: Option<SharedString>,
     label: Option<SharedString>,
+    waiting: Option<SharedString>,
 }
 
 impl SuggestionList {
@@ -80,6 +82,7 @@ impl SuggestionList {
             on_pick: None,
             hint: None,
             label: None,
+            waiting: None,
         }
     }
 
@@ -108,6 +111,14 @@ impl SuggestionList {
     #[must_use]
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// More choices are on their way: a row under those given, a spinner and `text`
+    /// ("Searching…"), muted, said as a status. Not a choice: the keys pass over it.
+    #[must_use]
+    pub fn waiting(mut self, text: impl Into<SharedString>) -> Self {
+        self.waiting = Some(text.into());
         self
     }
 
@@ -174,7 +185,19 @@ impl RenderOnce for SuggestionList {
                     .flex_col()
                     .max_h(cx.density().rows_height(Row::OneLine, MAX_ROWS))
                     .overflow_y_scroll()
-                    .children(rows),
+                    .children(rows)
+                    .children(self.waiting.map(|text| {
+                        let waiting = ElementId::from((id.clone(), "waiting"));
+                        // An `Xs` item's room, so its spinner sits where the choices' marks do.
+                        waiting_note(&waiting, &text)
+                            .id(waiting)
+                            .test_support()
+                            .role(Role::Status)
+                            .aria_label(text)
+                            .flex_shrink_0()
+                            .min_h(cx.density().row_height(Row::OneLine))
+                            .px(Space::Xs)
+                    })),
             )
             .children(self.hint.map(|hint| {
                 div()

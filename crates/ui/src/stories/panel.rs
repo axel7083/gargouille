@@ -136,6 +136,24 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             component: "CommentEditor",
+            name: "comment-editor-searching",
+            size: size(rems(40.), rems(20.)),
+            render: comment_editor_searching,
+        },
+        Story {
+            component: "CommentEditor",
+            name: "comment-editor-found",
+            size: size(rems(40.), rems(20.)),
+            render: comment_editor_found,
+        },
+        Story {
+            component: "CommentEditor",
+            name: "comment-editor-found-named",
+            size: size(rems(40.), rems(20.)),
+            render: comment_editor_found_named,
+        },
+        Story {
+            component: "CommentEditor",
             name: "comment-editor-items",
             size: size(rems(40.), rems(20.)),
             render: comment_editor_items,
@@ -891,6 +909,82 @@ fn comment_editor_people(window: &mut Window, cx: &mut App) -> AnyElement {
         .flex_col()
         .justify_end()
         .child(div().w(Width::Margin).child(editor("comment-editor-people", &state)))
+        .into_any_element()
+}
+
+/// An editor whose `@` is followed by `typed`, its owner looking for people: `found` once they
+/// came, else the searching row.
+fn editor_looking(
+    key: &'static str,
+    typed: &'static str,
+    found: Option<Vec<Person>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<CommentEditorState> {
+    let state = editor_with(key, "acme/widget#42", typed, window, cx);
+    // The owner answers once, as an owner does when what follows the `@` changes.
+    let answered = window.use_keyed_state(gpui_kit::SharedString::from(format!("{key}-answered")), cx, |_, _| {
+        false
+    });
+    if !*answered.read(cx) {
+        answered.update(cx, |answered, _| *answered = true);
+        let query = typed.rsplit_once('@').map_or("", |(_, query)| query);
+        state.update(cx, |state, cx| match found {
+            Some(people) => state.found(query, people, cx),
+            None => state.searching(query, "Searching GitHub…", cx),
+        });
+    }
+    state
+}
+
+/// `@ad` typed: Ada, known, at once; GitHub searched under her.
+fn comment_editor_searching(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = editor_looking("comment-editor-searching-state", "Thanks! Could @ad", None, window, cx);
+    bottom(editor("comment-editor-searching", &state))
+}
+
+/// The people GitHub found, under Ada, the selection still on her.
+fn comment_editor_found(window: &mut Window, cx: &mut App) -> AnyElement {
+    let found = vec![
+        Person::new("ada", "Ada Lovelace"),
+        Person::new("adamwathan", "Adam Wathan"),
+        Person::new("addyosmani", "Addy Osmani"),
+    ];
+    let state = editor_looking(
+        "comment-editor-found-state",
+        "Thanks! Could @ad",
+        Some(found),
+        window,
+        cx,
+    );
+    bottom(editor("comment-editor-found", &state))
+}
+
+/// On Jira Cloud people have no handle anyone reads: each is shown by their name, and picked,
+/// their mention (`[~accountid:…]`) goes into the comment.
+fn comment_editor_found_named(window: &mut Window, cx: &mut App) -> AnyElement {
+    let found = vec![
+        Person::named("Adi Shamir", "[~accountid:5b10ac8d82e05b22cc7d4ef5]"),
+        Person::named("Nadia Heninger", "[~accountid:5b10a2844c20165700f1d2c3]"),
+    ];
+    let state = editor_looking(
+        "comment-editor-found-named-state",
+        "Thanks! Could @adi",
+        Some(found),
+        window,
+        cx,
+    );
+    bottom(editor("comment-editor-found-named", &state))
+}
+
+/// `element` at the bottom of the story, the margin's width, so its list opens upwards.
+fn bottom(element: impl IntoElement) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(div().w(Width::Margin).child(element))
         .into_any_element()
 }
 

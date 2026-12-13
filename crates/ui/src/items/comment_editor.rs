@@ -24,8 +24,11 @@ use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{ControlSize, Radius, Space, Typography};
 use crate::{Avatar, Button, ButtonVariant, Label, Suggestion, SuggestionList, Textarea};
 
-/// The most choices the list offers.
+/// The most known people, or items, the list offers.
 const MAX_SUGGESTIONS: usize = 6;
+
+/// The most people the list offers, the known ones and those found together.
+const MAX_PEOPLE: usize = 2 * MAX_SUGGESTIONS;
 
 /// The lines the field shows at first, and grows to before it scrolls.
 const LINES: (usize, usize) = (3, 12);
@@ -33,43 +36,88 @@ const LINES: (usize, usize) = (3, 12);
 /// The triggers: people, then items (issues, pull requests, Jira tickets), then merge requests.
 const TRIGGERS: [Trigger; 3] = [Trigger::word('@'), Trigger::word('#'), Trigger::word('!')];
 
-/// The prefix of a person's token id: what follows is their handle.
+/// The prefix of a person's token id: what follows is their mention.
 const PERSON: &str = "person:";
 
-/// Someone who can be mentioned: their handle (`ada`), their name, their picture.
+/// Someone who can be mentioned: their name, their handle when they have one anyone reads, what
+/// a comment writes to mention them, their picture.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Person {
-    /// What follows the `@`.
-    pub handle: SharedString,
+    /// Their handle (`ada`), shown after an `@`; none when the source has only an id no one
+    /// reads (a Jira Cloud account's).
+    pub handle: Option<SharedString>,
     /// Their name.
     pub name: SharedString,
+    /// What a comment writes to mention them, as the source reads it once posted: `@ada` on
+    /// GitHub and GitLab, `[~accountid:…]` on Jira Cloud, `[~name]` on Jira Server. It tells
+    /// people apart: two with the same mention are one.
+    pub mention: SharedString,
     /// Their picture, a file on this computer: see [`Avatar::src`].
     pub avatar: Option<std::sync::Arc<std::path::Path>>,
 }
 
 impl Person {
-    /// `handle`, called `name`.
+    /// `handle`, called `name`, mentioned as `@handle`.
     pub fn new(handle: impl Into<SharedString>, name: impl Into<SharedString>) -> Self {
+        let handle = handle.into();
         Self {
-            handle: handle.into(),
+            mention: format!("@{handle}").into(),
+            handle: Some(handle),
             name: name.into(),
             avatar: None,
         }
     }
+
+    /// `name`, mentioned as `mention`, without a handle anyone reads: shown by their name.
+    pub fn named(name: impl Into<SharedString>, mention: impl Into<SharedString>) -> Self {
+        Self {
+            handle: None,
+            name: name.into(),
+            mention: mention.into(),
+            avatar: None,
+        }
+    }
+
+    /// Mentioned as `mention` (`[~ada]`) rather than `@handle`.
+    #[must_use]
+    pub fn mention(mut self, mention: impl Into<SharedString>) -> Self {
+        self.mention = mention.into();
+        self
+    }
+
+    /// How a list or the field shows them: `@handle`, else their name.
+    fn shown(&self) -> SharedString {
+        self.handle
+            .as_ref()
+            .map_or_else(|| self.name.clone(), |handle| format!("@{handle}").into())
+    }
+
+    /// Whether `query` (lower case) finds them: their handle starts with it, or their name holds it.
+    fn matches(&self, query: &str) -> bool {
+        self.handle
+            .as_ref()
+            .is_some_and(|handle| handle.to_lowercase().starts_with(query))
+            || self.name.to_lowercase().contains(query)
+    }
 }
 
-/// What a comment editor asks of its owner.
+/// What a comment editor tells its owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommentEditorEvent {
-    /// Post this comment: its Markdown, people as `@handle`, items as their reference.
+    /// Post this comment: its Markdown, people as their mention, items as their reference.
     Submit(String),
+    /// What is typed after an `@`, each time it changes (empty right after the `@`): the owner
+    /// can look for people ([`CommentEditorState::searching`], then
+    /// [`CommentEditorState::found`]). `None` once there is no `@` to look for anymore: the
+    /// `@` picked, left, or its list closed.
+    Mention(Option<String>),
 }
 
 /// What the list offers.
 #[derive(Debug, Clone)]
 enum Choices {
-    /// People, for an `@`.
-    People(Vec<Person>),
+    /// People, for an `@`; while more are looked for, what the searching row says.
+    People(Vec<Person>, Option<SharedString>),
     /// Items, for a `#` or a `!`.
     Items(Vec<ItemKey>),
 }
@@ -77,10 +125,26 @@ enum Choices {
 impl Choices {
     fn len(&self) -> usize {
         match self {
-            Self::People(people) => people.len(),
+            Self::People(people, _) => people.len(),
             Self::Items(items) => items.len(),
         }
     }
+
+    /// Whether the list has something to show: a choice, or the searching row.
+    fn shows(&self) -> bool {
+        self.len() > 0 || matches!(self, Self::People(_, Some(_)))
+    }
+}
+
+/// The `@` being typed, as told to the owner, and what the owner found for it.
+#[derive(Debug, Clone, Default)]
+struct Mention {
+    /// What follows the `@`.
+    query: String,
+    /// What the searching row says, while the owner looks.
+    searching: Option<SharedString>,
+    /// The people the owner found, under the known ones.
+    found: Vec<Person>,
 }
 
 /// A comment editor's state: its text, the people who can be mentioned, the list open. Its
@@ -90,6 +154,8 @@ pub struct CommentEditorState {
     home: Option<ItemKey>,
     people: Vec<Person>,
     open: Option<(Typeahead, Choices)>,
+    /// The `@` being typed, once told to the owner.
+    mention: Option<Mention>,
     /// Whether the user closed the list (Escape, a click away) since the last edit: new people
     /// do not open it again.
     dismissed: bool,
@@ -114,6 +180,7 @@ impl CommentEditorState {
             home: None,
             people: Vec::new(),
             open: None,
+            mention: None,
             dismissed: false,
             _input: subscription,
         }
@@ -126,21 +193,39 @@ impl CommentEditorState {
         self
     }
 
-    /// The people `@` offers: the item's participants first.
+    /// The people `@` offers at once, before any is looked for: the item's participants first.
     #[must_use]
     pub fn people(mut self, people: Vec<Person>) -> Self {
         self.people = people;
         self
     }
 
-    /// Changes the people `@` offers (the item's participants arrive after the editor is made):
-    /// what is written stays, and the `@` being typed offers the new people at once, unless the
-    /// user closed its list.
+    /// Changes the people `@` offers at once (the item's participants arrive after the editor is
+    /// made): what is written stays, and the `@` being typed offers the new people at once,
+    /// unless the user closed its list. The person selected stays selected.
     pub fn set_people(&mut self, people: Vec<Person>, cx: &mut Context<Self>) {
         self.people = people;
-        let items_open = matches!(self.open, Some((_, Choices::Items(_))));
-        if !items_open && !self.dismissed {
-            self.offer(cx);
+        self.offer_again(cx);
+    }
+
+    /// The owner looks for people for `query`, what follows the `@` being typed: the list shows
+    /// a row saying `text` ("Searching…") under the people it has, and opens for it if it had
+    /// none. Ignored when `query` is no longer what follows the `@`.
+    pub fn searching(&mut self, query: &str, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        if let Some(mention) = self.mention.as_mut().filter(|mention| mention.query == query) {
+            mention.searching = Some(text.into());
+            self.offer_again(cx);
+        }
+    }
+
+    /// The people found for `query`: under the known people (those already there shown once),
+    /// the searching row gone, the person selected still selected. Ignored when `query` is no
+    /// longer what follows the `@`, so late results never replace those of what is typed now.
+    pub fn found(&mut self, query: &str, people: Vec<Person>, cx: &mut Context<Self>) {
+        if let Some(mention) = self.mention.as_mut().filter(|mention| mention.query == query) {
+            mention.searching = None;
+            mention.found = people;
+            self.offer_again(cx);
         }
     }
 
@@ -170,6 +255,7 @@ impl CommentEditorState {
         }
         self.open = None;
         self.input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.tell(None, cx);
         cx.emit(CommentEditorEvent::Submit(text.to_string()));
         cx.notify();
     }
@@ -193,29 +279,54 @@ impl CommentEditorState {
         self.offer(cx);
     }
 
+    /// Offers the `@` being typed again, with the people it has now, unless the user closed its
+    /// list or items are offered.
+    fn offer_again(&mut self, cx: &mut Context<Self>) {
+        let items_open = matches!(self.open, Some((_, Choices::Items(_))));
+        if !items_open && !self.dismissed {
+            self.offer(cx);
+        }
+    }
+
+    /// Tells the owner what follows the `@` now (`None`: no `@`), when it changed; what was found
+    /// for another text is forgotten.
+    fn tell(&mut self, query: Option<&str>, cx: &mut Context<Self>) {
+        if self.mention.as_ref().map(|mention| mention.query.as_str()) == query {
+            return;
+        }
+        self.mention = query.map(|query| Mention {
+            query: query.to_owned(),
+            ..Mention::default()
+        });
+        cx.emit(CommentEditorEvent::Mention(query.map(str::to_owned)));
+    }
+
     /// Opens the list of the trigger before the cursor, if any, with what it offers now; closes
-    /// it otherwise.
+    /// it otherwise. A person selected stays selected while the `@` is the same.
     fn offer(&mut self, cx: &mut Context<Self>) {
         let (text, cursor) = {
             let input = self.input.read(cx);
             (input.value(), input.cursor())
         };
-        self.open = Typeahead::find(&text, cursor, &TRIGGERS).and_then(|(typeahead, query)| {
+        let found = Typeahead::find(&text, cursor, &TRIGGERS);
+        self.tell(
+            found
+                .as_ref()
+                .filter(|(typeahead, _)| typeahead.trigger.character == '@')
+                .map(|(_, query)| *query),
+            cx,
+        );
+        // The person selected, while the same `@` stays open.
+        let selected = match (&self.open, &found) {
+            (Some((was, Choices::People(people, _))), Some((now, _))) if was.range.start == now.range.start => was
+                .selected()
+                .and_then(|index| people.get(index))
+                .map(|person| person.mention.clone()),
+            _ => None,
+        };
+        self.open = found.and_then(|(typeahead, query)| {
             let choices = match typeahead.trigger.character {
-                '@' => {
-                    let query = query.to_lowercase();
-                    Choices::People(
-                        self.people
-                            .iter()
-                            .filter(|person| {
-                                person.handle.to_lowercase().starts_with(&query)
-                                    || person.name.to_lowercase().contains(&query)
-                            })
-                            .take(MAX_SUGGESTIONS)
-                            .cloned()
-                            .collect(),
-                    )
-                }
+                '@' => self.people_for(query),
                 trigger => {
                     // `!` names merge requests, as GitLab does; `#` every other item: issues, pull
                     // requests, Jira tickets.
@@ -231,30 +342,67 @@ impl CommentEditorState {
                     Choices::Items(items)
                 }
             };
-            (choices.len() > 0).then(|| (typeahead.offering(choices.len()), choices))
+            let index = match (&choices, selected) {
+                (Choices::People(people, _), Some(mention)) => {
+                    people.iter().position(|person| person.mention == mention)
+                }
+                _ => None,
+            };
+            let typeahead = typeahead.offering(choices.len()).selecting(index.unwrap_or_default());
+            choices.shows().then_some((typeahead, choices))
         });
         cx.notify();
     }
 
+    /// The people an `@` followed by `query` offers: the known ones it finds, then those the
+    /// owner found for it, each once; and the searching row while the owner looks.
+    fn people_for(&self, query: &str) -> Choices {
+        let lower = query.to_lowercase();
+        let known = self
+            .people
+            .iter()
+            .filter(|person| person.matches(&lower))
+            .take(MAX_SUGGESTIONS);
+        let (found, searching) = self
+            .mention
+            .as_ref()
+            .filter(|mention| mention.query == query)
+            .map_or((&[][..], None), |mention| {
+                (&mention.found[..], mention.searching.clone())
+            });
+        let mut people: Vec<Person> = Vec::new();
+        for person in known.chain(found) {
+            if people.len() == MAX_PEOPLE {
+                break;
+            }
+            if !people.iter().any(|offered| offered.mention == person.mention) {
+                people.push(person.clone());
+            }
+        }
+        Choices::People(people, searching)
+    }
+
     /// Puts the chosen choice (`index`, or the selected one) where its trigger is: a person as
-    /// `@handle`, an item as itself.
+    /// their mention, an item as itself. Nothing without a choice.
     pub(crate) fn pick(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((typeahead, choices)) = self.open.take() else {
+        let Some((typeahead, choices)) = self.open.as_ref() else {
             return;
         };
         let Some(index) = index.or(typeahead.selected()) else {
             return;
         };
         let range = typeahead.range.clone();
-        let token = match &choices {
-            Choices::People(people) => people
-                .get(index)
-                .map(|person| InlineToken::new(format!("{PERSON}{}", person.handle), format!("@{}", person.handle))),
+        let token = match choices {
+            Choices::People(people, _) => people.get(index).map(|person| {
+                InlineToken::new(format!("{PERSON}{}", person.mention), person.mention.clone())
+                    .with_label(format!("@{}", person.handle.as_ref().unwrap_or(&person.name)))
+            }),
             Choices::Items(items) => items.get(index).map(|key| {
                 let reference = live::snapshot(key, cx).map_or_else(|| key.to_string().into(), |item| item.reference);
                 token(key, &reference)
             }),
         };
+        self.open = None;
         if let Some(token) = token {
             self.input.update(cx, |input, cx| {
                 if input.replace_range_with_token(range, token, window, cx).is_ok() {
@@ -262,7 +410,6 @@ impl CommentEditorState {
                 }
             });
         }
-        self.open = None;
         cx.notify();
     }
 
@@ -273,10 +420,11 @@ impl CommentEditorState {
         moved
     }
 
-    /// Closes the list; `false` when none was open.
+    /// Closes the list, and ends the `@` being typed; `false` when no list was open.
     fn close(&mut self, cx: &mut Context<Self>) -> bool {
         let open = self.open.take().is_some();
-        self.dismissed |= open;
+        self.dismissed |= open || self.mention.is_some();
+        self.tell(None, cx);
         cx.notify();
         open
     }
@@ -414,7 +562,8 @@ impl RenderOnce for CommentEditor {
                     post.update(cx, |state, cx| state.submit(window, cx));
                 }
             })
-            // Enter picks the selected choice while the list is open, and starts a line otherwise.
+            // Enter picks the selected choice while the list is open (nothing while it only
+            // searches), and starts a line otherwise.
             .capture_action(move |_: &Enter, window, cx| {
                 if enter.read(cx).is_choosing() {
                     cx.stop_propagation();
@@ -453,7 +602,8 @@ impl std::fmt::Debug for CommentEditor {
     }
 }
 
-/// A token of the field: a person as `@handle` on the inline surface, an item as its chip.
+/// A token of the field: a person as `@handle` (or `@name`) on the inline surface, whatever
+/// their mention, an item as its chip.
 fn person_or_item(
     token: &InlineTokenContext,
     font: Pixels,
@@ -469,7 +619,7 @@ fn person_or_item(
             .text_size(font)
             .line_height(line)
             .font_weight(FontWeight::MEDIUM)
-            .child(token.token().text().clone())
+            .child(token.token().label().clone())
             .into_any_element()
     } else {
         token_chip(token, font, line)
@@ -499,22 +649,27 @@ fn popover(
                     pick.update(cx, |state, cx| state.pick(Some(*index), window, cx));
                 });
             match &choices {
-                Choices::People(people) => people.iter().fold(list, |list, person| {
-                    let avatar = Avatar::new(
-                        (list_id.clone(), SharedString::from(format!("avatar-{}", person.handle))),
-                        person.name.clone(),
-                    )
-                    .size(ControlSize::Sm);
-                    let avatar = match &person.avatar {
-                        Some(src) => avatar.src(src.clone()),
-                        None => avatar,
-                    };
-                    list.suggestion(
-                        Suggestion::new(format!("@{}", person.handle))
-                            .detail(person.name.clone())
-                            .leading(avatar),
-                    )
-                }),
+                Choices::People(people, searching) => people
+                    .iter()
+                    .enumerate()
+                    .fold(list, |list, (index, person)| {
+                        let avatar = Avatar::new(
+                            (list_id.clone(), SharedString::from(format!("avatar-{index}"))),
+                            person.name.clone(),
+                        )
+                        .size(ControlSize::Sm);
+                        let avatar = match &person.avatar {
+                            Some(src) => avatar.src(src.clone()),
+                            None => avatar,
+                        };
+                        // `@handle` and their name, or their name alone.
+                        let suggestion = Suggestion::new(person.shown()).leading(avatar);
+                        list.suggestion(match person.handle {
+                            Some(_) => suggestion.detail(person.name.clone()),
+                            None => suggestion,
+                        })
+                    })
+                    .when_some(searching.clone(), SuggestionList::waiting),
                 Choices::Items(items) => items
                     .iter()
                     .fold(list, |list, key| list.suggestion(item_suggestion(key, cx))),

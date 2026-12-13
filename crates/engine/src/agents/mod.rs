@@ -67,6 +67,7 @@ use gargouille_store::NewSession;
 use tokio::sync::broadcast;
 
 pub(crate) use attachments::send;
+pub use attachments::{LookedAt, look_at_file};
 pub use config::{AGENTS_VERSION, AgentConfig, AgentsConfig, EnvValue, secret_account, valid_variable_name};
 pub use context::{DETAILS_WAIT, MAX_CONTEXT_BYTES, MAX_ITEMS_EMBEDDED};
 pub(crate) use context::{item_context, items_prompt};
@@ -792,13 +793,18 @@ async fn first_turn(
     key: SessionKey,
     message: &FirstMessage,
 ) -> Result<futures::future::BoxFuture<'static, Result<StopReason>>> {
-    let mut prompt = attachments::prompt(shared, key, message.text.clone(), message.attachments.clone()).await?;
-    if !message.items.is_empty() {
-        match context::items_prompt(shared, key, message.items.clone()).await {
-            Ok(blocks) => prompt.extend(blocks),
-            Err(error) => tracing::warn!(%key, "the first message goes without its items: {error}"),
-        }
-    }
+    // The items, between the text and the attachments: they take room in the prompt first.
+    let items = if message.items.is_empty() {
+        Vec::new()
+    } else {
+        context::items_prompt(shared, key, message.items.clone())
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%key, "the first message goes without its items: {error}");
+                Vec::new()
+            })
+    };
+    let prompt = attachments::prompt(shared, key, message.text.clone(), items, message.attachments.clone()).await?;
     accepted(shared, key, prompt).await
 }
 

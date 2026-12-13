@@ -1071,7 +1071,7 @@ impl Shell {
         // Each item's page, and the item itself when the agent takes embedded context; the panel
         // holds the message (and what is written meanwhile) until they are read.
         let context = Arc::clone(self.bridge.read(cx).engine()).item_context(session, items);
-        panel.update(cx, |panel, cx| panel.send_first(prompt.text, context, cx));
+        panel.update(cx, |panel, cx| panel.send_first(prompt.text, context, window, cx));
     }
 
     /// Sends `first`, the first message of session `session` (about item `item`, when it is),
@@ -1087,7 +1087,7 @@ impl Shell {
         match (first, item) {
             (First::Written(prompt), Some(item)) => self.send_written(session, item, prompt, window, cx),
             (First::Written(_), None) => tracing::warn!("a first message written about no item"),
-            (First::Review(review), _) => self.send_review(session, review, true, cx),
+            (First::Review(review), _) => self.send_review(session, review, true, window, cx),
         }
     }
 
@@ -1165,7 +1165,7 @@ impl Shell {
         let latest = self.bridge.read(cx).sessions().read(cx).latest_about(&review.item);
         if let Some(session) = latest {
             self.show_session(session, window, cx);
-            self.send_review(session, review, false, cx);
+            self.send_review(session, review, false, window, cx);
         } else {
             let item = review.item.clone();
             self.start_session(Some(&item), Some(First::Review(review)), None, window, cx);
@@ -1175,7 +1175,14 @@ impl Shell {
     /// Sends `review`'s comments to session `session`'s agent, through its tab's panel (as its
     /// composer would: once a prompt may go), with the items a first message gives
     /// ([`Shell::first_items`]) when `with_item`.
-    fn send_review(&mut self, session: SessionKey, review: SendToAgent, with_item: bool, cx: &mut Context<Self>) {
+    fn send_review(
+        &mut self,
+        session: SessionKey,
+        review: SendToAgent,
+        with_item: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(panel) = self.session_panel(session).cloned() else {
             tracing::warn!(%session, "no tab shows the session the review comments go to");
             return;
@@ -1195,6 +1202,7 @@ impl Shell {
                     }
                     Ok(blocks)
                 },
+                window,
                 cx,
             );
         });

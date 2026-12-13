@@ -8,6 +8,7 @@
 //! can be done to one ([`act`]: rename, mark done, close, delete). Every change goes through the
 //! engine; the views see it through the bridge.
 
+mod attachments;
 mod background;
 mod changes;
 mod conversation;
@@ -109,6 +110,9 @@ pub fn explain(error: &Error) -> SharedString {
         Error::Agent(AgentFailure::SignInRequired { .. }) => text("session.error.sign_in"),
         Error::NotRunning(_) => text("session.error.not_running"),
         Error::Prompt(error) => rust_i18n::t!("session.error.prompt", why = error.to_string())
+            .into_owned()
+            .into(),
+        Error::Attachment(error) => rust_i18n::t!("session.error.attachment", why = error.to_string())
             .into_owned()
             .into(),
         error => error.to_string().into(),

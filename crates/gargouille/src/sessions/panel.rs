@@ -8,8 +8,9 @@ use std::sync::Arc;
 use gargouille_engine::{Engine, Error};
 use gargouille_model::ItemKey;
 use gargouille_model::agent::{
-    Command, ConfigCategory, ConfigChoice, ConfigChoices, ConfigKind, ConfigOption, ConfigValue, PermissionAnswer,
-    PromptContent, QuestionAnswer, RequestId, SessionAbout, SessionState, SessionStatus, ToolCallContent,
+    Attachment, Command, ConfigCategory, ConfigChoice, ConfigChoices, ConfigKind, ConfigOption, ConfigValue, Entry,
+    MessageRole, PermissionAnswer, PromptBlock, PromptContent, PromptSupport, QuestionAnswer, RequestId, SessionAbout,
+    SessionState, SessionStatus, StopReason, ToolCallContent,
 };
 use gargouille_ui::{
     AgentStatus, Alert, AlertVariant, Button, ButtonVariant, Composer, ComposerEvent, ComposerState, ComposerStatus,
@@ -19,10 +20,11 @@ use gargouille_ui::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Context, Entity, EventEmitter, Role, SharedString, Subscription, Task, TestSupportExt as _,
-    Window, div,
+    App, ClickEvent, Context, Entity, EventEmitter, Image, ImageFormat, Role, SharedString, Subscription, Task,
+    TestSupportExt as _, Window, div,
 };
 
+use super::attachments::{Attachments, AttachmentsChanged, Pending};
 use super::background::SessionBackground;
 use super::changes::SessionChanges;
 use super::conversation::{self, ConvRow};
@@ -71,7 +73,7 @@ pub struct SessionPanel {
     /// it gives the agent is read.
     preparing: Option<Task<()>>,
     /// That message, read, until a prompt may go ([`SessionPanel::send_queued`]).
-    queued: Option<Vec<PromptContent>>,
+    queued: Option<Outgoing>,
     /// The cancel on its way.
     cancelling: Option<Task<()>>,
     /// The resume on its way.
@@ -104,7 +106,73 @@ pub struct SessionPanel {
     unlinking: HashMap<ItemKey, Task<()>>,
     /// The user sent the first message from its start: it is no longer on it.
     left_start: bool,
+    /// What the next message has attached, shown as chips in the composer.
+    attachments: Entity<Attachments>,
+    /// What its agent takes in a prompt, while it is attached: each chip says how its
+    /// attachment goes.
+    support: Support,
+    /// The images the user's messages sent, read to show them, by entry and block.
+    images: HashMap<(i64, usize), std::sync::Arc<Image>>,
+    /// Those asked for.
+    images_asked: HashSet<(i64, usize)>,
+    /// Those being read; each leaves once read.
+    reading_images: HashMap<(i64, usize), Task<()>>,
     subscriptions: Vec<Subscription>,
+}
+
+/// A message on its way: its text, the blocks given with it (what a first message gives about
+/// its items, review comments), what the user attached, and the composer's message it is, when
+/// the user wrote it there: refused by the engine before anything went, it is given back.
+struct Outgoing {
+    text: String,
+    blocks: Vec<PromptContent>,
+    attachments: Vec<Pending>,
+    written: Option<Prompt>,
+    /// The session's first message, from its start: refused, the session is on its start again.
+    first: bool,
+}
+
+impl Outgoing {
+    /// `text`, given from outside the composer (a first message written elsewhere, review
+    /// comments).
+    fn given(text: String) -> Self {
+        Self {
+            text,
+            blocks: Vec::new(),
+            attachments: Vec::new(),
+            written: None,
+            first: false,
+        }
+    }
+
+    /// What the user wrote in the composer, `prompt`, with what they attached.
+    fn written(prompt: &Prompt, attachments: Vec<Pending>) -> Self {
+        Self {
+            text: prompt.text.clone(),
+            blocks: Vec::new(),
+            attachments,
+            written: Some(prompt.clone()),
+            first: false,
+        }
+    }
+}
+
+/// What a session's agent takes in a prompt, as the panel knows it.
+enum Support {
+    /// Not asked: the session has no agent attached.
+    Unknown,
+    /// Being asked.
+    Reading(#[allow(dead_code, reason = "held: dropping it cancels the read")] Task<()>),
+    /// What it takes.
+    Known(PromptSupport),
+    /// Asking failed: the engine decides when the message is sent.
+    Failed,
+}
+
+/// Whether the engine refused `error`'s prompt before anything went: what the user wrote and
+/// attached is theirs again.
+fn refused(error: &Error) -> bool {
+    matches!(error, Error::Prompt(_) | Error::Attachment(_) | Error::NotRunning(_))
 }
 
 /// Why a prompt cannot go now ([`SessionPanel::blocked`]).
@@ -177,25 +245,11 @@ impl SessionPanel {
             let (engine, model) = (Arc::clone(&engine), model.clone());
             cx.new(|cx| SessionBackground::new(engine, model, cx))
         };
+        let attachments = cx.new(|_| Attachments::default());
         let subscriptions = vec![
             cx.observe_in(&model, window, |panel, _, window, cx| panel.model_changed(window, cx)),
-            cx.subscribe_in(
-                &composer,
-                window,
-                |panel, composer, event: &ComposerEvent, window, cx| match event {
-                    // A message given from outside goes first: refused, what is written stays in
-                    // the field.
-                    ComposerEvent::Send(_) if panel.preparing.is_some() || panel.queued.is_some() => {}
-                    ComposerEvent::Send(prompt) => {
-                        composer.update(cx, |composer, cx| composer.accept(prompt, window, cx));
-                        panel.send_written(prompt, cx);
-                    }
-                    ComposerEvent::Stop => panel.cancel(cx),
-                    // Never sent: this composer doesn't take attachments yet (#525 turns
-                    // `takes_attachments` on and sends them as the agent's capabilities allow).
-                    ComposerEvent::Attach(_) => {}
-                },
-            ),
+            cx.subscribe_in(&composer, window, Self::composer_event),
+            cx.subscribe(&attachments, |_, _, AttachmentsChanged, cx| cx.notify()),
             // Scrolled to the top: the entries before are read.
             cx.observe(&scroller, |panel, _, cx| panel.page_at_top(cx)),
         ];
@@ -206,6 +260,7 @@ impl SessionPanel {
             bodies: HashMap::new(),
             refused: HashMap::new(),
             brief: None,
+            images: HashMap::new(),
         });
         let mut panel = Self {
             engine,
@@ -241,10 +296,40 @@ impl SessionPanel {
             brief_changes: None,
             unlinking: HashMap::new(),
             left_start: false,
+            attachments,
+            support: Support::Unknown,
+            images: HashMap::new(),
+            images_asked: HashSet::new(),
+            reading_images: HashMap::new(),
             subscriptions,
         };
         panel.model_changed(window, cx);
         panel
+    }
+
+    /// What its composer asks.
+    fn composer_event(
+        &mut self,
+        composer: &Entity<ComposerState>,
+        event: &ComposerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            // A message given from outside goes first, and a turn or a question is waited for:
+            // refused, what is written stays in the field, what is attached among the chips.
+            ComposerEvent::Send(_)
+                if self.preparing.is_some()
+                    || self.queued.is_some()
+                    || matches!(self.blocked(cx), Some(Blocked::Working | Blocked::Waiting)) => {}
+            ComposerEvent::Send(prompt) => self.send_written(composer, prompt, window, cx),
+            ComposerEvent::Stop => self.cancel(cx),
+            ComposerEvent::Attach(attached) => {
+                let attached = attached.clone();
+                self.attachments
+                    .update(cx, |attachments, cx| attachments.attach(attached, cx));
+            }
+        }
     }
 
     /// The session shown.
@@ -264,6 +349,21 @@ impl SessionPanel {
     #[must_use]
     pub fn composer(&self) -> &Entity<ComposerState> {
         &self.composer
+    }
+
+    /// What its agent takes in a prompt, once known (while an agent is attached).
+    #[must_use]
+    pub fn prompt_support(&self) -> Option<PromptSupport> {
+        match self.support {
+            Support::Known(support) => Some(support),
+            Support::Unknown | Support::Reading(_) | Support::Failed => None,
+        }
+    }
+
+    /// How many images its messages sent were read, to show them.
+    #[must_use]
+    pub fn images_shown(&self) -> usize {
+        self.images.len()
     }
 
     /// Its background work, above its composer.
@@ -433,10 +533,95 @@ impl SessionPanel {
                 self.reading.insert(asked, task);
             }
         }
+        self.read_images(&entries, cx);
+        self.read_support(cx);
         self.rebuild_rows(cx);
         // Everything fits on screen: the entries before are read too.
         self.page_at_top(cx);
-        self.send_queued(cx);
+        self.send_queued(window, cx);
+    }
+
+    /// The images the user's messages in `entries` sent, read once to show them. Those of
+    /// entries no longer held (the model keeps a window of the transcript) are let go, and read
+    /// again when shown again.
+    fn read_images(&mut self, entries: &[gargouille_model::agent::TranscriptEntry], cx: &mut Context<Self>) {
+        let key = self.model.read(cx).key();
+        let held: HashSet<i64> = entries.iter().map(|entry| entry.seq).collect();
+        self.images.retain(|(seq, _), _| held.contains(seq));
+        self.images_asked.retain(|(seq, _)| held.contains(seq));
+        for entry in entries {
+            let Entry::Message {
+                role: MessageRole::User,
+                content,
+                ..
+            } = &entry.entry
+            else {
+                continue;
+            };
+            for (index, block) in content.iter().enumerate() {
+                let asked = (entry.seq, index);
+                if !matches!(block, PromptBlock::Image { .. }) || !self.images_asked.insert(asked) {
+                    continue;
+                }
+                let read = self.engine.prompt_content(key, entry.seq, index);
+                let task = cx.spawn(async move |panel, cx| {
+                    let read = read.await;
+                    let _ = panel.update(cx, |panel, cx| {
+                        panel.reading_images.remove(&asked);
+                        match read {
+                            Ok(Some(PromptContent::Image { data, mime_type, .. })) => {
+                                // A type the app cannot draw shows as a file.
+                                if let Some(format) = ImageFormat::from_mime_type(&mime_type) {
+                                    let image = Image::from_bytes(format, data.as_bytes().to_vec());
+                                    panel.images.insert(asked, std::sync::Arc::new(image));
+                                    panel.refresh_context(cx);
+                                    cx.notify();
+                                }
+                            }
+                            Ok(_) => {}
+                            // Asked again with the next change.
+                            Err(_) => {
+                                panel.images_asked.remove(&asked);
+                            }
+                        }
+                    });
+                });
+                self.reading_images.insert(asked, task);
+            }
+        }
+    }
+
+    /// What the agent takes in a prompt, asked once each time an agent is attached to the
+    /// session; forgotten when none is.
+    fn read_support(&mut self, cx: &mut Context<Self>) {
+        let attached = {
+            let model = self.model.read(cx);
+            !model.is_subagent()
+                && model
+                    .summary()
+                    .is_some_and(|summary| summary.status == SessionStatus::Open)
+        };
+        if !attached {
+            self.support = Support::Unknown;
+            return;
+        }
+        if !matches!(self.support, Support::Unknown) {
+            return;
+        }
+        let asked = self.engine.prompt_support(self.model.read(cx).key());
+        self.support = Support::Reading(cx.spawn(async move |panel, cx| {
+            let support = asked.await;
+            let _ = panel.update(cx, |panel, cx| {
+                panel.support = match support {
+                    Ok(support) => Support::Known(support),
+                    Err(error) => {
+                        tracing::debug!("what the agent takes is not known: {error}");
+                        Support::Failed
+                    }
+                };
+                cx.notify();
+            });
+        }));
     }
 
     /// Names the agent once the session and the agents are read: a sub-agent by what its
@@ -471,6 +656,7 @@ impl SessionPanel {
             bodies: self.bodies.clone(),
             refused: self.refused.clone(),
             brief: self.context.brief.clone(),
+            images: self.images.clone(),
         }
     }
 
@@ -590,12 +776,33 @@ impl SessionPanel {
         cx.notify();
     }
 
-    /// Sends what the user wrote in the composer: on the session's start, with the items its
-    /// agent reads ([`SessionPanel::reads`], and those the message mentions) as an item's first
-    /// message gives them ([`Engine::items_prompt`]).
-    fn send_written(&mut self, prompt: &Prompt, cx: &mut Context<Self>) {
+    /// Sends what the user wrote in the composer, `prompt`, with what they attached: on the
+    /// session's start, with the items its agent reads ([`SessionPanel::reads`], and those the
+    /// message mentions) as an item's first message gives them ([`Engine::items_prompt`]). The
+    /// composer is told it was taken (`accept`). While an attachment cannot go, Send is blocked
+    /// ([`SessionPanel::with_attachments`]); should one reach here, the message is refused, said
+    /// why, and left in the field.
+    fn send_written(
+        &mut self,
+        composer: &Entity<ComposerState>,
+        prompt: &Prompt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(refusal) = self
+            .attachments
+            .read(cx)
+            .refusal(self.prompt_support(), prompt.text.len())
+        {
+            self.error = Some(refusal);
+            cx.notify();
+            return;
+        }
+        composer.update(cx, |composer, cx| composer.accept(prompt, window, cx));
+        let attachments = self.attachments.update(cx, |attachments, cx| attachments.take(cx));
+        let mut message = Outgoing::written(prompt, attachments);
         let Some(mut items) = self.reads(cx) else {
-            self.send(prompt.text.clone(), cx);
+            self.dispatch(message, window, cx);
             return;
         };
         for item in &prompt.items {
@@ -604,12 +811,13 @@ impl SessionPanel {
             }
         }
         self.left_start = true;
+        message.first = true;
         if items.is_empty() {
-            self.send(prompt.text.clone(), cx);
+            self.dispatch(message, window, cx);
             return;
         }
         let context = self.engine.items_prompt(self.model.read(cx).key(), items);
-        self.send_first(prompt.text.clone(), context, cx);
+        self.prepare(message, without_failing(context), window, cx);
     }
 
     /// Where the session starts, before its first message: the composer in the middle of the
@@ -630,41 +838,44 @@ impl SessionPanel {
         )
     }
 
-    /// Sends `prompt` to the agent.
-    pub fn send(&mut self, prompt: String, cx: &mut Context<Self>) {
-        self.send_prompt(vec![PromptContent::Text(prompt)], cx);
-    }
-
     /// Sends `text`, the session's first message, once `context` (what it gives the agent about
     /// its items) is read: until then the composer waits, and what is written in it stays there.
     /// When `context` fails, the text goes alone. A first message already waiting is kept, and
     /// this one dropped (there is one first message).
-    pub fn send_first<E: std::fmt::Display>(
+    pub fn send_first<E: std::fmt::Display + 'static>(
         &mut self,
         text: String,
         context: impl std::future::Future<Output = Result<Vec<PromptContent>, E>> + 'static,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.send_when_ready(
-            async move {
-                let context = context.await.unwrap_or_else(|error| {
-                    tracing::warn!("the first message goes without its items: {error}");
-                    Vec::new()
-                });
-                Ok(std::iter::once(PromptContent::Text(text)).chain(context).collect())
-            },
-            cx,
-        );
+        self.prepare(Outgoing::given(text), without_failing(context), window, cx);
     }
 
     /// Sends the prompt `prompt` makes (a message given from outside the composer: review
     /// comments, a first message), as the composer would: once made, and once a prompt may go (a
-    /// detached or closed session reattached first, a turn or a question waited for). Until then the composer waits, and what is written in it
-    /// stays there. When it cannot be made, nothing goes and the panel says why. A message already
-    /// waiting is kept, and this one dropped, said so.
+    /// detached or closed session reattached first, a turn or a question waited for). Until then
+    /// the composer waits, and what is written in it stays there. When it cannot be made, nothing
+    /// goes and the panel says why. A message already waiting is kept, and this one dropped, said
+    /// so.
     pub fn send_when_ready(
         &mut self,
         prompt: impl std::future::Future<Output = Result<Vec<PromptContent>, Error>> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prepare(Outgoing::given(String::new()), prompt, window, cx);
+    }
+
+    /// Sends `message` once `blocks`, given with it, are made and a prompt may go
+    /// ([`SessionPanel::send_queued`]). When they cannot be made, nothing goes, the panel says
+    /// why, and what the user wrote and attached is theirs again. A message already waiting is
+    /// kept, and this one dropped, said so (the composer never sends while one waits).
+    fn prepare(
+        &mut self,
+        message: Outgoing,
+        blocks: impl std::future::Future<Output = Result<Vec<PromptContent>, Error>> + 'static,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.preparing.is_some() || self.queued.is_some() {
@@ -672,16 +883,19 @@ impl SessionPanel {
             cx.notify();
             return;
         }
-        self.preparing = Some(cx.spawn(async move |panel, cx| {
-            let prompt = prompt.await;
-            let _ = panel.update(cx, |panel, cx| {
+        self.preparing = Some(cx.spawn_in(window, async move |panel, cx| {
+            let blocks = blocks.await;
+            let _ = panel.update_in(cx, |panel, window, cx| {
                 panel.preparing = None;
-                match prompt {
+                match blocks {
                     Ok(blocks) => {
-                        panel.queued = Some(blocks);
-                        panel.send_queued(cx);
+                        panel.queued = Some(Outgoing { blocks, ..message });
+                        panel.send_queued(window, cx);
                     }
-                    Err(error) => panel.error = Some(explain(&error)),
+                    Err(error) => {
+                        panel.error = Some(explain(&error));
+                        panel.give_back(message, window, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -692,14 +906,14 @@ impl SessionPanel {
     /// Sends the message waiting, when a prompt may go as the composer says
     /// ([`SessionPanel::blocked`]): a detached or closed session is reattached first, one waiting
     /// for an answer or in a turn waits for it to end.
-    fn send_queued(&mut self, cx: &mut Context<Self>) {
+    fn send_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.queued.is_none() {
             return;
         }
         match self.blocked(cx) {
             None => {
-                if let Some(blocks) = self.queued.take() {
-                    self.send_prompt(blocks, cx);
+                if let Some(message) = self.queued.take() {
+                    self.dispatch(message, window, cx);
                 }
             }
             Some(Blocked::Unavailable) if self.resuming.is_none() && self.not_resumable.is_none() => self.resume(cx),
@@ -734,25 +948,70 @@ impl SessionPanel {
         None
     }
 
-    /// Sends `prompt`, its blocks in order (the text, the items it is about as links), to the
-    /// agent.
-    pub fn send_prompt(&mut self, prompt: Vec<PromptContent>, cx: &mut Context<Self>) {
+    /// Sends `message` to the agent through the engine ([`Engine::send_with`]): the text, the
+    /// blocks given with it, then each attachment as the block the agent takes. A prompt the
+    /// engine refuses before anything went gives back what the user wrote and attached.
+    fn dispatch(&mut self, message: Outgoing, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.model.read(cx).key();
-        let turn = self.engine.prompt(key, prompt);
+        let Outgoing {
+            text,
+            blocks,
+            attachments,
+            written,
+            first,
+        } = message;
+        let sent: Vec<Attachment> = attachments.iter().map(|pending| pending.attachment().clone()).collect();
+        let turn = self.engine.send_with(key, text.clone(), blocks, sent);
+        let kept = Outgoing {
+            text,
+            blocks: Vec::new(),
+            attachments,
+            written,
+            first,
+        };
         self.error = None;
-        self.prompting = Some(cx.spawn(async move |panel, cx| {
+        self.prompting = Some(cx.spawn_in(window, async move |panel, cx| {
             let ended = turn.await;
-            let _ = panel.update(cx, |panel, cx| {
-                panel.prompting = None;
-                if let Err(error) = ended {
-                    panel.error = Some(explain(&error));
-                }
-                panel.rebuild_rows(cx);
-                panel.send_queued(cx);
-            });
+            let _ = panel.update_in(cx, |panel, window, cx| panel.turn_ended(ended, kept, window, cx));
         }));
         self.scroller.update(cx, |scroller, cx| scroller.scroll_to_end(cx));
         self.rebuild_rows(cx);
+    }
+
+    /// The turn of `message` ended: why it failed is said, and a prompt refused before anything
+    /// went gives back what the user wrote and attached.
+    fn turn_ended(
+        &mut self,
+        ended: Result<StopReason, Error>,
+        message: Outgoing,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompting = None;
+        if let Err(error) = ended {
+            if refused(&error) {
+                self.give_back(message, window, cx);
+            }
+            self.error = Some(explain(&error));
+        }
+        self.rebuild_rows(cx);
+        self.send_queued(window, cx);
+    }
+
+    /// `message`, which did not go, given back: what the user wrote back in the field as they
+    /// wrote it, mentions and all (before what they wrote since), what they attached back among
+    /// the chips (before what they attached since), and a first message's session back on its
+    /// start.
+    fn give_back(&mut self, message: Outgoing, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(prompt) = &message.written {
+            self.composer
+                .update(cx, |composer, cx| composer.restore(prompt, window, cx));
+        }
+        if message.first {
+            self.left_start = false;
+        }
+        self.attachments
+            .update(cx, |attachments, cx| attachments.put_back(message.attachments, cx));
     }
 
     /// Asks the agent to end its turn.
@@ -1234,6 +1493,57 @@ impl SessionPanel {
         (views, push)
     }
 
+    /// `composer` taking attachments: pasted, dropped or picked with its button, each a chip
+    /// saying how it goes to the agent or why it cannot, removed with its ×; Send blocked, saying
+    /// why, while one cannot go.
+    fn with_attachments(&self, composer: Composer, cx: &mut Context<Self>) -> Composer {
+        let support = self.prompt_support();
+        let attachments = self.attachments.clone();
+        let written = self.composer.read(cx).input().read(cx).value().len();
+        let problems = attachments.read(cx).problems(support, written);
+        let chips: Vec<_> = attachments
+            .read(cx)
+            .pending()
+            .iter()
+            .zip(problems)
+            .enumerate()
+            .map(|(index, (pending, problem))| {
+                let label = rust_i18n::t!("session.attachment.remove", name = pending.name()).into_owned();
+                pending.chip(support, problem).on_remove(
+                    label,
+                    cx.listener(move |panel, _: &ClickEvent, _, cx| panel.remove_attachment(index, cx)),
+                )
+            })
+            .collect();
+        let attach = Button::icon("session-attach", IconName::Plus, text("session.composer.attach"))
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .on_click(move |_, _, cx| attachments.update(cx, |attachments, cx| attachments.choose(cx)));
+        let mut composer = composer.takes_attachments(true).attach_button(attach);
+        // While one cannot go, Send says why instead of sending.
+        if let Some(refusal) = self.attachments.read(cx).refusal(support, written) {
+            composer = composer.send_blocked(refusal);
+        }
+        composer.attachments(super::start::fold_labels(), chips)
+    }
+
+    /// Removes attachment `index` (the composer keeps the keyboard's place).
+    fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.attachments
+            .update(cx, |attachments, cx| attachments.remove(index, cx));
+    }
+
+    /// What went wrong, said above the composer: reading the session, what the user did, the file
+    /// chooser, the turn's end.
+    fn problems(&self, cx: &Context<Self>) -> Vec<SharedString> {
+        let model_error = self.model.read(cx).error().cloned();
+        let chooser_error = self.attachments.read(cx).error().cloned();
+        [model_error, self.error.clone(), chooser_error, self.turn_problem(cx)]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
     /// The turn's end, when it failed or stopped short: why.
     fn turn_problem(&self, cx: &Context<Self>) -> Option<SharedString> {
         match self.model.read(cx).state()? {
@@ -1241,6 +1551,17 @@ impl SessionPanel {
             _ => None,
         }
     }
+}
+
+/// The blocks `context` gives, none when it fails (said in the log): a first message goes
+/// without its items rather than not at all.
+async fn without_failing<E: std::fmt::Display + 'static>(
+    context: impl std::future::Future<Output = Result<Vec<PromptContent>, E>>,
+) -> Result<Vec<PromptContent>, Error> {
+    Ok(context.await.unwrap_or_else(|error| {
+        tracing::warn!("the first message goes without its items: {error}");
+        Vec::new()
+    }))
 }
 
 /// The item `model`'s session is about.
@@ -1262,11 +1583,7 @@ impl Render for SessionPanel {
                 None => div().into_any_element(),
             },
         );
-        let model_error = self.model.read(cx).error().cloned();
-        let problems: Vec<SharedString> = [model_error, self.error.clone(), self.turn_problem(cx)]
-            .into_iter()
-            .flatten()
-            .collect();
+        let problems = self.problems(cx);
         let status = self.composer_status(cx);
         let mut composer = Composer::new(
             "session-composer",
@@ -1277,6 +1594,10 @@ impl Render for SessionPanel {
         )
         .hint(text("session.composer.hint"))
         .status(status);
+        // A sub-agent takes no prompt: nothing to attach.
+        if !self.model.read(cx).is_subagent() {
+            composer = self.with_attachments(composer, cx);
+        }
         if let Some(picker) = self.model_picker(cx) {
             composer = composer.agent(picker);
         }

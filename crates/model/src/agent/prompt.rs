@@ -346,6 +346,33 @@ pub fn file_uri(path: &std::path::Path) -> Option<String> {
     Some(uri)
 }
 
+/// The name a URI ends with, for the user: its path's last segment, percent-decoded (bytes that
+/// are no UTF-8 replaced), its query and fragment left out. The name of a file a [`file_uri`] is
+/// of. `None` when the path ends with a `/` or is empty.
+#[must_use]
+pub fn uri_name(uri: &str) -> Option<String> {
+    let path = uri.split(['?', '#']).next().unwrap_or_default();
+    let segment = path.rsplit('/').next().filter(|segment| !segment.is_empty())?;
+    let bytes = segment.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = bytes
+            .get(at + 1..at + 3)
+            .filter(|_| bytes[at] == b'%')
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        if let Some(byte) = hex {
+            decoded.push(byte);
+            at += 3;
+        } else {
+            decoded.push(bytes[at]);
+            at += 1;
+        }
+    }
+    Some(String::from_utf8_lossy(&decoded).into_owned())
+}
+
 /// Why a block is not fit to send ([`PromptContent::problem`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptProblem {
@@ -578,6 +605,20 @@ mod tests {
         assert!(uri.ends_with("/my%20work/a%23b%25c%0Ad.rs"), "{uri}");
         assert_eq!(uri_problem(&uri), None);
         assert_eq!(file_uri(std::path::Path::new("relative/x.rs")), None);
+    }
+
+    #[test]
+    fn a_uris_name_is_its_last_segment_decoded() {
+        let path = std::env::temp_dir().join("my work").join("a#b%c d.rs");
+        assert_eq!(uri_name(&file_uri(&path).unwrap()).as_deref(), Some("a#b%c d.rs"));
+        assert_eq!(
+            uri_name("https://example.com/acme/notes.md?x=1#top").as_deref(),
+            Some("notes.md")
+        );
+        // Bytes that are no UTF-8 shown replaced; a stray `%` as it is.
+        assert_eq!(uri_name("file:///x/%FFa%2").as_deref(), Some("\u{fffd}a%2"));
+        assert_eq!(uri_name("file:///dir/"), None);
+        assert_eq!(uri_name(""), None);
     }
 
     fn image(data: &[u8], mime: &str) -> PromptContent {

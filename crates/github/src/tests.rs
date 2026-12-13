@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use gargouille_model::{
-    Action, Branch, Care, CheckStatus, Discussion, ItemKey, ItemState, LineComment, Link, MergeMethod, MergeStatus,
-    Reason, Relation, ReviewState, Section, Side, Verdict,
+    Action, Branch, Care, CheckStatus, Discussion, Happened, ItemKey, ItemState, LineComment, Link, MergeMethod,
+    MergeStatus, Reason, Relation, ReviewState, Section, Side, Verdict,
 };
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
@@ -508,7 +508,12 @@ fn pull_request_routes_of(read: &Replay, pull: &str, reviews: &str, graphql: &st
             &[("etag", "\"s1\"")],
         ),
     )
-    .on(Method::Post, "/graphql", ok(graphql, &[]));
+    .on(Method::Post, "/graphql", ok(graphql, &[]))
+    .on(
+        Method::Get,
+        "/repos/acme/widget/issues/12/timeline",
+        ok(fixture!("timeline-12.json"), &[]),
+    );
 }
 
 /// Who the token is, and its teams: `core` of the repository's organisation, and a team of
@@ -778,6 +783,9 @@ fn an_unchanged_issue_costs_one_conditional_request() {
         ok(fixture!("issue-7.json"), &[("etag", "\"i1\"")]),
     )
     .on(Method::Get, "/repos/acme/widget/issues/7/comments", ok("[]", &[]))
+    .on(Method::Get, "/repos/acme/widget/issues/7/timeline", ok("[]", &[]))
+    .on(Method::Get, "/user", ok(r#"{"login": "Me", "type": "User"}"#, &[]))
+    .on(Method::Get, "/user/teams", ok("[]", &[]))
     .on(
         Method::Post,
         "/graphql",
@@ -855,6 +863,7 @@ fn a_pull_request_has_facts_merge_box_reviews_checks_and_comments() {
         Section::Reviews(reviews),
         Section::Checks(checks),
         Section::Discussion(discussion),
+        Section::Events(_),
     ] = sections.as_slice()
     else {
         panic!("unexpected sections: {sections:#?}");
@@ -929,6 +938,136 @@ fn a_pull_request_has_facts_merge_box_reviews_checks_and_comments() {
     );
 
     assert!(connector.live(&pull(12), &sections).is_some(), "a check is running");
+}
+
+/// The events of `sections`, each as (who, by the user, what).
+fn events_in(sections: &[Section]) -> Vec<(String, bool, Happened)> {
+    sections
+        .iter()
+        .find_map(|section| match section {
+            Section::Events(events) => Some(events),
+            _ => None,
+        })
+        .expect("an events section")
+        .iter()
+        .map(|event| (event.actor.clone(), event.by_me, event.what.clone()))
+        .collect()
+}
+
+#[test]
+fn a_pull_requests_events_come_from_its_timeline_oldest_first() {
+    let (connector, read, _) = connector();
+    pull_request_routes(&read);
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&pull(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    let ada = || "ada".to_owned();
+    assert_eq!(
+        events_in(&sections),
+        [
+            (
+                ada(),
+                false,
+                Happened::Labelled {
+                    label: "performance".into()
+                }
+            ),
+            (
+                ada(),
+                false,
+                Happened::ReviewRequested {
+                    reviewer: "Me".into(),
+                    of_me: true
+                }
+            ),
+            (
+                ada(),
+                false,
+                Happened::ReviewRequested {
+                    reviewer: "@core".into(),
+                    of_me: true
+                }
+            ),
+            (
+                "me".to_owned(),
+                true,
+                Happened::Reviewed {
+                    verdict: ReviewState::Approved
+                }
+            ),
+            ("Ada Lovelace".to_owned(), false, Happened::Pushed { commits: 2 }),
+            (ada(), false, Happened::ForcePushed),
+            (
+                ada(),
+                false,
+                Happened::Assigned {
+                    assignee: "ada".into(),
+                    to_me: false
+                }
+            ),
+            (
+                ada(),
+                false,
+                Happened::Renamed {
+                    from: "Cache".into(),
+                    to: "Add a cache".into()
+                }
+            ),
+            (ada(), false, Happened::MarkedReady),
+            (String::new(), false, Happened::Unlabelled { label: "wip".into() }),
+        ],
+        "comments are the discussion's, a review only commenting too; a push is its commits together"
+    );
+    let timeline = read
+        .sent()
+        .into_iter()
+        .find(|request| request.path == "/repos/acme/widget/issues/12/timeline")
+        .expect("the timeline is read");
+    assert_eq!(timeline.query, [("per_page".to_owned(), "100".to_owned())]);
+}
+
+#[test]
+fn the_latest_events_of_a_long_timeline_are_read_from_its_last_pages() {
+    let (connector, read, _) = connector();
+    let last = r#"<https://api.github.com/repositories/1/issues/12/timeline?page=3>; rel="last""#;
+    let prev = r#"<https://api.github.com/repositories/1/issues/12/timeline?page=2>; rel="prev""#;
+    let labels = |from: u32, count: u32| {
+        let events: Vec<_> = (from..from + count)
+            .map(|n| {
+                serde_json::json!({"event": "labeled", "actor": {"login": "ada"}, "label": {"name": format!("l{n}")},
+                                   "created_at": format!("2026-11-{:02}T10:{:02}:00Z", 1 + n / 60, n % 60)})
+            })
+            .collect();
+        serde_json::to_string(&events).unwrap()
+    };
+    // Recorded before the usual routes: these answer first.
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/issues/12/timeline",
+        ok("[]", &[("link", last)]),
+    )
+    .on(
+        Method::Get,
+        "/repositories/1/issues/12/timeline?page=3",
+        ok(&labels(100, 5), &[("link", prev)]),
+    )
+    .on(
+        Method::Get,
+        "/repositories/1/issues/12/timeline?page=2",
+        ok(&labels(0, 100), &[]),
+    );
+    pull_request_routes(&read);
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&pull(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    let events = events_in(&sections);
+    assert_eq!(events.len(), gargouille_model::LATEST_EVENTS);
+    assert_eq!(events[0].2, Happened::Labelled { label: "l85".into() });
+    assert_eq!(events[19].2, Happened::Labelled { label: "l104".into() });
 }
 
 /// Each reviewer's picture, in order.
@@ -1144,6 +1283,9 @@ fn an_issue_has_its_description_and_comments() {
         ),
     )
     .on(Method::Get, "/repos/acme/widget/issues/7/comments", ok("[]", &[]))
+    .on(Method::Get, "/repos/acme/widget/issues/7/timeline", ok("[]", &[]))
+    .on(Method::Get, "/user", ok(r#"{"login": "Me", "type": "User"}"#, &[]))
+    .on(Method::Get, "/user/teams", ok("[]", &[]))
     .on(
         Method::Post,
         "/graphql",
@@ -1177,13 +1319,86 @@ fn an_issue_has_its_description_and_comments() {
             Section::Discussion(Discussion {
                 comments: Vec::new(),
                 total: Some(2),
-            })
+            }),
+            Section::Events(Vec::new()),
         ]
     );
-    let query = &read.sent()[2];
+    let query = read
+        .sent()
+        .into_iter()
+        .find(|request| request.path == "/graphql")
+        .unwrap();
     assert_eq!(
         query.body.as_ref().unwrap()["variables"],
         serde_json::json!({"owner": "acme", "name": "widget", "number": 7})
+    );
+}
+
+#[test]
+fn an_issues_events_say_what_was_done_to_the_user() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/issues/7",
+        ok(
+            r#"{"title": "Crash", "state": "open", "html_url": "https://github.com/acme/widget/issues/7",
+              "user": null, "updated_at": "2026-11-02T08:00:00Z", "labels": null, "body": "", "comments": 0}"#,
+            &[],
+        ),
+    )
+    .on(Method::Get, "/repos/acme/widget/issues/7/comments", ok("[]", &[]))
+    .on(
+        Method::Get,
+        "/repos/acme/widget/issues/7/timeline",
+        ok(
+            r#"[{"event": "closed", "actor": {"login": "grace"}, "created_at": "2026-11-01T08:00:00Z"},
+                {"event": "reopened", "actor": {"login": "me"}, "created_at": "2026-11-01T09:00:00Z"},
+                {"event": "assigned", "actor": {"login": "grace"}, "assignee": {"login": "ME"},
+                 "created_at": "2026-11-01T10:00:00Z"},
+                {"event": "unassigned", "actor": {"login": "grace"}, "assignee": {"login": "alan"},
+                 "created_at": "2026-11-01T11:00:00Z"}]"#,
+            &[],
+        ),
+    )
+    .on(Method::Get, "/user", ok(r#"{"login": "Me", "type": "User"}"#, &[]))
+    .on(Method::Get, "/user/teams", ok("[]", &[]))
+    .on(
+        Method::Post,
+        "/graphql",
+        ok(
+            r#"{"data": {"repository": {"issue": {"closedByPullRequestsReferences": {"nodes": []}}}}}"#,
+            &[],
+        ),
+    );
+    let key = ItemKey::issue("github", "github.com", "acme/widget", 7);
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&key, None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    let grace = || "grace".to_owned();
+    assert_eq!(
+        events_in(&sections),
+        [
+            (grace(), false, Happened::Closed),
+            ("me".to_owned(), true, Happened::Reopened),
+            (
+                grace(),
+                false,
+                Happened::Assigned {
+                    assignee: "ME".into(),
+                    to_me: true
+                }
+            ),
+            (
+                grace(),
+                false,
+                Happened::Unassigned {
+                    assignee: "alan".into(),
+                    to_me: false
+                }
+            ),
+        ]
     );
 }
 
@@ -1200,6 +1415,9 @@ fn an_issue_whose_closing_changes_cannot_be_read_still_has_its_details() {
         ),
     )
     .on(Method::Get, "/repos/acme/widget/issues/7/comments", ok("[]", &[]))
+    .on(Method::Get, "/repos/acme/widget/issues/7/timeline", ok("[]", &[]))
+    .on(Method::Get, "/user", ok(r#"{"login": "Me", "type": "User"}"#, &[]))
+    .on(Method::Get, "/user/teams", ok("[]", &[]))
     .on(
         Method::Post,
         "/graphql",
@@ -1214,7 +1432,7 @@ fn an_issue_whose_closing_changes_cannot_be_read_still_has_its_details() {
     };
     assert_eq!(
         sections.len(),
-        2,
+        3,
         "an older Enterprise Server has no such field: no links"
     );
 }

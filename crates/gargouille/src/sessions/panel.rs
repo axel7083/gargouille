@@ -664,7 +664,7 @@ impl SessionPanel {
     /// before the turns that scrolls with them.
     pub fn lead_with_brief(&mut self, item: Entity<ItemPanel>, cx: &mut Context<Self>) {
         self.brief_changes = Some(cx.observe(&item, |panel, item, cx| {
-            if ItemPanel::brief_drawn(&item, cx) != conversation::led_by(&panel.rows) {
+            if ItemPanel::lead_drawn(&item, cx) != conversation::led_by(&panel.rows) {
                 panel.rebuild_rows(cx);
             }
         }));
@@ -695,12 +695,12 @@ impl SessionPanel {
             &self.forms,
             &named,
         );
-        let drawn = self
+        let led = self
             .context
             .brief
             .as_ref()
-            .and_then(|item| ItemPanel::brief_drawn(item, cx));
-        let rows = conversation::lead(rows, drawn);
+            .map_or_default(|item| ItemPanel::lead_drawn(item, cx));
+        let rows = conversation::lead(rows, led);
         let first_seq = model.entries().first().map(|entry| entry.seq);
         let prepended = matches!((self.first_seq, first_seq), (Some(was), Some(now)) if now < was);
         self.first_seq = first_seq;

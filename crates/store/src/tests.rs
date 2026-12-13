@@ -643,6 +643,45 @@ fn details_are_stored_and_touch_only_when_they_change() {
 }
 
 #[test]
+fn an_items_events_are_read_back_as_its_source_told_them() {
+    use gargouille_model::{Happened, ReviewState, Section, SourceEvent};
+
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| w.put_feed("notifications", "github", &[entry(item(1, 100), Reason::Mention)], true))
+        .unwrap();
+    let event = |at: i64, what: Happened| SourceEvent {
+        actor: "ada".into(),
+        by_me: at == 2,
+        at: Timestamp(at),
+        what,
+    };
+    let sections = vec![Section::Events(vec![
+        event(
+            1,
+            Happened::ReviewRequested {
+                reviewer: "me".into(),
+                of_me: true,
+            },
+        ),
+        event(
+            2,
+            Happened::Reviewed {
+                verdict: ReviewState::Approved,
+            },
+        ),
+        event(3, Happened::Pushed { commits: 2 }),
+    ])];
+    store
+        .write(|w| w.put_details(&key(1), &sections, None, Timestamp(100), Timestamp(5)))
+        .unwrap();
+
+    let details = store.read(|r| r.details(&key(1))).unwrap().unwrap();
+    assert_eq!(details.sections, sections, "in their order, each as it was");
+}
+
+#[test]
 fn reviews_are_read_with_the_version_they_were_read_at() {
     use gargouille_model::{Review, ReviewState, Section};
 

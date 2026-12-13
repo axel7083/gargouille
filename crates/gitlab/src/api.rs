@@ -228,6 +228,35 @@ pub(crate) struct Note {
     pub system: bool,
 }
 
+/// A change of an item's state (`resource_state_events`).
+#[derive(Debug, Deserialize)]
+pub(crate) struct StateEvent {
+    pub user: Option<User>,
+    pub created_at: String,
+    /// `closed`, `reopened`, `merged`…
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub state: String,
+}
+
+/// A label added or removed (`resource_label_events`).
+#[derive(Debug, Deserialize)]
+pub(crate) struct LabelEvent {
+    pub user: Option<User>,
+    pub created_at: String,
+    /// `None` when the label was deleted since.
+    pub label: Option<NamedLabel>,
+    /// `add` or `remove`.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub action: String,
+}
+
+/// A label, by name.
+#[derive(Debug, Deserialize)]
+pub(crate) struct NamedLabel {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub name: String,
+}
+
 /// What `GET /personal_access_tokens/self` says of the token.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Token {

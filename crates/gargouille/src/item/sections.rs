@@ -229,8 +229,8 @@ pub(crate) fn parts(
             Section::Facts(facts) => vec![Part::Facts(facts.iter().map(fact_shown).collect())],
             Section::Description(text) => vec![Part::Description(cut(text, DESCRIPTION_LINES).into(), home.clone())],
             // Where it may move is offered by its actions, not shown as a section; how much a
-            // change changes is among its facts, below.
-            Section::Transitions(_) | Section::Changes(_) => Vec::new(),
+            // change changes is among its facts, below; what happened to it leads its timeline.
+            Section::Transitions(_) | Section::Changes(_) | Section::Events(_) => Vec::new(),
         })
         .filter(|part| !part.is_empty())
         .collect();

@@ -604,6 +604,72 @@ item.comments.new.one:
   en: "Show 1 new comment"
 item.comments.new.other:
   en: "Show %{count} new comments"
+item.event.you:
+  en: "You"
+item.event.someone:
+  en: "Someone"
+item.event.review_requested:
+  en: "%{who} requested a review from %{whom}"
+item.event.review_requested.you:
+  en: "%{who} requested your review"
+item.event.review_requested.self:
+  en: "%{who} asked to review it"
+item.event.review_request_removed:
+  en: "%{who} removed the review request for %{whom}"
+item.event.review_request_removed.you:
+  en: "%{who} withdrew your review request"
+item.event.review_request_removed.self:
+  en: "%{who} withdrew from reviewing it"
+item.event.approved:
+  en: "%{who} approved"
+item.event.changes_requested:
+  en: "%{who} requested changes"
+item.event.reviewed:
+  en: "%{who} reviewed"
+item.event.dismissed:
+  en: "%{who} reviewed, dismissed since"
+item.event.pushed.one:
+  en: "%{who} pushed 1 commit"
+item.event.pushed.other:
+  en: "%{who} pushed %{count} commits"
+item.event.force_pushed:
+  en: "%{who} force-pushed"
+item.event.labelled:
+  en: "%{who} added the label %{label}"
+item.event.unlabelled:
+  en: "%{who} removed the label %{label}"
+item.event.assigned:
+  en: "%{who} assigned %{whom}"
+item.event.assigned.you:
+  en: "%{who} assigned you"
+item.event.assigned.self:
+  en: "%{who} self-assigned"
+item.event.unassigned:
+  en: "%{who} unassigned %{whom}"
+item.event.unassigned.you:
+  en: "%{who} unassigned you"
+item.event.unassigned.self:
+  en: "%{who} self-unassigned"
+item.event.closed:
+  en: "%{who} closed it"
+item.event.reopened:
+  en: "%{who} reopened it"
+item.event.merged:
+  en: "%{who} merged it"
+item.event.marked_ready:
+  en: "%{who} marked it ready for review"
+item.event.marked_draft:
+  en: "%{who} made it a draft"
+item.event.renamed:
+  en: "%{who} renamed it to %{to}"
+item.event.moved:
+  en: "%{who} moved it from %{from} to %{to}"
+item.event.moved.to:
+  en: "%{who} moved it to %{to}"
+item.event.changed:
+  en: "%{who} set %{field} to %{to}"
+item.event.changed.cleared:
+  en: "%{who} cleared %{field}"
 item.more:
   en: "More"
 item.copy_link:

@@ -7,6 +7,7 @@
 //! is read again after it, and the margin says how it went.
 
 mod actions;
+mod events;
 mod sections;
 
 use futures::FutureExt as _;
@@ -30,6 +31,7 @@ use crate::state::{Bridge, ItemModel, LiveQuery};
 use crate::text;
 use crate::ui_state::{BriefsOffDismissed, briefs_off_shown};
 use actions::{ActionShown, Place};
+pub use events::EventShown;
 use sections::{Extras, FactValue, Part, TimeShown};
 pub(crate) use sections::{full_time, short_time};
 
@@ -286,6 +288,8 @@ struct Shown {
     actions: Vec<ActionShown>,
     /// What the model wrote of it, when it did.
     brief: Option<BriefShown>,
+    /// What happened to it, as its source tells, oldest first.
+    events: Vec<EventShown>,
 }
 
 /// `text`, unless there is nothing in it: a brief's empty body or why is left out, not drawn as an
@@ -309,6 +313,17 @@ pub enum BriefCard {
     Pending,
     /// No model writes briefs: the card saying so.
     Off,
+}
+
+/// What stands first in an item's timeline, before its conversation: what happened to it (as its
+/// source tells, oldest first), then its brief's card. A conversation's rows holding them are
+/// built again when this changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Lead {
+    /// What happened to it.
+    pub events: Vec<EventShown>,
+    /// Its brief's card, when one is drawn.
+    pub brief: Option<BriefCard>,
 }
 
 /// What the user accepted of a brief with a click (the brief, the outcome): recorded once the
@@ -411,6 +426,7 @@ impl Shown {
         menus(&mut parts, &view.actions, sections, &reference);
         Self {
             brief: BriefShown::new(view, &actions, now),
+            events: events::shown(sections),
             item_type: item.item_type,
             state: item.state,
             actions,
@@ -965,6 +981,20 @@ impl ItemPanel {
             }),
             None if panel.briefing => Some(BriefCard::Pending),
             None => panel.briefs_off.then_some(BriefCard::Off),
+        }
+    }
+
+    /// What leads its item's timeline: its events, then the card [`brief_drawn`](Self::brief_drawn)
+    /// says.
+    #[must_use]
+    pub fn lead_drawn(panel: &Entity<Self>, cx: &gpui_kit::App) -> Lead {
+        Lead {
+            events: panel
+                .read(cx)
+                .shown
+                .as_ref()
+                .map_or_default(|shown| shown.events.clone()),
+            brief: Self::brief_drawn(panel, cx),
         }
     }
 

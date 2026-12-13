@@ -193,6 +193,29 @@ pub trait Transport: Send + Sync {
     fn send(&self, request: Request) -> BoxFuture<'_, Result<Response>>;
 }
 
+/// The entries at the end of a list a source keeps oldest first, from its `first` page: the last
+/// page (by the `Link` header), and the page before it when the last holds fewer than `want`.
+///
+/// # Errors
+///
+/// When a page cannot be read, or is not a list of `T`.
+pub async fn last_pages<T: DeserializeOwned>(transport: &dyn Transport, first: Request, want: usize) -> Result<Vec<T>> {
+    let first = transport.send(first).await?;
+    let Some(last) = first.last_page() else {
+        return first.json();
+    };
+    let last = transport.send(Request::get(last)).await?;
+    let mut page: Vec<T> = last.json()?;
+    if page.len() < want
+        && let Some(previous) = last.prev_page()
+    {
+        let mut before: Vec<T> = transport.send(Request::get(previous)).await?.json()?;
+        before.append(&mut page);
+        page = before;
+    }
+    Ok(page)
+}
+
 /// How what no connection serves is read (a person's picture on another host than the
 /// connection's: the source's avatar host, a CDN): without any credentials. [`HttpFetch`] in the
 /// app, recorded answers in tests.

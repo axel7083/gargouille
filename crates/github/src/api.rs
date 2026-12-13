@@ -227,6 +227,62 @@ pub(crate) struct JobStep {
     pub conclusion: Option<String>,
 }
 
+/// An entry of an issue's or a pull request's timeline: each kind fills its own fields.
+#[derive(Debug, Deserialize)]
+pub(crate) struct TimelineEvent {
+    /// Its kind: `labeled`, `reviewed`, `committed`…
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub event: String,
+    /// Who did it (most kinds).
+    pub actor: Option<User>,
+    /// Who reviewed (`reviewed`).
+    pub user: Option<User>,
+    /// When (most kinds).
+    pub created_at: Option<String>,
+    /// When a review was given (`reviewed`).
+    pub submitted_at: Option<String>,
+    /// The review's verdict, in lower case (`reviewed`).
+    pub state: Option<String>,
+    /// Who is asked (`review_requested`, `review_request_removed`).
+    pub requested_reviewer: Option<User>,
+    /// Which team is asked.
+    pub requested_team: Option<Team>,
+    /// The label (`labeled`, `unlabeled`).
+    pub label: Option<NamedLabel>,
+    /// Who is assigned (`assigned`, `unassigned`).
+    pub assignee: Option<User>,
+    /// The title change (`renamed`).
+    pub rename: Option<Rename>,
+    /// The commit's author (`committed`): a name in git, no account.
+    pub author: Option<GitPerson>,
+    /// The commit's committer (`committed`).
+    pub committer: Option<GitPerson>,
+}
+
+/// A label, by name.
+#[derive(Debug, Deserialize)]
+pub(crate) struct NamedLabel {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub name: String,
+}
+
+/// A title change.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Rename {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub from: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub to: String,
+}
+
+/// Who wrote or committed a commit, as git has them.
+#[derive(Debug, Deserialize)]
+pub(crate) struct GitPerson {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub name: String,
+    pub date: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct Comment {
     pub id: u64,

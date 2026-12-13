@@ -212,3 +212,66 @@ fn a_picker_says_which_option_it_sets(cx: &mut TestAppContext) {
         assert_eq!(window.find("mode").label(), Some("Mode: Auto"));
     });
 }
+
+/// A settings row whose select is disabled for a reason, said in sight.
+struct Language {
+    state: Entity<gargouille_ui::SelectState<gargouille_ui::SearchableVec<&'static str>>>,
+}
+
+impl Render for Language {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let reason = "More languages will come.";
+        div().child(
+            gargouille_ui::Item::new("language")
+                .title("Language")
+                .description(reason)
+                .action(gargouille_ui::Select::new("language-select", &self.state, "Language").disabled_reason(reason)),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_select_disabled_for_a_reason_says_why(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| Language {
+        state: cx.new(|cx| {
+            gargouille_ui::SelectState::new(
+                gargouille_ui::SearchableVec::new(vec!["Same as the system (English)"]),
+                Some(gargouille_ui::IndexPath::default()),
+                window,
+                cx,
+            )
+        }),
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let select = window.find("language-select");
+        assert_eq!(select.role(), Some(Role::ComboBox));
+        assert_eq!(select.label(), Some("Language"));
+        assert_eq!(select.disabled(), Some(true), "it can't be changed");
+        let group = window.find((gpui_kit::ElementId::from("language-select"), "reason"));
+        assert_eq!(group.role(), Some(Role::Group));
+        assert_eq!(group.label(), Some("Language"));
+        assert_eq!(
+            group.description(),
+            Some("More languages will come."),
+            "a screen reader says why with the select"
+        );
+        assert!(
+            gpui_kit::base::test_support::texts(window)
+                .iter()
+                .any(|text| text.visible() && text.text() == "More languages will come."),
+            "the reason is in sight, not on hover"
+        );
+        window.focus_next(cx);
+        window.render_frame(cx);
+        assert_ne!(
+            window.find("language-select").focused(),
+            Some(true),
+            "disabled, it takes no focus: the reason is read in the row"
+        );
+    });
+}

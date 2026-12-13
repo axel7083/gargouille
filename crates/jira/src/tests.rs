@@ -1439,3 +1439,139 @@ fn a_search_on_demand_respects_the_rate_limit_and_a_blank_text_asks_nothing() {
     );
     assert_eq!(read.sent().len(), 0, "nothing asked");
 }
+
+// ----- people to mention (what follows an `@` in a comment) -----
+
+/// Cloud: who can be assigned the ticket first, then the site's users; each once, by account id,
+/// apps' and customers' accounts and inactive ones left out.
+#[test]
+fn people_to_mention_on_cloud_are_the_tickets_assignable_first_then_the_sites() {
+    let (connector, read) = connector(Api::Cloud, true);
+    read.on(
+        Method::Get,
+        "/user/assignable/search",
+        ok(
+            r#"[{"accountId": "5b10ac8d82e05b22cc7d4ef5", "accountType": "atlassian", "displayName": "Grace Hopper", "active": true,
+                 "avatarUrls": {"48x48": "https://avatar-management.example/grace/48", "16x16": "https://avatar-management.example/grace/16"}},
+                {"accountId": "557058:0f1d", "accountType": "app", "displayName": "Automation for Jira", "active": true, "avatarUrls": {}}]"#,
+            &[],
+        ),
+    )
+    .on(
+        Method::Get,
+        "/user/search",
+        ok(
+            r#"[{"accountId": "5b10ac8d82e05b22cc7d4ef5", "accountType": "atlassian", "displayName": "Grace Hopper", "active": true, "avatarUrls": {}},
+                {"accountId": "6c21bd", "accountType": "atlassian", "displayName": "Grant Left", "active": false, "avatarUrls": {}},
+                {"accountId": "7d32ce", "accountType": "atlassian", "displayName": "Greta", "active": true, "avatarUrls": {}}]"#,
+            &[],
+        ),
+    );
+
+    let found = block_on(connector.people(&ticket("OCPBUGS-12"), " gr ")).unwrap();
+
+    let summary: Vec<_> = found
+        .iter()
+        .map(|person| (person.handle.as_str(), person.name.as_deref(), person.avatar.as_deref()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                "5b10ac8d82e05b22cc7d4ef5",
+                Some("Grace Hopper"),
+                Some("https://avatar-management.example/grace/48")
+            ),
+            ("7d32ce", Some("Greta"), None),
+        ]
+    );
+    assert_eq!(
+        found[0].mention, "[~accountid:5b10ac8d82e05b22cc7d4ef5]",
+        "what a comment writes to mention them: a mention once posted"
+    );
+    let asked: Vec<_> = read
+        .sent()
+        .iter()
+        .map(|sent| (sent.path.clone(), sent.query.clone()))
+        .collect();
+    let pairs = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect()
+    };
+    assert_eq!(
+        asked,
+        [
+            (
+                "/user/assignable/search".to_owned(),
+                pairs(&[("issueKey", "OCPBUGS-12"), ("query", "gr"), ("maxResults", "20")])
+            ),
+            (
+                "/user/search".to_owned(),
+                pairs(&[("query", "gr"), ("maxResults", "20")])
+            ),
+        ]
+    );
+}
+
+/// Server and Data Center name people by their user name, and search by it.
+#[test]
+fn people_to_mention_on_server_are_named_by_their_user_name() {
+    let (connector, read) = connector(Api::Server, true);
+    read.on(
+        Method::Get,
+        "/user/assignable/search",
+        ok(
+            r#"[{"name": "ghopper", "key": "JIRAUSER10100", "displayName": "Grace Hopper", "active": true,
+                 "avatarUrls": {"48x48": "https://issues.example.com/secure/useravatar?ownerId=ghopper"}}]"#,
+            &[],
+        ),
+    )
+    .on(Method::Get, "/user/search", ok("[]", &[]));
+    let key = ItemKey::ticket("jira", "issues.example.com", "OCPBUGS-12");
+    let found = block_on(connector.people(&key, "gr")).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        (found[0].handle.as_str(), found[0].name.as_deref()),
+        ("ghopper", Some("Grace Hopper"))
+    );
+    assert_eq!(found[0].mention, "[~ghopper]", "Server's wiki markup");
+    let sent = read.sent();
+    assert!(
+        sent.iter()
+            .all(|sent| sent.query.iter().any(|(n, v)| n == "username" && v == "gr")),
+        "Server searches by user name: {:?}",
+        sent.iter().map(|sent| &sent.query).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_blank_people_search_asks_nothing() {
+    let (connector, read) = connector(Api::Cloud, true);
+    assert_eq!(block_on(connector.people(&ticket("OCPBUGS-12"), " ")).unwrap(), []);
+    assert_eq!(read.sent().len(), 0, "nothing asked");
+}
+
+/// A ticket the account cannot see (404 on who can be assigned it) still finds the site's users.
+#[test]
+fn people_to_mention_on_a_ticket_not_seen_are_the_sites() {
+    let (connector, read) = connector(Api::Cloud, true);
+    read.on(Method::Get, "/user/assignable/search", status(404)).on(
+        Method::Get,
+        "/user/search",
+        ok(
+            r#"[{"accountId": "7d32ce", "accountType": "atlassian", "displayName": "Greta", "active": true, "avatarUrls": {}}]"#,
+            &[],
+        ),
+    );
+    let found = block_on(connector.people(&ticket("OCPBUGS-12"), "gr")).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].handle, "7d32ce");
+}
+
+#[test]
+fn a_people_search_rate_limited_is_rate_limited() {
+    let (connector, read) = connector(Api::Cloud, true);
+    read.on(Method::Get, "/user/assignable/search", status(429))
+        .on(Method::Get, "/user/search", status(429));
+    let outcome = block_on(connector.people(&ticket("OCPBUGS-12"), "gr"));
+    assert!(matches!(outcome, Err(Error::RateLimited { .. })));
+}

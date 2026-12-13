@@ -3966,3 +3966,102 @@ fn a_blank_search_on_demand_asks_nothing() {
     );
     assert_eq!(read.sent().len(), 0, "nothing asked");
 }
+
+// ----- people to mention (what follows an `@` in a comment) -----
+
+/// One GraphQL request: the repository's mentionable users (as GitHub's own `@` offers them) first,
+/// then GitHub's users; each person once, organisations left out, an empty name none.
+#[test]
+fn people_to_mention_are_the_repository_ones_first_then_githubs() {
+    let (connector, read, _) = connector();
+    read.on(Method::Post, "/graphql", ok(fixture!("people-gr.json"), &[]));
+
+    let found = block_on(connector.people(&pull(12), " gr ")).unwrap();
+
+    let summary: Vec<_> = found
+        .iter()
+        .map(|person| (person.handle.as_str(), person.name.as_deref()))
+        .collect();
+    assert_eq!(
+        summary,
+        [("grace", Some("Grace Hopper")), ("gregor", None), ("grant", None)]
+    );
+    assert_eq!(
+        found[0].avatar.as_deref(),
+        Some("https://avatars.githubusercontent.com/u/2?v=4")
+    );
+    assert_eq!(found[0].mention, "@grace");
+    let sent = read.sent();
+    assert_eq!(sent.len(), 1, "one request");
+    assert_eq!(
+        sent[0].body.as_ref().unwrap()["variables"],
+        serde_json::json!({"owner": "acme", "name": "widget", "text": "gr", "users": "gr type:user"})
+    );
+}
+
+/// A repository GitHub does not show (gone, or private to the token) still finds GitHub's users.
+#[test]
+fn people_to_mention_without_the_repository_are_githubs() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Post,
+        "/graphql",
+        ok(
+            r#"{"data": {"repository": null, "search": {"nodes": [{"__typename": "User", "login": "ada", "name": "Ada", "avatarUrl": null}]}},
+               "errors": [{"type": "NOT_FOUND", "path": ["repository"], "message": "Could not resolve to a Repository with the name 'acme/widget'."}]}"#,
+            &[],
+        ),
+    );
+    let found = block_on(connector.people(&pull(12), "ada")).unwrap();
+    assert_eq!(
+        found,
+        [gargouille_source::Person {
+            handle: "ada".into(),
+            mention: "@ada".into(),
+            name: Some("Ada".into()),
+            avatar: None
+        }]
+    );
+}
+
+/// A repository the token may not see (an organisation enforcing SAML single sign-on): GitHub's
+/// users still stand, whatever the error on the repository says.
+#[test]
+fn people_to_mention_when_the_repository_is_forbidden_are_githubs() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Post,
+        "/graphql",
+        ok(
+            r#"{"data": {"repository": null, "search": {"nodes": [{"__typename": "User", "login": "ada", "name": null, "avatarUrl": null}]}},
+               "errors": [{"type": "FORBIDDEN", "path": ["repository"], "message": "Resource protected by organization SAML enforcement."}]}"#,
+            &[],
+        ),
+    );
+    let found = block_on(connector.people(&pull(12), "ada")).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].handle, "ada");
+}
+
+/// GitHub's GraphQL says its limit is spent in a 200: the search is rate limited.
+#[test]
+fn a_people_search_over_graphqls_limit_is_rate_limited() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Post,
+        "/graphql",
+        ok(
+            r#"{"data": null, "errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded for user ID 1."}]}"#,
+            &[],
+        ),
+    );
+    let outcome = block_on(connector.people(&pull(12), "ada"));
+    assert!(matches!(outcome, Err(Error::RateLimited { .. })));
+}
+
+#[test]
+fn a_blank_people_search_asks_nothing() {
+    let (connector, read, _) = connector();
+    assert_eq!(block_on(connector.people(&pull(12), "  ")).unwrap(), []);
+    assert_eq!(read.sent().len(), 0, "nothing asked");
+}

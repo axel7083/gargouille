@@ -1,0 +1,19 @@
+{
+  "data": {
+    "repository": {
+      "mentionableUsers": {
+        "nodes": [
+          {"login": "grace", "name": "Grace Hopper", "avatarUrl": "https://avatars.githubusercontent.com/u/2?v=4"},
+          {"login": "gregor", "name": null, "avatarUrl": "https://avatars.githubusercontent.com/u/3?v=4"}
+        ]
+      }
+    },
+    "search": {
+      "nodes": [
+        {"__typename": "User", "login": "grace", "name": "Grace Hopper", "avatarUrl": "https://avatars.githubusercontent.com/u/2?v=4"},
+        {"__typename": "Organization", "login": "graphql", "name": "GraphQL", "avatarUrl": "https://avatars.githubusercontent.com/u/12972006?v=4"},
+        {"__typename": "User", "login": "grant", "name": "", "avatarUrl": "https://avatars.githubusercontent.com/u/4?v=4"}
+      ]
+    }
+  }
+}

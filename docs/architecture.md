@@ -101,6 +101,19 @@ engine.agent_events() ──▶ what each agent says it is doing (running, needs
   (`Lookup::Search`, in its own syntax: GitHub's issue search, GitLab's instance search, Jira's JQL or `text ~`) when the user chooses it, refused without asking while
   it cannot be reached or a search's rate limit met has not reset yet (a search's limit is its own: it passes by searches only, never an item's read, and the connection's quota feeds report does not refuse a search).
   What it finds is stored in no feed, published, and opens like any stored item.
+- **People to mention** (what follows an `@` in a comment): `Engine::people(item, text)` asks
+  `Connector::people` through the first connection of the item's kind and host that may be
+  asked, never stored. Asked as the user types: one at a time per connection, never taking an
+  item read's slot; a call whose handle is dropped (a text typed past) stops, never asked if it
+  was still waiting its turn. A rate limit met passes the connection's people searches by
+  (`Asking::People`, apart from a search's: GitHub answers it through GraphQL). GitHub asks one
+  GraphQL request, the repository's `mentionableUsers` then a `type:user` search (an error on
+  the repository alone keeps the users); GitLab the project's `members/all` and `/users?search=`
+  together (the members alone when the instance keeps its users to admins), bots left out; Jira
+  who can be assigned the ticket and `/user/search` together (`query` on Cloud, `username` on
+  Server). Each person once, the item's own people first, with the text that mentions them in a
+  comment (`Person::mention`: `@login`, Jira's `[~accountid:…]` turned into a mention node in
+  Cloud's document, `[~name]` on Server).
 - **An open item is one `Entity<ItemModel>`**, shared by every panel showing it; it is dropped
   with the last panel. Opening it reads it, then asks the source for its details, which come
   back as a change.

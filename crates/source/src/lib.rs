@@ -215,6 +215,14 @@ pub trait Connector: Send + Sync {
         unsupported()
     }
 
+    /// People who can be mentioned in a comment on `item` (what follows an `@`) whose handle or
+    /// name matches `text`: those of the item's repository, project or site first, then the
+    /// source's other users; one page each, in the source's order, each person once. Asked as the
+    /// user types (the engine paces it apart from searches); nothing is asked for a blank text.
+    fn people<'a>(&'a self, _item: &'a ItemKey, _text: &'a str) -> BoxFuture<'a, Result<Vec<Person>>> {
+        unsupported()
+    }
+
     /// Repositories the user works on, for clone pickers.
     fn repositories(&self) -> BoxFuture<'_, Result<Vec<Repository>>> {
         unsupported()
@@ -465,6 +473,21 @@ pub struct FeedOption {
     pub value: String,
     /// What the user sees.
     pub label: String,
+}
+
+/// Someone a comment can mention, as a source's people search finds them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Person {
+    /// Who they are at the source (`ada`): a GitHub or GitLab username, a Jira account's id on
+    /// Cloud or name on Server.
+    pub handle: String,
+    /// What a comment writes to mention them, as the source reads it once posted: `@ada` on
+    /// GitHub and GitLab, `[~accountid:…]` on Jira Cloud, `[~name]` on Jira Server.
+    pub mention: String,
+    /// Their name, when the source gives one apart from the handle.
+    pub name: Option<String>,
+    /// Their picture's URL.
+    pub avatar: Option<String>,
 }
 
 /// A repository the user works on.

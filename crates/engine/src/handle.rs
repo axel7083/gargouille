@@ -52,6 +52,11 @@ impl<T> Answer<T> {
         self.sender.is_closed()
     }
 
+    /// Resolves once nobody waits for the answer any more (the handle dropped).
+    pub(crate) async fn given_up_at_last(&mut self) {
+        self.sender.closed().await;
+    }
+
     /// Gives `answer`; dropped when nobody waits for it.
     pub(crate) fn send(self, answer: Result<T>) {
         drop(self.sender.send(answer));

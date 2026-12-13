@@ -9,6 +9,7 @@ mod api;
 mod details;
 mod me;
 mod notifications;
+mod people;
 mod projects;
 #[cfg(test)]
 mod tests;
@@ -416,6 +417,10 @@ impl Connector for GitHubConnector {
             matches!(section, Section::Checks(checks) if checks.iter().any(|check| check.status != CheckStatus::Completed))
         });
         running.then_some(LiveSpec { every: LIVE_EVERY })
+    }
+
+    fn people<'a>(&'a self, item: &'a ItemKey, text: &'a str) -> BoxFuture<'a, Result<Vec<gargouille_source::Person>>> {
+        Box::pin(people::people(self, item, text))
     }
 
     fn lookup<'a>(&'a self, query: &'a Lookup) -> BoxFuture<'a, Result<Vec<Item>>> {

@@ -67,6 +67,14 @@ struct Script {
     search_found: Mutex<Vec<Item>>,
     /// The searches asked of the source, in order.
     searched: Mutex<Vec<String>>,
+    /// Whom a people search finds.
+    people_found: Mutex<Vec<gargouille_source::Person>>,
+    /// The people searches asked of the source, in order: the item, the text.
+    people_asked: Mutex<Vec<(ItemKey, String)>>,
+    /// What the next people search fails with.
+    people_error: Mutex<Option<SourceError>>,
+    /// Held by the next people search, once asked, until it is sent to (or dropped).
+    people_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
     /// The connections that cannot connect.
     refused: Mutex<Vec<String>>,
     /// What `live` answers when the item has a running check: re-read that often.
@@ -295,6 +303,27 @@ impl Connector for FakeConnector {
             .unwrap()
             .clone()
             .unwrap_or_else(|| vec![Action::MarkDone])
+    }
+
+    fn people<'a>(
+        &'a self,
+        item: &'a ItemKey,
+        text: &'a str,
+    ) -> BoxFuture<'a, gargouille_source::Result<Vec<gargouille_source::Person>>> {
+        self.0
+            .people_asked
+            .lock()
+            .unwrap()
+            .push((item.clone(), text.to_owned()));
+        let error = self.0.people_error.lock().unwrap().take();
+        let found = self.0.people_found.lock().unwrap().clone();
+        let gate = self.0.people_gate.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
+            error.map_or(Ok(found), Err)
+        })
     }
 
     fn lookup<'a>(

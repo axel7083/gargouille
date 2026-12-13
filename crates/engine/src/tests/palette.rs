@@ -483,3 +483,136 @@ fn the_items_opened_lately_are_a_short_list() {
     assert_eq!(listed.len(), crate::PALETTE_RECENT);
     assert_eq!(listed[0], key(10), "the latest first");
 }
+
+// ----- people to mention (what follows an `@` in a comment) -----
+
+fn person(handle: &str) -> gargouille_source::Person {
+    gargouille_source::Person {
+        handle: handle.into(),
+        mention: format!("@{handle}"),
+        name: None,
+        avatar: None,
+    }
+}
+
+#[test]
+fn people_to_mention_are_searched_at_the_items_source_only_when_asked() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script
+        .people_found
+        .lock()
+        .unwrap()
+        .extend([person("grace"), person("grant")]);
+    let engine = start_idle(&dir, &script);
+
+    let found = block_on(engine.people(key(1), " gr ".into())).unwrap();
+    assert_eq!(found, [person("grace"), person("grant")]);
+    assert_eq!(
+        *script.people_asked.lock().unwrap(),
+        [(key(1), "gr".to_owned())],
+        "through the item's connection, the text trimmed"
+    );
+
+    // Nothing to search: the source is not asked.
+    assert_eq!(block_on(engine.people(key(1), "  ".into())).unwrap(), []);
+    assert_eq!(script.people_asked.lock().unwrap().len(), 1);
+
+    // No connection reads the item's host.
+    let elsewhere = ItemKey::change("fake", "elsewhere.example", "acme/widget", 1);
+    assert!(matches!(
+        block_on(engine.people(elsewhere, "gr".into())),
+        Err(crate::Error::NotConnected(_))
+    ));
+    assert_eq!(script.people_asked.lock().unwrap().len(), 1);
+}
+
+/// A people search has its own limit: met, people searches wait for it to reset, while searches
+/// at the source and item reads still go; a search's limit met does not refuse people searches.
+#[test]
+fn a_people_search_has_its_own_limit() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script.found.lock().unwrap().push(titled(9, "Read by its key"));
+    let limit = || SourceError::RateLimited {
+        reset_at: Some(Timestamp(Timestamp::now().0 + 3_600_000)),
+    };
+    *script.people_error.lock().unwrap() = Some(limit());
+    let engine = start_idle(&dir, &script);
+    for _ in 0..2 {
+        assert!(matches!(
+            block_on(engine.people(key(1), "gr".into())),
+            Err(crate::Error::Source(SourceError::RateLimited { .. }))
+        ));
+    }
+    assert_eq!(
+        script.people_asked.lock().unwrap().len(),
+        1,
+        "not asked again before its quota resets"
+    );
+    assert!(block_on(engine.forge_search("fake".into(), "crash".into())).is_ok());
+    assert_eq!(script.searched.lock().unwrap().len(), 1, "a search still goes");
+    assert!(
+        block_on(engine.fetch_item(key(9))).unwrap().is_some(),
+        "an item is still read"
+    );
+
+    // The other way: a search's limit met leaves people searches be.
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    *script.lookup_error.lock().unwrap() = Some(limit());
+    let engine = start_idle(&dir, &script);
+    assert!(block_on(engine.forge_search("fake".into(), "crash".into())).is_err());
+    assert!(block_on(engine.people(key(1), "gr".into())).is_ok());
+    assert_eq!(script.people_asked.lock().unwrap().len(), 1);
+}
+
+/// Waits (5 s at most) until the source was asked `count` people searches.
+fn people_asked(script: &Script, count: usize) {
+    for _ in 0..500 {
+        if script.people_asked.lock().unwrap().len() >= count {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the source was not asked {count} people searches");
+}
+
+/// Asked as the user types: one at a time per connection, apart from item reads; a search nobody
+/// waits for any more (its handle dropped) stops, and one still waiting its turn never asks.
+#[test]
+fn a_people_search_given_up_stops_and_never_holds_up_an_item() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script.found.lock().unwrap().push(titled(9, "Read by its key"));
+    script.people_found.lock().unwrap().push(person("grace"));
+    let (_open, gate) = futures::channel::oneshot::channel::<()>();
+    *script.people_gate.lock().unwrap() = Some(gate);
+    let engine = start_idle(&dir, &script);
+
+    let typed = engine.people(key(1), "gr".into());
+    people_asked(&script, 1);
+    // Held at the source: an item is still read, and the next text waits its turn.
+    assert!(
+        block_on(engine.fetch_item(key(9))).unwrap().is_some(),
+        "an item is read while a people search is held"
+    );
+    let next = engine.people(key(1), "gre".into());
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    drop(next);
+    drop(typed);
+
+    assert_eq!(
+        block_on(engine.people(key(1), "grac".into())).unwrap(),
+        [person("grace")],
+        "the next one is answered"
+    );
+    let asked: Vec<String> = script
+        .people_asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, text)| text.clone())
+        .collect();
+    assert_eq!(asked, ["gr", "grac"], "the one given up in its turn never asked");
+}

@@ -70,6 +70,14 @@ impl ProgramPath {
         &self.path
     }
 
+    /// `path` instead of its `PATH` value, its extensions kept.
+    fn with_path(&self, path: OsString) -> Self {
+        Self {
+            path,
+            extensions: self.extensions.clone(),
+        }
+    }
+
     /// Where `program` is: `program` itself when it is a path (made absolute), else the first
     /// match in the directories. `None` when it is not there, or not executable.
     #[must_use]
@@ -111,13 +119,24 @@ pub struct Programs {
 
 struct Shared {
     current: RwLock<ProgramPath>,
-    /// `None`: fixed (tests); else the login shell to ask. Unix only: elsewhere there is no login
-    /// shell to ask, and the `PATH` is this process's for good.
-    #[cfg(unix)]
-    shell: Option<OsString>,
+    /// Where a refresh reads the `PATH` again.
+    source: Source,
     /// Set once the first resolution is in.
     resolved: Mutex<bool>,
     changed: Condvar,
+}
+
+/// Where a refresh reads the `PATH` again.
+enum Source {
+    /// Nowhere: it stays as given (tests).
+    Fixed,
+    /// The user's login shell, which says the `PATH` its start-up files set.
+    #[cfg(unix)]
+    LoginShell(OsString),
+    /// What the user's environment says now (Windows: the registry, [`registry_path`]), `None`
+    /// when it cannot be read; a reader of the tests' own in tests.
+    #[cfg(windows)]
+    Environment(Box<dyn Fn() -> Option<OsString> + Send + Sync>),
 }
 
 impl Shared {
@@ -125,8 +144,7 @@ impl Shared {
     fn fixed(path: ProgramPath) -> Self {
         Self {
             current: RwLock::new(path),
-            #[cfg(unix)]
-            shell: None,
+            source: Source::Fixed,
             resolved: Mutex::new(true),
             changed: Condvar::new(),
         }
@@ -150,11 +168,31 @@ impl Programs {
         Self::asking_login_shell().unwrap_or_else(|| Self::fixed(ProgramPath::from_env()))
     }
 
-    /// This process's `PATH` (and `PATHEXT`), for good: there is no login shell to ask.
-    #[cfg(not(unix))]
+    /// This process's `PATH` (and `PATHEXT`), read again from the user's environment in the
+    /// registry on each [`Programs::refresh`]: an installer writes its directory there, which a
+    /// running process never sees.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn login_shell() -> Self {
+        Self::reading(ProgramPath::from_env(), Box::new(registry_path))
+    }
+
+    /// This process's `PATH`, for good: neither a login shell nor a registry to ask.
+    #[cfg(not(any(unix, windows)))]
     #[must_use]
     pub fn login_shell() -> Self {
         Self::fixed(ProgramPath::from_env())
+    }
+
+    /// `path`, and on each [`Programs::refresh`] what `read` says, when it says something.
+    #[cfg(windows)]
+    fn reading(path: ProgramPath, read: Box<dyn Fn() -> Option<OsString> + Send + Sync>) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                source: Source::Environment(read),
+                ..Shared::fixed(path)
+            }),
+        }
     }
 
     /// This process's `PATH` until `$SHELL` says its own, asked on a thread of its own from now
@@ -177,7 +215,7 @@ impl Programs {
     fn asking(path: ProgramPath, shell: OsString) -> Self {
         Self {
             shared: Arc::new(Shared {
-                shell: Some(shell),
+                source: Source::LoginShell(shell),
                 resolved: Mutex::new(false),
                 ..Shared::fixed(path)
             }),
@@ -222,15 +260,21 @@ impl Programs {
         }
     }
 
-    /// Asks the login shell again (an install added a directory to it), and keeps what it says;
-    /// what it was when it fails. Blocks for the shell, a few seconds at most: off the UI thread
-    /// only. A fixed one stays as it is.
+    /// Asks the login shell again, or reads the user's environment on Windows (an install added
+    /// a directory to it), and keeps what it says, the extensions as they were; what it was when
+    /// it fails. Blocks for the shell, a few seconds at most: off the UI thread only. A fixed one
+    /// stays as it is.
     pub fn refresh(&self) {
-        #[cfg(unix)]
-        if let Some(shell) = &self.shared.shell
-            && let Some(path) = login_shell_path(shell, LOGIN_SHELL_WAIT)
-        {
-            *self.shared.current.write().unwrap_or_else(PoisonError::into_inner) = ProgramPath::new(path, None);
+        let said = match &self.shared.source {
+            Source::Fixed => None,
+            #[cfg(unix)]
+            Source::LoginShell(shell) => login_shell_path(shell, LOGIN_SHELL_WAIT),
+            #[cfg(windows)]
+            Source::Environment(read) => read(),
+        };
+        if let Some(path) = said {
+            let mut current = self.shared.current.write().unwrap_or_else(PoisonError::into_inner);
+            *current = current.with_path(path);
         }
         *self.shared.resolved.lock().unwrap_or_else(PoisonError::into_inner) = true;
         self.shared.changed.notify_all();
@@ -282,6 +326,69 @@ fn login_shell_path(shell: &OsStr, wait: Duration) -> Option<OsString> {
     let end = start + text[start..].find(MARK)?;
     let path = &text[start..end];
     (!path.is_empty()).then(|| OsString::from(path))
+}
+
+/// The user's `Path` as the registry says it now: the machine's, then the user's (as Windows
+/// joins them for a new process), expanded against this process's environment; `None` when
+/// neither can be read.
+#[cfg(windows)]
+fn registry_path() -> Option<OsString> {
+    let read = |key: &windows_registry::Key, path: &str| key.open(path).and_then(|key| key.get_string("Path")).ok();
+    let machine = read(
+        windows_registry::LOCAL_MACHINE,
+        r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+    );
+    let user = read(windows_registry::CURRENT_USER, "Environment");
+    #[expect(clippy::disallowed_methods, reason = "the platform crate reads the environment")]
+    let var = |name: &str| std::env::var_os(name);
+    environment_path(machine.as_deref(), user.as_deref(), var)
+}
+
+/// Windows' `Path` from the machine's value then the user's, each `%VARIABLE%` replaced by `var`'s
+/// value (`REG_EXPAND_SZ`; an unknown one kept as written, as Windows does), empty entries left
+/// out; `None` when nothing is left.
+#[cfg(any(windows, test))]
+fn environment_path(
+    machine: Option<&str>,
+    user: Option<&str>,
+    var: impl Fn(&str) -> Option<OsString>,
+) -> Option<OsString> {
+    let mut path = OsString::new();
+    for entry in [machine, user]
+        .into_iter()
+        .flatten()
+        .flat_map(|value| value.split(';'))
+        .filter(|entry| !entry.trim().is_empty())
+    {
+        if !path.is_empty() {
+            path.push(";");
+        }
+        path.push(expand(entry, &var));
+    }
+    (!path.is_empty()).then_some(path)
+}
+
+/// `text` with each `%NAME%` that `var` knows replaced by its value.
+#[cfg(any(windows, test))]
+fn expand(text: &str, var: &impl Fn(&str) -> Option<OsString>) -> OsString {
+    let mut expanded = OsString::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('%') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else { break };
+        let name = &after[..end];
+        expanded.push(&rest[..start]);
+        if let Some(value) = (!name.is_empty()).then(|| var(name)).flatten() {
+            expanded.push(value);
+            rest = &after[end + 1..];
+        } else {
+            // Kept as written; its closing `%` may open the next one.
+            expanded.push("%");
+            rest = after;
+        }
+    }
+    expanded.push(rest);
+    expanded
 }
 
 /// Stops `child`'s process group: the shell and whatever it started.
@@ -501,5 +608,61 @@ mod tests {
             OsStr::new("/second"),
             "a failure keeps what it was"
         );
+    }
+
+    /// Windows' `Path`: the machine's, then the user's (`HKLM\…\Session Manager\Environment`,
+    /// `HKCU\Environment`), each `%VARIABLE%` expanded as Windows does, an unknown one kept as
+    /// written.
+    #[test]
+    fn the_environment_s_path_is_the_machine_s_then_the_user_s_expanded() {
+        let var = |name: &str| match name {
+            "SystemRoot" => Some(OsString::from(r"C:\Windows")),
+            "USERPROFILE" => Some(OsString::from(r"C:\Users\ada")),
+            _ => None,
+        };
+        assert_eq!(
+            environment_path(
+                Some(r"%SystemRoot%\system32;C:\Program Files\Git\cmd"),
+                Some(r"%USERPROFILE%\AppData\Roaming\npm;%NOT_SET%\bin;"),
+                var,
+            ),
+            Some(OsString::from(
+                r"C:\Windows\system32;C:\Program Files\Git\cmd;C:\Users\ada\AppData\Roaming\npm;%NOT_SET%\bin"
+            ))
+        );
+        assert_eq!(
+            environment_path(None, Some(r"%USERPROFILE%\bin"), var),
+            Some(OsString::from(r"C:\Users\ada\bin")),
+            "the user's alone"
+        );
+        assert_eq!(
+            environment_path(Some("50%"), None, var),
+            Some(OsString::from("50%")),
+            "a lone %"
+        );
+        assert_eq!(environment_path(None, Some(""), var), None, "nothing to say");
+        assert_eq!(environment_path(None, None, var), None);
+    }
+
+    /// On Windows a refresh reads the environment again (an installer wrote a new `Path` to the
+    /// registry, which this process never sees), its extensions kept.
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_a_refresh_reads_the_environment_again() {
+        let dir = TempDir::new();
+        let cmd = dir.program("npm", "agent.CMD");
+        let said: Arc<Mutex<Option<OsString>>> = Arc::default();
+        let reading = Arc::clone(&said);
+        let programs = Programs::reading(
+            ProgramPath::new("C:\\before", Some(OsStr::new(".EXE;.CMD"))),
+            Box::new(move || reading.lock().unwrap().clone()),
+        );
+        assert_eq!(programs.find("agent"), None, "not installed yet");
+        *said.lock().unwrap() = Some(dir.0.join("npm").into_os_string());
+        programs.refresh();
+        assert!(same(programs.find("agent"), &cmd), "found once installed");
+        *said.lock().unwrap() = None;
+        programs.refresh();
+        assert!(same(programs.find("agent"), &cmd), "a failed read keeps what it was");
     }
 }

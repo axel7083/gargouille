@@ -71,7 +71,7 @@ impl ProgramPath {
     }
 
     /// `path` instead of its `PATH` value, its extensions kept.
-    fn with_path(&self, path: OsString) -> Self {
+    pub(crate) fn with_path(&self, path: OsString) -> Self {
         Self {
             path,
             extensions: self.extensions.clone(),
@@ -128,14 +128,15 @@ struct Shared {
 
 /// Where a refresh reads the `PATH` again.
 enum Source {
-    /// Nowhere: it stays as given (tests).
+    /// Nowhere: it stays as given (tests; a Unix without `$SHELL`; a system with neither a
+    /// login shell nor a registry).
     Fixed,
     /// The user's login shell, which says the `PATH` its start-up files set.
     #[cfg(unix)]
     LoginShell(OsString),
     /// What the user's environment says now (Windows: the registry, [`registry_path`]), `None`
-    /// when it cannot be read; a reader of the tests' own in tests.
-    #[cfg(windows)]
+    /// when it cannot be read; a reader of the tests' own in tests, on every platform.
+    #[cfg(any(windows, test))]
     Environment(Box<dyn Fn() -> Option<OsString> + Send + Sync>),
 }
 
@@ -185,7 +186,7 @@ impl Programs {
     }
 
     /// `path`, and on each [`Programs::refresh`] what `read` says, when it says something.
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     fn reading(path: ProgramPath, read: Box<dyn Fn() -> Option<OsString> + Send + Sync>) -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -222,8 +223,7 @@ impl Programs {
         }
     }
 
-    /// Always `path`, which [`Programs::refresh`] keeps: tests give theirs, never the user's; on
-    /// Windows, the process's ([`Programs::login_shell`]).
+    /// Always `path`, which [`Programs::refresh`] keeps: tests give theirs, never the user's.
     #[must_use]
     pub fn fixed(path: ProgramPath) -> Self {
         Self {
@@ -269,7 +269,7 @@ impl Programs {
             Source::Fixed => None,
             #[cfg(unix)]
             Source::LoginShell(shell) => login_shell_path(shell, LOGIN_SHELL_WAIT),
-            #[cfg(windows)]
+            #[cfg(any(windows, test))]
             Source::Environment(read) => read(),
         };
         if let Some(path) = said {
@@ -328,42 +328,84 @@ fn login_shell_path(shell: &OsStr, wait: Duration) -> Option<OsString> {
     (!path.is_empty()).then(|| OsString::from(path))
 }
 
-/// The user's `Path` as the registry says it now: the machine's, then the user's (as Windows
-/// joins them for a new process), expanded against this process's environment; `None` when
-/// neither can be read.
+/// The user's `Path` as the registry says it now, as Windows builds a new process's: the
+/// machine's, then the user's ([`environment_path`]); `None` when the machine's cannot be read.
 #[cfg(windows)]
 fn registry_path() -> Option<OsString> {
-    let read = |key: &windows_registry::Key, path: &str| key.open(path).and_then(|key| key.get_string("Path")).ok();
+    let read = |key: &windows_registry::Key, path: &str| {
+        let key = key.open(path).ok()?;
+        let variables = key
+            .values()
+            .ok()?
+            .filter_map(|(name, value)| {
+                let expanded = value.ty() == windows_registry::Type::ExpandString;
+                let value = String::try_from(value).ok()?;
+                Some((name, value, expanded))
+            })
+            .collect();
+        Some(RegistryEnvironment { variables })
+    };
     let machine = read(
         windows_registry::LOCAL_MACHINE,
         r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
     );
     let user = read(windows_registry::CURRENT_USER, "Environment");
     #[expect(clippy::disallowed_methods, reason = "the platform crate reads the environment")]
-    let var = |name: &str| std::env::var_os(name);
-    environment_path(machine.as_deref(), user.as_deref(), var)
+    let process = |name: &str| std::env::var_os(name);
+    environment_path(machine.as_ref(), user.as_ref(), process)
 }
 
-/// Windows' `Path` from the machine's value then the user's, each `%VARIABLE%` replaced by `var`'s
-/// value (`REG_EXPAND_SZ`; an unknown one kept as written, as Windows does), empty entries left
-/// out; `None` when nothing is left.
+/// One `Environment` key of the registry: its string variables, `(name, value, expanded)`, the
+/// last saying the value is a `REG_EXPAND_SZ`.
+#[cfg(any(windows, test))]
+struct RegistryEnvironment {
+    variables: Vec<(String, String, bool)>,
+}
+
+#[cfg(any(windows, test))]
+impl RegistryEnvironment {
+    /// Variable `name`, whatever its case (Windows' names have none), and whether it is expanded.
+    fn get(&self, name: &str) -> Option<(&str, bool)> {
+        self.variables
+            .iter()
+            .find(|(known, ..)| known.eq_ignore_ascii_case(name))
+            .map(|(_, value, expanded)| (value.as_str(), *expanded))
+    }
+}
+
+/// Windows' `Path` for a new process: the machine's value, then the user's, each `%VARIABLE%` of
+/// a `REG_EXPAND_SZ` one replaced as a new process sees it (the user's variables over the
+/// machine's over `process`'s, an unknown one kept as written), empty entries left out. `None`
+/// without the machine's (every Windows has one: a failed read, never the user's half alone);
+/// a user may have none.
 #[cfg(any(windows, test))]
 fn environment_path(
-    machine: Option<&str>,
-    user: Option<&str>,
-    var: impl Fn(&str) -> Option<OsString>,
+    machine: Option<&RegistryEnvironment>,
+    user: Option<&RegistryEnvironment>,
+    process: impl Fn(&str) -> Option<OsString>,
 ) -> Option<OsString> {
-    let mut path = OsString::new();
-    for entry in [machine, user]
-        .into_iter()
-        .flatten()
-        .flat_map(|value| value.split(';'))
-        .filter(|entry| !entry.trim().is_empty())
+    let machine_path = machine?.get("Path")?;
+    // A variable as the new process has it: one level deep, as Windows expands them.
+    let var = |name: &str| match user
+        .and_then(|user| user.get(name))
+        .or_else(|| machine.and_then(|machine| machine.get(name)))
     {
-        if !path.is_empty() {
-            path.push(";");
+        Some((value, true)) => Some(expand(value, &process)),
+        Some((value, false)) => Some(OsString::from(value)),
+        None => process(name),
+    };
+    let mut path = OsString::new();
+    for (value, expanded) in std::iter::once(machine_path).chain(user.and_then(|user| user.get("Path"))) {
+        for entry in value.split(';').filter(|entry| !entry.trim().is_empty()) {
+            if !path.is_empty() {
+                path.push(";");
+            }
+            if expanded {
+                path.push(expand(entry, &var));
+            } else {
+                path.push(entry);
+            }
         }
-        path.push(expand(entry, &var));
     }
     (!path.is_empty()).then_some(path)
 }
@@ -610,59 +652,88 @@ mod tests {
         );
     }
 
+    /// One `Environment` key of the tests: `(name, value, expanded)` for each variable.
+    fn key(variables: &[(&str, &str, bool)]) -> RegistryEnvironment {
+        RegistryEnvironment {
+            variables: variables
+                .iter()
+                .map(|(name, value, expanded)| ((*name).to_owned(), (*value).to_owned(), *expanded))
+                .collect(),
+        }
+    }
+
     /// Windows' `Path`: the machine's, then the user's (`HKLM\…\Session Manager\Environment`,
-    /// `HKCU\Environment`), each `%VARIABLE%` expanded as Windows does, an unknown one kept as
-    /// written.
+    /// `HKCU\Environment`), each `REG_EXPAND_SZ` value's `%VARIABLE%` expanded as a new process
+    /// sees it: the user's variables over the machine's over this process's, an unknown one kept
+    /// as written.
     #[test]
     fn the_environment_s_path_is_the_machine_s_then_the_user_s_expanded() {
-        let var = |name: &str| match name {
+        let process = |name: &str| match name {
             "SystemRoot" => Some(OsString::from(r"C:\Windows")),
             "USERPROFILE" => Some(OsString::from(r"C:\Users\ada")),
             _ => None,
         };
-        assert_eq!(
-            environment_path(
-                Some(r"%SystemRoot%\system32;C:\Program Files\Git\cmd"),
-                Some(r"%USERPROFILE%\AppData\Roaming\npm;%NOT_SET%\bin;"),
-                var,
+        let machine = key(&[("Path", r"%SystemRoot%\system32;C:\Program Files\Git\cmd", true)]);
+        // nvm-windows, installed while the app runs: its variables are in the registry only.
+        let user = key(&[
+            ("NVM_HOME", r"%USERPROFILE%\nvm", true),
+            ("NVM_SYMLINK", r"C:\nvm4w\nodejs", false),
+            (
+                "Path",
+                r"%USERPROFILE%\AppData\Roaming\npm;%NVM_HOME%;%NVM_SYMLINK%;%NOT_SET%\bin;",
+                true,
             ),
+        ]);
+        assert_eq!(
+            environment_path(Some(&machine), Some(&user), process),
             Some(OsString::from(
-                r"C:\Windows\system32;C:\Program Files\Git\cmd;C:\Users\ada\AppData\Roaming\npm;%NOT_SET%\bin"
+                r"C:\Windows\system32;C:\Program Files\Git\cmd;C:\Users\ada\AppData\Roaming\npm;C:\Users\ada\nvm;C:\nvm4w\nodejs;%NOT_SET%\bin"
             ))
         );
         assert_eq!(
-            environment_path(None, Some(r"%USERPROFILE%\bin"), var),
-            Some(OsString::from(r"C:\Users\ada\bin")),
-            "the user's alone"
+            environment_path(Some(&machine), None, process),
+            Some(OsString::from(r"C:\Windows\system32;C:\Program Files\Git\cmd")),
+            "a user without a Path of their own"
         );
         assert_eq!(
-            environment_path(Some("50%"), None, var),
-            Some(OsString::from("50%")),
-            "a lone %"
+            environment_path(Some(&key(&[("Path", r"%SystemRoot%\x;50%", false)])), None, process),
+            Some(OsString::from(r"%SystemRoot%\x;50%")),
+            "a REG_SZ value is not expanded"
         );
-        assert_eq!(environment_path(None, Some(""), var), None, "nothing to say");
-        assert_eq!(environment_path(None, None, var), None);
+        assert_eq!(
+            environment_path(None, Some(&user), process),
+            None,
+            "the machine's unread: a failed read, never the user's half alone"
+        );
+        assert_eq!(
+            environment_path(Some(&key(&[("TEMP", "x", false)])), Some(&user), process),
+            None,
+            "nor a machine without a Path"
+        );
     }
 
-    /// On Windows a refresh reads the environment again (an installer wrote a new `Path` to the
-    /// registry, which this process never sees), its extensions kept.
-    #[cfg(windows)]
+    /// A refresh reads the environment again (on Windows, an installer wrote a new `Path` to the
+    /// registry, which this process never sees), its extensions kept; a failed read keeps what
+    /// it was.
     #[test]
-    fn on_windows_a_refresh_reads_the_environment_again() {
+    fn a_refresh_reads_the_environment_again() {
         let dir = TempDir::new();
-        let cmd = dir.program("npm", "agent.CMD");
+        let program = dir.program("npm", &program_name("agent"));
         let said: Arc<Mutex<Option<OsString>>> = Arc::default();
         let reading = Arc::clone(&said);
         let programs = Programs::reading(
-            ProgramPath::new("C:\\before", Some(OsStr::new(".EXE;.CMD"))),
+            ProgramPath::from_env().with_path(dir.0.join("before").into_os_string()),
             Box::new(move || reading.lock().unwrap().clone()),
         );
         assert_eq!(programs.find("agent"), None, "not installed yet");
         *said.lock().unwrap() = Some(dir.0.join("npm").into_os_string());
         programs.refresh();
-        assert!(same(programs.find("agent"), &cmd), "found once installed");
+        assert!(same(programs.find("agent"), &program), "found once installed");
         *said.lock().unwrap() = None;
         programs.refresh();
-        assert!(same(programs.find("agent"), &cmd), "a failed read keeps what it was");
+        assert!(
+            same(programs.find("agent"), &program),
+            "a failed read keeps what it was"
+        );
     }
 }

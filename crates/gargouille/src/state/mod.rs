@@ -1117,6 +1117,19 @@ impl Bridge {
             // Never asked (see `follow_changes`).
             palette: _,
         } = round;
+        // At `debug`: how long the batch held the main thread, and how much it applied.
+        let span = tracing::debug_span!(
+            "bridge.apply",
+            revision = revision.0,
+            changes = changes.1.len(),
+            inbox_rows = inbox.as_ref().map_or(0, |inbox| inbox.rows.len()),
+            view_rows = view_rows
+                .iter()
+                .map(|(_, rows)| rows.as_ref().map_or(0, Vec::len))
+                .sum::<usize>(),
+            items = items.len(),
+        );
+        let _in = span.enter();
         let fetched = match stored_items {
             Ok(stored) => items_outside(stored, inbox.as_ref()),
             Err(error) => {

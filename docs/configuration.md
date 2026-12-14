@@ -422,3 +422,33 @@ scoped to the forge's URL; never in an argument, a remote URL, `.git/config` or 
 store. It runs no repository hook then (a push skips `pre-push`; Git LFS objects are not pushed
 by it). The agents never get a token: they run git with whatever the user has (SSH keys, a `gh`
 or `glab` login, a credential helper).
+
+## Diagnostics
+
+Gargouille logs to stderr and to `logs/gargouille.log` in the state directory
+(`~/.local/state/gargouille/logs` on Linux, `state/logs` in the data directory on macOS and
+Windows). The file is set aside at 10 MiB (`gargouille.log.1`, the latest, to
+`gargouille.log.3`); older ones are deleted.
+
+The level is `info`. `RUST_LOG` raises or narrows it, as in any Rust program, and it is the only
+setting read from the environment:
+
+```sh
+RUST_LOG=debug gargouille                              # everything at debug
+RUST_LOG=info,gargouille_engine=debug gargouille       # the engine's sync and briefs only
+RUST_LOG=info,gargouille_source::http=debug gargouille # each request to a forge
+```
+
+At `debug`, spans say how long their work took as they close (`time.busy`, `time.idle`):
+
+| Span | Fields |
+|---|---|
+| `sync.feed` | `feed`, `connection`, `entries` listed, `unchanged`, items `changed` in the store, the quota `remaining`; then a `feed requests` line with its `requests` and `not_modified` (304s) |
+| `http.request` | `method`, `url` without its query, `status`, the quota `remaining` |
+| `details.read` | `item`, `unchanged`, `sections` |
+| `brief.call` | `item`, the round's `queued` and `writing`, its `failure` (`call`, `guard`) |
+| `store.write` | `waited_us` for the writer, `changes` |
+| `bridge.apply` | `revision`, `changes`, `inbox_rows`, `view_rows`, `items`; its time is the main thread's |
+
+No token, header value or account name is logged; URLs go without their query, and an item's
+title is never logged at `info`. A `RUST_LOG` that does not read is said once, and `info` holds.

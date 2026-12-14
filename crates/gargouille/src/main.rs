@@ -10,7 +10,6 @@
     allow(linker_messages, reason = "ld's oversized `__eh_frame` note on debug builds")
 )]
 
-use std::io::IsTerminal as _;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -51,10 +50,13 @@ fn main() -> ExitCode {
             }
         };
     }
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_ansi(std::io::stderr().is_terminal())
-        .init();
+    // To stderr and to a size-capped file in the state folder, at the level `RUST_LOG` says.
+    let logs = gargouille_platform::Paths::detect(&gargouille_platform::AppIdentity::GARGOUILLE)
+        .ok()
+        .map(|paths| gargouille::diagnostics::logs_dir(&paths));
+    if let Some(file) = gargouille::diagnostics::init(logs.as_deref()) {
+        tracing::info!("logging to {}", file.display());
+    }
 
     // One Gargouille at a time: started again while one runs (in the background, its window
     // closed), it asks that one to open its window and ends.

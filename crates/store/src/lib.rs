@@ -291,7 +291,19 @@ impl Store {
     ///
     /// When `write` fails or the transaction cannot commit.
     pub fn write<T>(&self, write: impl FnOnce(&mut Writer<'_>) -> Result<T>) -> Result<(T, Commit)> {
+        // At `debug`: how long the write waited for the writer and took, what it changed.
+        let span = tracing::debug_span!(
+            "store.write",
+            waited_us = tracing::field::Empty,
+            changes = tracing::field::Empty
+        );
+        let _in = span.enter();
+        let asked = std::time::Instant::now();
         let mut connection = lock(&self.writer);
+        span.record(
+            "waited_us",
+            u64::try_from(asked.elapsed().as_micros()).unwrap_or(u64::MAX),
+        );
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = read::revision(&transaction)?;
         let mut writer = Writer::new(&transaction, Revision(current.0 + 1));
@@ -320,6 +332,7 @@ impl Store {
             next
         };
         transaction.commit()?;
+        span.record("changes", changes.len());
         Ok((value, Commit { revision, changes }))
     }
 

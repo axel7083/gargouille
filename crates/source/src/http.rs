@@ -524,7 +524,11 @@ impl Http {
         Ok(url)
     }
 
+    /// Sends `request` in a `http.request` span (at `debug`): its method, its URL without the
+    /// query ([`log_url`]), the answer's status and the quota it says is left; never a header.
     async fn send_request(&self, request: Request) -> Result<Response> {
+        use tracing::Instrument as _;
+
         let url = self.url(&request.path)?;
         let method = match request.method {
             Method::Get => reqwest::Method::GET,
@@ -533,6 +537,17 @@ impl Http {
             Method::Patch => reqwest::Method::PATCH,
             Method::Delete => reqwest::Method::DELETE,
         };
+        let span = tracing::debug_span!(
+            "http.request",
+            method = method.as_str(),
+            url = log_url(&url),
+            status = tracing::field::Empty,
+            remaining = tracing::field::Empty,
+        );
+        self.send_to(url, method, request).instrument(span).await
+    }
+
+    async fn send_to(&self, url: reqwest::Url, method: reqwest::Method, request: Request) -> Result<Response> {
         let mut builder = self.client.request(method, url).query(&request.query);
         if let Some(timeout) = request.timeout {
             builder = builder.timeout(timeout);
@@ -572,11 +587,21 @@ impl Http {
                 self.base.origin().ascii_serialization()
             )));
         }
-        let headers = response
+        let headers: Vec<(String, String)> = response
             .headers()
             .iter()
             .filter_map(|(name, value)| Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned())))
             .collect();
+        let span = tracing::Span::current();
+        span.record("status", status);
+        if let Some(quota) = quota(|name| {
+            headers
+                .iter()
+                .find(|(header, _)| header.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+        }) {
+            span.record("remaining", quota.remaining);
+        }
         let body = read_body(response, request.max_body).await?;
         let secret = self.authorization.as_ref().map(Authorization::secret);
         check_with(Response { status, headers, body }, secret.as_slice())
@@ -611,6 +636,18 @@ impl Transport for Http {
     fn send(&self, request: Request) -> BoxFuture<'_, Result<Response>> {
         Box::pin(self.send_request(request))
     }
+}
+
+/// `url` as it is logged: its scheme, host, port and path, without its query, fragment or
+/// credentials (a token may ride in any of them).
+#[must_use]
+pub fn log_url(url: &reqwest::Url) -> String {
+    let mut url = url.clone();
+    url.set_query(None);
+    url.set_fragment(None);
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.to_string()
 }
 
 /// `text` without `secret`, nor what is left of it where `text` was cut (a prefix of it, three
@@ -1038,6 +1075,78 @@ mod tests {
             .build()
             .unwrap()
             .block_on(http.send(Request::get("/picture").max_body(max_body)))
+    }
+
+    #[test]
+    fn a_url_is_logged_without_its_query_fragment_or_credentials() {
+        let url =
+            reqwest::Url::parse("https://me:s3cret@api.github.com/search/issues?q=crash&access_token=t#top").unwrap();
+        assert_eq!(log_url(&url), "https://api.github.com/search/issues");
+    }
+
+    /// What `run` logs at `debug`.
+    fn logged_at_debug(run: impl FnOnce()) -> String {
+        #[derive(Clone, Default)]
+        struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
+            .finish();
+        tracing::subscriber::with_default(subscriber, run);
+        String::from_utf8(sink.0.lock().unwrap().clone()).unwrap()
+    }
+
+    /// A request's span says its method, its path, its status and the quota left, how long it
+    /// took as it closes; never a credential, a header's value or the query.
+    #[test]
+    fn a_request_is_logged_at_debug_with_its_status_and_quota_and_no_secret() {
+        let server = Server::start("127.0.0.1", |_| {
+            reply(
+                "304 Not Modified",
+                &[
+                    ("x-ratelimit-remaining", "4321"),
+                    ("x-ratelimit-limit", "5000"),
+                    ("etag", "\"v-secret-etag\""),
+                ],
+                "",
+            )
+        });
+        for (authorization, _) in credentials() {
+            let http = client(&server, authorization);
+            let said = logged_at_debug(|| {
+                let request = Request::get("/notifications")
+                    .query("participating", "private-value")
+                    .etag(Some("\"v-secret-etag\"".to_owned()));
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(http.send(request))
+                    .unwrap();
+            });
+            assert!(said.contains("http.request"), "{said}");
+            assert!(said.contains("method=\"GET\""), "{said}");
+            assert!(said.contains("/notifications"), "{said}");
+            assert!(said.contains("status=304"), "{said}");
+            assert!(said.contains("remaining=4321"), "{said}");
+            assert!(said.contains("time.busy="), "how long: {said}");
+            for secret in ["s3cret", "me:", "private-value", "participating", "v-secret-etag"] {
+                assert!(!said.contains(secret), "never logged");
+            }
+        }
     }
 
     #[test]

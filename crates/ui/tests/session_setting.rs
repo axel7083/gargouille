@@ -334,3 +334,107 @@ fn in_a_low_window_the_popover_stays_in_it(cx: &mut TestAppContext) {
         assert!(popup.bottom() <= height, "its count in sight: {popup:?} in {height:?}");
     });
 }
+
+const STARTING: &str = "Can't be changed while the session starts";
+
+/// Two settings of a session: a menu and a search, off for a reason while it starts.
+struct Starting {
+    list: Entity<SearchListState>,
+    starting: bool,
+}
+
+impl Render for Starting {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let list = self.list.clone();
+        let off = |setting: SessionSetting| {
+            if self.starting {
+                setting.disabled(STARTING)
+            } else {
+                setting
+            }
+        };
+        div()
+            .size_full()
+            .flex()
+            .child(
+                SessionSetting::new("worktree", "Worktree", IconName::GitBranch, "New worktree")
+                    .menu(|_, _| gargouille_ui::Menu::new().item(gargouille_ui::MenuItem::new("Local")))
+                    .map(off),
+            )
+            .child(
+                SessionSetting::new("place", "Where it runs", IconName::Folder, "kubernetes-sigs/kind")
+                    .search(&self.list, move |_, _| {
+                        SearchList::new("places", &list, labels()).rows([SearchListRow::new("Scratch folder")])
+                    })
+                    .map(off),
+            )
+    }
+}
+
+#[gpui_kit::test]
+fn a_disabled_setting_says_why_and_opens_nothing(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (starting, cx) = cx.add_window_view(|window, cx| Starting {
+        list: cx.new(|cx| SearchListState::new("Find a repository", window, cx)),
+        starting: false,
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let opened = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            !window.find_all_by_role(Role::Menu).is_empty() || !window.find_all_by_role(Role::ListBoxOption).is_empty()
+        })
+    };
+    // The keyboard on the first setting as the session starts: it is turned off under it.
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|window, _| window.find("worktree").focused()),
+        Some(true),
+        "Tab reaches it while it is on"
+    );
+    starting.update(cx, |starting, cx| {
+        starting.starting = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    for key in ["enter", "space"] {
+        gargouille_ui::test_support::press(cx, key);
+        cx.run_until_parked();
+        assert!(!opened(cx), "{key} on it, off, opens nothing");
+    }
+    for (id, name, value) in [
+        ("worktree", "Worktree: New worktree", "New worktree"),
+        ("place", "Where it runs: kubernetes-sigs/kind", "kubernetes-sigs/kind"),
+    ] {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let button = window.find(id);
+            assert_eq!(button.role(), Some(Role::Button));
+            assert_eq!(button.label(), Some(name), "named as before");
+            assert_eq!(button.disabled(), Some(true), "said disabled");
+            // Its tooltip, and so its description: its whole value, then why.
+            assert_eq!(
+                button.description(),
+                Some(format!("{value}\n{STARTING}").as_str()),
+                "and why"
+            );
+        });
+        let at = cx.update(|window, _| window.find(id).bounds().center());
+        cx.simulate_click(at, gpui_kit::Modifiers::none());
+        cx.run_until_parked();
+        assert!(!opened(cx), "a click on {id} opens nothing");
+    }
+    // gpui-kit's disabled button is no tab stop: Tab leaves them (#723 keeps them focusable once
+    // gpui-kit can).
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_ne!(window.find("place").focused(), Some(true), "Tab passes the next one by");
+    });
+}

@@ -42,6 +42,7 @@ pub struct SessionSetting {
     icon: IconName,
     value: SharedString,
     choices: Option<Choices>,
+    disabled: Option<SharedString>,
     default_open: bool,
 }
 
@@ -59,6 +60,7 @@ impl SessionSetting {
             icon,
             value: value.into(),
             choices: None,
+            disabled: None,
             default_open: false,
         }
     }
@@ -93,6 +95,17 @@ impl SessionSetting {
         content: impl Fn(&mut Window, &mut App) -> SearchList + 'static,
     ) -> Self {
         self.choices = Some(Choices::Search(list.clone(), Rc::new(content)));
+        self
+    }
+
+    /// Off for `reason` ("Can't be changed while the session starts"): drawn dimmed, its caret
+    /// kept, it opens nothing (a click, Enter, Space); said disabled, its tooltip and description
+    /// its whole value, then the reason. It is no tab stop (gpui-kit's disabled button) until
+    /// [#723](https://github.com/axel7083/gargouille/issues/723); keep what it waits for in sight
+    /// nearby (the composer's status, "Starting the session…").
+    #[must_use]
+    pub fn disabled(mut self, reason: impl Into<SharedString>) -> Self {
+        self.disabled = Some(reason.into());
         self
     }
 
@@ -200,17 +213,27 @@ fn room(placed: Option<Bounds<Pixels>>, window: &Window) -> Pixels {
 
 impl RenderOnce for SessionSetting {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let off = self.disabled.is_some();
+        // Its tooltip is its description too: its whole value (cut in the button), then, while it
+        // is off, why.
+        let tooltip = match self.disabled {
+            Some(reason) => SharedString::from(format!("{}\n{reason}", self.value)),
+            None => self.value.clone(),
+        };
         let trigger = Button::new(self.id.clone(), self.value.clone())
             .leading_icon(self.icon)
             .variant(ButtonVariant::Ghost)
             .size(ControlSize::Sm)
             .accessible_name(format!("{}: {}", self.name, self.value))
-            .tooltip(self.value)
+            .tooltip(tooltip)
+            .disabled(off)
             .cut_in_middle(Width::RowTitle)
             .min_w_0();
         let name = self.name.clone();
         let mut placed = None;
-        let choices = match self.choices {
+        // Off, it is its button alone, its caret kept: nothing opens it (a key on it while it was
+        // focused as it turned off included), and nothing moves.
+        let choices = match self.choices.filter(|_| !off) {
             Some(Choices::Search(list, content)) => {
                 let (popover, at) =
                     search_popover(&self.id, name, trigger, &list, content, self.default_open, window, cx);
@@ -219,6 +242,10 @@ impl RenderOnce for SessionSetting {
             }
             Some(Choices::Menu(menu)) => {
                 DropdownMenu::new(trigger, move |window, cx| menu(window, cx)).into_any_element()
+            }
+            None if off => {
+                let size = trigger.size_or(ControlSize::Sm);
+                trigger.into_kit(size).dropdown_caret(true).into_any_element()
             }
             None => DropdownMenu::new(trigger, |_, _| Menu::new()).into_any_element(),
         };

@@ -973,6 +973,26 @@ fn conversation_start_settings(window: &mut Window, cx: &mut App) -> AnyElement 
     start_settings("start-settings", Some("podman-desktop/podman-desktop"), window, cx).into_any_element()
 }
 
+/// While the session starts, said in the composer: its settings off, their tooltip their value
+/// and why (the pointer on the worktree's).
+fn conversation_start_settings_disabled(window: &mut Window, cx: &mut App) -> AnyElement {
+    const STARTING: &str = "Can't be changed while the session starts";
+    let state = window.use_keyed_state("start-disabled-state", cx, |window, cx| {
+        ComposerState::new("Ask Claude anything, or @ an item", window, cx)
+    });
+    crate::ConversationStart::new(
+        "start-disabled",
+        "Start a new session",
+        Composer::new("start-disabled-composer", &state, "Message to Claude", "Send", "Stop")
+            .status(ComposerStatus::Progress("Starting the session…".into())),
+    )
+    .settings_label("Session settings")
+    .setting(agent_setting().disabled(STARTING))
+    .setting(place_setting(IconName::FolderGit2, "podman-desktop/podman-desktop").disabled(STARTING))
+    .setting(worktree_setting().disabled(STARTING))
+    .into_any_element()
+}
+
 /// By default: a scratch folder, no worktree to choose; what Claude reads above, things to ask
 /// under the settings.
 fn conversation_start_settings_scratch(window: &mut Window, cx: &mut App) -> AnyElement {
@@ -1645,6 +1665,12 @@ fn linked_items_long_tip(_: &mut Window, _: &mut App) -> AnyElement {
 /// What a composer's owner says about sending: Send blocked, a message waiting for its session.
 fn composer_sending_stories() -> Vec<Story> {
     vec![
+        Story {
+            component: "SessionSetting",
+            name: "conversation-start-settings-disabled",
+            size: size(rems(48.), rems(14.)),
+            render: conversation_start_settings_disabled,
+        },
         Story {
             component: "Composer",
             name: "composer-send-blocked",

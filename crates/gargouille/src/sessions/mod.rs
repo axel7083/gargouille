@@ -41,7 +41,7 @@ pub use self::changes::SessionChanges;
 pub use self::details::SessionDetails;
 pub(crate) use self::draft::agent_to_start;
 pub use self::draft::{DraftEvent, DraftPanel};
-pub use self::links::{Linked, Listed, Margin, OpenHandler};
+pub use self::links::{Linked, Listed, Margin, OpenHandler, listed_in};
 pub use self::panel::{SessionPanel, SessionView};
 pub(crate) use self::start::{Reads, conversation_start, start_column, start_problem, start_status};
 pub(crate) use self::workplace::{Chose, ItemAbout, WhereItRuns, WorkIn, item_about, workplace_of};

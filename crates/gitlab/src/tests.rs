@@ -3504,3 +3504,13 @@ fn people_to_mention_when_the_users_answer_fails_fails() {
     ));
     assert!(outcome.is_err());
 }
+
+/// Someone named in an item's discussion is mentioned as `@login`, as the people found are.
+#[test]
+fn a_login_in_a_discussion_is_mentioned_as_at_login() {
+    let person = gargouille_source::SourceKind::person(&crate::GitLab, "grace").expect("a login is mentionable");
+    assert_eq!(
+        (person.handle.as_str(), person.shown.as_deref(), person.mention.as_str()),
+        ("grace", Some("grace"), "@grace")
+    );
+}

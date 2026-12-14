@@ -1575,3 +1575,12 @@ fn a_people_search_rate_limited_is_rate_limited() {
     let outcome = block_on(connector.people(&ticket("OCPBUGS-12"), "gr"));
     assert!(matches!(outcome, Err(Error::RateLimited { .. })));
 }
+
+/// Jira names people by their display name in a discussion: no mention can be made of it.
+#[test]
+fn a_display_name_in_a_discussion_is_no_mention() {
+    assert_eq!(
+        gargouille_source::SourceKind::person(&crate::Jira, "Grace Hopper"),
+        None
+    );
+}

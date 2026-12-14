@@ -74,6 +74,16 @@ impl SourceKind for GitHub {
         KIND
     }
 
+    fn person(&self, login: &str) -> Option<gargouille_source::Person> {
+        Some(gargouille_source::Person {
+            handle: login.to_owned(),
+            shown: Some(login.to_owned()),
+            mention: format!("@{login}"),
+            name: None,
+            avatar: None,
+        })
+    }
+
     fn identity(&self) -> gargouille_model::SourceIdentity {
         IDENTITY
     }

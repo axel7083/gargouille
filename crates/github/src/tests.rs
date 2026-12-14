@@ -4017,6 +4017,7 @@ fn people_to_mention_without_the_repository_are_githubs() {
         found,
         [gargouille_source::Person {
             handle: "ada".into(),
+            shown: Some("ada".into()),
             mention: "@ada".into(),
             name: Some("Ada".into()),
             avatar: None
@@ -4064,4 +4065,14 @@ fn a_blank_people_search_asks_nothing() {
     let (connector, read, _) = connector();
     assert_eq!(block_on(connector.people(&pull(12), "  ")).unwrap(), []);
     assert_eq!(read.sent().len(), 0, "nothing asked");
+}
+
+/// Someone named in an item's discussion is mentioned as `@login`, as the people found are.
+#[test]
+fn a_login_in_a_discussion_is_mentioned_as_at_login() {
+    let person = gargouille_source::SourceKind::person(&crate::GitHub, "grace").expect("a login is mentionable");
+    assert_eq!(
+        (person.handle.as_str(), person.shown.as_deref(), person.mention.as_str()),
+        ("grace", Some("grace"), "@grace")
+    );
 }

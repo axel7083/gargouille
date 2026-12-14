@@ -113,7 +113,10 @@ engine.agent_events() ──▶ what each agent says it is doing (running, needs
   who can be assigned the ticket and `/user/search` together (`query` on Cloud, `username` on
   Server). Each person once, the item's own people first, with the text that mentions them in a
   comment (`Person::mention`: `@login`, Jira's `[~accountid:…]` turned into a mention node in
-  Cloud's document, `[~name]` on Server).
+  Cloud's document, `[~name]` on Server). The item panel's comment editor asks it once the user
+  pauses after an `@` (250 ms), a searching row under the people already seen, who are mentioned
+  as their kind says (`SourceKind::person`, `Engine::known_person`: `@login` on GitHub and
+  GitLab; none on Jira, whose discussions name people by display name).
 - **An open item is one `Entity<ItemModel>`**, shared by every panel showing it; it is dropped
   with the last panel. Opening it reads it, then asks the source for its details, which come
   back as a change.

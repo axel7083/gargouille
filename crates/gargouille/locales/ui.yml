@@ -460,6 +460,8 @@ action.cancel:
   en: "Cancel"
 action.comment:
   en: "Comment"
+item.people.searching:
+  en: "Searching %{forge}…"
 action.comment_placeholder:
   en: "Leave a comment"
 action.comment_hint:

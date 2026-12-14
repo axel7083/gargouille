@@ -37,6 +37,13 @@ pub trait SourceKind: Send + Sync {
     /// Its id in `sources.toml` and in item keys: `github`, `gitlab`, `jira`.
     fn id(&self) -> &'static str;
 
+    /// Someone the source names `login` in an item's discussion (its author, a reviewer), as a
+    /// comment mentions them; `None` when a login there is not one a comment can mention (Jira
+    /// names people by their display name).
+    fn person(&self, _login: &str) -> Option<Person> {
+        None
+    }
+
     /// The feeds a connection of this kind can read.
     fn feed_kinds(&self) -> &'static [FeedKind];
 
@@ -479,6 +486,9 @@ pub struct Person {
     /// Who they are at the source (`ada`): a GitHub or GitLab username, a Jira account's id on
     /// Cloud or name on Server.
     pub handle: String,
+    /// The handle as people read it (`ada`); none when the source has only an id nobody reads
+    /// (a Jira Cloud account): then they are shown by their name.
+    pub shown: Option<String>,
     /// What a comment writes to mention them, as the source reads it once posted: `@ada` on
     /// GitHub and GitLab, `[~accountid:…]` on Jira Cloud, `[~name]` on Jira Server.
     pub mention: String,

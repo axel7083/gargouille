@@ -64,6 +64,7 @@ pub(crate) async fn people(connector: &GitLabConnector, item: &ItemKey, text: &s
         }
         people.push(Person {
             mention: format!("@{}", member.username),
+            shown: Some(member.username.clone()),
             handle: member.username,
             name: member.name.filter(|name| !name.trim().is_empty()),
             avatar: member.avatar_url,

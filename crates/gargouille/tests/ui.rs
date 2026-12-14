@@ -105,6 +105,10 @@ struct Fake {
     held_write: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
     /// People's pictures, by URL, as their hosts answer them; any other is not found.
     pictures: Mutex<HashMap<String, Vec<u8>>>,
+    /// Whom a people search finds (what follows an `@`).
+    people: Mutex<Vec<gargouille_source::Person>>,
+    /// The people searches asked, in order: their text.
+    people_asked: Mutex<Vec<String>>,
 }
 
 struct FakeKind(Arc<Fake>);
@@ -126,6 +130,16 @@ impl SourceKind for FakeKind {
 
     fn id(&self) -> &'static str {
         "fake"
+    }
+
+    fn person(&self, login: &str) -> Option<gargouille_source::Person> {
+        Some(gargouille_source::Person {
+            handle: login.to_owned(),
+            shown: Some(login.to_owned()),
+            mention: format!("@{login}"),
+            name: None,
+            avatar: None,
+        })
     }
 
     fn feed_kinds(&self) -> &'static [FeedKind] {
@@ -198,6 +212,16 @@ impl SourceKind for FakeKind {
 }
 
 impl Connector for FakeConnector {
+    fn people<'a>(
+        &'a self,
+        _item: &'a ItemKey,
+        text: &'a str,
+    ) -> BoxFuture<'a, gargouille_source::Result<Vec<gargouille_source::Person>>> {
+        self.0.people_asked.lock().unwrap().push(text.to_owned());
+        let found = self.0.people.lock().unwrap().clone();
+        Box::pin(async move { Ok(found) })
+    }
+
     fn account(&self) -> BoxFuture<'_, gargouille_source::Result<Account>> {
         let (scopes, missing_to_write) = match self.1.as_deref() {
             Some("read-only") => (Scopes::Listed(vec!["notifications".into()]), vec!["repo".into()]),
@@ -4650,6 +4674,153 @@ fn the_participants_are_offered_after_an_at(cx: &mut TestAppContext) {
         !offered.iter().any(|label| label.contains("ci-bot")),
         "a bot is no one to mention: {offered:?}"
     );
+}
+
+/// A person the fake's search finds: `handle`, read as itself, called `name`.
+fn found_person(handle: &str, name: &str) -> gargouille_source::Person {
+    gargouille_source::Person {
+        handle: handle.into(),
+        shown: Some(handle.into()),
+        mention: format!("@{handle}"),
+        name: Some(name.into()),
+        avatar: None,
+    }
+}
+
+/// The people the `@` list offers, as shown, and the one selected.
+fn offered_people(window: &Window) -> (Vec<String>, Option<String>) {
+    // Those of the `@` list: the other lists' options are items.
+    let options: Vec<_> = window
+        .find_all_by_role(Role::ListBoxOption)
+        .into_iter()
+        .filter(|option| option.label().is_some_and(|label| label.starts_with('@')))
+        .collect();
+    let names = options
+        .iter()
+        .filter_map(|option| option.label().map(str::to_owned))
+        .collect();
+    let selected = options
+        .iter()
+        .find(|option| option.selected() == Some(true))
+        .and_then(|option| option.label().map(str::to_owned));
+    (names, selected)
+}
+
+/// Every list option's name in the window.
+fn option_labels(window: &Window) -> Vec<String> {
+    window
+        .find_all_by_role(Role::ListBoxOption)
+        .iter()
+        .filter_map(|option| option.label().map(str::to_owned))
+        .collect()
+}
+
+/// Whether the `@` list says it is searching `forge`.
+fn searching(window: &Window, forge: &str) -> bool {
+    let said = format!("Searching {forge}…");
+    window
+        .find_all_by_role(Role::Status)
+        .iter()
+        .any(|status| status.label() == Some(said.as_str()) && status.visible())
+}
+
+/// `@` searches the item's forge as the user types, once they pause: the people already seen
+/// show at once, a searching row under them; those found join under them, each once, and what
+/// was selected stays selected.
+#[gpui_kit::test]
+fn at_searches_the_forges_people_after_a_pause_the_known_ones_first(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.people.lock().unwrap() = vec![
+        found_person("grant", "Grant Imahara"),
+        found_person("grace", "Grace Hopper"),
+    ];
+    let window = open_with_actions(cx, &dir, &fake);
+    write_comment(cx, window, "@g");
+    cx.update_window(window, |_, window, cx| window.input("r", cx)).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let (names, selected) = offered_people(window);
+        assert!(
+            names.iter().any(|name| name.contains("@grace")),
+            "known at once: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name.contains("@grant")),
+            "not found yet: {names:?}"
+        );
+        assert!(
+            selected.as_ref().is_some_and(|selected| selected.contains("@grace")),
+            "{names:?} {selected:?}"
+        );
+        assert!(searching(window, "Fake"), "a searching row");
+    })
+    .unwrap();
+    assert!(fake.people_asked.lock().unwrap().is_empty(), "not asked before a pause");
+
+    cx.executor().advance_clock(Duration::from_millis(300));
+    wait_until(cx, window, |window, _| !searching(window, "Fake"));
+    assert_eq!(
+        *fake.people_asked.lock().unwrap(),
+        ["gr"],
+        "once, for what was typed last"
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let (names, selected) = offered_people(window);
+        let grace = names.iter().filter(|name| name.contains("@grace")).count();
+        assert_eq!(grace, 1, "each person once: {names:?}");
+        let (at_grace, at_grant) = (
+            names.iter().position(|name| name.contains("@grace")),
+            names.iter().position(|name| name.contains("@grant")),
+        );
+        assert!(
+            at_grace < at_grant && at_grant.is_some(),
+            "found under the known: {names:?}"
+        );
+        assert!(
+            selected.is_some_and(|selected| selected.contains("@grace")),
+            "the selection stays"
+        );
+    })
+    .unwrap();
+}
+
+/// A person the forge knows by an account id only (Jira Cloud) is listed by name and posted as
+/// the source mentions them.
+#[gpui_kit::test]
+fn a_person_found_is_posted_as_their_sources_mention(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.people.lock().unwrap() = vec![gargouille_source::Person {
+        handle: "5b10ac8d".into(),
+        shown: None,
+        mention: "[~accountid:5b10ac8d]".into(),
+        name: Some("Ada Lovelace".into()),
+        avatar: None,
+    }];
+    let window = open_with_actions(cx, &dir, &fake);
+    write_comment(cx, window, "cc @ada");
+    cx.executor().advance_clock(Duration::from_millis(300));
+    wait_until(cx, window, |window, _| {
+        option_labels(window).iter().any(|name| name.contains("Ada Lovelace"))
+    });
+    cx.update_window(window, |_, window, cx| {
+        assert!(
+            !option_labels(window).iter().any(|name| name.contains("5b10ac8d")),
+            "never by its account id"
+        );
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.press("secondary-enter", cx))
+        .unwrap();
+    wait_until(cx, window, |_, _| {
+        performed(&fake)
+            == [Action::Comment {
+                body: "cc [~accountid:5b10ac8d] ".into(),
+            }]
+    });
 }
 
 #[gpui_kit::test]

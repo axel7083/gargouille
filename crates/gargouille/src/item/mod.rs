@@ -128,6 +128,25 @@ fn discussion_order(cx: &gpui_kit::App) -> DiscussionOrder {
     SharedSettings::global(cx).map_or_default(|shared| shared.read(cx).settings().discussion_order)
 }
 
+/// How long `@` waits for the user to pause before it asks the item's source for people.
+const PEOPLE_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// `person`, as the comment editor offers them: by their handle when people read it, else by
+/// their name; inserted as their source mentions them.
+fn mentionable(person: gargouille_source::Person) -> Person {
+    let gargouille_source::Person {
+        handle,
+        shown,
+        mention,
+        name,
+        ..
+    } = person;
+    match shown {
+        Some(shown) => Person::new(shown.clone(), name.unwrap_or(shown)).mention(mention),
+        None => Person::named(name.unwrap_or(handle), mention),
+    }
+}
+
 /// What a dialog asking first draws below its question.
 type Drawn = std::rc::Rc<dyn Fn(&gpui_kit::App) -> AnyElement>;
 /// What the user wrote in a dialog asking first.
@@ -236,6 +255,8 @@ pub struct ItemPanel {
     notice_link: Option<SharedString>,
     /// Whom the editor's `@` offers: the item's participants, as last given to it.
     people: Vec<String>,
+    /// Looking for the people to mention after an `@`, once the user pauses.
+    looking: Option<Task<()>>,
     /// When the newest comment the user saw was said: the ones said after it came while the item
     /// was read, and wait behind a button so what is read does not move. `None` (all drawn)
     /// until its details were read from its source: on opening, every comment shows.
@@ -679,6 +700,7 @@ impl ItemPanel {
             ticking: None,
             notice_link: None,
             people: Vec::new(),
+            looking: None,
             comments_seen: None,
             briefing,
             briefs_off,
@@ -698,42 +720,68 @@ impl ItemPanel {
     }
 
     /// A comment editor on the item `home`, whose `@` offers `people`, its comments posted
-    /// through the panel.
+    /// through the panel; what follows an `@` is looked for at the item's source.
     fn new_editor(
         home: gargouille_model::ItemKey,
-        people: Vec<String>,
+        people: Vec<Person>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Entity<CommentEditorState>, Subscription) {
-        let people = people
-            .into_iter()
-            .map(|login| Person::new(login.clone(), login))
-            .collect();
         let editor = cx.new(|cx| {
             CommentEditorState::new(text("action.comment_placeholder"), window, cx)
                 .home(home)
                 .people(people)
         });
-        let submitted = cx.subscribe_in(&editor, window, |panel, _, event: &CommentEditorEvent, window, cx| {
-            // Looking for people as `@` is typed is #804.
-            let CommentEditorEvent::Submit(body) = event else {
-                return;
-            };
-            let comment = Action::Comment { body: body.clone() };
-            panel.perform(
-                vec![comment],
-                text("action.done.comment"),
-                Some(body.clone()),
-                None,
-                window,
-                cx,
-            );
-        });
+        let submitted = cx.subscribe_in(
+            &editor,
+            window,
+            |panel, _, event: &CommentEditorEvent, window, cx| match event {
+                CommentEditorEvent::Mention(query) => panel.look_for_people(query.clone(), cx),
+                CommentEditorEvent::Submit(body) => {
+                    let comment = Action::Comment { body: body.clone() };
+                    panel.perform(
+                        vec![comment],
+                        text("action.done.comment"),
+                        Some(body.clone()),
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+            },
+        );
         (editor, submitted)
     }
 
-    /// Gives the editor's `@` the item's participants, when they changed: the editor is made
-    /// again while nothing is written in it, so nothing written is lost.
+    /// What follows an `@` changed to `query` (`None`: no `@` to look for anymore): the search
+    /// for the last text stops, and the item's source is searched for this one once the user
+    /// pauses ([`PEOPLE_PAUSE`]), the editor saying it searches meanwhile, under the people
+    /// already seen.
+    fn look_for_people(&mut self, query: Option<String>, cx: &mut Context<Self>) {
+        // Dropped: its engine call stops with it.
+        self.looking = None;
+        let Some(query) = query.filter(|query| !query.trim().is_empty()) else {
+            return;
+        };
+        let said = rust_i18n::t!("item.people.searching", forge = self.source.name).into_owned();
+        self.editor.update(cx, |editor, cx| editor.searching(&query, said, cx));
+        let key = self.model.read(cx).key().clone();
+        let engine = std::sync::Arc::clone(self.bridge.read(cx).engine());
+        let editor = self.editor.downgrade();
+        self.looking = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(PEOPLE_PAUSE).await;
+            let found = engine.people(key, query.clone()).await.unwrap_or_else(|error| {
+                tracing::debug!("cannot look for people to mention: {error}");
+                Vec::new()
+            });
+            let people = found.into_iter().map(mentionable).collect();
+            let _ = editor.update(cx, |editor, cx| editor.found(&query, people, cx));
+        }));
+    }
+
+    /// Gives the editor's `@` the item's participants, as its source mentions them, when they
+    /// changed: the editor is made again while nothing is written in it, so nothing written is
+    /// lost.
     fn offer_people(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(people) = self.shown.as_ref().map(|shown| shown.participants.clone()) else {
             return;
@@ -742,7 +790,15 @@ impl ItemPanel {
             return;
         }
         let home = self.model.read(cx).key().clone();
-        let (editor, submitted) = Self::new_editor(home, people.clone(), window, cx);
+        let known = {
+            let engine = self.bridge.read(cx).engine();
+            people
+                .iter()
+                .filter_map(|login| engine.known_person(&home, login))
+                .map(mentionable)
+                .collect()
+        };
+        let (editor, submitted) = Self::new_editor(home, known, window, cx);
         self.editor = editor;
         #[expect(
             clippy::used_underscore_binding,

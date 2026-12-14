@@ -126,6 +126,7 @@ pub(crate) async fn people(connector: &GitHubConnector, item: &ItemKey, text: &s
         }
         people.push(Person {
             mention: format!("@{login}"),
+            shown: Some(login.clone()),
             handle: login,
             name: node.name.filter(|name| !name.trim().is_empty()),
             avatar: node.avatar_url,

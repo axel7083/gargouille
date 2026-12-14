@@ -129,6 +129,18 @@ pub(super) fn stories() -> Vec<Story> {
             render: select_lazy_loaded,
         },
         Story {
+            component: "Select",
+            name: "select-lazy-narrow",
+            size: size(rems(32.), rems(12.)),
+            render: select_lazy_narrow,
+        },
+        Story {
+            component: "Select",
+            name: "select-lazy-popup-width",
+            size: size(rems(32.), rems(12.)),
+            render: select_lazy_popup_width,
+        },
+        Story {
             component: "Combobox",
             name: "combobox",
             size: size(rems(32.), rems(4.)),
@@ -369,25 +381,73 @@ const ALL_FONTS: [&str; 8] = [
 /// A searchable select of fonts, open, Fira Code chosen: its options found once it opened, and
 /// given if `found`.
 fn select_lazy(key: &'static str, found: bool, window: &mut Window, cx: &mut App) -> AnyElement {
-    let fonts = window.use_keyed_state(key, cx, |window, cx| {
-        let mut fonts = LazySelectState::new(
-            SearchableVec::new(KNOWN_FONTS.to_vec()),
-            "Looking for fonts…",
-            window,
-            cx,
-            |options, window, cx| {
-                SelectState::new(options, Some(IndexPath::default().row(1)), window, cx).searchable(true)
-            },
-        );
-        if found {
-            fonts.set_options(SearchableVec::new(ALL_FONTS.to_vec()), window, cx);
-        }
-        fonts
-    });
-    open_once(key, &fonts.read(cx).select().clone(), window, cx);
+    let fonts = font_picker(key, found, window, cx);
     column()
         .w(Width::ListPane)
         .child(Select::lazy(key, fonts.read(cx), "Code font"))
+        .into_any_element()
+}
+
+/// A searchable font picker, opened, Fira Code chosen: made with the fonts found already if
+/// `found`, else looking for them.
+fn font_picker(
+    key: &'static str,
+    found: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::Entity<LazySelectState<SearchableVec<&'static str>>> {
+    let fonts = window.use_keyed_state(key, cx, |window, cx| {
+        let select = |options, window: &mut Window, cx: &mut gpui_kit::Context<_>| {
+            SelectState::new(
+                options,
+                Some(IndexPath::default().row(if found { 3 } else { 1 })),
+                window,
+                cx,
+            )
+            .searchable(true)
+        };
+        if found {
+            LazySelectState::loaded(
+                SearchableVec::new(ALL_FONTS.to_vec()),
+                "Looking for fonts…",
+                window,
+                cx,
+                select,
+            )
+        } else {
+            LazySelectState::new(
+                SearchableVec::new(KNOWN_FONTS.to_vec()),
+                "Looking for fonts…",
+                window,
+                cx,
+                select,
+            )
+        }
+    });
+    open_once(key, &fonts.read(cx).select().clone(), window, cx);
+    fonts
+}
+
+/// A small trigger, at the end of a settings row: its popup as narrow, the loading row cut.
+fn select_lazy_narrow(window: &mut Window, cx: &mut App) -> AnyElement {
+    let fonts = font_picker("lazy-narrow", false, window, cx);
+    column()
+        .w(Width::RowBrief)
+        .child(Select::lazy("lazy-narrow", fonts.read(cx), "Code font").size(ControlSize::Sm))
+        .into_any_element()
+}
+
+/// The same small trigger, its popup as wide as the side panel: room for the options and the
+/// loading row, still under the trigger.
+fn select_lazy_popup_width(window: &mut Window, cx: &mut App) -> AnyElement {
+    let fonts = font_picker("lazy-popup-width", false, window, cx);
+    column()
+        .w(Width::RowBrief)
+        .child(
+            Select::lazy("lazy-popup-width", fonts.read(cx), "Code font")
+                .size(ControlSize::Sm)
+                .popup_width(Width::Sidebar),
+        )
         .into_any_element()
 }
 
@@ -437,8 +497,8 @@ fn select_lazy_loading(window: &mut Window, cx: &mut App) -> AnyElement {
     select_lazy("lazy-loading", false, window, cx)
 }
 
-/// The same picker once the fonts came: every one listed, Fira Code still chosen, the arrows on
-/// it.
+/// The same picker once the fonts came (or made with them, found earlier: the same): every one
+/// listed, Fira Code still chosen, the arrows on it.
 fn select_lazy_loaded(window: &mut Window, cx: &mut App) -> AnyElement {
     select_lazy("lazy-loaded", true, window, cx)
 }

@@ -46,6 +46,8 @@ struct Owner {
     fonts: Entity<Fonts>,
     heard: Vec<LazySelectEvent>,
     chosen: Vec<Option<&'static str>>,
+    /// The trigger's width, and its popup's when it is not the trigger's.
+    widths: (Width, Option<Width>),
 }
 
 impl Owner {
@@ -63,6 +65,20 @@ impl Owner {
                     .searchable(searchable)
             })
         });
+        Self::of(fonts, cx)
+    }
+
+    /// Already knowing all its options, the last chosen.
+    fn loaded(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let fonts = cx.new(|cx| {
+            LazySelectState::loaded(fonts(&ALL), WAITING, window, cx, |options, window, cx| {
+                SelectState::new(options, Some(IndexPath::default().row(ALL.len() - 1)), window, cx)
+            })
+        });
+        Self::of(fonts, cx)
+    }
+
+    fn of(fonts: Entity<Fonts>, cx: &mut Context<Self>) -> Self {
         cx.subscribe(&fonts, |owner, _, event: &LazySelectEvent, _| owner.heard.push(*event))
             .detach();
         let select = fonts.read(cx).select().clone();
@@ -75,17 +91,22 @@ impl Owner {
             fonts,
             heard: Vec::new(),
             chosen: Vec::new(),
+            widths: (Width::ListPane, None),
         }
     }
 }
 
 impl Render for Owner {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(
-            div()
-                .w(Width::ListPane)
-                .child(Select::lazy("font", self.fonts.read(cx), "Code font")),
-        )
+        let (trigger, popup) = self.widths;
+        let select = Select::lazy("font", self.fonts.read(cx), "Code font");
+        div()
+            .size_full()
+            .p(gargouille_ui::tokens::Space::Lg)
+            .child(div().w(trigger).child(match popup {
+                Some(popup) => select.popup_width(popup),
+                None => select,
+            }))
     }
 }
 
@@ -109,6 +130,22 @@ fn open_window<'a>(
         gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
     });
     let (owner, cx) = cx.add_window_view(move |window, cx| Owner::new(&known, chosen, searchable, window, cx));
+    focus_trigger(&owner, cx);
+    (owner, cx)
+}
+
+/// A window with a select made with all its options, the last chosen, its trigger focused.
+fn open_loaded_window(cx: &mut TestAppContext) -> (Entity<Owner>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (owner, cx) = cx.add_window_view(Owner::loaded);
+    focus_trigger(&owner, cx);
+    (owner, cx)
+}
+
+fn focus_trigger(owner: &Entity<Owner>, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         window.render_frame(cx);
         let select = owner.read(cx).fonts.read(cx).select().clone();
@@ -116,7 +153,6 @@ fn open_window<'a>(
         window.focus(&trigger, cx);
         window.render_frame(cx);
     });
-    (owner, cx)
 }
 
 fn heard(owner: &Entity<Owner>, cx: &mut VisualTestContext) -> Vec<LazySelectEvent> {
@@ -507,4 +543,106 @@ fn a_choice_far_down_is_scrolled_into_view_when_the_options_come(cx: &mut TestAp
         assert!(window.try_find("Font 00").is_none(), "the list scrolled to it");
     });
     assert_eq!(cursor(&owner, cx), Some(IndexPath::default().row(35)));
+}
+
+#[gpui_kit::test]
+fn a_select_made_loaded_asks_for_nothing_until_a_reload(cx: &mut TestAppContext) {
+    let (owner, cx) = open_loaded_window(cx);
+    let fonts = cx.update(|_, cx| owner.read(cx).fonts.clone());
+    assert!(!cx.update(|_, cx| fonts.read(cx).is_loading()), "loaded from the start");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(heard(&owner, cx), [LazySelectEvent::Opened], "opened: nothing asked");
+    assert!(!loading_shown(cx), "no loading row");
+    assert_eq!(options(cx), ALL.len());
+    assert_eq!(
+        cursor(&owner, cx),
+        Some(IndexPath::default().row(ALL.len() - 1)),
+        "the arrows on the choice"
+    );
+
+    cx.update(|_, cx| fonts.update(cx, |fonts, cx| fonts.reload(cx)));
+    assert_eq!(heard(&owner, cx)[1..], [LazySelectEvent::Load], "a reload asks, open");
+    assert!(loading_shown(cx), "the loading row over the options it has");
+}
+
+#[gpui_kit::test]
+fn a_select_made_loaded_and_reloaded_while_closed_asks_as_it_opens(cx: &mut TestAppContext) {
+    let (owner, cx) = open_loaded_window(cx);
+    let fonts = cx.update(|_, cx| owner.read(cx).fonts.clone());
+    cx.update(|_, cx| fonts.update(cx, |fonts, cx| fonts.reload(cx)));
+    assert!(
+        heard(&owner, cx).is_empty(),
+        "closed, the reload waits for the next opening"
+    );
+    assert!(cx.update(|_, cx| fonts.read(cx).is_loading()));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        heard(&owner, cx),
+        [LazySelectEvent::Opened, LazySelectEvent::Load],
+        "as one made with `new` does"
+    );
+    assert!(loading_shown(cx), "the loading row over the options it has");
+}
+
+/// The bounds of the first row of the list the select opened, its loading row's: the list's
+/// width, inside the popup's padding.
+fn popup(cx: &mut VisualTestContext) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(("lazy-heading", 0_usize)).bounds()
+    })
+}
+
+#[gpui_kit::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test's text sizes and rounding, not sizes drawn"
+)]
+fn a_narrow_triggers_popup_can_be_wider_still_at_its_trigger(cx: &mut TestAppContext) {
+    let (owner, cx) = open_window(cx, vec!["JetBrains Mono"], Some(0), false);
+    cx.update(|_, cx| owner.update(cx, |owner, _| owner.widths = (Width::RowBrief, None)));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let trigger = cx.update(|window, _| window.find("font").bounds());
+    let narrow = popup(cx);
+    assert!(
+        narrow.size.width <= trigger.size.width,
+        "by default as wide as its trigger: {narrow:?} under {trigger:?}"
+    );
+    let note = cx.update(|window, _| window.find("loading").bounds());
+    assert!(
+        note.right() <= narrow.right(),
+        "its loading row is cut to it, as its options are, never past its edge: {note:?}"
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    cx.update(|_, cx| owner.update(cx, |owner, _| owner.widths = (Width::RowBrief, Some(Width::Sidebar))));
+    for size in [12., 14., 18.] {
+        cx.update(|window, cx| {
+            gargouille_ui::theme::set_text_size(gpui_kit::px(size), cx);
+            window.render_frame(cx);
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let trigger = cx.update(|window, _| window.find("font").bounds());
+        let wide = popup(cx);
+        let sidebar = cx.update(|window, _| Width::Sidebar.rems().to_pixels(window.rem_size()));
+        // The popup is the width asked; its rows, inside its padding, a little less.
+        let inset = wide.left() - trigger.left();
+        assert!(
+            wide.size.width > trigger.size.width && (sidebar - wide.size.width - inset * 2.).abs() < gpui_kit::px(1.),
+            "at {size} px, as wide as asked: {wide:?} beside {trigger:?}"
+        );
+        let note = cx.update(|window, _| window.find("loading").bounds());
+        assert!(
+            note.right() <= wide.right(),
+            "at {size} px, the loading row fits: {note:?}"
+        );
+        assert!(wide.top() >= trigger.bottom(), "under its trigger");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
 }

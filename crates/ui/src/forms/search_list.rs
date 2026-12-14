@@ -908,13 +908,25 @@ pub(crate) fn waiting_status(id: ElementId, text: &SharedString) -> impl IntoEle
 }
 
 /// What is waited for, `text` with a spinner before it, muted: its parts' names start with `id`.
+/// Narrower than its text, the text is cut with an ellipsis, as a list's options are, the
+/// spinner whole.
 pub(crate) fn waiting_note(id: &ElementId, text: &SharedString) -> Div {
     div()
         .flex()
         .items_center()
         .gap(Space::Xs)
-        .child(Spinner::new((id.clone(), "spinner"), text.clone()))
-        .child(Label::secondary(text.clone()).id((id.clone(), "waiting")))
+        .min_w_0()
+        .child(
+            div()
+                .flex_shrink_0()
+                .child(Spinner::new((id.clone(), "spinner"), text.clone())),
+        )
+        .child(
+            Label::secondary(text.clone())
+                .id((id.clone(), "waiting"))
+                .min_w_0()
+                .truncate(),
+        )
 }
 
 /// A section's heading, its count, and what it waits for.

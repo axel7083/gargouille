@@ -32,6 +32,21 @@ pub(crate) fn quiet_until_hovered<E: Styled + InteractiveElement>(
     }
 }
 
+/// What stands in for quiet controls until they are wanted (a tab's status dot, in its close
+/// button's place): hidden while `wanted` (the focus is in their owner) or the pointer is over
+/// their hover `group`, the controls then showing instead.
+pub(crate) fn gives_way_on_hover<E: Styled + InteractiveElement>(
+    stand_in: E,
+    group: impl Into<gpui_kit::SharedString>,
+    wanted: bool,
+) -> E {
+    if wanted {
+        stand_in.opacity(0.)
+    } else {
+        stand_in.group_hover(group, |style| style.opacity(0.))
+    }
+}
+
 /// A tab stop of the control `id`: its focus handle, kept with it, and whether the keyboard
 /// focused it (a ring shows then, not after a click).
 pub(crate) fn tab_stop(id: &ElementId, window: &mut Window, cx: &mut App) -> (FocusHandle, bool) {

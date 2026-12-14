@@ -15,10 +15,10 @@ use super::{Story, fake};
 use crate::samples;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{
-    AppFrame, Breadcrumb, Button, ButtonVariant, Collapsible, DocumentHead, GroupedList, IconName, InfoTip, Island,
-    Item, ItemRow, ItemSize, Kbd, Label, ListBox, ListGroup, PanelHeader, Rail, RailItem, RelativeTime, Resizable,
-    SidePanel, Sidebar, SidebarGroup, SidebarItem, Spinner, StatusBar, Tab, TabBar, TabVariant, TitleBar, TitleBarMode,
-    Toolbar, ViewSwitch, WindowControlLabels,
+    AgentState, AppFrame, Breadcrumb, Button, ButtonVariant, Collapsible, DocumentHead, GroupedList, IconName, InfoTip,
+    Island, Item, ItemMark, ItemRow, ItemSize, Kbd, Label, ListBox, ListGroup, PanelHeader, Rail, RailItem,
+    RelativeTime, Resizable, SidePanel, Sidebar, SidebarGroup, SidebarItem, Spinner, StatusBar, Tab, TabBar,
+    TabVariant, TitleBar, TitleBarMode, Toolbar, ViewSwitch, WindowControlLabels,
 };
 
 #[expect(clippy::too_many_lines, reason = "one entry per story, read top to bottom")]
@@ -29,6 +29,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "tab-bars",
             size: size(rems(44.), rems(7.5)),
             render: tab_bars,
+        },
+        Story {
+            component: "TabBar",
+            name: "tab-status",
+            size: size(rems(56.), rems(6.)),
+            render: tab_status,
         },
         Story {
             component: "TabBar",
@@ -290,6 +296,36 @@ fn view_switch(_: &mut Window, _: &mut App) -> AnyElement {
                 .view_with_icon("Board", IconName::LayoutDashboard)
                 .selected(1)
                 .size(ControlSize::Sm),
+        )
+        .into_any_element()
+}
+
+/// Session tabs saying what their agent does, a dot where their close button is, which shows
+/// instead while the tab is hovered or focused: on a GitHub pull request, working (grey, still),
+/// chosen; on a GitLab merge request, waiting for you (the attention colour); on a Jira ticket,
+/// working, the pointer on it, its close button and its tooltip showing; on its own, nothing.
+fn tab_status(_: &mut Window, _: &mut App) -> AnyElement {
+    let on = |title: &'static str, item_type, source| {
+        Tab::new(title)
+            .leading(move |_, _| ItemMark::new(item_type, ItemState::Open, source).into_any_element())
+            .on_close("Close this tab", |_, _, _| {})
+    };
+    TabBar::new("sessions", "Open items")
+        .selected(0)
+        .tab(on("acme/widget#42", ItemType::PullRequest, samples::GITHUB).status(AgentState::Working, "Working"))
+        .tab(
+            on("acme/infra!88", ItemType::MergeRequest, samples::GITLAB)
+                .status(AgentState::NeedsYou, "Waiting for you"),
+        )
+        .tab(
+            on("OPS-1234", ItemType::Ticket, samples::JIRA)
+                .status(AgentState::Working, "Working")
+                .tooltip("Working: 2 in the background"),
+        )
+        .tab(
+            Tab::new("Release notes for 1.3")
+                .icon(IconName::Bot)
+                .on_close("Close this tab", |_, _, _| {}),
         )
         .into_any_element()
 }

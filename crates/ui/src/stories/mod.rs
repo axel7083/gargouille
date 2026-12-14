@@ -91,6 +91,14 @@ pub enum Rest {
 /// the tooltip delay. Every other story has the pointer outside.
 const POINTERS: &[(&str, Pointer)] = &[
     (
+        "tab-status",
+        Pointer {
+            id: "sessions-tab-2",
+            part: None,
+            rest: Rest::PastTooltipDelay,
+        },
+    ),
+    (
         "conversation-start-settings-disabled",
         Pointer {
             id: "start-worktree",

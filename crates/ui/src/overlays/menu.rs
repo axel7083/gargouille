@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch as KitSwitch;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Side, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Role, SharedString,
@@ -221,8 +221,26 @@ impl Menu {
         self
     }
 
+    /// Where its entries' check marks go: in the icon's place, unless an option of it has an
+    /// icon, which gpui-kit would draw instead of its check; then at the end of every entry, so
+    /// the checks of one menu line up.
+    fn check_side(&self) -> Side {
+        let iconed_option = self.entries.iter().any(|entry| {
+            matches!(
+                entry,
+                Entry::Item(MenuItem {
+                    icon: Some(_),
+                    checked: Some(_),
+                    ..
+                })
+            )
+        });
+        if iconed_option { Side::Right } else { Side::Left }
+    }
+
     /// Fills gpui-kit's menu with the entries.
     pub(crate) fn fill(self, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+        let menu = menu.check_side(self.check_side());
         self.entries
             .into_iter()
             .enumerate()
@@ -262,9 +280,15 @@ impl Menu {
 /// destructive one, and its key binding ([#717](https://github.com/axel7083/gargouille/issues/717)).
 fn described_item(label: SharedString, description: SharedString, destructive: bool, disabled: bool) -> PopupMenuItem {
     let name = label.clone();
+    let id = ElementId::Name(format!("menu-described-{label}").into());
     PopupMenuItem::element(move |_, cx| {
         let danger = cx.theme().danger;
+        // It fills its entry, as a plain entry's label does: a check at the end comes after it, at
+        // the entry's end.
         div()
+            .id(id.clone())
+            .test_support()
+            .flex_1()
             .flex()
             .flex_col()
             .py(Space::Xxs)
@@ -490,4 +514,29 @@ fn set_open(open: &Entity<bool>, value: bool, cx: &mut App) {
             cx.notify();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_check_beside_an_icon_goes_to_the_end_of_every_entry_of_its_menu() {
+        let plain = Menu::new()
+            .item(MenuItem::new("Light").checked(true))
+            .item(MenuItem::new("Dark").checked(false));
+        assert_eq!(plain.check_side(), Side::Left, "no icon: the check in the icon's place");
+        let iconed = Menu::new()
+            .item(MenuItem::new("Scratch folder").icon(IconName::Folder).checked(true))
+            .item(MenuItem::new("Local").checked(false));
+        assert_eq!(iconed.check_side(), Side::Right, "an icon would hide it: at the end");
+        let unchecked_icons = Menu::new()
+            .item(MenuItem::new("Open").icon(IconName::ExternalLink))
+            .item(MenuItem::new("Light").checked(true));
+        assert_eq!(
+            unchecked_icons.check_side(),
+            Side::Left,
+            "an icon on an entry that is no option hides no check"
+        );
+    }
 }

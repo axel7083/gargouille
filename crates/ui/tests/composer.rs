@@ -532,7 +532,8 @@ fn what_is_typed_after_enter_is_undone_apart_from_the_message(cx: &mut TestAppCo
     key(cx, "enter");
     cx.simulate_input(" more");
     cx.run_until_parked();
-    cx.simulate_keystrokes("ctrl-z");
+    // The platform's undo: Cmd+Z on macOS, Ctrl+Z elsewhere.
+    cx.simulate_keystrokes("secondary-z");
     cx.run_until_parked();
     assert_eq!(field(&session, cx).0, "Fix", "only what followed Enter is undone");
 }

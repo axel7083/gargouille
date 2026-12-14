@@ -11,8 +11,11 @@ on:
 
 permissions: {}
 
+# One run per ref at a time, never cancelled. Per ref: GitHub keeps one pending run per group, so
+# a shared group made each branch's dispatch (`gh workflow run nightly.yml --ref <branch>`)
+# replace the one pending from another branch, which then never ran.
 concurrency:
-  group: nightly
+  group: nightly-${{ github.ref }}
   cancel-in-progress: false
 
 # No Rust cache: the repository's 10 GB belong to ci.yml's caches on main, and the caches are

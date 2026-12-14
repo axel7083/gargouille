@@ -968,20 +968,25 @@ struct EarlierButton {
 impl RenderOnce for EarlierButton {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let (handler, log) = (self.handler, self.log);
-        div().flex().justify_center().pt(Space::Sm).pb(Space::Md).child(
-            Button::new(self.id, self.label)
-                .leading_icon(IconName::ArrowUp)
-                .variant(ButtonVariant::Outline)
-                .size(ControlSize::Sm)
-                .loading(self.loading)
-                .on_click(move |event, window, cx| {
-                    // The older messages go in above, the reader staying where they were: the
-                    // button scrolls out of sight, and out of the drawn rows. The focus stays in
-                    // the conversation; Home brings the button back.
-                    window.focus(&log, cx);
-                    handler(event, window, cx);
-                }),
-        )
+        div()
+            .flex()
+            .justify_center()
+            .pt(Space::Sm)
+            .pb(Conversation::ROW_GAP)
+            .child(
+                Button::new(self.id, self.label)
+                    .leading_icon(IconName::ArrowUp)
+                    .variant(ButtonVariant::Outline)
+                    .size(ControlSize::Sm)
+                    .loading(self.loading)
+                    .on_click(move |event, window, cx| {
+                        // The older messages go in above, the reader staying where they were: the
+                        // button scrolls out of sight, and out of the drawn rows. The focus stays in
+                        // the conversation; Home brings the button back.
+                        window.focus(&log, cx);
+                        handler(event, window, cx);
+                    }),
+            )
     }
 }
 

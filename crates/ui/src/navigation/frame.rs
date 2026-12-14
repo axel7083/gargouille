@@ -3,8 +3,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, EmptyView, Global, Pixels, Rems, Role, SharedString, TestSupportExt as _, Window,
-    div,
+    AnyElement, App, ElementId, EmptyView, Global, Pixels, Rems, Role, SharedString, TestSupportExt as _, Window, div,
 };
 
 use crate::theme::ActiveSurfaces as _;
@@ -473,9 +472,9 @@ impl std::fmt::Debug for SidePanel {
 }
 
 /// The head of what is open in the centre: the tabs, then where it lives (as an editor shows a
-/// file's project and branch), then a rule: the content starts under it. Its second row keeps
-/// its height with nothing in it (a Settings tab), so the content starts at the same place in
-/// every tab.
+/// file's project and branch), then a rule: the content starts under it. The second row is drawn
+/// only when it holds something (parts, a status, trailing controls); with nothing in it (a
+/// Settings tab), the head is only its tabs and its rule, and the content starts higher.
 #[derive(IntoElement)]
 pub struct DocumentHead {
     style: StyleRefinement,
@@ -537,26 +536,33 @@ impl RenderOnce for DocumentHead {
         let style = std::mem::take(&mut self.style);
 
         let id = self.id.clone();
-        // As tall as a small control whatever it holds, even nothing: a tab's actions or state,
-        // once there, move nothing under the head, nor does switching to a tab that has none.
-        let context: Div = div().px(Space::Lg).py(Space::Sm).child(
-            div()
-                .h(ControlSize::Sm.height())
-                .flex()
-                .items_center()
-                .gap(Space::Lg)
-                .children(self.parts.into_iter().enumerate().map(|(index, (mark, text))| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(Space::Xs)
-                        .child(mark)
-                        .child(Label::secondary(text).id(ElementId::Name(format!("{id}-part-{index}").into())))
-                }))
-                .child(div().flex_1())
-                .children(self.status)
-                .children(self.trailing),
-        );
+        // Only when it holds something; then as tall as a small control whatever it holds: a
+        // tab's actions or state, once there, move nothing under the head.
+        let empty = self.parts.is_empty() && self.status.is_none() && self.trailing.is_empty();
+        let context =
+            (!empty).then(|| {
+                div()
+                    .id((id.clone(), "row"))
+                    .test_support()
+                    .px(Space::Lg)
+                    .py(Space::Sm)
+                    .child(
+                        div()
+                            .h(ControlSize::Sm.height())
+                            .flex()
+                            .items_center()
+                            .gap(Space::Lg)
+                            .children(self.parts.into_iter().enumerate().map(|(index, (mark, text))| {
+                                div().flex().items_center().gap(Space::Xs).child(mark).child(
+                                    Label::secondary(text).id(ElementId::Name(format!("{id}-part-{index}").into())),
+                                )
+                            }))
+                            .child(div().flex_1())
+                            .children(self.status)
+                            .children(self.trailing),
+                    )
+                    .into_any_element()
+            });
         (div()
             .id(self.id)
             .test_support()
@@ -568,7 +574,7 @@ impl RenderOnce for DocumentHead {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(self.tabs)
-            .child(context))
+            .children(context))
         .refine_style(&style)
     }
 }

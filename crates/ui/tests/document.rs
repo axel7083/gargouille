@@ -421,7 +421,7 @@ fn a_head_keeps_one_height_with_or_without_actions(cx: &mut TestAppContext) {
 }
 
 /// Two heads: one says where its tab lives, the other nothing (a Settings tab), each over a
-/// line of content.
+/// line of content: the empty one is only its tabs.
 struct EmptyHead;
 
 impl Render for EmptyHead {
@@ -451,17 +451,34 @@ impl Render for EmptyHead {
 }
 
 #[gpui_kit::test]
-fn a_head_with_nothing_in_its_row_keeps_the_rows_height(cx: &mut TestAppContext) {
+fn a_head_with_nothing_in_its_row_is_only_its_tabs(cx: &mut TestAppContext) {
     init(cx);
     let (_, cx) = cx.add_window_view(|_, _| EmptyHead);
     cx.update(|window, cx| {
         window.render_frame(cx);
-        let full = window.find("full-head").bounds().size.height;
-        let empty = window.find("empty-head").bounds().size.height;
-        assert_eq!(full, empty, "the same height: {full:?} and {empty:?}");
-        let full = window.find("full-content").bounds().top();
-        let empty = window.find("empty-content").bounds().top();
-        assert_eq!(full, empty, "the content under them starts at the same top");
+        let row = |head: &str| (gpui_kit::ElementId::from(head.to_owned()), "row");
+        assert!(
+            window.try_find(row("full-head")).is_some(),
+            "a head with parts has its row"
+        );
+        assert!(
+            window.try_find(row("empty-head")).is_none(),
+            "one with nothing has none"
+        );
+        let (full, empty) = (window.find("full-head").bounds(), window.find("empty-head").bounds());
+        assert!(
+            empty.size.height < full.size.height,
+            "it is shorter: {empty:?} and {full:?}"
+        );
+        // Its tabs, then its rule: the content starts right under them.
+        let tabs = window.find("empty-tabs").bounds();
+        let content = window.find("empty-content").bounds();
+        assert_eq!(content.top(), empty.bottom(), "the content right under the head");
+        let hairline = gargouille_ui::tokens::Space::Xxs.rems().to_pixels(window.rem_size());
+        assert!(
+            empty.bottom() - tabs.bottom() < hairline,
+            "the head is its tabs and its rule: {empty:?}, tabs {tabs:?}"
+        );
     });
 }
 

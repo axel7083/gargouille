@@ -181,21 +181,21 @@ fn menu_descriptions_choice(window: &mut Window, cx: &mut App) -> AnyElement {
     div().w(rems(22.)).child(menu.preview(window, cx)).into_any_element()
 }
 
-/// Options with icons, one checked: where a session runs. Each keeps its icon, and the check
-/// goes to the end of the entries, lined up.
+/// Options with icons, the one with a description checked: where a session runs. Each keeps its
+/// icon, and the check goes to the end of the entries, lined up.
 fn menu_checked_icons(window: &mut Window, cx: &mut App) -> AnyElement {
     let menu = Menu::new()
         .item(MenuItem::new("Scratch folder").icon(IconName::Folder).checked(false))
         .item(
             MenuItem::new("podman-desktop/podman-desktop")
                 .icon(IconName::Github)
-                .checked(true),
+                .checked(false),
         )
         .item(
             MenuItem::new("New worktree")
                 .icon(IconName::GitBranch)
                 .description("A detached copy, your clone untouched")
-                .checked(false),
+                .checked(true),
         )
         .separator()
         .item(MenuItem::new("Clone a repository").icon(IconName::Download));

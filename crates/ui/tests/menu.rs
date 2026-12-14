@@ -169,3 +169,53 @@ fn a_disabled_described_entry_is_not_chosen(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(chosen.borrow().is_empty(), "a disabled entry does nothing");
 }
+
+/// Options with icons and descriptions of different lengths, both checked (as several options of
+/// a menu may be): their checks at the end, lined up.
+struct Worktree;
+
+impl Render for Worktree {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(DropdownMenu::new(Button::new("where", "New worktree"), |_, _| {
+                Menu::new()
+                    .item(
+                        MenuItem::new("New worktree")
+                            .icon(gargouille_ui::IconName::GitBranchPlus)
+                            .description("A detached copy, your clone untouched")
+                            .checked(true),
+                    )
+                    .item(
+                        MenuItem::new("Local")
+                            .icon(gargouille_ui::IconName::GitBranch)
+                            .description("In your clone")
+                            .checked(true),
+                    )
+            }))
+    }
+}
+
+#[gpui_kit::test]
+fn described_options_fill_their_entries_so_their_checks_line_up(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Worktree);
+    open(cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let end = |label: &str| {
+            window
+                .find(gpui_kit::ElementId::Name(format!("menu-described-{label}").into()))
+                .bounds()
+                .right()
+        };
+        assert_eq!(
+            end("New worktree"),
+            end("Local"),
+            "both fill their entries: the check after them is at the same place"
+        );
+    });
+}

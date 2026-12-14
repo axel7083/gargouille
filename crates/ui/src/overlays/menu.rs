@@ -280,9 +280,15 @@ impl Menu {
 /// destructive one, and its key binding ([#717](https://github.com/axel7083/gargouille/issues/717)).
 fn described_item(label: SharedString, description: SharedString, destructive: bool, disabled: bool) -> PopupMenuItem {
     let name = label.clone();
+    let id = ElementId::Name(format!("menu-described-{label}").into());
     PopupMenuItem::element(move |_, cx| {
         let danger = cx.theme().danger;
+        // It fills its entry, as a plain entry's label does: a check at the end comes after it, at
+        // the entry's end.
         div()
+            .id(id.clone())
+            .test_support()
+            .flex_1()
             .flex()
             .flex_col()
             .py(Space::Xxs)

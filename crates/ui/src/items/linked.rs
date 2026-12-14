@@ -2,8 +2,11 @@ use gargouille_model::{ItemState, ItemType};
 use gpui_kit::StyleRefinement;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Icon;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, SharedString, Window, div};
+use gpui_kit::{
+    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, Role, SharedString, TestSupportExt as _, Window, div,
+};
 
 use gargouille_model::SourceIdentity;
 
@@ -25,6 +28,7 @@ pub struct ItemMark {
     source: SourceIdentity,
     beside: bool,
     backdrop: Option<Hsla>,
+    label: Option<(ElementId, SharedString)>,
 }
 
 impl ItemMark {
@@ -37,7 +41,17 @@ impl ItemMark {
             source,
             beside: false,
             backdrop: None,
+            label: None,
         }
+    }
+
+    /// Names it `label`, its kind and state ("Open pull request"), with the element id `id`: an
+    /// image of that name, the name in a tooltip on hover. Where nothing beside it says the
+    /// state (an item's head), its colour and its name do. Without one it is decoration.
+    #[must_use]
+    pub fn label(mut self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        self.label = Some((id.into(), label.into()));
+        self
     }
 
     /// The colour of what it sits on when not the island (a row selected): the disc under its
@@ -58,7 +72,29 @@ impl ItemMark {
 }
 
 impl RenderOnce for ItemMark {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        match self.label.take() {
+            Some((id, label)) => {
+                let tip = label.clone();
+                div()
+                    .id(id)
+                    .test_support()
+                    .role(Role::Image)
+                    .aria_label(label)
+                    .flex_shrink_0()
+                    .flex()
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .child(self.drawn(cx))
+                    .into_any_element()
+            }
+            None => self.drawn(cx),
+        }
+    }
+}
+
+impl ItemMark {
+    /// Its icon and its source's mark.
+    fn drawn(self, cx: &App) -> AnyElement {
         let surfaces = cx.surfaces();
         let color = source_color(&self.source, cx);
         let mark = Icon::new(super::source::Mark(source_mark(&self.source)))

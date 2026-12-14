@@ -1136,7 +1136,7 @@ fn avatars_show_a_local_file_and_their_initials_until_then(cx: &mut TestAppConte
 }
 
 /// An item's header without its reference line, as under a list that shows the item already:
-/// its state and tools, a long title.
+/// its tools, a long title.
 struct Unreferenced;
 
 impl Render for Unreferenced {
@@ -1149,7 +1149,6 @@ impl Render for Unreferenced {
                 "fix(extension/podman): warn when WSL is too old for the installed Podman version (backport #20063)",
             )
             .without_reference()
-            .state(gargouille_ui::StateTag::new("head-state", ItemState::Merged, "Merged"))
             .tool(gargouille_ui::Button::icon(
                 "head-open",
                 gargouille_ui::IconName::ExternalLink,
@@ -1174,13 +1173,11 @@ fn an_item_header_without_its_reference_starts_with_its_title(cx: &mut TestAppCo
                 .line_height()
                 .to_pixels(window.rem_size());
         let middle = title.top() + (line - title.top()) / 2.;
-        for kept in ["head-state", "head-open"] {
-            let bounds = window.find(kept).bounds();
-            assert!(
-                (bounds.center().y - middle).abs() < gpui_kit::Pixels::from(1.) && bounds.left() >= title.right(),
-                "{kept} keeps its place, centred on the title's first line, after it"
-            );
-        }
+        let tool = window.find("head-open").bounds();
+        assert!(
+            (tool.center().y - middle).abs() < gpui_kit::Pixels::from(1.) && tool.left() >= title.right(),
+            "its tool keeps its place, centred on the title's first line, after it"
+        );
         assert!(
             title.size.height >= line - title.top() + line - title.top(),
             "the long title wraps"
@@ -1194,4 +1191,41 @@ fn an_item_header_without_its_reference_starts_with_its_title(cx: &mut TestAppCo
             "its name still says the reference"
         );
     });
+}
+
+/// An item's header: its state in its mark's colour, no state word beside it.
+struct Stated;
+
+impl Render for Stated {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(gargouille_ui::tokens::Width::Margin)
+            .child(gargouille_ui::ItemHeader::new(
+                "head",
+                ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB)
+                    .label("head-mark", "Open pull request"),
+                "podman-desktop/podman-desktop#20522",
+                "chore(deps): bump tar from 8.1.4 to 8.1.5",
+            ))
+    }
+}
+
+#[gpui_kit::test]
+fn an_item_header_says_its_state_by_its_mark_alone(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Stated);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.find_all_by_role(gpui_kit::Role::Status).is_empty(),
+            "no state badge"
+        );
+        let mark = window.find("head-mark");
+        assert_eq!(
+            (mark.role(), mark.label()),
+            (Some(gpui_kit::Role::Image), Some("Open pull request")),
+            "the mark says the kind and the state"
+        );
+    });
+    // Its tooltip, the pointer resting on it: the story `item-header-state-tooltip`.
 }

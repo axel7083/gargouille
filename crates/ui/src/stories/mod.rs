@@ -107,6 +107,14 @@ const POINTERS: &[(&str, Pointer)] = &[
         },
     ),
     (
+        "item-header-state-tooltip",
+        Pointer {
+            id: "header-pr-state",
+            part: None,
+            rest: Rest::PastTooltipDelay,
+        },
+    ),
+    (
         "linked-items-long",
         Pointer {
             id: "long-1633",

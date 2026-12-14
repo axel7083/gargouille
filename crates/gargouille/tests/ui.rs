@@ -1723,7 +1723,12 @@ fn an_opened_pull_request_shows_its_checks_merge_box_reviewers_and_discussion(cx
         let header = window.find("item-header");
         assert_eq!(header.role(), Some(Role::Group));
         assert_eq!(header.label(), Some("Change 1"));
-        assert_eq!(window.find("item-state").label(), Some("Open"));
+        // Its state in its mark's colour, said by the mark: no word beside it.
+        let state = window.find("item-state");
+        assert_eq!(
+            (state.role(), state.label()),
+            (Some(Role::Image), Some("Open pull request"))
+        );
         assert_eq!(window.find("item-more").label(), Some("More"));
         assert_eq!(window.find("item-done").label(), Some("Done"));
         assert_eq!(

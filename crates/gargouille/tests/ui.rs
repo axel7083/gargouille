@@ -5093,6 +5093,38 @@ fn a_restart_stops_the_old_engine_before_the_new_one_starts(cx: &mut TestAppCont
     assert!(engine_runs(cx), "the new one runs");
 }
 
+/// An item opened reads its details from its source; a restart meanwhile does not wait for the
+/// read: the frame's one-shot reads hold the engine's answers, never the engine.
+#[gpui_kit::test]
+fn a_restart_does_not_wait_for_an_opened_item_s_details_read(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::Mention)];
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    let read_before = fake.details_read.load(Ordering::SeqCst);
+    let (_gate, held) = futures::channel::oneshot::channel::<()>();
+    *fake.held_details.lock().unwrap() = Some(held);
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |_, _| {
+        fake.details_read.load(Ordering::SeqCst) > read_before
+    });
+    let old = weak_engine(cx, &workspace);
+
+    // The source never answers while this runs: the gate is held.
+    let background = background(cx);
+    cx.update(|cx| workspace.update(cx, Workspace::restart));
+    wait_until(cx, window, |_, cx| {
+        let background = background.read(cx);
+        background.engine().is_some() && !background.restarting()
+    });
+    assert_eq!(
+        cx.update(|cx| background.read(cx).started_over_a_running_engine()),
+        0,
+        "the old engine was let go of, not given up on"
+    );
+    assert!(old.upgrade().is_none());
+}
+
 /// The old engine held through a restart (a call in flight, say), the new one starts as soon as
 /// it is let go of: a restart waits on the old engine being dropped, never on a clock.
 #[gpui_kit::test]
@@ -22097,6 +22129,12 @@ fn nothing_typed_the_palette_lists_the_items_opened_lately_first_and_keeps_them_
         window.try_find(child("palette", "field")).is_some() && window.try_find(row_id(3)).is_some()
     });
     assert!(old.upgrade().is_none(), "the old engine is let go of");
+    let background = background(cx);
+    assert_eq!(
+        cx.update(|cx| background.read(cx).started_over_a_running_engine()),
+        0,
+        "let go of before the new one started, not given up on"
+    );
     palette_find(cx, window, "");
     wait_until(cx, window, |window, _| {
         palette_rows(window, "recent") == ["acme/widget#1, Change 1", "acme/widget#2, Change 2"]

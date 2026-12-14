@@ -11860,6 +11860,29 @@ fn a_session_tab_says_its_agent_works_or_waits_for_you_until_the_turn_ends(cx: &
 }
 
 #[gpui_kit::test]
+fn a_tab_not_shown_follows_its_agent_too(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
+    // A second session's tab, active: the first one's is behind it.
+    start_in_folder(cx, window, &workspace, &dir.0);
+    assert_eq!(
+        tabs(cx, window).iter().map(|(_, active)| *active).collect::<Vec<_>>(),
+        [false, true]
+    );
+
+    let engine = engine(cx, &workspace);
+    let _turn = engine.prompt_text(key, "permission-wait".into());
+    tab_says(cx, window, 0, Some("Waiting for you"));
+    assert_eq!(tab_status(cx, window, 1), (None, false), "the active one does nothing");
+    let panel = session_panel(cx, &workspace, key);
+    cx.update(|cx| panel.update(cx, |panel, cx| panel.cancel(cx)));
+    tab_says(cx, window, 0, None);
+}
+
+#[gpui_kit::test]
 fn a_session_tab_counts_the_work_running_in_the_background(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     write_agents(&dir, &["--protocol", "2"]);

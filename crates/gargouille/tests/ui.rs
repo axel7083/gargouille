@@ -109,6 +109,8 @@ struct Fake {
     people: Mutex<Vec<gargouille_source::Person>>,
     /// The people searches asked, in order: their text.
     people_asked: Mutex<Vec<String>>,
+    /// While set, a people search fails with it.
+    people_error: Mutex<Option<String>>,
 }
 
 struct FakeKind(Arc<Fake>);
@@ -219,7 +221,8 @@ impl Connector for FakeConnector {
     ) -> BoxFuture<'a, gargouille_source::Result<Vec<gargouille_source::Person>>> {
         self.0.people_asked.lock().unwrap().push(text.to_owned());
         let found = self.0.people.lock().unwrap().clone();
-        Box::pin(async move { Ok(found) })
+        let error = self.0.people_error.lock().unwrap().clone();
+        Box::pin(async move { error.map_or(Ok(found), |error| Err(gargouille_source::Error::Other(error))) })
     }
 
     fn account(&self) -> BoxFuture<'_, gargouille_source::Result<Account>> {
@@ -4782,6 +4785,86 @@ fn at_searches_the_forges_people_after_a_pause_the_known_ones_first(cx: &mut Tes
             selected.is_some_and(|selected| selected.contains("@grace")),
             "the selection stays"
         );
+    })
+    .unwrap();
+}
+
+/// A search that fails ends its searching row, and the people already seen stay.
+#[gpui_kit::test]
+fn a_failed_people_search_ends_its_searching_row(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.people_error.lock().unwrap() = Some("HTTP 500".into());
+    let window = open_with_actions(cx, &dir, &fake);
+    write_comment(cx, window, "@gr");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(searching(window, "Fake"));
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(300));
+    wait_until(cx, window, |window, _| !searching(window, "Fake"));
+    assert_eq!(*fake.people_asked.lock().unwrap(), ["gr"]);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(offered_people(window).0.iter().any(|name| name.contains("@grace")));
+    })
+    .unwrap();
+}
+
+/// A bare `@` searches nothing, and an `@` left before the pause ends is never asked.
+#[gpui_kit::test]
+fn a_bare_at_or_one_left_before_the_pause_asks_nothing(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    write_comment(cx, window, "@");
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!searching(window, "Fake"), "nothing typed after it");
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| window.input("gr", cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    assert!(fake.people_asked.lock().unwrap().is_empty(), "never asked");
+}
+
+/// People who join the discussion while a comment is written are offered at once, and the draft
+/// stays as it was.
+#[gpui_kit::test]
+fn people_who_join_while_a_comment_is_written_are_offered_and_the_draft_stays(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    write_comment(cx, window, "Draft for ");
+    let mut details = details_with_comment("I can look at it.");
+    if let Some(Section::Discussion(discussion)) = details
+        .iter_mut()
+        .find(|section| matches!(section, Section::Discussion(_)))
+        && let Some(comment) = discussion.comments.last_mut()
+    {
+        comment.author = "zoe".into();
+    }
+    *fake.details.lock().unwrap() = Some(details);
+    let read = fake.details_read.load(Ordering::SeqCst);
+    click(cx, window, "item-action-rerun_failed");
+    wait_until(cx, window, |_, _| fake.details_read.load(Ordering::SeqCst) > read);
+    cx.run_until_parked();
+    write_comment(cx, window, "@zo");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            comment_written(window).as_deref(),
+            Some("Draft for @zo"),
+            "the draft stays"
+        );
+        let (names, _) = offered_people(window);
+        assert!(names.iter().any(|name| name.contains("@zoe")), "{names:?}");
     })
     .unwrap();
 }

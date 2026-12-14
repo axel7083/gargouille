@@ -254,7 +254,7 @@ pub struct ItemPanel {
     /// What it created on the web (the comment it posted).
     notice_link: Option<SharedString>,
     /// Whom the editor's `@` offers: the item's participants, as last given to it.
-    people: Vec<String>,
+    people: Vec<Participant>,
     /// Looking for the people to mention after an `@`, once the user pauses.
     looking: Option<Task<()>>,
     /// When the newest comment the user saw was said: the ones said after it came while the item
@@ -314,7 +314,7 @@ struct Shown {
     /// Where it stands in its workflow, as its facts say: the "Move to" menu's first entry.
     status: Option<SharedString>,
     /// Who took part: its author, who commented, who reviews; no bot, no team.
-    participants: Vec<String>,
+    participants: Vec<Participant>,
     parts: Vec<Part>,
     /// What its source lets a click do.
     actions: Vec<ActionShown>,
@@ -471,7 +471,14 @@ impl Shown {
             actions,
             can_be_done: view.actions.contains(&Action::MarkDone),
             status: status.clone(),
-            participants: participants(item.author.as_deref().filter(|_| !item.author_is_bot), sections),
+            participants: participants(
+                item.author
+                    .as_deref()
+                    .filter(|_| !item.author_is_bot)
+                    .map(|author| (author, item.author_avatar.as_deref())),
+                sections,
+                &view.avatars,
+            ),
             reference: reference.into(),
             title: item.title.clone().into(),
             // Where it stands in its workflow when its facts say it ("In Progress"): its colour
@@ -530,15 +537,23 @@ fn menus(parts: &mut [Part], offered: &[Action], sections: &[Section], reference
 
 /// Who took part in an item `author` opened, as `sections` tell: its author, who commented, who
 /// reviews, each once, in that order; no bot, no team.
-fn participants(author: Option<&str>, sections: &[Section]) -> Vec<String> {
-    let mut people: Vec<String> = Vec::new();
-    let mut add = |who: &str| {
-        if !who.is_empty() && !who.starts_with('@') && !who.contains(' ') && !people.iter().any(|known| known == who) {
-            people.push(who.to_owned());
+fn participants(
+    author: Option<(&str, Option<&str>)>,
+    sections: &[Section],
+    avatars: &sections::Avatars,
+) -> Vec<Participant> {
+    let mut people: Vec<Participant> = Vec::new();
+    let mut add = |who: &str, picture: Option<&str>| {
+        if !who.is_empty()
+            && !who.starts_with('@')
+            && !who.contains(' ')
+            && !people.iter().any(|(known, _)| known == who)
+        {
+            people.push((who.to_owned(), sections::avatar(picture, avatars)));
         }
     };
-    if let Some(author) = author {
-        add(author);
+    if let Some((author, picture)) = author {
+        add(author, picture);
     }
     for section in sections {
         match section {
@@ -546,13 +561,19 @@ fn participants(author: Option<&str>, sections: &[Section]) -> Vec<String> {
                 .comments
                 .iter()
                 .filter(|comment| !comment.author_is_bot)
-                .for_each(|comment| add(&comment.author)),
-            Section::Reviews(reviews) => reviews.reviewers.iter().for_each(|review| add(&review.reviewer)),
+                .for_each(|comment| add(&comment.author, comment.avatar.as_deref())),
+            Section::Reviews(reviews) => reviews
+                .reviewers
+                .iter()
+                .for_each(|review| add(&review.reviewer, review.avatar.as_deref())),
             _ => {}
         }
     }
     people
 }
+
+/// Someone in an item's discussion: their login, their picture where it is kept.
+type Participant = (String, Option<std::sync::Arc<std::path::Path>>);
 
 /// "ada wants to merge cache into main" when the facts name the branches, "opened by ada"
 /// otherwise; nothing without an author.
@@ -641,9 +662,9 @@ impl ItemPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let observe = cx.observe_in(&model, window, |panel, _, window, cx| {
+        let observe = cx.observe(&model, |panel, _, cx| {
             panel.reshow(cx);
-            panel.offer_people(window, cx);
+            panel.offer_people(cx);
             cx.notify();
         });
         let home = model.read(cx).key().clone();
@@ -715,7 +736,7 @@ impl ItemPanel {
             _settings: settings,
         };
         panel.reshow(cx);
-        panel.offer_people(window, cx);
+        panel.offer_people(cx);
         panel
     }
 
@@ -779,14 +800,14 @@ impl ItemPanel {
         }));
     }
 
-    /// Gives the editor's `@` the item's participants, as its source mentions them, when they
-    /// changed: the editor is made again while nothing is written in it, so nothing written is
-    /// lost.
-    fn offer_people(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Gives the editor's `@` the item's participants, as its source mentions them and with their
+    /// pictures, when they changed: in place, so what is written, the focus and an `@` being
+    /// typed stay.
+    fn offer_people(&mut self, cx: &mut Context<Self>) {
         let Some(people) = self.shown.as_ref().map(|shown| shown.participants.clone()) else {
             return;
         };
-        if people == self.people || !self.editor.read(cx).is_empty(cx) {
+        if people == self.people {
             return;
         }
         let home = self.model.read(cx).key().clone();
@@ -794,19 +815,14 @@ impl ItemPanel {
             let engine = self.bridge.read(cx).engine();
             people
                 .iter()
-                .filter_map(|login| engine.known_person(&home, login))
-                .map(mentionable)
+                .filter_map(|(login, picture)| {
+                    let mut person = mentionable(engine.known_person(&home, login)?);
+                    person.avatar.clone_from(picture);
+                    Some(person)
+                })
                 .collect()
         };
-        let (editor, submitted) = Self::new_editor(home, known, window, cx);
-        self.editor = editor;
-        #[expect(
-            clippy::used_underscore_binding,
-            reason = "the subscription is only kept, never read"
-        )]
-        {
-            self._editor = submitted;
-        }
+        self.editor.update(cx, |editor, cx| editor.set_people(known, cx));
         self.people = people;
     }
 

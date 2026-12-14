@@ -75,6 +75,10 @@ impl SourceKind for GitHub {
     }
 
     fn person(&self, login: &str) -> Option<gargouille_source::Person> {
+        // A login is one word: anything else is no one to mention.
+        if login.is_empty() || login.contains(char::is_whitespace) {
+            return None;
+        }
         Some(gargouille_source::Person {
             handle: login.to_owned(),
             shown: Some(login.to_owned()),

@@ -1489,6 +1489,7 @@ fn people_to_mention_on_cloud_are_the_tickets_assignable_first_then_the_sites() 
         found[0].mention, "[~accountid:5b10ac8d82e05b22cc7d4ef5]",
         "what a comment writes to mention them: a mention once posted"
     );
+    assert_eq!(found[0].shown, None, "an account id nobody reads: shown by name");
     let asked: Vec<_> = read
         .sent()
         .iter()
@@ -1534,6 +1535,7 @@ fn people_to_mention_on_server_are_named_by_their_user_name() {
         ("ghopper", Some("Grace Hopper"))
     );
     assert_eq!(found[0].mention, "[~ghopper]", "Server's wiki markup");
+    assert_eq!(found[0].shown.as_deref(), Some("ghopper"), "a user name people read");
     let sent = read.sent();
     assert!(
         sent.iter()

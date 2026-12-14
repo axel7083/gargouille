@@ -4075,4 +4075,11 @@ fn a_login_in_a_discussion_is_mentioned_as_at_login() {
         (person.handle.as_str(), person.shown.as_deref(), person.mention.as_str()),
         ("grace", Some("grace"), "@grace")
     );
+    for blank in ["", "  ", "two words"] {
+        assert_eq!(
+            gargouille_source::SourceKind::person(&crate::GitHub, blank),
+            None,
+            "no mention"
+        );
+    }
 }

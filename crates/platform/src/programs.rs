@@ -88,7 +88,7 @@ impl ProgramPath {
 
     /// `path` if it is a program; on Windows, also `path` with each extension.
     fn candidate(&self, path: &Path) -> Option<PathBuf> {
-        if is_program(path) {
+        if self.runs_as_named(path) && is_program(path) {
             return Some(path.to_owned());
         }
         self.extensions.iter().find_map(|extension| {
@@ -96,6 +96,23 @@ impl ProgramPath {
             with.push(extension);
             let with = PathBuf::from(with);
             is_program(&with).then_some(with)
+        })
+    }
+}
+
+impl ProgramPath {
+    /// Whether `path` can run as named: always without `PATHEXT` (Unix); with it (Windows), only
+    /// with one of its extensions, whatever their case. Windows runs no file without one: npm's
+    /// `claude`, a `sh` script beside `claude.cmd`, is not a program there.
+    fn runs_as_named(&self, path: &Path) -> bool {
+        if self.extensions.is_empty() {
+            return true;
+        }
+        path.extension().is_some_and(|extension| {
+            let extension = extension.to_string_lossy();
+            self.extensions
+                .iter()
+                .any(|known| known.trim_start_matches('.').eq_ignore_ascii_case(&extension))
         })
     }
 }
@@ -424,6 +441,43 @@ mod tests {
             Some(cmd)
         );
         assert_eq!(ProgramPath::new(path, Some(OsStr::new(".EXE"))).find("agent"), None);
+    }
+
+    /// Where `PATHEXT` is used (Windows): a name without one of its extensions is never what
+    /// runs. npm installs `claude` (a `sh` script for Git Bash) next to `claude.cmd`; only the
+    /// `.cmd` starts.
+    #[test]
+    fn with_pathext_a_program_is_a_file_with_one_of_its_extensions() {
+        let dir = TempDir::new();
+        let shim = dir.program("bin", "agent");
+        let cmd = dir.program("bin", "agent.CMD");
+        let only = dir.program("other", "tool");
+        let windows = |dirs: &[PathBuf], extensions: &[&str]| ProgramPath {
+            path: path_of(dirs),
+            extensions: extensions.iter().map(|extension| (*extension).to_owned()).collect(),
+        };
+        let path = windows(&[dir.0.join("bin")], &[".EXE", ".CMD"]);
+        assert_eq!(
+            path.find("agent"),
+            Some(cmd.clone()),
+            "the .cmd, not the shim beside it"
+        );
+        assert_eq!(
+            windows(&[dir.0.join("bin")], &[".exe", ".cmd"]).find("agent.CMD"),
+            Some(cmd.clone()),
+            "named with its extension, whatever the case `PATHEXT` writes it in"
+        );
+        assert_eq!(
+            path.find(&shim.display().to_string()),
+            Some(cmd.clone()),
+            "a path without the extension: the program it names"
+        );
+        assert_eq!(
+            windows(&[dir.0.join("other")], &[".EXE", ".CMD"]).find("tool"),
+            None,
+            "a file without one of the extensions does not run: {}",
+            only.display()
+        );
     }
 
     /// `name` as a program file here: `.exe` on Windows.

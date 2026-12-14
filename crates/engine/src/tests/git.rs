@@ -1727,6 +1727,7 @@ fn a_first_message_refused_in_a_worktree_leaves_no_worktree() {
             path: setup.dir.0.join("no-such-file.txt"),
         }],
         items: Vec::new(),
+        review: None,
     };
     let Err(crate::Error::Unsent(unsent)) = block_on(engine.start_with_message(draft, message.clone())) else {
         panic!("the first message went");

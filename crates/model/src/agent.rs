@@ -54,9 +54,9 @@ pub use requests::{
 };
 pub use sign_in::{Account, SignInState, SignInStatus};
 pub use stored::{
-    AgentDeletion, AgentSession, Entry, FirstMessage, SessionAbout, SessionDraft, SessionEvent, SessionKey,
-    SessionStatus, SessionSummary, StartOptions, SystemPromptSent, ToolCallContent, Transcript, TranscriptEntry, Usage,
-    Window, Workplace,
+    AgentDeletion, AgentSession, Entry, FirstMessage, FirstReview, SessionAbout, SessionDraft, SessionEvent,
+    SessionKey, SessionStatus, SessionSummary, StartOptions, SystemPromptSent, ToolCallContent, Transcript,
+    TranscriptEntry, Usage, Window, Workplace,
 };
 pub use subagent::{
     MAX_SUBAGENTS, SessionContent, SessionMessage, Subagent, SubagentCapabilities, SubagentState, SubagentStop,

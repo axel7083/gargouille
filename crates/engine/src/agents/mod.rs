@@ -804,7 +804,24 @@ async fn first_turn(
                 Vec::new()
             })
     };
-    let prompt = attachments::prompt(shared, key, message.text.clone(), items, message.attachments.clone()).await?;
+    // Review comments, cited in the session's folder, lead what it reads.
+    let prompt = match &message.review {
+        Some(review) => {
+            let mut prompt = review::review_prompt(
+                shared,
+                key,
+                review.item.clone(),
+                review.comments.clone(),
+                review.files.clone(),
+            )
+            .await?;
+            prompt.extend(
+                attachments::prompt(shared, key, message.text.clone(), items, message.attachments.clone()).await?,
+            );
+            prompt
+        }
+        None => attachments::prompt(shared, key, message.text.clone(), items, message.attachments.clone()).await?,
+    };
     accepted(shared, key, prompt).await
 }
 

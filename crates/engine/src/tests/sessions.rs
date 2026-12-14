@@ -778,6 +778,7 @@ fn a_draft_session_is_started_by_its_first_message() {
             text: "hello there".into(),
             attachments: Vec::new(),
             items: vec![item],
+            review: None,
         },
     ))
     .unwrap();
@@ -818,6 +819,7 @@ fn a_first_message_that_cannot_go_leaves_nothing_and_is_given_back() {
             path: dir.0.join("no-such-file.txt"),
         }],
         items: Vec::new(),
+        review: None,
     };
     let Err(Error::Unsent(unsent)) = block_on(engine.start_with_message(draft_in(&root, "fake"), message.clone()))
     else {

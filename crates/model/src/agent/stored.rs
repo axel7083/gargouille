@@ -159,6 +159,20 @@ pub struct FirstMessage {
     /// The items its agent reads with it, in order (those it was started about, those the text
     /// mentions): given as a session's first message gives them, after the text and attachments.
     pub items: Vec<ItemKey>,
+    /// Review comments the user picked to give its agent, before the items: cited as for a
+    /// session running (`Engine::review_prompt`), once it started in its folder.
+    pub review: Option<FirstReview>,
+}
+
+/// Review comments that are a session's first message ([`FirstMessage::review`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FirstReview {
+    /// The pull or merge request reviewed.
+    pub item: ItemKey,
+    /// The threads and drafts picked, in the order of the change.
+    pub comments: Vec<crate::ReviewComment>,
+    /// The files they are on, with their patches.
+    pub files: Vec<crate::ChangedFile>,
 }
 
 /// A folder of the user's.

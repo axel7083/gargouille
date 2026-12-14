@@ -413,6 +413,63 @@ fn review_comments_reach_the_agent_cited_fenced_with_links_to_their_files() {
     block_on(engine.close_session(session)).unwrap();
 }
 
+/// Review comments can be a session's first message (`FirstMessage::review`): the session starts
+/// with them, cited as for a running session, then the items it reads; nothing else is written.
+#[test]
+fn review_comments_start_a_session_as_its_first_message() {
+    use gargouille_model::agent::{FirstMessage, FirstReview, SessionDraft, Workplace};
+    use gargouille_model::{ChangedFile, FileStatus, ReviewComment, ReviewThread, Side};
+    let dir = TempDir::new();
+    let (engine, recorded) = engine(&dir, &[], None, None);
+    std::fs::create_dir_all(dir.0.join("src")).unwrap();
+    std::fs::write(dir.0.join("src/lib.rs"), "fn a() {}\n").unwrap();
+    let thread = ReviewComment::Thread(ReviewThread {
+        id: "t1".into(),
+        path: "src/lib.rs".into(),
+        side: Side::New,
+        line: Some(2),
+        start_line: None,
+        outdated: false,
+        resolved: false,
+        comments: vec![comment(1, "Why `u8`?")],
+    });
+    let file = ChangedFile {
+        path: "src/lib.rs".into(),
+        old_path: None,
+        status: FileStatus::Modified,
+        added: 1,
+        removed: 1,
+        patch: Some("@@ -1,2 +1,2 @@\n fn a() {}\n-fn b() {}\n+fn b() -> u8 { 1 }\n".into()),
+    };
+    let started = block_on(engine.start_with_message(
+        SessionDraft {
+            agent: "fake".into(),
+            workplace: Workplace::Folder(dir.0.clone()),
+            options: StartOptions::default(),
+        },
+        FirstMessage {
+            items: vec![key(2)],
+            review: Some(FirstReview {
+                item: key(1),
+                comments: vec![thread],
+                files: vec![file],
+            }),
+            ..FirstMessage::default()
+        },
+    ))
+    .unwrap();
+    let (session, turn) = started.keep();
+    block_on(turn).unwrap();
+
+    let first = received(&recorded).remove(0);
+    let text = first[0]["text"].as_str().unwrap();
+    assert!(text.contains("Why `u8`?"), "the comments first: {text}");
+    assert_eq!(first[1]["type"], "resource_link", "their file: {first:?}");
+    let all = serde_json::to_string(&first).unwrap();
+    assert!(all.contains("acme/widget#2"), "then the items it reads: {all}");
+    block_on(engine.close_session(session)).unwrap();
+}
+
 /// An engine whose source has items `numbers`, each with a long description and discussion,
 /// and the fake agent taking embedded context, recording its prompts in the returned file.
 fn engine_of_long_items(dir: &TempDir, numbers: &[u64]) -> (Engine, Arc<Script>, std::path::PathBuf) {

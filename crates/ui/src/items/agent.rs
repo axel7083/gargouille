@@ -40,6 +40,20 @@ pub enum AgentState {
     Idle,
 }
 
+impl AgentState {
+    /// Its colour: the attention colour for what needs the user, the accent while it works.
+    pub(crate) fn color(self, cx: &App) -> gpui_kit::Hsla {
+        let theme = cx.theme();
+        match self {
+            Self::NeedsYou => theme.warning,
+            Self::Working => theme.primary,
+            Self::Done => theme.success,
+            Self::Failed => theme.danger,
+            Self::Idle => theme.muted_foreground,
+        }
+    }
+}
+
 /// An agent's state as a dot and a word: on a row, a tab, a session.
 #[derive(Debug, IntoElement)]
 pub struct AgentStatus {
@@ -65,14 +79,7 @@ impl RenderOnce for AgentStatus {
     fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
-        let theme = cx.theme();
-        let color = match self.state {
-            AgentState::NeedsYou => theme.warning,
-            AgentState::Working => theme.primary,
-            AgentState::Done => theme.success,
-            AgentState::Failed => theme.danger,
-            AgentState::Idle => theme.muted_foreground,
-        };
+        let color = self.state.color(cx);
         (div()
             .id(self.id.clone())
             .test_support()

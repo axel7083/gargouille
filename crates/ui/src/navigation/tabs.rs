@@ -16,7 +16,7 @@ use crate::keyboard;
 use crate::overlays::{MenuBuilder, menu_state, opens_menu};
 use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Space, Typography, TypographyExt as _};
-use crate::{Label, Menu};
+use crate::{AgentState, Label, Menu};
 
 type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 type CloseHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -43,6 +43,8 @@ pub struct Tab {
     on_close: Option<(SharedString, CloseHandler)>,
     menu: Option<MenuBuilder>,
     key: Option<ElementId>,
+    status: Option<(AgentState, SharedString)>,
+    tip: Option<SharedString>,
 }
 
 impl Tab {
@@ -56,6 +58,8 @@ impl Tab {
             on_close: None,
             menu: None,
             key: None,
+            status: None,
+            tip: None,
         }
     }
 
@@ -63,6 +67,24 @@ impl Tab {
     #[must_use]
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// What its agent is doing, as a dot where its close button is: grey while it works, holding
+    /// still; the attention colour when it needs you; any other state, its colour. Hovered or
+    /// focused, the tab shows its close button instead, in the same box: nothing moves. `label`
+    /// ("Working", "Waiting for you") is said after the tab's name; the dot says nothing more.
+    #[must_use]
+    pub fn status(mut self, state: AgentState, label: impl Into<SharedString>) -> Self {
+        self.status = Some((state, label.into()));
+        self
+    }
+
+    /// What it holds in words, in its tooltip ("Waiting for you: a question"), after its title
+    /// when the tab cuts that.
+    #[must_use]
+    pub fn tooltip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
         self
     }
 
@@ -279,7 +301,10 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
             let delete = tab.on_close.as_ref().map(|(_, handler)| handler.clone());
             // The chosen tab shows its close button; the others while hovered or focused.
             let group: SharedString = format!("{bar_id}-tab-{index}").into();
-            let shown = selected || focus.is_focused(window);
+            let group_name = group.clone();
+            let focused = focus.is_focused(window);
+            // A status shows in the close button's place until the tab is hovered or focused.
+            let shown = (selected && tab.status.is_none()) || focused;
             let close = tab.on_close.map(|(label, handler)| {
                 close_button(
                     tab_id(&bar_id, "close", index),
@@ -298,7 +323,7 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
                 .role(Role::Tab)
                 .group(group)
                 .aria_label(tab.label.clone())
-                .map(|drawn| title_tooltip(drawn, &scroll, index, widest, tab.label.clone()))
+                .map(|drawn| title_tooltip(drawn, &scroll, index, widest, tab.label.clone(), tab.tip.clone()))
                 .aria_selected(selected)
                 .aria_position_in_set(index + 1)
                 .aria_size_of_set(count)
@@ -320,6 +345,9 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
                 .track_focus(&focus.tab_stop(selected))
                 .on_key_down(tab_keys(index, keys, delete))
                 .when(ring, |tab| tab.focus_ring_style(window, cx))
+                .when_some(tab.status.as_ref(), |drawn, (_, label)| {
+                    drawn.aria_description(label.clone())
+                })
                 .children(leading(tab.leading, tab.icon, if selected { fg } else { muted }))
                 .child(tab_label(
                     variant,
@@ -329,7 +357,12 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
                     if selected { fg } else { muted },
                 ))
                 .children(tab.suffix.map(SuffixSlot))
-                .children(close)
+                .children(trailing(
+                    close,
+                    tab.status.map(|(state, _)| state),
+                    (tab_id(&bar_id, "status", index), focused, group_name),
+                    cx,
+                ))
                 // A tab with a menu says so, with the keys that open it, and when it is open.
                 .when(menu.is_some(), |tab| {
                     tab.aria_keyshortcuts("Shift+F10").aria_expanded(opened)
@@ -357,6 +390,46 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
         .refine_style(style)
 }
 
+/// What ends a tab: its `close` button, its agent's `state` as a dot in the same box, and the
+/// dot (`dot`: its id, whether the tab is `focused`, the tab's hover `group`) in place of the
+/// button until the tab is hovered or focused.
+fn trailing(
+    close: Option<impl IntoElement>,
+    state: Option<AgentState>,
+    (id, focused, group): (ElementId, bool, SharedString),
+    cx: &App,
+) -> Option<AnyElement> {
+    let Some(state) = state else {
+        return close.map(IntoElement::into_any_element);
+    };
+    // Grey while it works, so that it does not draw the eye; else its colour.
+    let color = match state {
+        AgentState::Working => cx.theme().muted_foreground,
+        state => state.color(cx),
+    };
+    let dot = div()
+        .id(id)
+        .test_support()
+        .flex_shrink_0()
+        .size(Space::Lg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(div().size(Space::Sm).rounded_full().bg(color));
+    let Some(close) = close else {
+        return Some(dot.into_any_element());
+    };
+    Some(
+        div()
+            .relative()
+            .flex_shrink_0()
+            .child(keyboard::gives_way_on_hover(dot, group, focused))
+            // Over the dot, so that it takes the clicks while hidden as well.
+            .child(div().absolute().top_0().left_0().child(close))
+            .into_any_element(),
+    )
+}
+
 /// What goes before a tab's label: its `leading` element, if any, instead of its `icon`, in
 /// `color`.
 fn leading(leading: Option<SuffixBuilder>, icon: Option<IconName>, color: gpui_kit::Hsla) -> Option<AnyElement> {
@@ -368,21 +441,27 @@ fn leading(leading: Option<SuffixBuilder>, icon: Option<IconName>, color: gpui_k
 }
 
 /// The tab `index` of the strip `scroll`, `tab`, with its whole `title` in a tooltip when it
-/// cuts it: when it was as wide as a tab gets (`widest`) last frame.
+/// cuts it (when it was as wide as a tab gets, `widest`, last frame), followed by its `tip`, if
+/// any, which shows whether it cuts it or not.
 fn title_tooltip<E: StatefulInteractiveElement>(
     tab: E,
     scroll: &ScrollHandle,
     index: usize,
     widest: gpui_kit::Pixels,
     title: SharedString,
+    tip: Option<SharedString>,
 ) -> E {
     let cut = scroll
         .bounds_for_item(index)
         .is_some_and(|bounds| bounds.size.width >= widest * 0.99);
-    if cut {
-        tab.tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
-    } else {
-        tab
+    let shown: Option<SharedString> = match (cut, tip) {
+        (true, Some(tip)) => Some(format!("{title} · {tip}").into()),
+        (true, None) => Some(title),
+        (false, tip) => tip,
+    };
+    match shown {
+        Some(shown) => tab.tooltip(move |window, cx| Tooltip::new(shown.clone()).build(window, cx)),
+        None => tab,
     }
 }
 

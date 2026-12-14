@@ -1,7 +1,11 @@
 //! The rail and the editor tabs in a window: the keyboard reaches them, shows where it is, and
 //! does what a click does.
 
-use gargouille_ui::{Rail, RailItem, Sidebar, SidebarGroup, SidebarItem, Tab, TabBar, TabVariant, ViewSwitch};
+use gargouille_model::{ItemState, ItemType};
+use gargouille_ui::{
+    AgentState, ItemMark, Rail, RailItem, Sidebar, SidebarGroup, SidebarItem, Tab, TabBar, TabVariant, ViewSwitch,
+    samples,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
@@ -1271,4 +1275,162 @@ fn a_tab_menu_entry_moving_the_focus_out_of_the_bar_keeps_it_there(cx: &mut Test
             "the empty place's action keeps the focus the entry gave it, with its ring: a close by keys"
         );
     });
+}
+
+/// Session tabs on an item, a pull request with its forge's mark, chosen, and one on its own, a
+/// bot: in the agent's state `status`, if any.
+struct Sessions(Option<AgentState>);
+
+impl Render for Sessions {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let with = |tab: Tab| match self.0 {
+            Some(AgentState::NeedsYou) => tab.status(AgentState::NeedsYou, "Waiting for you"),
+            Some(state) => tab.status(state, "Working"),
+            None => tab,
+        };
+        div().size_full().child(
+            TabBar::new("sessions", "Open")
+                .tab(with(
+                    Tab::new("Fix the cache")
+                        .leading(|_, _| {
+                            ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB).into_any_element()
+                        })
+                        .on_close("Close Fix the cache", |_, _, _| {}),
+                ))
+                .tab(with(
+                    Tab::new("Release notes")
+                        .icon(IconName::Bot)
+                        .on_close("Close Release notes", |_, _, _| {}),
+                ))
+                .selected(0),
+        )
+    }
+}
+
+/// Whether `id` is drawn and seen, the frame drawn.
+fn seen(cx: &mut VisualTestContext, id: &str) -> bool {
+    let id = id.to_owned();
+    cx.update(move |window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).is_some_and(|found| found.visible())
+    })
+}
+
+/// Each tab's label origin and width, the frame drawn.
+fn tab_layout(cx: &mut VisualTestContext) -> Vec<(gpui_kit::Point<gpui_kit::Pixels>, gpui_kit::Pixels)> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        (0..2)
+            .map(|index| {
+                (
+                    window.find(format!("sessions-label-{index}")).bounds().origin,
+                    window.find(format!("sessions-tab-{index}")).bounds().size.width,
+                )
+            })
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn a_tabs_status_dot_takes_its_close_buttons_box_and_nothing_moves(cx: &mut TestAppContext) {
+    init(cx);
+    let mut layouts = Vec::new();
+    for state in [None, Some(AgentState::Working), Some(AgentState::NeedsYou)] {
+        let (_, cx) = cx.add_window_view(move |_, _| Sessions(state));
+        layouts.push(tab_layout(cx));
+        if state.is_some() {
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                for index in 0..2 {
+                    let (dot, close) = (
+                        window.find(format!("sessions-status-{index}")).bounds(),
+                        window.find(format!("sessions-close-{index}")).bounds(),
+                    );
+                    assert_eq!(dot, close, "{state:?}, tab {index}: the dot in the close button's box");
+                }
+            });
+            // Hovered, the close button in place of the dot: nothing moves either.
+            let at = cx.update(|window, _| window.find("sessions-tab-1").bounds().center());
+            cx.simulate_mouse_move(at, None, gpui_kit::Modifiers::default());
+            layouts.push(tab_layout(cx));
+        }
+    }
+    assert!(layouts.windows(2).all(|pair| pair[0] == pair[1]), "{layouts:?}");
+}
+
+#[gpui_kit::test]
+fn a_tabs_status_dot_gives_way_to_its_close_button_on_hover_and_focus(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Sessions(Some(AgentState::Working)));
+    for index in 0..2 {
+        assert!(
+            seen(cx, &format!("sessions-status-{index}")),
+            "tab {index}: the dot at rest"
+        );
+        assert!(
+            !seen(cx, &format!("sessions-close-{index}")),
+            "tab {index}: not its close button"
+        );
+    }
+
+    let (at, away) = cx.update(|window, _| {
+        (
+            window.find("sessions-tab-1").bounds().center(),
+            gpui_kit::Point::default(),
+        )
+    });
+    cx.simulate_mouse_move(at, None, gpui_kit::Modifiers::default());
+    assert!(seen(cx, "sessions-close-1"), "hovered: the close button");
+    assert!(!seen(cx, "sessions-status-1"), "hovered: no dot");
+    assert!(seen(cx, "sessions-status-0"), "the other tab keeps its dot");
+    cx.simulate_mouse_move(away, None, gpui_kit::Modifiers::default());
+    assert!(seen(cx, "sessions-status-1"), "the pointer gone: the dot again");
+
+    // The keyboard sees what the pointer does: the tab with the focus shows its close button.
+    let order = tab_order(cx, &["sessions-tab-0"], 1);
+    assert_eq!(order, ["sessions-tab-0"], "Tab reaches the chosen tab");
+    assert!(seen(cx, "sessions-close-0"), "focused: the close button");
+    assert!(!seen(cx, "sessions-status-0"), "focused: no dot");
+    gargouille_ui::test_support::press(cx, "right");
+    assert!(seen(cx, "sessions-close-1"), "the focus moved: its close button");
+    assert!(seen(cx, "sessions-status-0"), "and the dot back on the tab it left");
+}
+
+#[gpui_kit::test]
+fn a_tab_without_status_shows_its_close_button_as_before(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Sessions(None));
+    assert!(seen(cx, "sessions-close-0"), "the chosen tab shows its close button");
+    assert!(!seen(cx, "sessions-close-1"), "the others while hovered or focused");
+    assert!(
+        !seen(cx, "sessions-status-0") && !seen(cx, "sessions-status-1"),
+        "no dot"
+    );
+}
+
+#[gpui_kit::test]
+fn a_tabs_status_is_said_after_its_name_once(cx: &mut TestAppContext) {
+    init(cx);
+    for (state, said) in [
+        (None, None),
+        (Some(AgentState::Working), Some("Working")),
+        (Some(AgentState::NeedsYou), Some("Waiting for you")),
+    ] {
+        let (_, cx) = cx.add_window_view(move |_, _| Sessions(state));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            for (index, name) in ["Fix the cache", "Release notes"].into_iter().enumerate() {
+                let tab = window.find(format!("sessions-tab-{index}"));
+                assert_eq!(tab.label(), Some(name));
+                assert_eq!(tab.description(), said, "tab {index}: its name, then its status");
+                let close = window.find(format!("sessions-close-{index}"));
+                assert_eq!(close.role(), Some(Role::Button), "tab {index}: still a close button");
+                assert_eq!(close.label().map(str::to_owned), Some(format!("Close {name}")));
+                if let Some(dot) = window.try_find(format!("sessions-status-{index}")) {
+                    // The dot pictures what the tab says: nothing more to say.
+                    assert_eq!((dot.role(), dot.label()), (None, None), "tab {index}: a decorative dot");
+                }
+            }
+        });
+    }
 }

@@ -413,10 +413,15 @@ impl Out {
         let mut shown = Vec::new();
         for comment in sorted.iter().rev().take(MAX_COMMENTS) {
             let attrs = format!(
-                " {} at=\"{}\"{}",
+                " {} at=\"{}\"{}{}",
                 attr("author", &comment.author),
                 comment.at.to_rfc3339(),
-                if comment.author_is_bot { " bot=\"true\"" } else { "" }
+                if comment.author_is_bot { " bot=\"true\"" } else { "" },
+                comment.review.map_or_else(String::new, |review| format!(
+                    " review=\"{}\" on_code=\"{}\"",
+                    verdict(review.state),
+                    review.on_code
+                ))
             );
             let text = format!("{}\n", fenced("comment", &attrs, &comment.body, MAX_COMMENT_BYTES));
             if text.len() > room {
@@ -721,6 +726,37 @@ mod tests {
             assert!(text.contains(said), "{said:?} in {text}");
         }
         assert!(!text.contains("reviewer="), "{text}");
+    }
+
+    /// A review in the Discussion reaches the agent as one: its verdict and how many comments on
+    /// the code it holds, said even when it has no words (#885).
+    #[test]
+    fn a_review_in_the_discussion_says_its_verdict_and_its_comments_on_the_code() {
+        let review = |body: &str, state, on_code| Comment {
+            id: "review-1".into(),
+            author: "bob".into(),
+            author_is_bot: false,
+            body: body.into(),
+            at: Timestamp(1),
+            avatar: None,
+            review: Some(gargouille_model::CommentReview { state, on_code }),
+        };
+        let sections = [Section::Discussion(Discussion {
+            comments: vec![
+                review("", gargouille_model::ReviewState::ChangesRequested, 2),
+                review("Nice.", gargouille_model::ReviewState::Approved, 0),
+            ],
+            total: Some(2),
+        })];
+        let text = render("KEY-7", &item("t"), Some(&sections), MAX_ITEM_BYTES).unwrap();
+        balanced(&text);
+        assert!(
+            text.contains(
+                r#"kind="comment" author="bob" at="1970-01-01T00:00:00Z" review="changes requested" on_code="2">"#
+            ),
+            "{text}"
+        );
+        assert!(text.contains(r#"review="approved" on_code="0">"#), "{text}");
     }
 
     #[test]

@@ -100,11 +100,7 @@ pub(crate) async fn pull_request(
             Request::get(format!("{base}/pulls/{number}/reviews")).query("per_page", "100"),
             |page| page,
         ),
-        pages::<api::CodeComment, Vec<api::CodeComment>>(
-            transport,
-            Request::get(format!("{base}/pulls/{number}/comments")).query("per_page", "100"),
-            |page| page,
-        ),
+        code_comments(transport, &base, number, pull.review_comments),
         get::<api::RepositorySettings>(transport, Request::get(base.clone())),
         comments(transport, &base, number),
         merge_rules(connector, repository, number, open),
@@ -324,11 +320,47 @@ async fn comments(transport: &dyn Transport, base: &str, number: u64) -> Result<
         .collect())
 }
 
+/// The comments on the code of pull request `number` (`count` of them, as it says): none asked
+/// for when it has none; the newest first, so that what the cap on pages leaves out is the
+/// oldest.
+async fn code_comments(
+    transport: &dyn Transport,
+    base: &str,
+    number: u64,
+    count: u32,
+) -> Result<Vec<api::CodeComment>> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    pages::<api::CodeComment, Vec<api::CodeComment>>(
+        transport,
+        Request::get(format!("{base}/pulls/{number}/comments"))
+            .query("per_page", "100")
+            .query("sort", "created")
+            .query("direction", "desc"),
+        |page| page,
+    )
+    .await
+}
+
 /// The conversation of a pull request: its `comments`, and among them, by when they were given,
-/// the `reviews` that say something (a body) or hold comments on the code (`on_code`, counted
-/// per review), as their reviewer's entries; the latest [`COMMENTS`]. A bare approval says no more
-/// than the Reviews section does; a pending review is the reviewer's own draft.
+/// the `reviews` that say something (a body) or hold comments on the code of their own
+/// (`on_code`, counted per review), as their reviewer's entries; the latest [`COMMENTS`]. A bare
+/// approval says no more than the Reviews section does; a pending review is the reviewer's own
+/// draft; a review holding only replies in threads on the code is how GitHub keeps a reply, not
+/// something said to the change.
 fn with_reviews(comments: Vec<Comment>, reviews: &[api::Review], on_code: &[api::CodeComment]) -> Vec<Comment> {
+    // Each review's comments on the code: (all of them, its own: not replies).
+    let mut held: HashMap<u64, (u32, u32)> = HashMap::new();
+    for comment in on_code {
+        if let Some(review) = comment.pull_request_review_id {
+            let counts = held.entry(review).or_default();
+            counts.0 = counts.0.saturating_add(1);
+            if comment.in_reply_to_id.is_none() {
+                counts.1 = counts.1.saturating_add(1);
+            }
+        }
+    }
     let mut entries: Vec<Comment> = comments;
     for review in reviews {
         let state = match review.state.as_str() {
@@ -338,12 +370,9 @@ fn with_reviews(comments: Vec<Comment>, reviews: &[api::Review], on_code: &[api:
             "DISMISSED" => ReviewState::Dismissed,
             _ => continue,
         };
-        let held = on_code
-            .iter()
-            .filter(|comment| comment.pull_request_review_id == Some(review.id))
-            .count();
+        let (all, own) = held.get(&review.id).copied().unwrap_or_default();
         let body = review.body.clone().unwrap_or_default();
-        if body.trim().is_empty() && held == 0 {
+        if body.trim().is_empty() && own == 0 {
             continue;
         }
         entries.push(Comment {
@@ -360,10 +389,7 @@ fn with_reviews(comments: Vec<Comment>, reviews: &[api::Review], on_code: &[api:
                 .as_deref()
                 .and_then(Timestamp::parse)
                 .unwrap_or(Timestamp(0)),
-            review: Some(CommentReview {
-                state,
-                on_code: u32::try_from(held).unwrap_or(u32::MAX),
-            }),
+            review: Some(CommentReview { state, on_code: all }),
         });
     }
     // Stable: comments said in the same second keep GitHub's order.

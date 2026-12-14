@@ -158,7 +158,6 @@ pub(crate) struct Team {
 #[derive(Debug, Deserialize)]
 pub(crate) struct Review {
     /// GitHub's id for it: what its comments on the code name.
-    #[serde(default)]
     pub id: u64,
     pub user: Option<User>,
     pub state: String,
@@ -300,6 +299,9 @@ pub(crate) struct Comment {
 #[derive(Debug, Deserialize)]
 pub(crate) struct CodeComment {
     pub pull_request_review_id: Option<u64>,
+    /// The comment it answers, in a thread on the code: a reply, not a review's own comment.
+    #[serde(default)]
+    pub in_reply_to_id: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -18334,6 +18334,8 @@ fn a_review_in_the_discussion_says_its_verdict_and_leads_to_its_comments_on_the_
     *fake.details.lock().unwrap() = Some(details);
     *fake.actions.lock().unwrap() = Some(forge_actions());
     let window = open(cx, setup(&dir, &fake, SOURCES));
+    // Tall enough for the whole Discussion in sight.
+    cx.simulate_window_resize(window, gpui_kit::size(Pixels::from(1500.0), Pixels::from(2400.0)));
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
     click(cx, window, row_id(1));
     wait_until(cx, window, |window, _| window.try_find("comment-3-on-code").is_some());
@@ -18346,16 +18348,90 @@ fn a_review_in_the_discussion_says_its_verdict_and_leads_to_its_comments_on_the_
             "a review with no words says its verdict: {text}"
         );
         let on_code = window.find("comment-2-on-code");
-        assert_eq!(on_code.role(), Some(Role::Button));
+        assert_eq!(on_code.role(), Some(Role::Link), "a link inside the app, to the review");
         assert_eq!(on_code.label(), Some("2 comments on the code"));
         assert_eq!(window.find("comment-3-on-code").label(), Some("1 comment on the code"));
+        assert!(
+            window.try_find("comment-3-body").is_none(),
+            "no words, no body: the verdict right under who and when"
+        );
     })
     .unwrap();
+    // A reply to a review without words: no empty quote, the reviewer mentioned.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover("comment-3", cx);
+        window.render_frame(cx);
+        window.click("comment-3-reply", cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| {
+        comment_written(window).as_deref() == Some("@bob ")
+    });
     // From the keyboard too: the review opens.
     tab_to(cx, window, &"comment-2-on-code".into());
     cx.update_window(window, |_, window, cx| window.press("enter", cx))
         .unwrap();
     wait_until(cx, window, |window, _| window.try_find("review-changes").is_some());
+}
+
+/// A review the item cannot open (a merged change, a source without reviews here) says its
+/// comments on the code as text, not as a dimmed control; a bot's review without words folds to
+/// its verdict and its comments on the code, not to an empty line.
+#[gpui_kit::test]
+fn a_review_that_cannot_be_opened_says_its_comments_on_the_code_and_folds_to_its_verdict(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let review = |id: &str, author: &str, bot, body: &str, state, on_code, at| gargouille_model::Comment {
+        id: id.into(),
+        author: author.into(),
+        author_is_bot: bot,
+        body: body.into(),
+        at: Timestamp(at),
+        avatar: None,
+        review: Some(gargouille_model::CommentReview { state, on_code }),
+    };
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(vec![Section::Discussion(gargouille_model::Discussion {
+        comments: vec![
+            review(
+                "review-1",
+                "benoitf",
+                false,
+                "On the parser.",
+                gargouille_model::ReviewState::Commented,
+                2,
+                1000,
+            ),
+            review(
+                "review-2",
+                "coderabbitai[bot]",
+                true,
+                "",
+                gargouille_model::ReviewState::ChangesRequested,
+                1,
+                2000,
+            ),
+        ],
+        total: Some(2),
+    })]);
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    cx.simulate_window_resize(window, gpui_kit::size(Pixels::from(1500.0), Pixels::from(2400.0)));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| window.try_find("comment-0-on-code").is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let on_code = window.find("comment-0-on-code");
+        assert_ne!(on_code.role(), Some(Role::Link), "nothing to open: not a link");
+        assert_ne!(on_code.role(), Some(Role::Button));
+        assert_eq!(on_code.label(), Some("2 comments on the code"), "said all the same");
+        let text = painted(window);
+        assert!(
+            text.contains("requested changes · 1 comment on the code"),
+            "the bot's review, folded, says what it is: {text}"
+        );
+    })
+    .unwrap();
 }
 
 /// [`open_review`], with the window's workspace.

@@ -545,43 +545,30 @@ pub(crate) fn checkout_options(
     worktree_possible: bool,
     change: Option<u64>,
 ) -> Vec<CheckoutOption> {
-    let option = |chosen: Checkout, label: SharedString, description: &str, disabled: bool| CheckoutOption {
-        checkout: chosen,
-        label,
-        description: text(description),
-        icon: checkout_shown(chosen, change).0,
-        checked: checkout == chosen,
-        disabled,
+    // Its icon and its name as its setting shows them, unless `label` says why it can't be chosen.
+    let option = |chosen: Checkout, label: Option<SharedString>, description: &str, disabled: bool| {
+        let (icon, shown) = checkout_shown(chosen, change);
+        CheckoutOption {
+            checkout: chosen,
+            label: label.unwrap_or(shown),
+            description: text(description),
+            icon,
+            checked: checkout == chosen,
+            disabled,
+        }
     };
-    let at_change = change.map(|number| {
-        option(
-            Checkout::ChangeHead,
-            checkout_shown(Checkout::ChangeHead, Some(number)).1,
-            "workplace.worktree.change.detail",
-            false,
-        )
-    });
+    let at_change = change.map(|_| option(Checkout::ChangeHead, None, "workplace.worktree.change.detail", false));
     let new = if worktree_possible {
-        option(
-            Checkout::NewWorktree,
-            text("workplace.worktree.new"),
-            "workplace.worktree.new.detail",
-            false,
-        )
+        option(Checkout::NewWorktree, None, "workplace.worktree.new.detail", false)
     } else {
         option(
             Checkout::NewWorktree,
-            text("workplace.worktree.new.impossible"),
+            Some(text("workplace.worktree.new.impossible")),
             "workplace.worktree.new.impossible.detail",
             true,
         )
     };
-    let local = option(
-        Checkout::Local,
-        text("workplace.worktree.local"),
-        "workplace.worktree.local.detail",
-        false,
-    );
+    let local = option(Checkout::Local, None, "workplace.worktree.local.detail", false);
     at_change.into_iter().chain([new, local]).collect()
 }
 

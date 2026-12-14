@@ -2142,6 +2142,8 @@ session.draft.panel:
   en: New session
 session.draft.starting:
   en: Starting the session…
+session.draft.looking_for:
+  en: "Looking for %{repository}…"
 session.draft.cloning:
   en: "Cloning %{repository}…"
 session.draft.settings:
@@ -2662,3 +2664,5 @@ workplace.worktree.change:
   en: "At #%{number}"
 workplace.worktree.change.detail:
   en: "A worktree of its own at the pull or merge request's head, on a new branch"
+start.busy:
+  en: "A session about it is starting: send this once it has started."

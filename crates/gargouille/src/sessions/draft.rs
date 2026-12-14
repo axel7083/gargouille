@@ -20,9 +20,7 @@ use gargouille_engine::{Engine, Started};
 use gargouille_model::ItemKey;
 use gargouille_model::agent::{Attachment, ConfiguredAgent, FirstMessage, SessionDraft, StartOptions};
 use gargouille_ui::tokens::{Space, Width};
-use gargouille_ui::{
-    Alert, AlertVariant, Composer, ComposerEvent, ComposerState, ComposerStatus, DocumentHead, IconName, Prompt,
-};
+use gargouille_ui::{Composer, ComposerEvent, ComposerState, DocumentHead, IconName, Prompt};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClickEvent, Context, Entity, EventEmitter, Role, SharedString, Subscription, Task, TestSupportExt as _,
@@ -30,7 +28,7 @@ use gpui_kit::{
 };
 
 use super::attachments::{Attachments, AttachmentsChanged};
-use super::workplace::{self, Chose, Place, WhereItRuns, WorkIn};
+use super::workplace::{self, Chose, ItemAbout, Place, WhereItRuns, WorkIn};
 use super::{Reads, conversation_start, explain, start_picker_label};
 use crate::settings::Settings;
 use crate::state::Bridge;
@@ -107,7 +105,7 @@ impl DraftPanel {
         let composer = cx.new(|cx| ComposerState::new(placeholder(None, bridge, cx), window, cx));
         let list = bridge.read(cx).sessions().clone();
         let attachments = cx.new(|_| Attachments::default());
-        let where_it_runs = cx.new(|cx| WhereItRuns::new(bridge, settings.clone(), None, window, cx));
+        let where_it_runs = cx.new(|cx| WhereItRuns::new(bridge, settings.clone(), ItemAbout::Nothing, window, cx));
         let subscriptions = vec![
             cx.observe(&where_it_runs, |_, _, cx| cx.notify()),
             // Why the last one could not start is no longer what holds.
@@ -391,15 +389,7 @@ impl Render for DraftPanel {
                 .into(),
             None => text("start.composer"),
         };
-        let status = match (&self.cloning, &self.starting) {
-            (Some(repository), _) => ComposerStatus::Progress(
-                rust_i18n::t!("session.draft.cloning", repository = repository)
-                    .into_owned()
-                    .into(),
-            ),
-            (None, Some(_)) => ComposerStatus::Progress(text("session.draft.starting")),
-            (None, None) => ComposerStatus::Ready,
-        };
+        let status = super::start::start_status(None, self.cloning.as_deref(), self.starting.is_some());
         let list = self.bridge.read(cx).sessions().clone();
         let (choosing, to_settings) = (cx.entity().downgrade(), cx.entity().downgrade());
         let agent_setting = super::agent_setting(
@@ -464,14 +454,10 @@ impl Render for DraftPanel {
                     .px(Space::Xl)
                     .pb(Space::Md)
                     // Found by its id and named by its words: the design system's alert is neither.
-                    .children(self.problem(cx).map(|problem| {
-                        div()
-                            .id("draft-problem")
-                            .test_support()
-                            .role(Role::Alert)
-                            .aria_label(problem.clone())
-                            .child(Alert::new("draft-problem-alert", AlertVariant::Destructive, problem))
-                    })),
+                    .children(
+                        self.problem(cx)
+                            .map(|problem| super::start::start_problem("draft-problem", problem)),
+                    ),
             )
     }
 }

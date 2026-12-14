@@ -14264,6 +14264,91 @@ fn an_item_gargouilles_git_does_not_reach_starts_in_a_scratch_folder_from_its_st
 }
 
 #[gpui_kit::test]
+fn review_comments_for_an_item_not_read_yet_wait_for_its_repository_then_start_there(cx: &mut TestAppContext) {
+    let forge = Forge::new();
+    let roots = TempDir::new();
+    forge.run(
+        &roots.0,
+        &["clone", "-q", &format!("{}acme/widget.git", forge.base_url()), "widget"],
+    );
+    let (_dir, _fake, window, workspace) =
+        open_on_forge_with(cx, &forge, vec![entry(1, Reason::ReviewRequested)], &[], |dir, _| {
+            write_clone_roots(dir, &[&roots.0]);
+            None
+        });
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        window.try_find(row_id(1)).is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    // No tab of the item: its model is made now, not read yet, as the comments go.
+    cx.update_window(window, |_, window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().clone();
+        shell.update(cx, |shell, cx| {
+            shell.send_to_agent(
+                gargouille::review::SendToAgent {
+                    item: self::key(1),
+                    comments: Vec::new(),
+                    files: Vec::new(),
+                },
+                window,
+                cx,
+            );
+        });
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    let key = cx
+        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .expect("the item's tab shows its session");
+    let worktree = futures::executor::block_on(engine(cx, &workspace).worktree(key))
+        .unwrap()
+        .expect("in the item's repository, not a scratch folder");
+    assert!(same_folder(&worktree.clone, &roots.0.join("widget")));
+    assert_eq!(
+        forge.run(&worktree.path, &["rev-parse", "HEAD"]),
+        forge.run(&forge.bare(), &["rev-parse", "refs/pull/1/head"]),
+        "at the pull request's head"
+    );
+}
+
+#[gpui_kit::test]
+fn choosing_another_agent_after_a_refusal_clears_why(cx: &mut TestAppContext) {
+    let (dir, window, workspace) = open_items_with(&[1], |dir| {
+        let missing = dir.0.join("no-such-agent").display().to_string();
+        write_named_agents(
+            dir,
+            &[
+                ("gone", "Gone", &missing),
+                ("fake", "Fake", &fake_agent().display().to_string()),
+            ],
+            "gone",
+        );
+    })(cx);
+    let _ = &dir;
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        window.try_find("start-place").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    send_from_start(cx, window, "keep this");
+    wait_until(cx, window, |window, _| {
+        window.try_find(gpui_kit::ElementId::from("start-problem")).is_some()
+    });
+    let items = menu_items(cx, window, "start-agent");
+    choose_in_menu(cx, window, &items, "Fake");
+    wait_until(cx, window, |window, _| {
+        window.find("start-agent").label() == Some("Agent: Fake")
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find(gpui_kit::ElementId::from("start-problem")).is_none(),
+            "why the last one could not start no longer holds"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn an_items_session_that_cannot_start_says_why_and_keeps_the_message(cx: &mut TestAppContext) {
     // The agent starts, then fails before any session.
     let (_dir, window, workspace) = open_items_with(&[1], |dir| write_agents(dir, &["--fail-initialize"]))(cx);

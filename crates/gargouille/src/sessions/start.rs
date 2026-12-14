@@ -9,10 +9,10 @@ use std::rc::Rc;
 
 use gargouille_model::ItemKey;
 use gargouille_ui::tokens::Space;
-use gargouille_ui::{ChipFoldLabels, Composer, ContextChip, ConversationStart};
+use gargouille_ui::{Alert, AlertVariant, ChipFoldLabels, Composer, ComposerStatus, ContextChip, ConversationStart};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Div, Stateful, div};
-use gpui_kit::{App, ClickEvent, ElementId, SharedString, Window};
+use gpui_kit::{App, ClickEvent, ElementId, Role, SharedString, TestSupportExt as _, Window};
 
 use crate::state::Bridge;
 use crate::text;
@@ -101,4 +101,38 @@ pub(crate) fn start_column(id: &'static str, leads: Vec<AnyElement>, start: Conv
         .gap(ROW_GAP)
         .children(lead)
         .child(start.h_auto().flex_grow(1.).flex_shrink_0())
+}
+
+/// What the composer of a session not started yet says of its start: the repository looked for
+/// (a first message waiting for it), the one cloned, the session starting, or ready.
+pub(crate) fn start_status(looking_for: Option<&str>, cloning: Option<&str>, starting: bool) -> ComposerStatus {
+    match (looking_for, cloning) {
+        (_, Some(repository)) => ComposerStatus::Progress(
+            rust_i18n::t!("session.draft.cloning", repository = repository)
+                .into_owned()
+                .into(),
+        ),
+        (Some(repository), None) if starting => ComposerStatus::Progress(
+            rust_i18n::t!("session.draft.looking_for", repository = repository)
+                .into_owned()
+                .into(),
+        ),
+        (_, None) if starting => ComposerStatus::Progress(text("session.draft.starting")),
+        _ => ComposerStatus::Ready,
+    }
+}
+
+/// Why a session did not start, under its start (`id`, its alert `{id}-alert`): found by its id
+/// and named by its words, which the design system's alert is not.
+pub(crate) fn start_problem(id: &'static str, problem: SharedString) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Alert)
+        .aria_label(problem.clone())
+        .child(Alert::new(
+            ElementId::Name(format!("{id}-alert").into()),
+            AlertVariant::Destructive,
+            problem,
+        ))
 }

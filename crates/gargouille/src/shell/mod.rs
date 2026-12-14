@@ -19,15 +19,15 @@ mod tabs;
 use std::sync::Arc;
 
 use gargouille_model::agent::{SessionAbout, SessionKey, StartOptions};
-use gargouille_model::{ItemKey, ItemRef, ItemState, ItemType, SourceIdentity, Timestamp};
+use gargouille_model::{ItemKey, ItemState, ItemType, SourceIdentity, Timestamp};
 use std::rc::Rc;
 
 use gargouille_engine::{Display, GroupBy, ViewDefinition, ViewId, ViewInfo, ViewQuery};
 use gargouille_ui::{
     AlertDialog, AlertVariant, AppFrame, Button, ButtonVariant, Collapsible, Composer, ComposerEvent, ComposerState,
-    ComposerStatus, ConversationStart, Document, DocumentHead, DropdownMenu, Empty, Hint, IconName, Item, ItemIcon,
-    ItemMark, ItemSize, Menu, MenuItem, Notification, PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark,
-    Spinner, Tab, TabBar, TabVariant, open_alert_dialog, push_notification,
+    ConversationStart, Document, DocumentHead, DropdownMenu, Empty, Hint, IconName, Item, ItemIcon, ItemMark, ItemSize,
+    Menu, MenuItem, Notification, PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark, Spinner, Tab, TabBar,
+    TabVariant, open_alert_dialog, push_notification,
     tokens::{ControlSize, Space, Width},
 };
 use gpui_kit::prelude::*;
@@ -44,9 +44,9 @@ use crate::item::{ItemPanel, Placement};
 use crate::palette::Palette;
 use crate::review::{ReviewPage, SendToAgent};
 use crate::sessions::{
-    Chose, DraftEvent, DraftPanel, ItemRepository, Listed, Margin, OpenHandler, OpenSession, Reads, SessionDetails,
+    Chose, DraftEvent, DraftPanel, ItemAbout, Listed, Margin, OpenHandler, OpenSession, Reads, SessionDetails,
     SessionPanel, SessionsView, StartSession, StartedSession, WhereItRuns, WorkIn, agent_to_start, conversation_start,
-    workplace_of,
+    item_about, start_problem, start_status, workplace_of,
 };
 use crate::settings::{OpenPage, Section, Settings, SettingsPage, SettingsTab, add_connection, sections_panel};
 use crate::state::{Bridge, ItemModel, SessionModel, session_title};
@@ -962,7 +962,13 @@ impl Shell {
     /// conversation starts.
     fn choose_agent(&mut self, key: &ItemKey, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.item_tab(key) else { return };
+        // While its session starts, its agent is decided.
+        if tab.start.starting.is_some() || tab.start.pending.is_some() {
+            return;
+        }
         tab.start.agent = Some(id);
+        // Why the last one could not start is no longer what holds.
+        tab.start.error = None;
         self.refresh_start_placeholder(key, window, cx);
         cx.notify();
     }
@@ -1002,9 +1008,9 @@ impl Shell {
                 }
             })
         };
-        let item = self.item_repository(&key, cx);
+        let about = self.item_about(&key, cx);
         let (bridge, settings) = (self.bridge.clone(), self.settings.clone());
-        let where_it_runs = cx.new(|cx| WhereItRuns::new(&bridge, settings, item, window, cx));
+        let where_it_runs = cx.new(|cx| WhereItRuns::new(&bridge, settings, about, window, cx));
         // A first message waiting for where it runs goes once it is known.
         let follow = {
             let key = key.clone();
@@ -1034,10 +1040,10 @@ impl Shell {
         let observe = {
             let key = key.clone();
             cx.observe(&model, move |shell, _, cx| {
-                let item = shell.item_repository(&key, cx);
-                if let (Some(item), Some(tab)) = (item, shell.item_tab(&key)) {
+                let about = shell.item_about(&key, cx);
+                if let Some(tab) = shell.item_tab(&key) {
                     let where_it_runs = tab.start.where_it_runs.clone();
-                    where_it_runs.update(cx, |where_it_runs, cx| where_it_runs.about(item, cx));
+                    where_it_runs.update(cx, |where_it_runs, cx| where_it_runs.about(about, cx));
                 }
                 cx.notify();
             })
@@ -1106,28 +1112,16 @@ impl Shell {
         self.start_item_session(key, First::Written(prompt), window, cx);
     }
 
-    /// What a session about item `key` starts with of its repository, when Gargouille's git
-    /// reaches it: its connection (as the item was read), its repository, its pull or merge
-    /// request.
-    fn item_repository(&self, key: &ItemKey, cx: &App) -> Option<ItemRepository> {
-        let connection = self
-            .bridge
-            .read(cx)
+    /// What a session about item `key` knows of its repository ([`item_about`]): not read
+    /// yet, none Gargouille's git reaches, or its connection's repository.
+    fn item_about(&self, key: &ItemKey, cx: &App) -> ItemAbout {
+        let bridge = self.bridge.read(cx);
+        let connection = bridge
             .item_model(key)
-            .and_then(|model| model.read(cx).view().map(|view| view.row.item.connection.clone()))?;
-        let engine = self.bridge.read(cx).engine();
-        if !engine.reaches_with_git(&connection) {
-            return None;
-        }
-        let change = match key.item() {
-            ItemRef::Change(number) => Some(*number),
-            ItemRef::Issue(_) => None,
-            ItemRef::Ticket(_) => return None,
-        };
-        Some(ItemRepository {
-            connection,
-            repository: key.path().to_owned(),
-            change,
+            .and_then(|model| model.read(cx).view().map(|view| view.row.item.connection.clone()));
+        let engine = bridge.engine();
+        item_about(key, connection.as_deref(), |connection| {
+            engine.reaches_with_git(connection)
         })
     }
 
@@ -1140,12 +1134,17 @@ impl Shell {
         let engine = Arc::clone(self.bridge.read(cx).engine());
         let agents = self.bridge.read(cx).sessions().read(cx).agents().to_vec();
         let Some(tab) = self.item_tab(key) else { return };
-        if tab.start.starting.is_some() {
+        // One first message: another while it starts (review comments, say) is refused, said why.
+        if tab.start.starting.is_some() || tab.start.pending.is_some() {
+            tab.start.error = Some(text("start.busy"));
+            cx.notify();
             return;
         }
         let where_it_runs = tab.start.where_it_runs.clone();
         if !where_it_runs.read(cx).ready() {
+            // Its item read and its repository found first: it waits, said so.
             tab.start.pending = Some(first);
+            tab.start.error = None;
             cx.notify();
             return;
         }
@@ -2373,18 +2372,7 @@ impl Shell {
                     .px(Space::Xl)
                     .pb(Space::Md)
                     .flex_shrink_0()
-                    .child(
-                        div()
-                            .id("start-problem")
-                            .test_support()
-                            .role(Role::Alert)
-                            .aria_label(problem.clone())
-                            .child(gargouille_ui::Alert::new(
-                                "start-problem-alert",
-                                AlertVariant::Destructive,
-                                problem,
-                            )),
-                    )
+                    .child(start_problem("start-problem", problem))
             }))
             .into_any_element()
     }
@@ -2409,14 +2397,14 @@ impl Shell {
             text("session.composer.stop"),
         )
         .hint(text("session.composer.hint"))
-        .status(match (&tab.start.cloning, &tab.start.starting) {
-            (Some(repository), _) => ComposerStatus::Progress(
-                rust_i18n::t!("session.draft.cloning", repository = repository)
-                    .into_owned()
-                    .into(),
-            ),
-            (None, Some(_)) => ComposerStatus::Progress(text("session.draft.starting")),
-            (None, None) => ComposerStatus::Ready,
+        .status({
+            let pending = tab.start.pending.is_some();
+            let where_it_runs = tab.start.where_it_runs.read(cx);
+            start_status(
+                where_it_runs.looking_for().filter(|_| pending),
+                tab.start.cloning.as_deref(),
+                pending || tab.start.starting.is_some(),
+            )
         });
         let item = tab.key.clone();
         let reads = Self::reads(tab, cx);

@@ -138,6 +138,7 @@ impl<D: SearchableListDelegate> SearchableListDelegate for LazyOptions<D> {
         };
         Some(
             row.children((section == 0).then(|| loading_row(&text)))
+                .test_support()
                 .into_any_element(),
         )
     }
@@ -204,7 +205,8 @@ pub(crate) fn no_options(cx: &App) -> AnyElement {
 /// [`set_options`](Self::set_options). Until then the list shows the options it was made with
 /// (its choice at least, so the select shows it) under a loading row; the keys move through
 /// them as ever. When they come, the choice stays chosen and the arrows go to it. Opening again
-/// asks for nothing, unless its owner [`reload`](Self::reload)s.
+/// asks for nothing, unless its owner [`reload`](Self::reload)s. Options found earlier make it
+/// start loaded ([`loaded`](Self::loaded)).
 ///
 /// ```ignore
 /// let fonts = cx.new(|cx| {
@@ -277,9 +279,41 @@ where
             &mut Context<SelectState<LazyOptions<D>>>,
         ) -> SelectState<LazyOptions<D>>,
     ) -> Self {
+        Self::make(known, waiting.into(), false, window, cx, select)
+    }
+
+    /// A select whose `options` are all known already (found earlier): it opens on them, asks
+    /// for none, and shows no loading row, until its owner [`reload`](Self::reload)s; then it
+    /// says `waiting` as one made with [`new`](Self::new) does.
+    pub fn loaded(
+        options: D,
+        waiting: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        select: impl FnOnce(
+            LazyOptions<D>,
+            &mut Window,
+            &mut Context<SelectState<LazyOptions<D>>>,
+        ) -> SelectState<LazyOptions<D>>,
+    ) -> Self {
+        Self::make(options, waiting.into(), true, window, cx, select)
+    }
+
+    fn make(
+        known: D,
+        waiting: SharedString,
+        loaded: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        select: impl FnOnce(
+            LazyOptions<D>,
+            &mut Window,
+            &mut Context<SelectState<LazyOptions<D>>>,
+        ) -> SelectState<LazyOptions<D>>,
+    ) -> Self {
         let waiting = Waiting {
-            text: waiting.into(),
-            on: Rc::new(Cell::new(true)),
+            text: waiting,
+            on: Rc::new(Cell::new(!loaded)),
             query: Rc::default(),
         };
         let options = LazyOptions {
@@ -310,7 +344,7 @@ where
             waiting,
             trigger,
             open: false,
-            load: true,
+            load: !loaded,
             search: None,
             _observe: observe,
         }

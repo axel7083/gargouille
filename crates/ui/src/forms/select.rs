@@ -8,7 +8,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Entity, Role, SharedString, TestSupportExt as _, Window, div};
 
 use super::lazy_select::{LazyOptions, LazySelectState, Waiting, empty_list, no_options};
-use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
+use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _, Width};
 
 /// One choice among many, in a menu: a connection kind, a repository.
 ///
@@ -50,6 +50,8 @@ pub struct Select<D: SearchableListDelegate + 'static> {
     size: Option<ControlSize>,
     /// A lazy select's: whether its options are coming, for its list with none.
     waiting: Option<Waiting>,
+    /// Its popup's width, when not its trigger's.
+    popup_width: Option<Width>,
 }
 
 impl<D: SearchableListDelegate + 'static> Select<D> {
@@ -64,6 +66,7 @@ impl<D: SearchableListDelegate + 'static> Select<D> {
             disabled: false,
             size: None,
             waiting: None,
+            popup_width: None,
         }
     }
 
@@ -85,6 +88,15 @@ impl<D: SearchableListDelegate + 'static> Select<D> {
     #[must_use]
     pub fn size(mut self, size: ControlSize) -> Self {
         self.size = Some(size);
+        self
+    }
+
+    /// Its popup `width` wide rather than its trigger's: for a small trigger whose options (and
+    /// a lazy select's loading row) need more room. Still anchored at the trigger, kept in the
+    /// window, no wider than it.
+    #[must_use]
+    pub fn popup_width(mut self, width: Width) -> Self {
+        self.popup_width = Some(width);
         self
     }
 }
@@ -116,6 +128,9 @@ impl<D: SearchableListDelegate + 'static> RenderOnce for Select<D> {
             .typography(size.typography());
         if let Some(placeholder) = self.placeholder {
             select = select.placeholder(placeholder);
+        }
+        if let Some(width) = self.popup_width {
+            select = select.menu_width(width);
         }
         // One "nothing" for every select; a lazy one's says when its options are coming.
         select = match self.waiting {

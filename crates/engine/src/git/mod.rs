@@ -26,7 +26,7 @@
 
 mod background;
 pub(crate) mod clones;
-mod links;
+pub(crate) mod links;
 mod process;
 mod repo;
 mod snapshot;
@@ -414,7 +414,12 @@ pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn
                 tracing::warn!(%key, "cannot snapshot the worktree: {error}");
             }
         }
-        let mut found: Vec<(ItemKey, LinkFound)> = links::in_tool_calls(&shared, key)
+        // What the session knows already uses up none of the turn's few.
+        let known = links::known(&shared, key).await.unwrap_or_else(|error| {
+            tracing::warn!(%key, "cannot read the session's links: {error}");
+            std::collections::HashSet::new()
+        });
+        let mut found: Vec<(ItemKey, LinkFound)> = links::in_tool_calls(&shared, key, &known)
             .await
             .unwrap_or_else(|error| {
                 tracing::warn!(%key, "cannot read the turn's tool calls: {error}");
@@ -423,12 +428,14 @@ pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn
             .into_iter()
             .map(|item| (item, LinkFound::ToolCall))
             .collect();
-        if let (Some(worktree), Some(before)) = (&worktree, &turn.remote_refs) {
-            for item in links::pushed(&shared, worktree, before).await {
+        if let (Some(worktree), Some(before)) = (&worktree, &turn.remote_refs)
+            && found.len() < links::OFFERED
+        {
+            for item in links::pushed(&shared, worktree, before, &known).await {
                 if found.len() >= links::OFFERED {
                     break;
                 }
-                if !found.iter().any(|(known, _)| *known == item) {
+                if !known.contains(&item) && !found.iter().any(|(listed, _)| *listed == item) {
                     found.push((item, LinkFound::Pushed));
                 }
             }
@@ -1101,20 +1108,42 @@ impl Engine {
 
     /// The user links `item` to `session` (one offered, or any).
     pub fn link_item(&self, session: SessionKey, item: ItemKey) -> Handle<()> {
-        self.set_link(session, item, LinkState::Linked)
+        self.set_links(session, vec![item], LinkState::Linked)
     }
 
     /// The user dismisses `item` for `session`: it is not offered again.
     pub fn dismiss_link(&self, session: SessionKey, item: ItemKey) -> Handle<()> {
-        self.set_link(session, item, LinkState::Dismissed)
+        self.set_links(session, vec![item], LinkState::Dismissed)
     }
 
-    fn set_link(&self, session: SessionKey, item: ItemKey, state: LinkState) -> Handle<()> {
+    /// The user links `items` to `session` at once (what its turns offered: Link all), in one
+    /// write.
+    pub fn link_items(&self, session: SessionKey, items: Vec<ItemKey>) -> Handle<()> {
+        self.set_links(session, items, LinkState::Linked)
+    }
+
+    /// The user dismisses `items` for `session` at once (Dismiss all), in one write: none is
+    /// offered again.
+    pub fn dismiss_links(&self, session: SessionKey, items: Vec<ItemKey>) -> Handle<()> {
+        self.set_links(session, items, LinkState::Dismissed)
+    }
+
+    fn set_links(&self, session: SessionKey, items: Vec<ItemKey>, state: LinkState) -> Handle<()> {
         self.spawn(move |shared| {
             Box::pin(async move {
                 let now = Timestamp::now();
+                // Nothing to set: nothing written.
+                if items.is_empty() {
+                    return Ok(());
+                }
                 let stored = crate::agents::written(&shared, move |w| {
-                    w.set_link(session, &item, state, LinkFound::User, now)
+                    for item in &items {
+                        // No such session: none of them is.
+                        if !w.set_link(session, item, state, LinkFound::User, now)? {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
                 })
                 .await?;
                 if stored {

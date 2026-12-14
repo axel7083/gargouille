@@ -15,10 +15,16 @@ use crate::{Result, Shared};
 /// How many branches pushed in a turn are looked up at the source, at most.
 const LOOKED_UP: usize = 10;
 
-/// How many items one turn offers, at most.
-pub(crate) const OFFERED: usize = 50;
+/// How many items one turn offers, at most: a short list to choose from.
+pub(crate) const OFFERED: usize = 10;
 
-/// The pull and merge requests the tool calls of session `key`'s last turn name, in order.
+/// How many pull or merge requests a tool's output may name and still be the agent's work on
+/// them (one it created, one it viewed, its base): more is a listing (`gh pr list`, a log).
+const NAMED_BY_WORK: usize = 3;
+
+/// The pull and merge requests the tool calls of session `key`'s last turn worked on, in order:
+/// those the agent gave a tool, and those an output names when it names a few (a listing of
+/// many is not work on them, #884); [`OFFERED`] at most.
 pub(crate) async fn in_tool_calls(shared: &Shared, key: SessionKey) -> Result<Vec<ItemKey>> {
     let (about, texts) = shared
         .store(move |store| {
@@ -29,6 +35,7 @@ pub(crate) async fn in_tool_calls(shared: &Shared, key: SessionKey) -> Result<Ve
                 let Some(turn) = r.transcript_window(key, Window::From(prompt))? else {
                     return Ok((None, Vec::new()));
                 };
+                // Each tool call's input, and its output's texts.
                 let mut texts = Vec::new();
                 for entry in &turn.entries {
                     if !matches!(entry.entry, Entry::ToolCall(_)) {
@@ -37,11 +44,16 @@ pub(crate) async fn in_tool_calls(shared: &Shared, key: SessionKey) -> Result<Ve
                     let Some(body) = r.tool_call_content(key, entry.seq)? else {
                         continue;
                     };
-                    texts.extend(body.raw_input);
-                    texts.extend(body.content.into_iter().flatten().filter_map(|content| match content {
-                        ToolContent::Text(text) => Some(text),
-                        _ => None,
-                    }));
+                    let output: Vec<String> = body
+                        .content
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|content| match content {
+                            ToolContent::Text(text) => Some(text),
+                            _ => None,
+                        })
+                        .collect();
+                    texts.push((body.raw_input, output));
                 }
                 let about = turn.summary.about.map(|SessionAbout::Item(item)| item);
                 Ok((about, texts))
@@ -53,16 +65,37 @@ pub(crate) async fn in_tool_calls(shared: &Shared, key: SessionKey) -> Result<Ve
         hosts: shared.source_hosts(),
         containers: Vec::new(),
     };
-    let mut found: Vec<ItemKey> = Vec::new();
-    for text in &texts {
+    // Only what is surely a pull or merge request: a bare `#12` may be an issue.
+    let changes = |text: &str| -> Vec<ItemKey> {
+        let mut named = Vec::new();
         for reference in gargouille_source::find_references(&shared.kinds, text, &context) {
-            // Only what is surely a pull or merge request: a bare `#12` may be an issue.
             if let Some(candidate) = reference.candidates.first()
                 && matches!(candidate.item(), ItemRef::Change(_))
-                && !found.contains(candidate)
-                && found.len() < OFFERED
+                && !named.contains(candidate)
             {
-                found.push(candidate.clone());
+                named.push(candidate.clone());
+            }
+        }
+        named
+    };
+    let mut found: Vec<ItemKey> = Vec::new();
+    for (input, output) in &texts {
+        let mut named = input.as_deref().map_or_default(changes);
+        let printed: Vec<ItemKey> = output
+            .iter()
+            .flat_map(|text| changes(text))
+            .fold(Vec::new(), |mut all, item| {
+                if !all.contains(&item) {
+                    all.push(item);
+                }
+                all
+            });
+        if printed.len() <= NAMED_BY_WORK {
+            named.extend(printed);
+        }
+        for item in named {
+            if found.len() < OFFERED && !found.contains(&item) {
+                found.push(item);
             }
         }
     }

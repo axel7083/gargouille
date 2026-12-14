@@ -16790,6 +16790,75 @@ fn an_item_the_agent_suggests_that_is_already_listed_is_listed_once(cx: &mut Tes
     .unwrap();
 }
 
+/// What the agent's turns offer is linked, or dismissed, all at once from the offer's title
+/// (#884); dismissed, it does not come back.
+#[gpui_kit::test]
+fn what_the_agent_offers_is_linked_or_dismissed_all_at_once(cx: &mut TestAppContext) {
+    use gargouille_model::agent::LinkState;
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(vec![Section::Description("Alone.".into())]);
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        window.try_find("item-header").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    write_first_message(
+        cx,
+        window,
+        "tool opened https://example.com/acme/widget/pull/2 and https://example.com/acme/widget/pull/3",
+    );
+    session_starts(cx, window);
+    let session = cx
+        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find(link_of(2)).is_some() && window.try_find(link_of(3)).is_some()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let all = window.find("linked-offered-link-all");
+        assert_eq!(all.role(), Some(Role::Button));
+        assert_eq!(all.label(), Some("Link all 2"));
+        assert_eq!(window.find("linked-offered-dismiss-all").label(), Some("Dismiss all 2"));
+    })
+    .unwrap();
+    click(cx, window, "linked-offered-link-all");
+    wait_until(cx, window, |window, _| {
+        window.try_find(child("linked-offered", "header")).is_none()
+    });
+    assert_eq!(
+        links_of(cx, &workspace, session),
+        [(key(2), LinkState::Linked), (key(3), LinkState::Linked)]
+    );
+
+    send(
+        cx,
+        window,
+        &workspace,
+        session,
+        "tool opened https://example.com/acme/widget/pull/4",
+    );
+    wait_until(cx, window, |window, _| {
+        window.try_find("linked-offered-dismiss-all").is_some()
+    });
+    click(cx, window, "linked-offered-dismiss-all");
+    wait_until(cx, window, |window, _| {
+        window.try_find(child("linked-offered", "header")).is_none()
+    });
+    assert_eq!(
+        links_of(cx, &workspace, session),
+        [
+            (key(2), LinkState::Linked),
+            (key(3), LinkState::Linked),
+            (key(4), LinkState::Dismissed),
+        ]
+    );
+}
+
 #[gpui_kit::test]
 fn the_first_message_gives_the_items_without_writing_them_in_the_bubble(cx: &mut TestAppContext) {
     let (_dir, window, workspace) = open_items(&[1])(cx);

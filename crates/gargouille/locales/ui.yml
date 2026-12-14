@@ -2258,6 +2258,10 @@ session.link.user:
   en: linked by you
 session.link.link:
   en: "Link %{item}"
+session.link.link_all:
+  en: "Link all %{count}"
+session.link.dismiss_all:
+  en: "Dismiss all %{count}"
 session.link.dismiss:
   en: "Dismiss %{item}"
 session.push.title:

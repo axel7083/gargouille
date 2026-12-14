@@ -986,6 +986,77 @@ fn a_first_snapshot_holds_what_was_committed_and_what_was_not() {
     assert_eq!(block_on(engine.snapshots(key)).unwrap().len(), 1);
 }
 
+/// A tool that lists pull requests (`gh pr list`, a log) is not work on them: what its output
+/// lists is not offered. What the agent gives a tool, and an output naming a few (one it
+/// created, one it viewed), are (#884).
+#[test]
+fn a_listing_in_a_tool_s_output_is_not_offered() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let key = setup.start(&engine, "fake", WorktreeAt::Change(7)).unwrap();
+    let path = block_on(engine.worktree(key)).unwrap().unwrap().path;
+    let listing = (100..133).fold(String::new(), |mut listing, number| {
+        use std::fmt::Write as _;
+        let _ = writeln!(listing, "https://forge.test/acme/widget/pull/{number}\tA change");
+        listing
+    });
+    std::fs::write(path.join("listing.txt"), listing).unwrap();
+    said(&engine, key, "run cat listing.txt");
+    assert!(
+        block_on(engine.session_links(key)).unwrap().is_empty(),
+        "33 listed, none worked on"
+    );
+
+    // Named by the agent to its tool: offered, whatever the tool printed.
+    said(&engine, key, "run cat https://forge.test/acme/widget/pull/12");
+    // Printed alone: what the tool did (created it, viewed it).
+    said(&engine, key, "tool opened https://forge.test/acme/widget/pull/13");
+    let offered: Vec<_> = block_on(engine.session_links(key))
+        .unwrap()
+        .into_iter()
+        .map(|link| link.item)
+        .collect();
+    assert_eq!(offered, [change(12), change(13)]);
+}
+
+/// What a turn offered is linked, or dismissed, all at once: one write; dismissed, none comes
+/// back (#884).
+#[test]
+fn what_a_turn_offered_is_linked_or_dismissed_all_at_once() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let key = setup.start(&engine, "fake", WorktreeAt::Change(7)).unwrap();
+    said(
+        &engine,
+        key,
+        "tool opened https://forge.test/acme/widget/pull/12 and https://forge.test/acme/widget/pull/13",
+    );
+    block_on(engine.link_items(key, vec![change(12), change(13)])).unwrap();
+    said(&engine, key, "tool opened https://forge.test/acme/widget/pull/14");
+    said(&engine, key, "tool opened https://forge.test/acme/widget/pull/15");
+    block_on(engine.dismiss_links(key, vec![change(14), change(15)])).unwrap();
+    said(
+        &engine,
+        key,
+        "tool again https://forge.test/acme/widget/pull/14 https://forge.test/acme/widget/pull/15",
+    );
+    let links: Vec<_> = block_on(engine.session_links(key))
+        .unwrap()
+        .into_iter()
+        .map(|link| (link.item, link.state))
+        .collect();
+    assert_eq!(
+        links,
+        [
+            (change(12), LinkState::Linked),
+            (change(13), LinkState::Linked),
+            (change(14), LinkState::Dismissed),
+            (change(15), LinkState::Dismissed),
+        ],
+        "dismissed, not offered again"
+    );
+}
+
 /// Many pull requests for one branch pushed (a reused name): a turn offers a bounded number.
 #[test]
 fn a_turn_offers_a_bounded_number_of_pushed_changes() {
@@ -994,8 +1065,8 @@ fn a_turn_offers_a_bounded_number_of_pushed_changes() {
     let key = setup.start(&engine, "fake", WorktreeAt::Change(7)).unwrap();
     said(&engine, key, "run git push origin HEAD:refs/heads/reused-branch");
     let links = block_on(engine.session_links(key)).unwrap();
-    // 80 found, the first 50 offered.
-    assert_eq!(links.len(), 50, "{links:?}");
+    // 80 found, the first few offered: a short list to choose from.
+    assert_eq!(links.len(), 10, "{links:?}");
 }
 
 /// A token store whose keychain is locked: connecting fails.

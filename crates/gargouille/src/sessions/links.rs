@@ -201,7 +201,7 @@ impl Margin<'_> {
             if is_over { &mut done } else { &mut going }.push(row);
         }
         let mut offered = LinkedItems::new("linked-offered", text("session.link.offered"));
-        let mut any_offered = false;
+        let mut offered_keys: Vec<ItemKey> = Vec::new();
         let model = session.map(|session| session.read(cx));
         let links: &[SessionLink] = model.map_or(&[], |model| model.links());
         for link in links {
@@ -211,7 +211,7 @@ impl Margin<'_> {
             match (link.state, model) {
                 // Listed already (the tab's item links it): not offered again.
                 (LinkState::Suggested, Some(model)) if !listed.contains(&&link.item) => {
-                    any_offered = true;
+                    offered_keys.push(link.item.clone());
                     offered = offered.item(self.offered(link, source, model.key()));
                 }
                 (LinkState::Linked, _) if !listed.contains(&&link.item) => {
@@ -231,11 +231,47 @@ impl Margin<'_> {
         } else {
             linked.done(text("details.linked.done"), done)
         };
+        let offered = match (offered_keys.is_empty(), model) {
+            (false, Some(model)) => Some(self.offer_actions(offered, offered_keys, model.key())),
+            _ => None,
+        };
         Linked {
-            offered: any_offered.then_some(offered),
+            offered,
             listed: listed.into_iter().cloned().collect(),
             linked,
         }
+    }
+
+    /// In the offer's title: Link all and Dismiss all of `items`, each one write.
+    fn offer_actions(&self, offered: LinkedItems, items: Vec<ItemKey>, session: SessionKey) -> LinkedItems {
+        let count = items.len();
+        let (to_link, to_dismiss) = (items.clone(), items);
+        let (linking, dismissing) = (Arc::clone(self.engine), Arc::clone(self.engine));
+        offered
+            .action(
+                Button::icon(
+                    "linked-offered-link-all",
+                    IconName::Link,
+                    rust_i18n::t!("session.link.link_all", count = count).into_owned(),
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .on_click(move |_, window, cx| {
+                    run(linking.link_items(session, to_link.clone()), window, cx);
+                }),
+            )
+            .action(
+                Button::icon(
+                    "linked-offered-dismiss-all",
+                    IconName::Close,
+                    rust_i18n::t!("session.link.dismiss_all", count = count).into_owned(),
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .on_click(move |_, window, cx| {
+                    run(dismissing.dismiss_links(session, to_dismiss.clone()), window, cx);
+                }),
+            )
     }
 
     /// An item `session`'s turns offered: Link and Dismiss.

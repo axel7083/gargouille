@@ -26,7 +26,7 @@
 
 mod background;
 pub(crate) mod clones;
-mod links;
+pub(crate) mod links;
 mod process;
 mod repo;
 mod snapshot;
@@ -1101,20 +1101,36 @@ impl Engine {
 
     /// The user links `item` to `session` (one offered, or any).
     pub fn link_item(&self, session: SessionKey, item: ItemKey) -> Handle<()> {
-        self.set_link(session, item, LinkState::Linked)
+        self.set_links(session, vec![item], LinkState::Linked)
     }
 
     /// The user dismisses `item` for `session`: it is not offered again.
     pub fn dismiss_link(&self, session: SessionKey, item: ItemKey) -> Handle<()> {
-        self.set_link(session, item, LinkState::Dismissed)
+        self.set_links(session, vec![item], LinkState::Dismissed)
     }
 
-    fn set_link(&self, session: SessionKey, item: ItemKey, state: LinkState) -> Handle<()> {
+    /// The user links `items` to `session` at once (what its turns offered: Link all), in one
+    /// write.
+    pub fn link_items(&self, session: SessionKey, items: Vec<ItemKey>) -> Handle<()> {
+        self.set_links(session, items, LinkState::Linked)
+    }
+
+    /// The user dismisses `items` for `session` at once (Dismiss all), in one write: none is
+    /// offered again.
+    pub fn dismiss_links(&self, session: SessionKey, items: Vec<ItemKey>) -> Handle<()> {
+        self.set_links(session, items, LinkState::Dismissed)
+    }
+
+    fn set_links(&self, session: SessionKey, items: Vec<ItemKey>, state: LinkState) -> Handle<()> {
         self.spawn(move |shared| {
             Box::pin(async move {
                 let now = Timestamp::now();
                 let stored = crate::agents::written(&shared, move |w| {
-                    w.set_link(session, &item, state, LinkFound::User, now)
+                    let mut stored = true;
+                    for item in &items {
+                        stored &= w.set_link(session, item, state, LinkFound::User, now)?;
+                    }
+                    Ok(stored)
                 })
                 .await?;
                 if stored {

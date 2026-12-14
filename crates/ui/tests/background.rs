@@ -190,9 +190,10 @@ fn a_stop_in_flight_is_a_disabled_button_named_by_the_owner(cx: &mut TestAppCont
     assert!(stopped.is_empty(), "a click on it stops nothing twice");
 }
 
-#[gpui_kit::test]
-fn the_headers_hover_band_sits_in_the_card_as_far_from_each_edge(cx: &mut TestAppContext) {
-    let (_, cx) = session(cx);
+/// The card's bounds and its header band's, as drawn now.
+fn card_and_band(
+    cx: &mut VisualTestContext,
+) -> (gpui_kit::Bounds<gpui_kit::Pixels>, gpui_kit::Bounds<gpui_kit::Pixels>) {
     cx.update(|window, cx| {
         window.render_frame(cx);
         let card = window.find("background").bounds();
@@ -202,12 +203,49 @@ fn the_headers_hover_band_sits_in_the_card_as_far_from_each_edge(cx: &mut TestAp
                 "band",
             ))
             .bounds();
-        let (left, right, top) = (
-            band.left() - card.left(),
-            card.right() - band.right(),
-            band.top() - card.top(),
-        );
-        assert_eq!(left, right, "as far from both sides");
-        assert_eq!(top, left, "and from the top: {band:?} in {card:?}");
+        (card, band)
+    })
+}
+
+#[gpui_kit::test]
+fn the_headers_hover_band_sits_in_the_card_as_far_from_each_edge(cx: &mut TestAppContext) {
+    let (_, cx) = session(cx);
+    let (card, band) = card_and_band(cx);
+    let inset = band.left() - card.left();
+    // The card's padding inside its border: the band is inset, not flush with the border.
+    let padding = cx.update(|window, _| gargouille_ui::tokens::Space::Xs.rems().to_pixels(window.rem_size()));
+    assert!(
+        inset >= padding,
+        "inset in the card by its padding: {band:?} in {card:?}"
+    );
+    assert_eq!(card.right() - band.right(), inset, "as far from both sides");
+    assert_eq!(band.top() - card.top(), inset, "and from the top: {band:?} in {card:?}");
+    assert_eq!(
+        card.bottom() - band.bottom(),
+        inset,
+        "and, folded, from the bottom: {band:?} in {card:?}"
+    );
+
+    assert!(tab_to(cx, "Background"));
+    press(cx, "enter");
+    assert!(tasks_shown(cx), "open");
+    let (card, band) = card_and_band(cx);
+    assert_eq!(band.left() - card.left(), inset, "open, the same inset at the left");
+    assert_eq!(card.right() - band.right(), inset, "at the right");
+    assert_eq!(band.top() - card.top(), inset, "and at the top");
+    // The last task's row, not the list: a padding of the list's own sits inside its bounds.
+    let last = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .find_all_by_label("cargo clippy")
+            .into_iter()
+            .find(|element| element.role() == Some(Role::ListItem))
+            .expect("the last task's row")
+            .bounds()
     });
+    assert_eq!(
+        card.bottom() - last.bottom(),
+        inset,
+        "the last task ends as far from the card's bottom: {last:?} in {card:?}"
+    );
 }

@@ -32,6 +32,7 @@ pub(super) fn stories() -> Vec<Story> {
     stories.extend(agent_stories());
     stories.extend(turn_stories());
     stories.extend(composer_stories());
+    stories.extend(background_stories());
     stories.extend(composer_sending_stories());
     stories
 }
@@ -853,25 +854,14 @@ fn background_tasks_folded(window: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-/// Open, the pointer on its header (`background-probe`, a mark over the header that takes no
-/// pointer): its hover band inset in the card as far from each edge.
+/// Open, the pointer on its header's band: the band inset in the card as far from each edge.
 fn background_tasks_hover(_: &mut Window, _: &mut App) -> AnyElement {
     div()
         .size_full()
         .flex()
         .flex_col()
         .justify_end()
-        .child(
-            div().relative().child(background(true, None)).child(
-                div()
-                    .id("background-probe")
-                    .map(gpui_kit::TestSupportExt::test_support)
-                    .absolute()
-                    .top(Space::Md)
-                    .left(Width::RowBrief)
-                    .size(Space::Xxs),
-            ),
-        )
+        .child(background(true, None))
         .into_any_element()
 }
 
@@ -1708,12 +1698,6 @@ fn linked_items_long_tip(_: &mut Window, _: &mut App) -> AnyElement {
 fn composer_sending_stories() -> Vec<Story> {
     vec![
         Story {
-            component: "BackgroundTasks",
-            name: "background-tasks-hover",
-            size: size(rems(48.), rems(16.)),
-            render: background_tasks_hover,
-        },
-        Story {
             component: "SessionSetting",
             name: "conversation-start-settings-disabled",
             size: size(rems(48.), rems(14.)),
@@ -1797,24 +1781,6 @@ fn composer_stories() -> Vec<Story> {
             render: context_usage,
         },
         Story {
-            component: "BackgroundTasks",
-            name: "background-tasks",
-            size: size(rems(48.), rems(14.)),
-            render: background_tasks_folded,
-        },
-        Story {
-            component: "BackgroundTask",
-            name: "background-tasks-open",
-            size: size(rems(48.), rems(22.)),
-            render: background_tasks_open,
-        },
-        Story {
-            component: "BackgroundTask",
-            name: "background-tasks-stopping",
-            size: size(rems(48.), rems(16.)),
-            render: background_tasks_stopping,
-        },
-        Story {
             component: "ConversationStart",
             name: "conversation-start",
             size: size(rems(48.), rems(18.)),
@@ -1843,6 +1809,36 @@ fn composer_stories() -> Vec<Story> {
             name: "composer-states",
             size: size(rems(48.), rems(22.)),
             render: composer_states,
+        },
+    ]
+}
+
+/// A session's background work, on its card above the composer.
+fn background_stories() -> Vec<Story> {
+    vec![
+        Story {
+            component: "BackgroundTasks",
+            name: "background-tasks",
+            size: size(rems(48.), rems(14.)),
+            render: background_tasks_folded,
+        },
+        Story {
+            component: "BackgroundTask",
+            name: "background-tasks-open",
+            size: size(rems(48.), rems(22.)),
+            render: background_tasks_open,
+        },
+        Story {
+            component: "BackgroundTask",
+            name: "background-tasks-stopping",
+            size: size(rems(48.), rems(16.)),
+            render: background_tasks_stopping,
+        },
+        Story {
+            component: "BackgroundTasks",
+            name: "background-tasks-hover",
+            size: size(rems(48.), rems(16.)),
+            render: background_tasks_hover,
         },
     ]
 }

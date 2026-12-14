@@ -61,8 +61,9 @@ pub struct Story {
 pub struct Pointer {
     /// The element's id.
     pub id: &'static str,
-    /// A part of it, its id `(id, part)`: a button a component draws.
-    pub part: Option<&'static str>,
+    /// A part of it, its id `(id, part)`: a button a component draws; a part of that part with a
+    /// second, `((id, part), inner)`: a collapsible's band in a card. Empty: the element itself.
+    pub parts: &'static [&'static str],
     /// How long it rests there.
     pub rest: Rest,
 }
@@ -71,10 +72,9 @@ impl Pointer {
     /// The id of the element it rests on.
     #[must_use]
     pub fn element(&self) -> ElementId {
-        match self.part {
-            Some(part) => (ElementId::from(self.id), part).into(),
-            None => self.id.into(),
-        }
+        self.parts
+            .iter()
+            .fold(ElementId::from(self.id), |id, part| (id, *part).into())
     }
 }
 
@@ -93,8 +93,8 @@ const POINTERS: &[(&str, Pointer)] = &[
     (
         "background-tasks-hover",
         Pointer {
-            id: "background-probe",
-            part: None,
+            id: "background",
+            parts: &["strip", "band"],
             rest: Rest::Hover,
         },
     ),
@@ -102,7 +102,7 @@ const POINTERS: &[(&str, Pointer)] = &[
         "tab-status",
         Pointer {
             id: "sessions-tab-2",
-            part: None,
+            parts: &[],
             rest: Rest::PastTooltipDelay,
         },
     ),
@@ -110,7 +110,7 @@ const POINTERS: &[(&str, Pointer)] = &[
         "conversation-start-settings-disabled",
         Pointer {
             id: "start-worktree",
-            part: None,
+            parts: &[],
             rest: Rest::PastTooltipDelay,
         },
     ),
@@ -118,7 +118,7 @@ const POINTERS: &[(&str, Pointer)] = &[
         "composer-progress-stop",
         Pointer {
             id: "composer-progress-stop",
-            part: Some("stop"),
+            parts: &["stop"],
             rest: Rest::PastTooltipDelay,
         },
     ),
@@ -126,7 +126,7 @@ const POINTERS: &[(&str, Pointer)] = &[
         "list-box-scrollbar-hover",
         Pointer {
             id: "scrollbar-probe",
-            part: None,
+            parts: &[],
             rest: Rest::Hover,
         },
     ),
@@ -134,7 +134,7 @@ const POINTERS: &[(&str, Pointer)] = &[
         "linked-items-hover",
         Pointer {
             id: "hover-20063",
-            part: None,
+            parts: &[],
             rest: Rest::Hover,
         },
     ),
@@ -142,7 +142,7 @@ const POINTERS: &[(&str, Pointer)] = &[
         "item-header-state-tooltip",
         Pointer {
             id: "header-pr-state",
-            part: None,
+            parts: &[],
             rest: Rest::PastTooltipDelay,
         },
     ),
@@ -150,7 +150,7 @@ const POINTERS: &[(&str, Pointer)] = &[
         "linked-items-long",
         Pointer {
             id: "long-1633",
-            part: None,
+            parts: &[],
             rest: Rest::Hover,
         },
     ),
@@ -158,7 +158,7 @@ const POINTERS: &[(&str, Pointer)] = &[
         "panel-header-collapse-shortcut",
         Pointer {
             id: "collapse-keys",
-            part: Some("collapse"),
+            parts: &["collapse"],
             rest: Rest::PastTooltipDelay,
         },
     ),
@@ -478,6 +478,23 @@ mod tests {
         for (story, _) in POINTERS {
             assert!(names.contains(story), "no story {story}");
         }
+    }
+
+    #[test]
+    fn a_pointer_rests_on_a_part_of_a_part() {
+        let pointer = Pointer {
+            id: "background",
+            parts: &["strip", "band"],
+            rest: Rest::Hover,
+        };
+        let band: ElementId = (ElementId::from((ElementId::from("background"), "strip")), "band").into();
+        assert_eq!(pointer.element(), band);
+        let whole = Pointer {
+            id: "background",
+            parts: &[],
+            rest: Rest::Hover,
+        };
+        assert_eq!(whole.element(), ElementId::from("background"));
     }
 
     #[test]

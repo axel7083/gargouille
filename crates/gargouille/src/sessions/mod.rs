@@ -3,8 +3,9 @@
 //! commands, usage and background work; for a session working in git, its changes
 //! ([`SessionChanges`]) and pushing its worktree) and its details ([`SessionDetails`]: where it
 //! works, its sub-agents), the items linked to
-//! it ([`Margin`]: those its turns opened or pushed offered first), starting a session
-//! ([`new_session`], in a worktree for an item of a repository Gargouille's git reaches), and what
+//! it ([`Margin`]: those its turns opened or pushed offered first), where a session not started
+//! yet runs (`WhereItRuns`: a scratch folder, a clone, a repository to clone; a new worktree,
+//! the clone itself, a pull request's head), and what
 //! can be done to one ([`act`]: rename, mark done, close, delete). Every change goes through the
 //! engine; the views see it through the bridge.
 
@@ -17,25 +18,18 @@ mod draft;
 mod links;
 mod panel;
 mod push;
-mod repository;
 mod start;
 mod workplace;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use gargouille_engine::{AgentFailure, Engine, Error};
-use gargouille_model::agent::{
-    ConfiguredAgent, SessionAbout, SessionKey, SessionState, SessionStatus, StartOptions, StopReason, UnsavedWork,
-    Workplace, WorktreeAt, WorktreeRequest,
-};
-use gargouille_model::{ItemKey, ItemRef, ItemState, ItemType, SourceIdentity};
-use gargouille_ui::tokens::ControlSize;
+use gargouille_model::agent::{ConfiguredAgent, SessionKey, SessionState, SessionStatus, StopReason, UnsavedWork};
+use gargouille_model::{ItemKey, ItemState, ItemType, SourceIdentity};
 use gargouille_ui::{
-    AgentState, AlertDialog, AlertVariant, Button, ButtonVariant, Dialog, DropdownMenu, Empty, Field, Form,
-    GroupedList, IconName, IndexPath, Input, InputState, ItemMark, ListBox, ListGroup, Menu, MenuItem, Notification,
-    RadioGroup, SearchableVec, Select, SelectState, SessionRow as SessionRowView, SessionSetting, open_alert_dialog,
-    open_dialog, push_notification,
+    AgentState, AlertDialog, AlertVariant, Dialog, Empty, Field, Form, GroupedList, IconName, Input, InputState,
+    ItemMark, ListBox, ListGroup, Menu, MenuItem, Notification, SessionRow as SessionRowView, SessionSetting,
+    open_alert_dialog, open_dialog, push_notification,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Task, Window, div};
@@ -43,10 +37,12 @@ use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, SharedString, Su
 pub use self::background::SessionBackground;
 pub use self::changes::SessionChanges;
 pub use self::details::SessionDetails;
+pub(crate) use self::draft::agent_to_start;
 pub use self::draft::{DraftEvent, DraftPanel};
 pub use self::links::{Linked, Listed, Margin, OpenHandler};
 pub use self::panel::{SessionPanel, SessionView};
-pub(crate) use self::start::{Reads, conversation_start, start_column};
+pub(crate) use self::start::{Reads, conversation_start, start_column, start_problem, start_status};
+pub(crate) use self::workplace::{Chose, ItemAbout, WhereItRuns, WorkIn, item_about, workplace_of};
 use crate::state::{Bridge, SessionList, SessionRow};
 use crate::text;
 
@@ -302,7 +298,7 @@ fn rename(engine: Arc<Engine>, session: SessionKey, title: SharedString, window:
     });
 }
 
-/// A session just started from the form: what its tab shows before the session is read.
+/// A session just started from an item's tab: what its tab shows before the session is read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartedSession {
     /// The session.
@@ -311,88 +307,6 @@ pub struct StartedSession {
     pub agent: SharedString,
     /// The item it is about.
     pub about: Option<ItemKey>,
-}
-
-/// What opens a session once it started.
-type Started = std::rc::Rc<dyn Fn(StartedSession, &mut Window, &mut App)>;
-
-/// Where a session about an item may work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Place {
-    /// In git, the folder being a clone: a worktree of its own, or the clone itself.
-    Git(WorktreeAt),
-    /// In the folder, without git.
-    Folder,
-}
-
-impl Place {
-    /// What the choice says.
-    fn label(self) -> SharedString {
-        text(match self {
-            Self::Git(WorktreeAt::Change(_)) => "session.new.where.change",
-            Self::Git(WorktreeAt::DefaultBranch) => "session.new.where.default_branch",
-            Self::Git(WorktreeAt::Clone) => "session.new.where.clone",
-            Self::Folder => "session.new.where.folder",
-        })
-    }
-}
-
-/// Where a session about `about` may work, the first the one chosen at first: for a pull or
-/// merge request, at its head; for another item of a repository, at its default branch; or in
-/// the clone; or, as for any session, in the folder. Nothing in git for an item of no repository.
-fn places(about: &ItemKey) -> Vec<Place> {
-    let start = match about.item() {
-        ItemRef::Change(number) => vec![
-            Place::Git(WorktreeAt::Change(*number)),
-            Place::Git(WorktreeAt::DefaultBranch),
-        ],
-        ItemRef::Issue(_) => vec![Place::Git(WorktreeAt::DefaultBranch)],
-        ItemRef::Ticket(_) => return Vec::new(),
-    };
-    start
-        .into_iter()
-        .chain([Place::Git(WorktreeAt::Clone), Place::Folder])
-        .collect()
-}
-
-/// A session about an item, started from it: the item, and the connection Gargouille's git
-/// reaches its repository through, when it does.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct About {
-    /// The item.
-    pub key: ItemKey,
-    /// The connection it is read through, when Gargouille's git reaches its repositories.
-    pub git: Option<String>,
-}
-
-/// The form starting a session: the agent, the folder, where it works, what went wrong with each.
-struct NewSessionForm {
-    /// The agents, in the picker's order.
-    agents: Vec<ConfiguredAgent>,
-    agent: Entity<SelectState<SearchableVec<SharedString>>>,
-    folder: Entity<InputState>,
-    /// The item it is about.
-    about: ItemKey,
-    /// The connection a worktree is made through; where it may work, and the one chosen.
-    git: Option<String>,
-    places: Vec<Place>,
-    place: usize,
-    /// The repository it works in, for an item Gargouille's git reaches: picked, cloned on
-    /// demand.
-    repository: Option<repository::RepositoryPicker>,
-    /// What the form last wrote in the folder field (a clone it found): replaced when another
-    /// is found, unless the user wrote their own.
-    folder_suggested: String,
-    engine: Arc<Engine>,
-    /// What is wrong with the agent: none chosen, or it could not start.
-    agent_error: Option<SharedString>,
-    /// What is wrong with the folder.
-    folder_error: Option<SharedString>,
-    /// What is wrong with where it works: the clone, the worktree.
-    place_error: Option<SharedString>,
-    starting: Option<Task<()>>,
-    /// Following the list until the agents are read.
-    following: Option<Subscription>,
 }
 
 /// How agent `agent` is offered: its name, said not installed when its program is not found.
@@ -417,30 +331,10 @@ pub(crate) fn start_picker_label(agents: &[ConfiguredAgent], chosen: Option<&str
     }
 }
 
-/// The agent picker where a conversation starts, its button `id`: the agents of `list`, the one
-/// `chosen` (the default until the user chooses) checked, each given to `choose`; the way to
-/// Settings › Agents after them (`settings`). It says when the agents are being read, and when
-/// none is installed.
-pub(crate) fn agent_picker(
-    id: &'static str,
-    list: Entity<SessionList>,
-    chosen: Option<String>,
-    choose: impl Fn(String, &mut Window, &mut App) + 'static,
-    settings: impl Fn(&mut Window, &mut App) + 'static,
-    cx: &App,
-) -> DropdownMenu {
-    let label = start_picker_label(list.read(cx).agents(), chosen.as_deref());
-    let menu = agent_menu(list, chosen, choose, settings);
-    DropdownMenu::new(
-        Button::new(id, label)
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Sm),
-        move |window, cx| menu(window, cx),
-    )
-}
-
 /// The agent a new session starts with, as the first of its settings under its composer
-/// ([`SessionSetting`]), its button `id`: what [`agent_picker`] offers, named "Agent".
+/// ([`SessionSetting`]), its button `id`: the agents of `list`, the one `chosen` (the default
+/// until the user chooses) checked, each given to `choose`, then the way to Settings › Agents
+/// (`settings`); named "Agent", it says when the agents are being read, and when none is installed.
 pub(crate) fn agent_setting(
     id: &'static str,
     list: Entity<SessionList>,
@@ -487,360 +381,6 @@ fn agent_menu(
                 .on_click(move |_, window, cx| settings(window, cx)),
         )
     }
-}
-
-/// Offers the configured agents in `form`'s picker, `chosen` (the user's choice, where the
-/// conversation starts) selected, or else the default one.
-fn fill_agents(
-    form: &Entity<NewSessionForm>,
-    list: &Entity<SessionList>,
-    chosen: Option<&str>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let agents = list.read(cx).agents().to_vec();
-    if agents.is_empty() {
-        return;
-    }
-    let names: Vec<SharedString> = agents.iter().map(agent_label).collect();
-    let chosen = crate::state::agent_for(&agents, chosen)
-        .and_then(|chosen| agents.iter().position(|agent| agent.id == chosen.id))
-        .unwrap_or_default();
-    let picker = form.read(cx).agent.clone();
-    picker.update(cx, |picker, cx| {
-        picker.set_items(SearchableVec::new(names), window, cx);
-        picker.set_selected_index(Some(IndexPath::default().row(chosen)), window, cx);
-    });
-    form.update(cx, |form, cx| {
-        form.agents = agents;
-        cx.notify();
-    });
-}
-
-/// Opens the form starting a session about item `about` (in a worktree when Gargouille's git
-/// reaches its repository), agent `chosen` selected in it (the default one when none is); once
-/// it started, `started` opens it. A session about no item starts from a draft
-/// ([`DraftPanel`]).
-pub fn new_session(
-    bridge: &Entity<Bridge>,
-    about: &About,
-    chosen: Option<String>,
-    started: impl Fn(StartedSession, &mut Window, &mut App) + 'static,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let git = about.git.clone();
-    let picked = git
-        .as_ref()
-        .map(|connection| (connection.clone(), about.key.path().to_owned()));
-    let places = if git.is_some() { places(&about.key) } else { Vec::new() };
-    let about = &about.key;
-    let (engine, list) = {
-        let bridge = bridge.read(cx);
-        (Arc::clone(bridge.engine()), bridge.sessions().clone())
-    };
-    let folder = list
-        .read(cx)
-        .last_folder()
-        .map(PathBuf::from)
-        .or_else(std::env::home_dir)
-        .map_or_else(String::new, |folder| folder.display().to_string());
-    let agent = cx.new(|cx| SelectState::new(SearchableVec::new(Vec::new()), None, window, cx));
-    let suggested = folder.clone();
-    let folder = cx.new(|cx| InputState::new(window, cx).default_value(folder));
-    let form_engine = Arc::clone(&engine);
-    let form = cx.new(|cx| NewSessionForm {
-        agents: Vec::new(),
-        agent,
-        folder,
-        about: about.clone(),
-        git,
-        places,
-        place: 0,
-        repository: picked.map(|(connection, item)| repository::RepositoryPicker::new(connection, item, window, cx)),
-        folder_suggested: suggested,
-        engine: form_engine,
-        agent_error: None,
-        folder_error: None,
-        place_error: None,
-        starting: None,
-        following: None,
-    });
-    form.update(cx, |form, cx| {
-        form.list_repositories(false, window, cx);
-        form.check_clone(window, cx);
-    });
-    fill_agents(&form, &list, chosen.as_deref(), window, cx);
-    // The agents are read with the first sessions: a form opened before shows them once read.
-    let weak = form.downgrade();
-    let following = window.observe(&list, cx, move |list, window, cx| {
-        if let Some(form) = weak.upgrade()
-            && form.read(cx).agents.is_empty()
-        {
-            fill_agents(&form, &list, chosen.as_deref(), window, cx);
-        }
-    });
-    form.update(cx, |form, _| form.following = Some(following));
-    let started: Started = std::rc::Rc::new(started);
-    let title = rust_i18n::t!("session.new.title_about", item = engine.reference(about)).into_owned();
-    open_dialog(window, cx, move |_, cx| {
-        let (body, start, engine, started) = (form.clone(), form.clone(), Arc::clone(&engine), started.clone());
-        let starting = {
-            let form = form.read(cx);
-            form.starting.is_some()
-                || form
-                    .repository
-                    .as_ref()
-                    .is_some_and(repository::RepositoryPicker::cloning)
-        };
-        Dialog::new(title.clone())
-            .description(text("session.new.description"))
-            .body(move |_, cx| render_new_session(&body, cx))
-            .action(text("dialog.cancel"), false, |_, _, _| {})
-            .checked_action(
-                text(if starting {
-                    "session.new.starting"
-                } else {
-                    "session.new.start"
-                }),
-                true,
-                move |_, window, cx| {
-                    start_from(&start, &engine, started.clone(), window, cx);
-                    false
-                },
-            )
-    });
-}
-
-/// The form starting a session: the agent, the folder, and where it works for an item in git.
-fn render_new_session(body: &Entity<NewSessionForm>, cx: &App) -> gpui_kit::AnyElement {
-    let chooser = body.clone();
-    let form = body.read(cx);
-    let place = form.places.get(form.place).copied();
-    let folder_said = match place {
-        Some(Place::Git(WorktreeAt::Clone)) => "session.new.folder.clone",
-        Some(Place::Git(_)) if form.repository.is_some() => "session.new.folder.worktree_or_clone",
-        Some(Place::Git(_)) => "session.new.folder.worktree",
-        Some(Place::Folder) | None => "session.new.folder.description",
-    };
-    let fields = Form::new("new-session-form", text("session.new.title")).field(
-        Field::new("new-session-agent", text("session.new.agent"))
-            .error(form.agent_error.clone())
-            .control(Select::new(
-                "new-session-agent-select",
-                &form.agent,
-                text("session.new.agent"),
-            )),
-    );
-    let fields = if form.repository.is_some() {
-        fields.field(repository::render_repository(body, cx))
-    } else {
-        fields
-    };
-    let fields = fields.field(
-        Field::new("new-session-folder", text("session.new.folder"))
-            .description(text(folder_said))
-            .error(form.folder_error.clone())
-            .control(Input::new(
-                "new-session-folder-input",
-                &form.folder,
-                text("session.new.folder"),
-            )),
-    );
-    if form.places.is_empty() {
-        return fields.into_any_element();
-    }
-    let choice = form
-        .places
-        .iter()
-        .fold(
-            RadioGroup::new("new-session-where", text("session.new.where")),
-            |group, place| group.option(place.label()),
-        )
-        .selected(Some(form.place))
-        .on_change(move |index, window, cx| {
-            chooser.update(cx, |form, cx| {
-                form.place = *index;
-                form.place_error = None;
-                cx.notify();
-            });
-            window.refresh();
-        });
-    fields
-        .field(
-            Field::new("new-session-where-field", text("session.new.where"))
-                .error(form.place_error.clone())
-                .control(choice),
-        )
-        .into_any_element()
-}
-
-/// What comes before starting the session `form` describes: nothing while a start or a clone
-/// runs; in git with no folder written, Gargouille's clone (cloned first, `started` called once
-/// the session started, when it is not there: `None`, as when the agent cannot start).
-fn before_start(
-    form: &Entity<NewSessionForm>,
-    engine: &Arc<Engine>,
-    started: Started,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<(Started, Option<PathBuf>)> {
-    let (busy, cannot_start) = {
-        let state = form.read(cx);
-        let busy = state.starting.is_some()
-            || state
-                .repository
-                .as_ref()
-                .is_some_and(repository::RepositoryPicker::cloning);
-        // By its place in the picker: two agents may share a name. What would keep it from
-        // starting, said before anything is cloned for it.
-        let chosen = match state
-            .agent
-            .read(cx)
-            .selected_index(cx)
-            .and_then(|chosen| state.agents.get(chosen.row))
-        {
-            None => Some(text("session.new.no_agent")),
-            Some(agent) if !agent.installed => Some(
-                rust_i18n::t!("session.error.not_installed", command = agent.command)
-                    .into_owned()
-                    .into(),
-            ),
-            Some(_) => None,
-        };
-        (busy, chosen)
-    };
-    if busy {
-        return None;
-    }
-    // In git with no folder written: in Gargouille's own clone, cloned first when it is not.
-    let (in_git, own_clone) = {
-        let state = form.read(cx);
-        let in_git = matches!(state.places.get(state.place), Some(Place::Git(_)))
-            && state.folder.read(cx).value().trim().is_empty();
-        let own_clone = state.repository.as_ref().map(|repository| match &repository.clone {
-            repository::CloneState::Cloned(path) => Some(path.clone()),
-            _ => None,
-        });
-        (in_git, own_clone)
-    };
-    let own_clone = match (in_git, own_clone) {
-        (true, Some(Some(path))) => Some(path),
-        // Nothing is cloned for a start that would fail.
-        (true, Some(None)) if cannot_start.is_some() => {
-            form.update(cx, |form, cx| {
-                form.agent_error = cannot_start;
-                cx.notify();
-            });
-            window.refresh();
-            return None;
-        }
-        (true, Some(None)) => {
-            let engine = Arc::clone(engine);
-            form.update(cx, |form, cx| {
-                form.clone_repository(Some((engine, started)), window, cx);
-            });
-            return None;
-        }
-        _ => None,
-    };
-    Some((started, own_clone))
-}
-
-/// Starts the session `form` describes; closes the dialog once it started, or says why not.
-fn start_from(
-    form: &Entity<NewSessionForm>,
-    engine: &Arc<Engine>,
-    started: Started,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let Some((started, own_clone)) = before_start(form, engine, started, window, cx) else {
-        return;
-    };
-    let (agent, folder, about, worktree) = {
-        let state = form.read(cx);
-        // By its place in the picker: two agents may share a name.
-        let agent = state
-            .agent
-            .read(cx)
-            .selected_index(cx)
-            .and_then(|chosen| state.agents.get(chosen.row))
-            .map(|agent| (agent.id.clone(), SharedString::from(agent.name.clone())));
-        let folder = own_clone.unwrap_or_else(|| PathBuf::from(state.folder.read(cx).value().trim()));
-        // In git: through the item's connection, in its repository.
-        let worktree = match (state.places.get(state.place), &state.git) {
-            (Some(Place::Git(at)), Some(connection)) => Some(WorktreeRequest {
-                connection: connection.clone(),
-                repository: state
-                    .repository
-                    .as_ref()
-                    .map_or_else(|| state.about.path().to_owned(), |repository| repository.chosen.clone()),
-                at: *at,
-            }),
-            _ => None,
-        };
-        (agent, folder, state.about.clone(), worktree)
-    };
-    let agent_error = agent.is_none().then(|| text("session.new.no_agent"));
-    let folder_error = (!folder.is_dir()).then(|| text("session.new.no_folder"));
-    let Some((agent, name)) = agent.filter(|_| agent_error.is_none() && folder_error.is_none()) else {
-        form.update(cx, |form, cx| {
-            form.agent_error = agent_error;
-            form.folder_error = folder_error;
-            cx.notify();
-        });
-        return;
-    };
-    let in_git = worktree.is_some();
-    let options = StartOptions {
-        about: Some(SessionAbout::Item(about.clone())),
-        ..StartOptions::default()
-    };
-    let workplace = match worktree {
-        Some(request) => Workplace::Worktree { clone: folder, request },
-        None => Workplace::Folder(folder),
-    };
-    let start = engine.start_session(agent, workplace, options);
-    let weak = form.downgrade();
-    let task = window.spawn(cx, async move |cx| {
-        let outcome = start.await;
-        let _ = cx.update(|window, cx| {
-            let _ = weak.update(cx, |form, cx| {
-                form.starting = None;
-                // The folder was checked: what fails now is the agent's start, or, in git, the
-                // clone or the worktree.
-                match outcome.as_ref().err() {
-                    Some(error @ (Error::Agent(_) | Error::UnknownAgent(_))) => form.agent_error = Some(explain(error)),
-                    Some(error) if in_git => form.place_error = Some(crate::state::explain_git(error)),
-                    Some(error) => form.agent_error = Some(explain(error)),
-                    None => {}
-                }
-                cx.notify();
-            });
-            if let Ok(key) = outcome {
-                gargouille_ui::close_dialog(window, cx);
-                started(
-                    StartedSession {
-                        key,
-                        agent: name,
-                        about: Some(about),
-                    },
-                    window,
-                    cx,
-                );
-            }
-            window.refresh();
-        });
-    });
-    form.update(cx, |form, cx| {
-        form.agent_error = None;
-        form.folder_error = None;
-        form.place_error = None;
-        form.starting = Some(task);
-        cx.notify();
-    });
-    window.refresh();
 }
 
 /// The Agents place's list: the sessions in progress, then those done; choosing one opens it in

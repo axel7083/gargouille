@@ -20,10 +20,7 @@ use gargouille_engine::{Engine, Started};
 use gargouille_model::ItemKey;
 use gargouille_model::agent::{Attachment, ConfiguredAgent, FirstMessage, SessionDraft, StartOptions};
 use gargouille_ui::tokens::{Space, Width};
-use gargouille_ui::{
-    Alert, AlertVariant, Composer, ComposerEvent, ComposerState, ComposerStatus, ConversationStart, DocumentHead,
-    IconName, Prompt, SearchListEvent, SearchListState,
-};
+use gargouille_ui::{Composer, ComposerEvent, ComposerState, DocumentHead, IconName, Prompt};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClickEvent, Context, Entity, EventEmitter, Role, SharedString, Subscription, Task, TestSupportExt as _,
@@ -31,10 +28,10 @@ use gpui_kit::{
 };
 
 use super::attachments::{Attachments, AttachmentsChanged};
-use super::workplace::{self, Checkout, Place, WorkIn};
+use super::workplace::{self, Chose, ItemAbout, Place, WhereItRuns, WorkIn};
 use super::{Reads, conversation_start, explain, start_picker_label};
 use crate::settings::Settings;
-use crate::state::{Bridge, ChoicesRead, RepositoryChoices};
+use crate::state::Bridge;
 use crate::text;
 
 /// What a draft tells its tab.
@@ -69,15 +66,8 @@ pub struct DraftPanel {
     items: Vec<ItemKey>,
     /// The settings: where its scratch folder is made, read when it is.
     settings: Entity<Settings>,
-    /// Where it works, chosen under its composer: a scratch folder until the user picks another.
-    place: Place,
-    /// How it works in a repository: a new worktree until the user says.
-    checkout: Checkout,
-    /// The field its places are found in, and what is typed there.
-    places: Entity<SearchListState>,
-    query: SharedString,
-    /// The places it can work in, as the bridge reads them.
-    choices: Entity<RepositoryChoices>,
+    /// Where it runs, chosen under its composer: a scratch folder until the user picks another.
+    where_it_runs: Entity<WhereItRuns>,
     /// The start its first message asked for, until it answers.
     starting: Option<Task<()>>,
     /// The repository being cloned for it, while it is.
@@ -115,22 +105,14 @@ impl DraftPanel {
         let composer = cx.new(|cx| ComposerState::new(placeholder(None, bridge, cx), window, cx));
         let list = bridge.read(cx).sessions().clone();
         let attachments = cx.new(|_| Attachments::default());
-        let choices = bridge.update(cx, |bridge, cx| bridge.repository_choices(cx));
-        let places = cx.new(|cx| SearchListState::new(text("workplace.placeholder"), window, cx));
+        let where_it_runs = cx.new(|cx| WhereItRuns::new(bridge, settings.clone(), ItemAbout::Nothing, window, cx));
         let subscriptions = vec![
-            cx.subscribe_in(
-                &places,
-                window,
-                |draft, _, event: &SearchListEvent, _, cx| match event {
-                    SearchListEvent::Query(query) => {
-                        draft.query = query.clone();
-                        cx.notify();
-                    }
-                    SearchListEvent::Confirm(at) => draft.choose_place(*at, cx),
-                    SearchListEvent::Dismiss => {}
-                },
-            ),
-            cx.observe(&choices, |_, _, cx| cx.notify()),
+            cx.observe(&where_it_runs, |_, _, cx| cx.notify()),
+            // Why the last one could not start is no longer what holds.
+            cx.subscribe(&where_it_runs, |draft, _, Chose, cx| {
+                draft.error = None;
+                cx.notify();
+            }),
             cx.subscribe_in(
                 &composer,
                 window,
@@ -159,11 +141,7 @@ impl DraftPanel {
             agent: None,
             items,
             settings,
-            place: Place::default(),
-            checkout: Checkout::default(),
-            places,
-            query: SharedString::default(),
-            choices,
+            where_it_runs,
             starting: None,
             cloning: None,
             started: None,
@@ -189,7 +167,7 @@ impl DraftPanel {
     #[must_use]
     pub fn untouched(&self, cx: &App) -> bool {
         self.items.is_empty()
-            && self.place == Place::Scratch
+            && *self.where_it_runs.read(cx).place() == Place::Scratch
             && self.starting.is_none()
             && self.composer.read(cx).is_empty(cx)
             && self.attachments.read(cx).pending().is_empty()
@@ -218,38 +196,6 @@ impl DraftPanel {
         // Why the last one could not start is no longer what holds.
         self.error = None;
         self.refresh_placeholder(window, cx);
-    }
-
-    /// The places found for what is typed in its picker, in its order.
-    fn found(&self, cx: &App) -> Vec<Place> {
-        match self.choices.read(cx).read() {
-            ChoicesRead::Read(choices) => workplace::found(choices, &self.query),
-            ChoicesRead::Reading | ChoicesRead::Failed(_) => workplace::found(&[], &self.query),
-        }
-    }
-
-    /// Where it works: the place at `at` among those found, chosen in its picker.
-    fn choose_place(&mut self, at: usize, cx: &mut Context<Self>) {
-        // While its session starts, where it starts is decided.
-        if self.starting.is_some() {
-            return;
-        }
-        if let Some(place) = self.found(cx).into_iter().nth(at) {
-            self.place = place;
-            // Why the last one could not start is no longer what holds.
-            self.error = None;
-            cx.notify();
-        }
-    }
-
-    /// How it works in a repository: `checkout`, chosen under its composer.
-    fn choose_checkout(&mut self, checkout: Checkout, cx: &mut Context<Self>) {
-        if self.starting.is_some() {
-            return;
-        }
-        self.checkout = checkout;
-        self.error = None;
-        cx.notify();
     }
 
     /// Leaves `item` out of what its agent reads: nothing exists yet, nothing else changes.
@@ -291,7 +237,10 @@ impl DraftPanel {
                 items.push(item.clone());
             }
         }
-        let work = workplace::work_in(&self.place, self.checkout, self.settings.read(cx).sessions_root(cx));
+        let work = self
+            .where_it_runs
+            .read(cx)
+            .work_in(self.settings.read(cx).sessions_root(cx));
         let options = StartOptions {
             links: self.items.clone(),
             ..StartOptions::default()
@@ -316,6 +265,8 @@ impl DraftPanel {
             WorkIn::AfterCloning { repository, .. } => Some(repository.clone()),
             WorkIn::Now(_) => None,
         };
+        self.where_it_runs
+            .update(cx, |where_it_runs, cx| where_it_runs.hold(true, cx));
         self.starting = Some(cx.spawn_in(window, async move |draft, cx| {
             // A repository not cloned yet is cloned first, where the user keeps their clones:
             // closed meanwhile, the draft starts nothing (the clone stays, among their clones).
@@ -341,23 +292,11 @@ impl DraftPanel {
             let _ = draft.update_in(cx, |draft, window, cx| {
                 draft.starting = None;
                 draft.cloning = None;
+                draft
+                    .where_it_runs
+                    .update(cx, |where_it_runs, cx| where_it_runs.hold(false, cx));
                 match outcome {
-                    Ok(started) => {
-                        draft
-                            .composer
-                            .update(cx, |composer, cx| composer.accept(&prompt, window, cx));
-                        // What was sent leaves; what was attached meanwhile stays.
-                        draft.attachments.update(cx, |attachments, cx| {
-                            let rest: Vec<_> = attachments
-                                .take(cx)
-                                .into_iter()
-                                .filter(|pending| !sent.contains(pending.attachment()))
-                                .collect();
-                            attachments.put_back(rest, cx);
-                        });
-                        draft.started = Some(DraftStarted { started, agent: name });
-                        cx.emit(DraftEvent::Started);
-                    }
+                    Ok(started) => draft.started(DraftStarted { started, agent: name }, &prompt, &sent, window, cx),
                     // Refused: the message stays in the composer as it was written.
                     Err(why) => draft.error = Some(why),
                 }
@@ -365,6 +304,32 @@ impl DraftPanel {
             });
         }));
         cx.notify();
+    }
+}
+
+impl DraftPanel {
+    /// Its session `started` with `prompt` and the attachments `sent`: the message leaves the
+    /// composer (what was written or attached meanwhile stays), and its tab is told.
+    fn started(
+        &mut self,
+        started: DraftStarted,
+        prompt: &Prompt,
+        sent: &[Attachment],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composer
+            .update(cx, |composer, cx| composer.accept(prompt, window, cx));
+        self.attachments.update(cx, |attachments, cx| {
+            let rest: Vec<_> = attachments
+                .take(cx)
+                .into_iter()
+                .filter(|pending| !sent.contains(pending.attachment()))
+                .collect();
+            attachments.put_back(rest, cx);
+        });
+        self.started = Some(started);
+        cx.emit(DraftEvent::Started);
     }
 }
 
@@ -382,7 +347,7 @@ fn placeholder(chosen: Option<&str>, bridge: &Entity<Bridge>, cx: &App) -> Share
 
 /// The agent a draft starts with, among `agents`: `chosen`, else the default one; why not when
 /// the agents are not read yet, none is configured, or it is not installed.
-fn agent_to_start<'a>(
+pub(crate) fn agent_to_start<'a>(
     agents: &'a [ConfiguredAgent],
     chosen: Option<&str>,
 ) -> Result<&'a ConfiguredAgent, SharedString> {
@@ -405,58 +370,7 @@ impl DraftPanel {
     pub fn head(&self, head: DocumentHead, cx: &App) -> DocumentHead {
         let agent = start_picker_label(self.bridge.read(cx).sessions().read(cx).agents(), self.agent.as_deref());
         let head = head.part(IconName::Bot, agent);
-        let head = match &self.place {
-            Place::Scratch => head.part(IconName::Folder, self.place.name()),
-            place => head.part(IconName::FolderGit2, place.name()),
-        };
-        match workplace::checkout_in(&self.place, self.checkout) {
-            Some(Checkout::NewWorktree) => head.part(IconName::GitBranchPlus, text("workplace.worktree.new")),
-            // As the session's head says it once started.
-            Some(Checkout::Local) => head.part(IconName::GitBranch, text("session.details.in_clone")),
-            None => head,
-        }
-    }
-
-    /// Where it works and how, after its agent under its composer.
-    fn workplace_settings(&self, start: ConversationStart, cx: &mut Context<Self>) -> ConversationStart {
-        let found = self.found(cx);
-        let retrying = self.choices.clone();
-        let settings = self.settings.read(cx);
-        let setup = settings.setup();
-        let source = |connection: &str| {
-            settings
-                .connection(connection)
-                .and_then(|connection| setup.kind(&connection.kind))
-                .map(|kind| kind.identity())
-        };
-        let shown = workplace::Shown {
-            home: setup.home.as_deref(),
-            source: &source,
-        };
-        let place = workplace::place_setting(
-            "draft-place",
-            &self.place,
-            &self.places,
-            (&found, &self.query),
-            self.choices.read(cx).read(),
-            move |_, cx| retrying.update(cx, |choices, cx| choices.refresh(cx)),
-            &shown,
-        );
-        let start = start.setting(place);
-        match workplace::checkout_in(&self.place, self.checkout) {
-            Some(checkout) => {
-                let draft = cx.entity().downgrade();
-                start.setting(workplace::checkout_setting(
-                    "draft-worktree",
-                    checkout,
-                    workplace::worktree_possible(&self.place),
-                    move |chosen, _, cx| {
-                        let _ = draft.update(cx, |draft, cx| draft.choose_checkout(chosen, cx));
-                    },
-                ))
-            }
-            None => start,
-        }
+        self.where_it_runs.read(cx).head(head)
     }
 }
 
@@ -475,15 +389,7 @@ impl Render for DraftPanel {
                 .into(),
             None => text("start.composer"),
         };
-        let status = match (&self.cloning, &self.starting) {
-            (Some(repository), _) => ComposerStatus::Progress(
-                rust_i18n::t!("session.draft.cloning", repository = repository)
-                    .into_owned()
-                    .into(),
-            ),
-            (None, Some(_)) => ComposerStatus::Progress(text("session.draft.starting")),
-            (None, None) => ComposerStatus::Ready,
-        };
+        let status = super::start::start_status(None, self.cloning.as_deref(), self.starting.is_some());
         let list = self.bridge.read(cx).sessions().clone();
         let (choosing, to_settings) = (cx.entity().downgrade(), cx.entity().downgrade());
         let agent_setting = super::agent_setting(
@@ -525,7 +431,7 @@ impl Render for DraftPanel {
         )
         .settings_label(text("session.draft.settings"))
         .setting(agent_setting);
-        let start = self.workplace_settings(start, cx);
+        let start = WhereItRuns::settings(&self.where_it_runs, start, ("draft-place", "draft-worktree"), cx);
         div()
             .id("draft-panel")
             .test_support()
@@ -548,14 +454,10 @@ impl Render for DraftPanel {
                     .px(Space::Xl)
                     .pb(Space::Md)
                     // Found by its id and named by its words: the design system's alert is neither.
-                    .children(self.problem(cx).map(|problem| {
-                        div()
-                            .id("draft-problem")
-                            .test_support()
-                            .role(Role::Alert)
-                            .aria_label(problem.clone())
-                            .child(Alert::new("draft-problem-alert", AlertVariant::Destructive, problem))
-                    })),
+                    .children(
+                        self.problem(cx)
+                            .map(|problem| super::start::start_problem("draft-problem", problem)),
+                    ),
             )
     }
 }

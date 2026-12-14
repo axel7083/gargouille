@@ -42,6 +42,7 @@ pub struct SessionSetting {
     icon: IconName,
     value: SharedString,
     choices: Option<Choices>,
+    disabled: Option<SharedString>,
     default_open: bool,
 }
 
@@ -59,6 +60,7 @@ impl SessionSetting {
             icon,
             value: value.into(),
             choices: None,
+            disabled: None,
             default_open: false,
         }
     }
@@ -93,6 +95,17 @@ impl SessionSetting {
         content: impl Fn(&mut Window, &mut App) -> SearchList + 'static,
     ) -> Self {
         self.choices = Some(Choices::Search(list.clone(), Rc::new(content)));
+        self
+    }
+
+    /// Off for `reason` ("Can't be changed while the session starts"): drawn dimmed, it opens
+    /// nothing (a click, Enter, Space), its tooltip says why. As the
+    /// [APG](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#focusabilityofdisabledcontrols)
+    /// allows a control off for a reason, it stays a tab stop, said disabled, the reason its
+    /// description ([#723](https://github.com/axel7083/gargouille/issues/723)'s rule).
+    #[must_use]
+    pub fn disabled(mut self, reason: impl Into<SharedString>) -> Self {
+        self.disabled = Some(reason.into());
         self
     }
 
@@ -200,16 +213,20 @@ fn room(placed: Option<Bounds<Pixels>>, window: &Window) -> Pixels {
 
 impl RenderOnce for SessionSetting {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let off = self.disabled.is_some();
+        // Its tooltip is its description too: the reason, while it is off.
         let trigger = Button::new(self.id.clone(), self.value.clone())
             .leading_icon(self.icon)
             .variant(ButtonVariant::Ghost)
             .size(ControlSize::Sm)
             .accessible_name(format!("{}: {}", self.name, self.value))
-            .tooltip(self.value)
+            .tooltip(self.disabled.unwrap_or(self.value))
+            .disabled(off)
             .cut_in_middle(Width::RowTitle)
             .min_w_0();
         let name = self.name.clone();
         let mut placed = None;
+        // Off, its button opens nothing, its caret kept: nothing moves as it is turned off.
         let choices = match self.choices {
             Some(Choices::Search(list, content)) => {
                 let (popover, at) =

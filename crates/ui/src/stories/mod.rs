@@ -91,6 +91,14 @@ pub enum Rest {
 /// the tooltip delay. Every other story has the pointer outside.
 const POINTERS: &[(&str, Pointer)] = &[
     (
+        "conversation-start-settings-disabled",
+        Pointer {
+            id: "start-worktree",
+            part: None,
+            rest: Rest::PastTooltipDelay,
+        },
+    ),
+    (
         "list-box-scrollbar-hover",
         Pointer {
             id: "scrollbar-probe",

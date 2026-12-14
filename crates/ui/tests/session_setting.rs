@@ -334,3 +334,80 @@ fn in_a_low_window_the_popover_stays_in_it(cx: &mut TestAppContext) {
         assert!(popup.bottom() <= height, "its count in sight: {popup:?} in {height:?}");
     });
 }
+
+const STARTING: &str = "Can't be changed while the session starts";
+
+/// Two settings of a session that is starting: a menu and a search, both off for a reason.
+struct Starting {
+    list: Entity<SearchListState>,
+}
+
+impl Render for Starting {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let list = self.list.clone();
+        div()
+            .size_full()
+            .flex()
+            .child(
+                SessionSetting::new("worktree", "Worktree", IconName::GitBranch, "New worktree")
+                    .menu(|_, _| gargouille_ui::Menu::new().item(gargouille_ui::MenuItem::new("Local")))
+                    .disabled(STARTING),
+            )
+            .child(
+                SessionSetting::new("place", "Where it runs", IconName::Folder, "kubernetes-sigs/kind")
+                    .search(&self.list, move |_, _| {
+                        SearchList::new("places", &list, labels()).rows([SearchListRow::new("Scratch folder")])
+                    })
+                    .disabled(STARTING),
+            )
+    }
+}
+
+#[gpui_kit::test]
+fn a_disabled_setting_says_why_and_opens_nothing(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| Starting {
+        list: cx.new(|cx| SearchListState::new("Find a repository", window, cx)),
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let opened = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            !window.find_all_by_role(Role::Menu).is_empty() || !window.find_all_by_role(Role::ListBoxOption).is_empty()
+        })
+    };
+    for (id, name) in [
+        ("worktree", "Worktree: New worktree"),
+        ("place", "Where it runs: kubernetes-sigs/kind"),
+    ] {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let button = window.find(id);
+            assert_eq!(button.role(), Some(Role::Button));
+            assert_eq!(button.label(), Some(name), "named as before");
+            assert_eq!(button.disabled(), Some(true), "said disabled");
+            assert_eq!(button.description(), Some(STARTING), "and why");
+        });
+        let at = cx.update(|window, _| window.find(id).bounds().center());
+        cx.simulate_click(at, gpui_kit::Modifiers::none());
+        cx.run_until_parked();
+        assert!(!opened(cx), "a click on {id} opens nothing");
+    }
+    // gpui-kit's disabled button is no tab stop: Tab passes them by, so no key reaches them
+    // (#723 keeps them focusable once gpui-kit can).
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for id in ["worktree", "place"] {
+            assert_ne!(window.find(id).focused(), Some(true), "Tab passes {id} by");
+        }
+    });
+    gargouille_ui::test_support::press(cx, "enter");
+    cx.run_until_parked();
+    assert!(!opened(cx), "Enter opens nothing");
+}

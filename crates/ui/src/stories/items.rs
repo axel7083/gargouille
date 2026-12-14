@@ -32,6 +32,7 @@ pub(super) fn stories() -> Vec<Story> {
     stories.extend(agent_stories());
     stories.extend(turn_stories());
     stories.extend(composer_stories());
+    stories.extend(background_stories());
     stories.extend(composer_sending_stories());
     stories
 }
@@ -850,6 +851,17 @@ fn background_tasks_folded(window: &mut Window, cx: &mut App) -> AnyElement {
         .gap(Space::Xs)
         .child(background(false, None))
         .child(Composer::new("background-box", &state, "Message to Claude", "Send", "Stop").agent(agent_menu()))
+        .into_any_element()
+}
+
+/// Open, the pointer on its header's band: the band inset in the card as far from each edge.
+fn background_tasks_hover(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(background(true, None))
         .into_any_element()
 }
 
@@ -1769,24 +1781,6 @@ fn composer_stories() -> Vec<Story> {
             render: context_usage,
         },
         Story {
-            component: "BackgroundTasks",
-            name: "background-tasks",
-            size: size(rems(48.), rems(14.)),
-            render: background_tasks_folded,
-        },
-        Story {
-            component: "BackgroundTask",
-            name: "background-tasks-open",
-            size: size(rems(48.), rems(22.)),
-            render: background_tasks_open,
-        },
-        Story {
-            component: "BackgroundTask",
-            name: "background-tasks-stopping",
-            size: size(rems(48.), rems(16.)),
-            render: background_tasks_stopping,
-        },
-        Story {
             component: "ConversationStart",
             name: "conversation-start",
             size: size(rems(48.), rems(18.)),
@@ -1815,6 +1809,36 @@ fn composer_stories() -> Vec<Story> {
             name: "composer-states",
             size: size(rems(48.), rems(22.)),
             render: composer_states,
+        },
+    ]
+}
+
+/// A session's background work, on its card above the composer.
+fn background_stories() -> Vec<Story> {
+    vec![
+        Story {
+            component: "BackgroundTasks",
+            name: "background-tasks",
+            size: size(rems(48.), rems(14.)),
+            render: background_tasks_folded,
+        },
+        Story {
+            component: "BackgroundTask",
+            name: "background-tasks-open",
+            size: size(rems(48.), rems(22.)),
+            render: background_tasks_open,
+        },
+        Story {
+            component: "BackgroundTask",
+            name: "background-tasks-stopping",
+            size: size(rems(48.), rems(16.)),
+            render: background_tasks_stopping,
+        },
+        Story {
+            component: "BackgroundTasks",
+            name: "background-tasks-hover",
+            size: size(rems(48.), rems(16.)),
+            render: background_tasks_hover,
         },
     ]
 }

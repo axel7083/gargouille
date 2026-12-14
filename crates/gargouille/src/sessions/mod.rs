@@ -24,7 +24,9 @@ mod workplace;
 use std::sync::Arc;
 
 use gargouille_engine::{AgentFailure, Engine, Error};
-use gargouille_model::agent::{ConfiguredAgent, SessionKey, SessionState, SessionStatus, StopReason, UnsavedWork};
+use gargouille_model::agent::{
+    BackgroundWork, ConfiguredAgent, SessionKey, SessionState, SessionStatus, StopReason, SubagentState, UnsavedWork,
+};
 use gargouille_model::{ItemKey, ItemState, ItemType, SourceIdentity};
 use gargouille_ui::{
     AgentState, AlertDialog, AlertVariant, Dialog, Empty, Field, Form, GroupedList, IconName, Input, InputState,
@@ -43,7 +45,7 @@ pub use self::links::{Linked, Listed, Margin, OpenHandler};
 pub use self::panel::{SessionPanel, SessionView};
 pub(crate) use self::start::{Reads, conversation_start, start_column, start_problem, start_status};
 pub(crate) use self::workplace::{Chose, ItemAbout, WhereItRuns, WorkIn, item_about, workplace_of};
-use crate::state::{Bridge, SessionList, SessionRow};
+use crate::state::{Bridge, SessionList, SessionModel, SessionRow};
 use crate::text;
 
 /// What can be done to a session, from its tab or its row.
@@ -97,6 +99,50 @@ pub fn agent_state(status: SessionStatus, state: Option<&SessionState>, unread: 
         );
     }
     (state, label)
+}
+
+/// What a tab showing `session` says of its agent, in a dot and words: it waits for the user
+/// (a permission or a question of it, or of one of its sub-agents, is open), or it works (its
+/// turn runs, or work of it runs in the background: what its agent lists, and its sub-agents
+/// running that the list does not name); otherwise nothing.
+#[must_use]
+pub fn tab_status(session: &SessionModel) -> Option<(AgentState, SharedString)> {
+    if session
+        .summary()
+        .is_none_or(|summary| summary.status != SessionStatus::Open)
+    {
+        return None;
+    }
+    let subagents = session.subagents().unwrap_or_default();
+    let subagent_in = |state: fn(&SubagentState) -> bool| {
+        subagents.iter().filter(move |subagent| {
+            subagent
+                .subagent
+                .as_ref()
+                .and_then(|subagent| subagent.state.as_ref())
+                .is_some_and(state)
+        })
+    };
+    let asks = matches!(session.state(), Some(SessionState::RequiresAction))
+        || subagent_in(|state| matches!(state, SubagentState::RequiresAction))
+            .next()
+            .is_some();
+    if asks {
+        return Some((AgentState::NeedsYou, text("session.tab.needs_you")));
+    }
+    let listed = session.background().unwrap_or_default();
+    let unlisted = subagent_in(|state| matches!(state, SubagentState::Running))
+        .filter(|subagent| !listed.contains(&BackgroundWork::Subagent(subagent.agent_session.clone())))
+        .count();
+    let background = listed.len() + unlisted;
+    let label = match background {
+        0 if matches!(session.state(), Some(SessionState::Running)) => text("session.tab.working"),
+        0 => return None,
+        count => rust_i18n::t!("session.tab.working_background", count = count)
+            .into_owned()
+            .into(),
+    };
+    Some((AgentState::Working, label))
 }
 
 /// What went wrong with an engine call, as the user is told.

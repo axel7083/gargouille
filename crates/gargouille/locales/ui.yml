@@ -1890,6 +1890,12 @@ session.title.about:
   en: "Work on %{item}"
 session.title.untitled:
   en: "Session %{number}"
+session.tab.needs_you:
+  en: Waiting for you
+session.tab.working:
+  en: Working
+session.tab.working_background:
+  en: "Working · %{count} in the background"
 session.state.needs_you:
   en: Needs you
 session.state.running:

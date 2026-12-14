@@ -243,6 +243,12 @@ fn agent_stories() -> Vec<Story> {
             render: trace,
         },
         Story {
+            component: "Trace",
+            name: "trace-long-commands",
+            size: size(rems(40.), rems(12.)),
+            render: trace_long_commands,
+        },
+        Story {
             component: "Marker",
             name: "markers",
             size: size(rems(36.), rems(13.)),
@@ -1889,6 +1895,36 @@ fn located(mut call: ToolCall, files: &[(&str, Option<u32>)]) -> ToolCall {
             .collect(),
     );
     call
+}
+
+/// A running turn whose commands are far longer than the column: each line one line, cut, the
+/// running one too.
+fn trace_long_commands(_: &mut Window, _: &mut App) -> AnyElement {
+    const COMMAND: &str = "cd ~/worktrees/widget-0; run=$(gh pr checks 285 --repo acme/widget --json name,link \
+        --jq '.[] | select(.name==\"check\").link'); gh run view $run --repo acme/widget --log-failed | head -40";
+    let command = |id: &'static str, status| {
+        let mut command = call(id, ToolKind::Execute, status, COMMAND);
+        command.raw_input = Some(format!(r#"{{"command":{COMMAND:?}}}"#));
+        command
+    };
+    Trace::new("long", "Working · 40s")
+        .running(true)
+        .line(TraceLine::tool_call(
+            "done",
+            &command("done", ToolStatus::Completed),
+            None,
+        ))
+        .line(TraceLine::tool_call(
+            "running",
+            &command("running", ToolStatus::InProgress),
+            None,
+        ))
+        .line(TraceLine::tool_call(
+            "pending",
+            &command("pending", ToolStatus::Pending),
+            None,
+        ))
+        .into_any_element()
 }
 
 fn trace(_: &mut Window, _: &mut App) -> AnyElement {

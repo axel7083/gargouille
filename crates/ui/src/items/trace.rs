@@ -131,8 +131,10 @@ impl RenderOnce for TraceLine {
             LineStatus::Pending | LineStatus::Running | LineStatus::Done => None,
         });
         let title = if self.status == LineStatus::Running {
+            // One line, as every line's title: a long one is cut, never wrapped over the next.
             ShimmerText::new(self.title.clone())
                 .id((self.id.clone(), "title"))
+                .truncate()
                 .into_any_element()
         } else {
             Label::new(self.title.clone())
@@ -156,7 +158,14 @@ impl RenderOnce for TraceLine {
             .rounded(Radius::Md.get(cx))
             .text_color(color)
             .child(Icon::new(icon).text_color(color))
-            .child(div().min_w_0().flex_shrink(1.).child(title))
+            .child(
+                div()
+                    .id((self.id.clone(), "title-room"))
+                    .test_support()
+                    .min_w_0()
+                    .flex_shrink(1.)
+                    .child(title),
+            )
             .children(self.description.map(|description| {
                 Label::secondary(description)
                     .id((self.id.clone(), "description"))
@@ -288,6 +297,7 @@ impl RenderOnce for Trace {
         let summary = if self.running {
             ShimmerText::new(self.summary.clone())
                 .id((self.id.clone(), "summary"))
+                .truncate()
                 .into_any_element()
         } else {
             Label::new(self.summary.clone())

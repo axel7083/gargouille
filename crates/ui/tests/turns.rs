@@ -1,5 +1,6 @@
-//! The parts of an agent's turn fold and unfold on a click, keeping their state; a
-//! conversation's rows (and the button loading earlier ones) are `Conversation::ROW_GAP` apart.
+//! The parts of an agent's turn fold and unfold on a click, keeping their state; a conversation's
+//! rows (and the button loading earlier ones) are `Conversation::ROW_GAP` apart; a line's title,
+//! running or not, keeps to its one line however long, so lines never run over each other.
 
 use gargouille_model::agent::{ToolCall, ToolContent, ToolKind, ToolStatus};
 use gargouille_ui::{Trace, TraceLine};
@@ -461,4 +462,46 @@ fn the_button_says_what_it_was_last_given(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_eq!(window.find(earlier()).label(), Some("Load the messages of last week"));
     });
+}
+
+/// A running turn in a narrow column, a line of it running a command far longer than its row.
+struct LongCommands;
+
+const LONG: &str = "cd /home/user/worktrees/widget-0; run=$(gh pr checks 285 --repo acme/widget --json name,link \
+    --jq '.[] | select(.name==\"check\").link' | sed -E 's#.*/runs/([0-9]+).*#\\1#'); gh run view $run --log-failed";
+
+impl Render for LongCommands {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(gargouille_ui::tokens::Width::ListPane).child(
+            Trace::new("working", "Working")
+                .running(true)
+                .default_open(true)
+                .line(TraceLine::new("done", LONG, gargouille_ui::LineStatus::Done))
+                .line(TraceLine::new("running", LONG, gargouille_ui::LineStatus::Running))
+                .line(TraceLine::new("pending", LONG, gargouille_ui::LineStatus::Pending)),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_long_title_keeps_to_its_line_running_or_not(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| LongCommands);
+    for motion in [false, true] {
+        cx.update(|window, cx| {
+            cx.set_reduce_motion(!motion);
+            window.render_frame(cx);
+            for line in ["done", "running", "pending"] {
+                let row = window.find((ElementId::from(line), "row")).bounds();
+                let title = window.find((ElementId::from(line), "title-room")).bounds();
+                assert!(
+                    title.top() >= row.top() && title.bottom() <= row.bottom(),
+                    "{line} (motion {motion}): its title {title:?} stays in its row {row:?}"
+                );
+            }
+        });
+    }
 }

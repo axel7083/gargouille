@@ -44,13 +44,13 @@ const PERSON: &str = "person:";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Person {
     /// Their handle (`ada`), shown after an `@`; none when the source has only an id no one
-    /// reads (a Jira Cloud account's).
+    /// reads (an account id).
     pub handle: Option<SharedString>,
     /// Their name.
     pub name: SharedString,
-    /// What a comment writes to mention them, as the source reads it once posted: `@ada` on
-    /// GitHub and GitLab, `[~accountid:…]` on Jira Cloud, `[~name]` on Jira Server. It tells
-    /// people apart: two with the same mention are one.
+    /// What a comment writes to mention them, as their source reads it once posted: `@ada`, or
+    /// a mention by name or account id in the source's own markup (`[~ada]`). It tells people
+    /// apart: two with the same mention are one.
     pub mention: SharedString,
     /// Their picture, a file on this computer: see [`Avatar::src`].
     pub avatar: Option<std::sync::Arc<std::path::Path>>,
@@ -106,10 +106,12 @@ impl Person {
 pub enum CommentEditorEvent {
     /// Post this comment: its Markdown, people as their mention, items as their reference.
     Submit(String),
-    /// What is typed after an `@`, each time it changes (empty right after the `@`): the owner
-    /// can look for people ([`CommentEditorState::searching`], then
-    /// [`CommentEditorState::found`]). `None` once there is no `@` to look for anymore: the
-    /// `@` picked, left, or its list closed.
+    /// What is typed after an `@`, each time it changes, on every key (empty right after the
+    /// `@`): the owner can look for people. It says it looks at once, in its handler
+    /// ([`CommentEditorState::searching`]), so the searching row never drops out between keys;
+    /// it paces its own requests (a debounce), then gives what it found
+    /// ([`CommentEditorState::found`]). `None` once there is no `@` to look for anymore: the `@`
+    /// picked, its list closed (Escape, a click away), the field left, or the caret out of it.
     Mention(Option<String>),
 }
 
@@ -139,6 +141,8 @@ impl Choices {
 /// The `@` being typed, as told to the owner, and what the owner found for it.
 #[derive(Debug, Clone, Default)]
 struct Mention {
+    /// Where the `@` is in the text.
+    at: usize,
     /// What follows the `@`.
     query: String,
     /// What the searching row says, while the owner looks.
@@ -156,10 +160,12 @@ pub struct CommentEditorState {
     open: Option<(Typeahead, Choices)>,
     /// The `@` being typed, once told to the owner.
     mention: Option<Mention>,
+    /// Where the caret was when the list was last offered: a move of it alone offers again.
+    cursor: usize,
     /// Whether the user closed the list (Escape, a click away) since the last edit: new people
     /// do not open it again.
     dismissed: bool,
-    _input: Subscription,
+    _input: [Subscription; 3],
 }
 
 impl EventEmitter<CommentEditorEvent> for CommentEditorState {}
@@ -174,15 +180,28 @@ impl CommentEditorState {
                 .autocorrect(true)
                 .placeholder(placeholder)
         });
-        let subscription = cx.subscribe_in(&input, window, Self::on_input);
+        let events = cx.subscribe_in(&input, window, Self::on_input);
+        // The input tells no move of its caret but by redrawing: one that leaves the `@` (or comes
+        // back to its end) offers again.
+        let caret = cx.observe(&input, |editor, input, cx| {
+            if input.read(cx).cursor() != editor.cursor && !editor.dismissed {
+                editor.offer(cx);
+            }
+        });
+        // Leaving the field ends the `@`, as a click away does.
+        let focus = input.read(cx).focus_handle(cx);
+        let left = cx.on_focus_out(&focus, window, |editor, _, _, cx| {
+            editor.close(cx);
+        });
         Self {
             input,
             home: None,
             people: Vec::new(),
             open: None,
             mention: None,
+            cursor: 0,
             dismissed: false,
-            _input: subscription,
+            _input: [events, caret, left],
         }
     }
 
@@ -210,7 +229,8 @@ impl CommentEditorState {
 
     /// The owner looks for people for `query`, what follows the `@` being typed: the list shows
     /// a row saying `text` ("Searching…") under the people it has, and opens for it if it had
-    /// none. Ignored when `query` is no longer what follows the `@`.
+    /// none. Ignored when `query` is no longer what follows the `@`. Called at once on each
+    /// [`CommentEditorEvent::Mention`], before the owner paces its request.
     pub fn searching(&mut self, query: &str, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         if let Some(mention) = self.mention.as_mut().filter(|mention| mention.query == query) {
             mention.searching = Some(text.into());
@@ -288,17 +308,35 @@ impl CommentEditorState {
         }
     }
 
-    /// Tells the owner what follows the `@` now (`None`: no `@`), when it changed; what was found
-    /// for another text is forgotten.
-    fn tell(&mut self, query: Option<&str>, cx: &mut Context<Self>) {
-        if self.mention.as_ref().map(|mention| mention.query.as_str()) == query {
+    /// Tells the owner what follows the `@` at `at` now (`None`: no `@`), when it changed. While
+    /// the text after the same `@` only grows, the people found for it that still match stay
+    /// until the owner's answer for the new text; otherwise what was found is forgotten.
+    fn tell(&mut self, mention: Option<(usize, &str)>, cx: &mut Context<Self>) {
+        let was = self.mention.take();
+        if let Some((at, query)) = mention
+            && let Some(was) = was.as_ref().filter(|was| was.at == at && was.query == query)
+        {
+            self.mention = Some(was.clone());
             return;
         }
-        self.mention = query.map(|query| Mention {
-            query: query.to_owned(),
-            ..Mention::default()
+        if was.is_none() && mention.is_none() {
+            return;
+        }
+        self.mention = mention.map(|(at, query)| {
+            let lower = query.to_lowercase();
+            let found = was
+                .filter(|was| was.at == at && query.starts_with(&was.query))
+                .map_or_else(Vec::new, |was| {
+                    was.found.into_iter().filter(|person| person.matches(&lower)).collect()
+                });
+            Mention {
+                at,
+                query: query.to_owned(),
+                searching: None,
+                found,
+            }
         });
-        cx.emit(CommentEditorEvent::Mention(query.map(str::to_owned)));
+        cx.emit(CommentEditorEvent::Mention(mention.map(|(_, query)| query.to_owned())));
     }
 
     /// Opens the list of the trigger before the cursor, if any, with what it offers now; closes
@@ -308,12 +346,13 @@ impl CommentEditorState {
             let input = self.input.read(cx);
             (input.value(), input.cursor())
         };
+        self.cursor = cursor;
         let found = Typeahead::find(&text, cursor, &TRIGGERS);
         self.tell(
             found
                 .as_ref()
                 .filter(|(typeahead, _)| typeahead.trigger.character == '@')
-                .map(|(_, query)| *query),
+                .map(|(typeahead, query)| (typeahead.range.start, *query)),
             cx,
         );
         // The person selected, while the same `@` stays open.

@@ -622,6 +622,121 @@ fn a_person_is_inserted_as_their_mention_and_shown_by_name(cx: &mut TestAppConte
     );
 }
 
+#[gpui_kit::test]
+fn people_found_stay_while_the_text_after_at_grows(cx: &mut TestAppContext) {
+    let (discussion, cx) = discussion(cx, vec![Person::new("grace", "Grace Hopper")]);
+    let editor = editor_of(&discussion, cx);
+    cx.simulate_input("@gr");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.found(
+                "gr",
+                vec![
+                    Person::new("gregory", "Gregory House"),
+                    Person::new("grant", "Grant Imahara"),
+                ],
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    assert_eq!(offered(cx).1.as_deref(), Some("@gregory"));
+
+    // The owner's search for "gre" is on its way: those found for "gr" that still match stay.
+    cx.simulate_input("e");
+    cx.run_until_parked();
+    let (names, selected) = offered(cx);
+    assert_eq!(names, ["@gregory"], "still matching, until the new answer");
+    assert_eq!(selected.as_deref(), Some("@gregory"));
+    cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.found("gre", vec![Person::new("greta", "Greta Garbo")], cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(offered(cx).0, ["@greta"], "the new answer replaces them");
+
+    // A shorter text is another search: nothing kept.
+    cx.simulate_keystrokes("backspace");
+    cx.run_until_parked();
+    assert_eq!(offered(cx).0, ["@grace"]);
+}
+
+#[gpui_kit::test]
+fn the_searching_row_is_outside_the_list_and_its_scroll(cx: &mut TestAppContext) {
+    let many: Vec<Person> = (0..12)
+        .map(|index| Person::new(format!("ada{index}"), format!("Ada {index}")))
+        .collect();
+    let (discussion, cx) = discussion(cx, many.clone());
+    let editor = editor_of(&discussion, cx);
+    cx.simulate_input("@ada");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.found("ada", many[6..].to_vec(), cx);
+            editor.searching("ada", "Searching…", cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(offered(cx).0.len(), 12, "more than the list shows at once");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let lists = window.find_all_by_role(gpui_kit::Role::ListBox);
+        assert_eq!(lists.len(), 1);
+        let list = lists[0].clone();
+        let status = window
+            .find_all_by_role(gpui_kit::Role::Status)
+            .into_iter()
+            .find(|status| status.label() == Some("Searching…"))
+            .expect("the searching row");
+        let list_id = list.path().last().expect("the list's id").clone();
+        assert!(
+            !status.path().contains(&list_id),
+            "a status is no option of the list box"
+        );
+        assert!(
+            status.bounds().top() >= list.bounds().bottom(),
+            "under the choices, in sight however they scroll: {:?} under {:?}",
+            status.bounds(),
+            list.bounds()
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn leaving_the_at_by_the_caret_or_the_field_ends_it(cx: &mut TestAppContext) {
+    let (discussion, cx) = discussion(cx, vec![Person::new("grace", "Grace Hopper")]);
+    // Focus events are told only in the active window.
+    cx.update(|window, _| window.activate_window());
+    let editor = editor_of(&discussion, cx);
+    let asked = |cx: &mut VisualTestContext| cx.read(|cx| discussion.read(cx).asked.clone());
+    cx.simulate_input("cc @gr");
+    cx.run_until_parked();
+    assert!(cx.read(|cx| editor.read(cx).is_choosing()));
+
+    cx.simulate_keystrokes("left left left left");
+    cx.run_until_parked();
+    assert_eq!(asked(cx).last(), Some(&None), "the caret left the @");
+    assert!(!cx.read(|cx| editor.read(cx).is_choosing()), "and its list closed");
+    cx.simulate_keystrokes("end");
+    cx.run_until_parked();
+    assert_eq!(
+        asked(cx).last(),
+        Some(&Some("gr".to_owned())),
+        "back at its end, the @ is looked for again"
+    );
+    assert!(cx.read(|cx| editor.read(cx).is_choosing()));
+
+    // The focus moves on, to the Comment button.
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.run_until_parked();
+    assert_eq!(asked(cx).last(), Some(&None), "leaving the field ends it");
+    assert!(!cx.read(|cx| editor.read(cx).is_choosing()));
+}
+
 struct Row;
 
 impl Render for Row {

@@ -17,7 +17,7 @@ pub use field::{Field, FieldRow, Form, FormSection};
 pub(crate) use key_value::NoteLine;
 pub use key_value::{KeyValueList, KeyValueRow};
 pub use lazy_select::{LazyOptions, LazySelectEvent, LazySelectState};
-pub(crate) use search_list::waiting_note;
+pub(crate) use search_list::waiting_status;
 pub use search_list::{
     SearchList, SearchListEvent, SearchListLabels, SearchListRow, SearchListSection, SearchListState,
 };

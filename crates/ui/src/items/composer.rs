@@ -102,7 +102,8 @@ pub enum ComposerEvent {
     /// an owner that refuses it (an attachment that can't go, a turn running) does nothing, and
     /// the text, its mentions and what is attached stay as they were.
     Send(Prompt),
-    /// Stop the running turn.
+    /// Stop the running turn, or what its owner does when it can be stopped
+    /// ([`ComposerStatus::stoppable`]).
     Stop,
     /// Attach these: pasted or dropped, in order.
     Attach(Vec<Attached>),
@@ -305,7 +306,7 @@ impl ComposerState {
         self.changed(window, cx);
     }
 
-    /// Asks to stop the running turn.
+    /// Asks to stop the running turn, or the owner's stoppable progress.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         cx.emit(ComposerEvent::Stop);
     }
@@ -490,8 +491,16 @@ pub enum ComposerStatus {
     /// says so, and nothing is sent before it is answered (Send and Enter do nothing).
     Waiting(SharedString),
     /// Something its owner does before a message can go ("Starting the session…"): said with a
-    /// spinner, quietly; Send and Enter do nothing, and there is nothing to stop.
-    Progress(SharedString),
+    /// spinner, quietly; Send and Enter do nothing. With `stop` ("Stop cloning"), it can be
+    /// stopped: Stop, named so, takes Send's place, and a click, Enter or Space on it, or
+    /// Escape, tells the owner ([`ComposerEvent::Stop`]), as for a turn. Built with
+    /// [`progress`](Self::progress) or [`stoppable`](Self::stoppable).
+    Progress {
+        /// What the owner does.
+        text: SharedString,
+        /// Stop's name, when it can be stopped.
+        stop: Option<SharedString>,
+    },
     /// The agent cannot be written to: why, and what fixes it (sign in, open settings).
     Unavailable {
         /// Why.
@@ -501,13 +510,36 @@ pub enum ComposerStatus {
     },
 }
 
+impl ComposerStatus {
+    /// Its owner does `text` before a message can go, nothing to stop.
+    pub fn progress(text: impl Into<SharedString>) -> Self {
+        Self::Progress {
+            text: text.into(),
+            stop: None,
+        }
+    }
+
+    /// Its owner does `text` before a message can go, and it can be stopped with Stop, named
+    /// `stop` ("Stop cloning").
+    pub fn stoppable(text: impl Into<SharedString>, stop: impl Into<SharedString>) -> Self {
+        Self::Progress {
+            text: text.into(),
+            stop: Some(stop.into()),
+        }
+    }
+}
+
 impl std::fmt::Debug for ComposerStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Ready => f.write_str("Ready"),
             Self::Working => f.write_str("Working"),
             Self::Waiting(text) => f.debug_tuple("Waiting").field(text).finish(),
-            Self::Progress(text) => f.debug_tuple("Progress").field(text).finish(),
+            Self::Progress { text, stop } => f
+                .debug_struct("Progress")
+                .field("text", text)
+                .field("stop", stop)
+                .finish(),
             Self::Unavailable { reason, .. } => f
                 .debug_struct("Unavailable")
                 .field("reason", reason)
@@ -518,8 +550,9 @@ impl std::fmt::Debug for ComposerStatus {
 
 /// Where the user writes to the agent: several lines that grow (Enter sends, Shift+Enter starts a
 /// line), items mentioned inline (`@` lists them; a reference typed in full becomes one), what is
-/// attached, the agent, and send, or stop while the agent works. Up writes the last message
-/// again; Escape closes the list, or stops the turn.
+/// attached, the agent, and send, or stop while the agent works or its owner's progress can be
+/// stopped. Up writes the last message again; Escape closes the list, or stops the turn or that
+/// progress.
 ///
 /// Follows the prompt input of [shadcn-svelte's AI elements](https://www.shadcn-svelte.com/docs/components).
 #[derive(IntoElement)]
@@ -725,6 +758,11 @@ impl RenderOnce for Composer {
         let unavailable = matches!(self.status, ComposerStatus::Unavailable { .. });
         let turn = Turn::of(&self.status);
         let working = turn == Turn::Working;
+        // What Stop is named: what the owner does, when it is what stops.
+        let stop = match &self.status {
+            ComposerStatus::Progress { stop: Some(stop), .. } => stop.clone(),
+            _ => self.stop.clone(),
+        };
 
         let focus = input.read(cx).focus_handle(cx);
         // An attachment goes with the message, blank text or not; an item it is about doesn't.
@@ -762,7 +800,7 @@ impl RenderOnce for Composer {
                 explaining,
             },
             self.send,
-            self.stop,
+            stop,
             window,
             cx,
         );
@@ -942,7 +980,7 @@ fn waiting_line(id: &ElementId, text: SharedString, color: Hsla) -> Div {
 fn status_line(id: &ElementId, status: ComposerStatus, (warning, muted): (Hsla, Hsla)) -> Option<Div> {
     match status {
         ComposerStatus::Waiting(text) => Some(waiting_line(id, text, warning)),
-        ComposerStatus::Progress(text) => Some(progress_line(id, text, muted)),
+        ComposerStatus::Progress { text, .. } => Some(progress_line(id, text, muted)),
         _ => None,
     }
 }
@@ -1011,7 +1049,8 @@ impl Turn {
     fn of(status: &ComposerStatus) -> Self {
         match status {
             ComposerStatus::Ready => Self::Ready,
-            ComposerStatus::Working => Self::Working,
+            // What the owner does can be stopped, as a turn.
+            ComposerStatus::Working | ComposerStatus::Progress { stop: Some(_), .. } => Self::Working,
             _ => Self::Busy,
         }
     }

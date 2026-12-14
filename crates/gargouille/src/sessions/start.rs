@@ -104,17 +104,13 @@ pub(crate) fn start_column(id: &'static str, leads: Vec<AnyElement>, start: Conv
 /// (a first message waiting for it), the one cloned, the session starting, or ready.
 pub(crate) fn start_status(looking_for: Option<&str>, cloning: Option<&str>, starting: bool) -> ComposerStatus {
     match (looking_for, cloning) {
-        (_, Some(repository)) => ComposerStatus::Progress(
-            rust_i18n::t!("session.draft.cloning", repository = repository)
-                .into_owned()
-                .into(),
-        ),
-        (Some(repository), None) if starting => ComposerStatus::Progress(
-            rust_i18n::t!("session.draft.looking_for", repository = repository)
-                .into_owned()
-                .into(),
-        ),
-        (_, None) if starting => ComposerStatus::Progress(text("session.draft.starting")),
+        (_, Some(repository)) => {
+            ComposerStatus::progress(rust_i18n::t!("session.draft.cloning", repository = repository).into_owned())
+        }
+        (Some(repository), None) if starting => {
+            ComposerStatus::progress(rust_i18n::t!("session.draft.looking_for", repository = repository).into_owned())
+        }
+        (_, None) if starting => ComposerStatus::progress(text("session.draft.starting")),
         _ => ComposerStatus::Ready,
     }
 }

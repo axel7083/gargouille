@@ -25,6 +25,7 @@ pub struct ItemMark {
     source: SourceIdentity,
     beside: bool,
     backdrop: Option<Hsla>,
+    label: Option<(ElementId, SharedString)>,
 }
 
 impl ItemMark {
@@ -37,7 +38,22 @@ impl ItemMark {
             source,
             beside: false,
             backdrop: None,
+            label: None,
         }
+    }
+
+    /// Names it `label`, its kind and state ("Open pull request"), with the element id `id`: an
+    /// image of that name, the name in a tooltip on hover. Where nothing beside it says the
+    /// state (an item's head), its colour and its name do. Without one it is decoration.
+    #[must_use]
+    pub fn label(mut self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        self.label = Some((id.into(), label.into()));
+        self
+    }
+
+    /// Its name ([`ItemMark::label`]), if it has one: what a head that leaves it out says instead.
+    pub(crate) fn name(&self) -> Option<&SharedString> {
+        self.label.as_ref().map(|(_, label)| label)
     }
 
     /// The colour of what it sits on when not the island (a row selected): the disc under its
@@ -58,7 +74,17 @@ impl ItemMark {
 }
 
 impl RenderOnce for ItemMark {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        match self.label.take() {
+            Some((id, label)) => super::icon::named(id, label, self.drawn(cx)),
+            None => self.drawn(cx),
+        }
+    }
+}
+
+impl ItemMark {
+    /// Its icon and its source's mark.
+    fn drawn(self, cx: &App) -> AnyElement {
         let surfaces = cx.surfaces();
         let color = source_color(&self.source, cx);
         let mark = Icon::new(super::source::Mark(source_mark(&self.source)))

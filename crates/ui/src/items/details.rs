@@ -19,8 +19,9 @@ use crate::{Avatar, Collapsible, Item, ItemGroup, ItemSize, Label, Menu, TextLin
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 
-/// The head of an item's details: its mark and reference, its state, then its title, who
-/// opened it and when, its labels, and what to do with it.
+/// The head of an item's details: its mark and reference, then its title, who opened it and
+/// when, its labels, and what to do with it. Its state is its mark's colour, said by the mark's
+/// name and tooltip ([`ItemMark::label`]): no word beside it.
 ///
 /// Its reference is a [`TextLink`]: a click opens the item, a right click its menu. The tools
 /// at the end of the first line (open in the browser, more) are the caller's ghost buttons.
@@ -33,7 +34,6 @@ pub struct ItemHeader {
     mark: ItemMark,
     reference: SharedString,
     title: SharedString,
-    state: Option<AnyElement>,
     byline: Option<AnyElement>,
     author: Option<(SharedString, Option<std::sync::Arc<std::path::Path>>)>,
     labels: Vec<AnyElement>,
@@ -58,7 +58,6 @@ impl ItemHeader {
             mark,
             reference: reference.into(),
             title: title.into(),
-            state: None,
             byline: None,
             author: None,
             labels: Vec::new(),
@@ -68,14 +67,6 @@ impl ItemHeader {
             menu: None,
             reference_shown: true,
         }
-    }
-
-    /// Its state in a word, after the reference: a [`StateTag`](crate::StateTag). Leave it out
-    /// where the mark's colour says it already.
-    #[must_use]
-    pub fn state(mut self, state: impl IntoElement) -> Self {
-        self.state = Some(state.into_any_element());
-        self
     }
 
     /// Who opened it, what it wants and when, under the title: text and [`TextLink`]s for the
@@ -120,7 +111,7 @@ impl ItemHeader {
     }
 
     /// Leaves its mark and reference line out, where a list right above shows the item chosen:
-    /// its title comes first, its state and tools at the end of the title's first line. Its
+    /// its title comes first, its tools at the end of the title's first line. Its
     /// accessible name still says the reference, after the title.
     #[must_use]
     pub fn without_reference(mut self) -> Self {
@@ -181,7 +172,6 @@ impl RenderOnce for ItemHeader {
                 .min_h(ControlSize::Sm.height())
                 .child(self.mark)
                 .child(reference)
-                .children(self.state)
                 .child(div().flex_1())
                 .child(tools);
             (
@@ -189,18 +179,21 @@ impl RenderOnce for ItemHeader {
                 div().flex().flex_col().gap(Space::Xs).child(line).child(title),
             )
         } else {
-            // The title first; its state and the tools at the end of its first line, centred on it.
+            // The title first; the tools at the end of its first line, centred on it.
             let kept = div()
                 .flex_shrink_0()
                 .h(Typography::Lg.line_height())
                 .flex()
                 .items_center()
                 .gap(Space::Sm)
-                .children(self.state)
                 .child(tools);
             (
-                // As every item of the kit says itself: its reference first, then its title.
-                format!("{}, {}", self.reference, self.title).into(),
+                // As every item of the kit says itself: its reference first, then its title; its
+                // mark not drawn, its state after them.
+                match self.mark.name() {
+                    Some(state) => format!("{}, {}, {state}", self.reference, self.title).into(),
+                    None => format!("{}, {}", self.reference, self.title).into(),
+                },
                 div()
                     .flex()
                     .items_start()

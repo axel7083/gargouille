@@ -680,6 +680,26 @@ item.more:
   en: "More"
 item.copy_link:
   en: "Copy link"
+item.state_of:
+  en: "%{state} %{kind}"
+item.kind.issue:
+  en: issue
+item.kind.pull_request:
+  en: pull request
+item.kind.merge_request:
+  en: merge request
+item.kind.ticket:
+  en: ticket
+item.kind.discussion:
+  en: discussion
+item.kind.advisory:
+  en: security advisory
+item.kind.release:
+  en: release
+item.kind.milestone:
+  en: milestone
+item.kind.commit:
+  en: commit
 state.open:
   en: Open
 state.draft:

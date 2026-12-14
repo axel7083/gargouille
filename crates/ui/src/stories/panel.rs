@@ -20,7 +20,7 @@ use crate::{
     Avatar, AvatarGroup, Button, ButtonVariant, CheckRow, CheckState, Collapsible, Comment, CommentEditor,
     CommentEditorState, DescriptionList, DropdownMenu, IconName, Item, ItemGroup, ItemHeader, ItemMark, ItemSize,
     ItemVariant, Label, LabelTag, LinkedItem, LinkedItems, Markdown, Menu, MenuItem, MergeBox, Person, RelativeTime,
-    ReviewState, Reviewer, Segment, StateTag, Tag, TagVariant, TextLink, TimelineEvent,
+    ReviewState, Reviewer, Segment, Tag, TagVariant, TextLink, TimelineEvent,
 };
 
 #[expect(clippy::too_many_lines, reason = "one entry per story, read top to bottom")]
@@ -53,6 +53,12 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             component: "ItemHeader",
             name: "item-headers",
+            size: size(rems(32.), rems(22.)),
+            render: item_headers,
+        },
+        Story {
+            component: "ItemHeader",
+            name: "item-header-state-tooltip",
             size: size(rems(32.), rems(22.)),
             render: item_headers,
         },
@@ -385,7 +391,7 @@ fn item_header_author_avatar(_: &mut Window, _: &mut App) -> AnyElement {
 }
 
 /// The same item's header with its reference line, then without it, as under a Linked list
-/// that shows it already: the title first, its state and tools at the end of its first line. Real
+/// that shows it already: the title first, its tools at the end of its first line. Real
 /// public pull requests of podman-desktop: a long title with its byline and label, as in a
 /// session's margin, and a title that fits on one line.
 fn item_header_without_reference(_: &mut Window, _: &mut App) -> AnyElement {
@@ -394,11 +400,11 @@ fn item_header_without_reference(_: &mut Window, _: &mut App) -> AnyElement {
     let header = |[id, state, open, more]: [&'static str; 4], number: u32, title: &'static str| {
         ItemHeader::new(
             id,
-            ItemMark::new(ItemType::PullRequest, ItemState::Merged, samples::GITHUB),
+            ItemMark::new(ItemType::PullRequest, ItemState::Merged, samples::GITHUB)
+                .label(state, "Merged pull request"),
             format!("podman-desktop/podman-desktop#{number}"),
             title,
         )
-        .state(StateTag::new(state, ItemState::Merged, "Merged"))
         .on_reference(|_, _, _| {})
         .context_menu(item_menu)
         .tool(tool(open, IconName::ExternalLink, "Open in browser"))
@@ -465,11 +471,11 @@ fn item_headers(_: &mut Window, _: &mut App) -> AnyElement {
         .child(
             ItemHeader::new(
                 "header-pr",
-                ItemMark::new(ItemType::PullRequest, ItemState::Draft, samples::GITHUB),
+                ItemMark::new(ItemType::PullRequest, ItemState::Draft, samples::GITHUB)
+                    .label("header-pr-state", "Draft pull request"),
                 "acme/widget#42",
                 "Add a cache in front of the notifications reader",
             )
-            .state(StateTag::new("header-pr-state", ItemState::Draft, "Draft"))
             .on_reference(|_, _, _| {})
             .context_menu(item_menu)
             .tool(tool("header-pr-open", IconName::ExternalLink, "Open in browser"))
@@ -500,11 +506,11 @@ fn item_headers(_: &mut Window, _: &mut App) -> AnyElement {
         .child(
             ItemHeader::new(
                 "header-ticket",
-                ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA),
+                ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA)
+                    .label("header-ticket-state", "In progress ticket"),
                 "KEY-1288",
                 "Release the extension for the 1.3 stream",
             )
-            .state(StateTag::new("header-ticket-state", ItemState::Open, "In progress"))
             .on_reference(|_, _, _| {})
             .tool(tool("header-ticket-open", IconName::ExternalLink, "Open in browser"))
             .byline(

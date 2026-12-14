@@ -17,7 +17,7 @@ use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
     Alert, AlertDialog, AlertVariant, Brief, Button, ButtonVariant, Checkbox, CommentEditor, CommentEditorEvent,
     CommentEditorState, Dialog, DropdownMenu, Field, Form, IconName, Input, InputState, ItemHeader, ItemMark, Label,
-    LabelTag, Link, Menu, MenuItem, Person, StateTag, Textarea, TextareaState, WhatWasWrong, WhatWasWrongLabels,
+    LabelTag, Link, Menu, MenuItem, Person, Textarea, TextareaState, WhatWasWrong, WhatWasWrongLabels,
     open_alert_dialog, open_dialog,
 };
 use gpui_kit::Focusable as _;
@@ -278,7 +278,7 @@ struct Shown {
     state: ItemState,
     reference: SharedString,
     title: SharedString,
-    state_word: SharedString,
+    state_label: SharedString,
     /// Its page, when it is on the web.
     url: Option<SharedString>,
     /// Who opened it, and what it wants.
@@ -435,6 +435,13 @@ impl Shown {
         let actions = actions::shown(&view.actions, sections, &context);
         let mut parts = sections::parts(sections, &item.key, &view.folds, engine, &view.avatars, now);
         menus(&mut parts, &view.actions, sections, &reference);
+        let status: Option<SharedString> = sections
+            .iter()
+            .find_map(|section| match section {
+                Section::Facts(facts) => facts.iter().find(|fact| fact.label == "status"),
+                _ => None,
+            })
+            .map(|fact| fact.value.clone().into());
         Self {
             brief: BriefShown::new(view, &actions, now),
             events: events::shown(sections),
@@ -442,17 +449,19 @@ impl Shown {
             state: item.state,
             actions,
             can_be_done: view.actions.contains(&Action::MarkDone),
-            status: sections
-                .iter()
-                .find_map(|section| match section {
-                    Section::Facts(facts) => facts.iter().find(|fact| fact.label == "status"),
-                    _ => None,
-                })
-                .map(|fact| fact.value.clone().into()),
+            status: status.clone(),
             participants: participants(item.author.as_deref().filter(|_| !item.author_is_bot), sections),
             reference: reference.into(),
             title: item.title.clone().into(),
-            state_word: text(&format!("state.{}", item.state.as_str())),
+            // Where it stands in its workflow when its facts say it ("In Progress"): its colour
+            // can't tell those apart. Its state's word otherwise.
+            state_label: rust_i18n::t!(
+                "item.state_of",
+                state = status.unwrap_or_else(|| text(&format!("state.{}", item.state.as_str()))),
+                kind = text(&format!("item.kind.{}", item.item_type.as_str()))
+            )
+            .into_owned()
+            .into(),
             url: sections::web_url(&item.url),
             byline: byline(item.author.as_deref(), sections),
             author: item.author.as_ref().map(|author| {
@@ -1692,7 +1701,11 @@ impl ItemPanel {
         cx: &mut Context<Self>,
     ) -> ItemHeader {
         let preview = self.shows == Shows::PreviewHead;
-        let mark = ItemMark::new(shown.item_type, shown.state, self.source);
+        // Its state is its mark's colour, said by the mark's name and tooltip.
+        let mark = ItemMark::new(shown.item_type, shown.state, self.source).label(
+            if preview { "preview-state" } else { "item-state" },
+            shown.state_label.clone(),
+        );
         let mut header = ItemHeader::new(
             if preview { "preview-header" } else { "item-header" },
             mark,
@@ -1701,10 +1714,6 @@ impl ItemPanel {
         );
         if self.reference_left_out() {
             header = header.without_reference();
-        }
-        // A preview says its state in its byline, as a list row does.
-        if !preview {
-            header = header.state(StateTag::new("item-state", shown.state, shown.state_word.clone()));
         }
         if let Some(handler) = self.on_reference.clone() {
             let key = self.model.read(cx).key().clone();

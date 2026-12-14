@@ -25,7 +25,7 @@ use crate::tokens::{ControlSize, Space};
 use crate::{
     Avatar, AvatarGroup, Button, ButtonVariant, ChangeCounts, CheckState, Collapsible, Comment, DescriptionList,
     DropdownMenu, IconName, ItemGroup, ItemHeader, ItemMark, Label, LabelTag, LinkedItem, LinkedItems, Markdown, Menu,
-    MenuItem, MergeBox, RelativeTime, ReviewState, Segment, StateTag, TextLink, TimelineEvent,
+    MenuItem, MergeBox, RelativeTime, ReviewState, Segment, TextLink, TimelineEvent,
 };
 
 fn window_size() -> gpui_kit::Size<gpui_kit::Rems> {
@@ -515,11 +515,10 @@ fn jira_ticket_frame(window: &mut Window, cx: &mut App) -> AnyElement {
         .child(header_tools(
             ItemHeader::new(
                 "ticket-header",
-                ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA),
+                ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA).label("ticket-state", "In progress ticket"),
                 "KEY-1288",
                 "Release the extension for the 1.3 stream",
             )
-            .state(StateTag::new("ticket-state", ItemState::Open, "In progress"))
             .on_reference(|_, _, _| {})
             .context_menu(item_menu)
             .byline(
@@ -543,6 +542,9 @@ fn jira_ticket_frame(window: &mut Window, cx: &mut App) -> AnyElement {
         .child(
             section("ticket-details", "Details").content(
                 DescriptionList::new("ticket-facts", "Details")
+                    // Its workflow status, which its mark's colour can't tell apart ("To do" and
+                    // "In progress" are both open).
+                    .item("Status", "In progress")
                     .entry(
                         "Assignee",
                         line()

@@ -698,14 +698,15 @@ pub(crate) async fn start(
     agent: String,
     workplace: Workplace,
     options: StartOptions,
+    starting: bool,
 ) -> Result<SessionKey> {
     let launch = command(&shared, &agent).await?;
     match workplace {
-        Workplace::Folder(folder) => open(shared, launch, absolute(&folder)?, options, None, false).await,
+        Workplace::Folder(folder) => open(shared, launch, absolute(&folder)?, options, None, (false, starting)).await,
         Workplace::NewFolderIn(root) => {
             // A folder of its own, made for it: removed when it does not start.
             let own = new_folder(&absolute(&root)?).await?;
-            let started = open(shared, launch, own.clone(), options, None, true).await;
+            let started = open(shared, launch, own.clone(), options, None, (true, starting)).await;
             if started.is_err()
                 && let Err(error) = tokio::fs::remove_dir(&own).await
             {
@@ -725,7 +726,7 @@ pub(crate) async fn start(
                 worktree.path.clone(),
                 options,
                 Some(worktree.clone()),
-                false,
+                (false, starting),
             )
             .await;
             match started {
@@ -733,6 +734,23 @@ pub(crate) async fn start(
                 Err(_) => crate::git::discard(&shared, &worktree).await,
             }
             started
+        }
+    }
+}
+
+/// Deletes the sessions left starting, never kept by their starter (the app quit while they
+/// started): each with its folder or worktree, as a start that failed.
+pub(crate) async fn delete_left_starting(shared: Arc<Shared>) {
+    let left = match written(&shared, |w| w.left_starting()).await {
+        Ok(left) => left,
+        Err(error) => {
+            tracing::warn!("cannot read the sessions left starting: {error}");
+            return;
+        }
+    };
+    for key in left {
+        if let Err(error) = delete(Arc::clone(&shared), key).await {
+            tracing::warn!(%key, "cannot remove a session left starting: {error}");
         }
     }
 }
@@ -759,7 +777,7 @@ pub(crate) async fn start_with_message(
     if answer.given_up() {
         return;
     }
-    let key = match start(Arc::clone(&shared), draft.agent, draft.workplace, draft.options).await {
+    let key = match start(Arc::clone(&shared), draft.agent, draft.workplace, draft.options, true).await {
         Ok(key) => key,
         Err(error) => return answer.send(Err(unsent(error, message))),
     };
@@ -850,14 +868,15 @@ async fn new_folder(root: &Path) -> Result<PathBuf> {
 }
 
 /// Starts `command` in `folder` and opens a session with it there, stored with `options` and
-/// `worktree`, where it works in git; `own_folder` when Gargouille made `folder` for it.
+/// `worktree`, where it works in git; `own_folder` when Gargouille made `folder` for it;
+/// `starting` when its first message starts it: not listed until its starter keeps it.
 async fn open(
     shared: Arc<Shared>,
     (command, launch): (AgentCommand, Launch),
     folder: PathBuf,
     options: StartOptions,
     worktree: Option<gargouille_model::agent::Worktree>,
-    own_folder: bool,
+    (own_folder, starting): (bool, bool),
 ) -> Result<SessionKey> {
     let directories = options
         .additional_directories
@@ -907,6 +926,7 @@ async fn open(
             status: SessionStatus::Open,
             created_at: now,
             updated_at: now,
+            starting,
         })?;
         if let Some(worktree) = &worktree {
             w.set_session_worktree(key, worktree)?;
@@ -1490,6 +1510,7 @@ pub(crate) async fn import(shared: &Shared, agent: String, session: AgentSession
             status: SessionStatus::Detached,
             created_at: now,
             updated_at: session.updated_at.unwrap_or(now),
+            starting: false,
         })
     })
     .await

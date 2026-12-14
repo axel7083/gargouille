@@ -627,6 +627,7 @@ fn stored_session(engine: &Engine, dir: &TempDir, agent_session: &str) -> Sessio
                 status: SessionStatus::Open,
                 created_at: now,
                 updated_at: now,
+                starting: false,
             })
         })
         .unwrap()
@@ -806,6 +807,61 @@ fn a_draft_session_is_started_by_its_first_message() {
     assert!(said.contains("acme/widget#7"), "the items with it: {said}");
 }
 
+/// A session its first message starts is not listed until its starter keeps it: nothing acts
+/// on it before (a list, "the latest about an item"). Never kept (the app quit while it
+/// started), it goes with its folder when the engine starts again.
+#[test]
+fn a_session_starting_is_listed_once_kept_and_one_never_kept_goes_at_the_next_start() {
+    let dir = TempDir::new();
+    let root = dir.0.join("sessions");
+    {
+        let engine = engine_in(&dir, &[]);
+        let started = block_on(engine.start_with_message(
+            draft_in(&root, "fake"),
+            FirstMessage {
+                text: "hello".into(),
+                ..FirstMessage::default()
+            },
+        ))
+        .unwrap();
+        assert_eq!(
+            block_on(engine.sessions()).unwrap(),
+            Vec::new(),
+            "not listed before it is kept"
+        );
+        let (key, turn) = started.keep();
+        block_on(turn).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while block_on(engine.sessions())
+            .unwrap()
+            .iter()
+            .all(|summary| summary.key != key)
+        {
+            assert!(std::time::Instant::now() < deadline, "listed once kept");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // One never kept nor dropped: the app quit meanwhile.
+        let left = block_on(engine.start_with_message(
+            draft_in(&root, "fake"),
+            FirstMessage {
+                text: "left".into(),
+                ..FirstMessage::default()
+            },
+        ))
+        .unwrap();
+        std::mem::forget(left);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+    }
+    let engine = engine_in(&dir, &[]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::fs::read_dir(&root).unwrap().count() > 1 {
+        assert!(std::time::Instant::now() < deadline, "its folder goes");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(block_on(engine.sessions()).unwrap().len(), 1, "the kept one only");
+}
+
 /// A first message that cannot go leaves nothing behind (no folder, no session, no agent
 /// running) and is given back whole; so does an agent that cannot start.
 #[test]
@@ -919,7 +975,9 @@ fn a_started_session_not_kept_is_removed() {
         ..FirstMessage::default()
     };
     let started = block_on(engine.start_with_message(draft_in(&root, "fake"), message)).unwrap();
-    assert_eq!(block_on(engine.sessions()).unwrap().len(), 1, "started");
+    // Started (its folder made), not listed until kept.
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1, "started");
+    assert_eq!(block_on(engine.sessions()).unwrap().len(), 0, "not listed before it is kept");
     drop(started);
     assert_eq!(nothing_left(&engine, &dir, &root), 1);
 }

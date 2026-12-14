@@ -1059,10 +1059,7 @@ impl Shell {
     fn show_latest(&mut self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
         let latest = self.bridge.read(cx).sessions().read(cx).latest_about(key);
         let Some(latest) = latest else { return };
-        // Not while its own session starts: it shows once started, its first turn followed.
-        let free = self
-            .item_tab(key)
-            .is_some_and(|tab| tab.conversation.is_none() && !tab.start.session.read(cx).busy());
+        let free = self.item_tab(key).is_some_and(|tab| tab.conversation.is_none());
         if free {
             let conversation = self.conversation(latest, None, window, cx);
             if let Some(tab) = self.item_tab(key) {
@@ -2272,16 +2269,14 @@ impl Shell {
             .child(div().flex_1().min_h_0().child(column))
             // Why its session did not start: found by its id and named by its words (the design
             // system's alert is neither), as a draft's.
-            .children(tab.start.session.read(cx).error().cloned().map(|problem| {
-                div()
-                    .w_full()
-                    .max_w(Width::Reading)
-                    .mx_auto()
-                    .px(Space::Xl)
-                    .pb(Space::Md)
-                    .flex_shrink_0()
-                    .child(start_problem("start-problem", problem))
-            }))
+            .children(
+                tab.start
+                    .session
+                    .read(cx)
+                    .error()
+                    .cloned()
+                    .map(|problem| start_problem("start-problem", problem)),
+            )
             .into_any_element()
     }
 

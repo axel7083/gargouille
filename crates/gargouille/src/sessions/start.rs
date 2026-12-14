@@ -8,6 +8,7 @@
 use std::rc::Rc;
 
 use gargouille_model::ItemKey;
+use gargouille_ui::tokens::{Space, Width};
 use gargouille_ui::{
     Alert, AlertVariant, ChipFoldLabels, Composer, ComposerStatus, ContextChip, Conversation, ConversationStart,
 };
@@ -115,17 +116,26 @@ pub(crate) fn start_status(looking_for: Option<&str>, cloning: Option<&str>, sta
     }
 }
 
-/// Why a session did not start, under its start (`id`, its alert `{id}-alert`): found by its id
-/// and named by its words, which the design system's alert is not.
+/// Why a session did not start, under its start, in the reading column (`id`, its alert
+/// `{id}-alert`): found by its id and named by its words, which the design system's alert is not.
 pub(crate) fn start_problem(id: &'static str, problem: SharedString) -> impl IntoElement {
     div()
-        .id(id)
-        .test_support()
-        .role(Role::Alert)
-        .aria_label(problem.clone())
-        .child(Alert::new(
-            ElementId::Name(format!("{id}-alert").into()),
-            AlertVariant::Destructive,
-            problem,
-        ))
+        .w_full()
+        .max_w(Width::Reading)
+        .mx_auto()
+        .px(Space::Xl)
+        .pb(Space::Md)
+        .flex_shrink_0()
+        .child(
+            div()
+                .id(id)
+                .test_support()
+                .role(Role::Alert)
+                .aria_label(problem.clone())
+                .child(Alert::new(
+                    ElementId::Name(format!("{id}-alert").into()),
+                    AlertVariant::Destructive,
+                    problem,
+                )),
+        )
 }

@@ -9,7 +9,6 @@
 
 use gargouille_model::ItemKey;
 use gargouille_model::agent::{Attachment, FirstMessage, StartOptions};
-use gargouille_ui::tokens::{Space, Width};
 use gargouille_ui::{Composer, ComposerEvent, ComposerState, DocumentHead, Prompt};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -17,7 +16,7 @@ use gpui_kit::{
 };
 
 use super::attachments::{Attachments, AttachmentsChanged};
-use super::session_start::{DraftStarted, SessionStart, StartEvent};
+use super::session_start::{SessionStart, SessionStarted, StartEvent};
 use super::workplace::ItemAbout;
 use super::{Reads, conversation_start};
 use crate::settings::Settings;
@@ -46,7 +45,7 @@ pub struct DraftPanel {
     /// The first message sent, and what was attached to it, until the session started.
     sending: Option<(Prompt, Vec<Attachment>)>,
     /// The session started, until its tab takes it.
-    started: Option<DraftStarted>,
+    started: Option<SessionStarted>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -139,7 +138,7 @@ impl DraftPanel {
     }
 
     /// The session its first message started, for its tab to show; once.
-    pub fn take_started(&mut self) -> Option<DraftStarted> {
+    pub fn take_started(&mut self) -> Option<SessionStarted> {
         self.started.take()
     }
 
@@ -294,17 +293,9 @@ impl Render for DraftPanel {
                     .min_h_0()
                     .child(super::start::start_column("draft-start-column", Vec::new(), start)),
             )
-            .child(
-                div()
-                    .w_full()
-                    .max_w(Width::Reading)
-                    .mx_auto()
-                    .px(Space::Xl)
-                    .pb(Space::Md)
-                    .children(
-                        self.problem(cx)
-                            .map(|problem| super::start::start_problem("draft-problem", problem)),
-                    ),
+            .children(
+                self.problem(cx)
+                    .map(|problem| super::start::start_problem("draft-problem", problem)),
             )
     }
 }

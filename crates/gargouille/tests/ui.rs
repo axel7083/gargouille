@@ -13568,6 +13568,87 @@ fn an_items_tab_closed_while_its_session_starts_leaves_nothing(cx: &mut TestAppC
     assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new(), "nothing opened");
 }
 
+/// Review comments sent to an item whose session is starting are refused there, said why: one
+/// first message. The session started, the refusal no longer shows, even once it is deleted
+/// and the tab shows its start again.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn review_comments_while_an_items_session_starts_are_refused_and_the_refusal_goes_with_the_start(
+    cx: &mut TestAppContext,
+) {
+    let (dir, window, workspace) = open_items_with(&[1], |dir| {
+        let pids = dir.0.join("agent-pids");
+        write_named_agents(
+            dir,
+            &[
+                ("slow", "Slow", &slow_agent(dir, &pids, "1")),
+                ("fake", "Fake", &fake_agent().display().to_string()),
+            ],
+            "slow",
+        );
+    })(cx);
+    let _ = &dir;
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        window.try_find("start-place").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    send_from_start(cx, window, "hello");
+    cx.update_window(window, |_, window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().clone();
+        shell.update(cx, |shell, cx| {
+            shell.send_to_agent(
+                gargouille::review::SendToAgent {
+                    item: self::key(1),
+                    comments: Vec::new(),
+                    files: Vec::new(),
+                },
+                window,
+                cx,
+            );
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let problem = window.find(gpui_kit::ElementId::from("start-problem"));
+        assert!(
+            problem.label().is_some_and(|said| said.contains("is starting")),
+            "{:?}",
+            problem.label()
+        );
+    })
+    .unwrap();
+    // Its agent holds while it starts.
+    let items = menu_items(cx, window, "start-agent");
+    choose_in_menu(cx, window, &items, "Fake");
+    cx.run_until_parked();
+    assert_eq!(setting_label(cx, window, "start-agent").as_deref(), Some("Agent: Slow"));
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    let key = cx
+        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .expect("its tab shows its session");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let sessions = futures::executor::block_on(engine(cx, &workspace).sessions()).unwrap();
+        if sessions.len() == 1 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "one session: {}", sessions.len());
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Deleted, the tab shows its start again: no refusal from before.
+    futures::executor::block_on(engine(cx, &workspace).delete_session(key)).unwrap();
+    wait_until(cx, window, |window, _| window.try_find("start-composer").is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(gpui_kit::ElementId::from("start-problem")).is_none());
+    })
+    .unwrap();
+}
+
 /// A first turn the agent refuses comes after the start: the session is a real one, its tab
 /// replaces the draft and says why, the message in its transcript.
 #[gpui_kit::test]

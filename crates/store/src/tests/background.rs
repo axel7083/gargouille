@@ -30,6 +30,7 @@ fn session(store: &Store, agent_session: &str) -> SessionKey {
                 status: SessionStatus::Open,
                 created_at: Timestamp(1),
                 updated_at: Timestamp(1),
+                starting: false,
             })
         })
         .unwrap()

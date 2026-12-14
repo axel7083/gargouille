@@ -34,7 +34,7 @@ pub enum StartEvent {
 
 /// A session its first message started, for its owner to show.
 #[derive(Debug)]
-pub struct DraftStarted {
+pub struct SessionStarted {
     /// The session, and its first turn going on: deleted unless kept ([`Started::keep`]).
     pub started: Started,
     /// Its agent's name.
@@ -64,7 +64,7 @@ pub struct SessionStart {
     /// Why the session did not start, or why a message was refused.
     error: Option<SharedString>,
     /// The session started, until its owner takes it.
-    started: Option<DraftStarted>,
+    started: Option<SessionStarted>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -159,7 +159,7 @@ impl SessionStart {
     }
 
     /// The session its first message started, for its owner to show; once.
-    pub fn take_started(&mut self) -> Option<DraftStarted> {
+    pub fn take_started(&mut self) -> Option<SessionStarted> {
         self.started.take()
     }
 
@@ -194,6 +194,9 @@ impl SessionStart {
             return;
         }
         self.error = None;
+        // From now on what it starts with holds: the agent, where it runs and how.
+        self.where_it_runs
+            .update(cx, |where_it_runs, cx| where_it_runs.hold(true, cx));
         if self.where_it_runs.read(cx).ready() {
             self.go(message, options, window, cx);
         } else {
@@ -213,10 +216,13 @@ impl SessionStart {
             Ok(agent) => agent,
             Err(said) => {
                 self.error = Some(said);
+                self.where_it_runs
+                    .update(cx, |where_it_runs, cx| where_it_runs.hold(false, cx));
                 cx.notify();
                 return;
             }
         };
+        self.error = None;
         let work = self
             .where_it_runs
             .read(cx)
@@ -225,8 +231,6 @@ impl SessionStart {
             WorkIn::AfterCloning { repository, .. } => Some(repository.clone()),
             WorkIn::Now(_) => None,
         };
-        self.where_it_runs
-            .update(cx, |where_it_runs, cx| where_it_runs.hold(true, cx));
         let engine = Arc::clone(&self.engine);
         let (id, name) = (agent.id, SharedString::from(agent.name));
         self.starting = Some(cx.spawn_in(window, async move |start, cx| {
@@ -260,7 +264,9 @@ impl SessionStart {
                     .update(cx, |where_it_runs, cx| where_it_runs.hold(false, cx));
                 match outcome {
                     Ok(started) => {
-                        start.started = Some(DraftStarted { started, agent: name });
+                        // Whatever was refused while it started no longer holds.
+                        start.error = None;
+                        start.started = Some(SessionStarted { started, agent: name });
                         cx.emit(StartEvent::Started);
                     }
                     Err(why) => start.error = Some(why),

@@ -657,7 +657,9 @@ impl Decided {
     /// What is now known of the item: its repository is to be found (true) unless the user
     /// chose, the session starts, or nothing changed.
     pub(crate) fn about(&mut self, about: ItemAbout) -> bool {
-        if self.held || self.chose || self.about == about {
+        // Held (its session starting), what is known holds; what a first message waits for
+        // (its item read, its repository found) still comes.
+        if (self.held && self.known) || self.chose || self.about == about {
             return false;
         }
         self.known = matches!(about, ItemAbout::Nothing);
@@ -677,7 +679,7 @@ impl Decided {
         let ItemAbout::Repository(item) = &self.about else {
             return None;
         };
-        if self.known || self.held || self.chose {
+        if self.known || self.chose {
             return None;
         }
         let choices = choices?;

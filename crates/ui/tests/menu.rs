@@ -253,23 +253,33 @@ fn a_description_longer_than_the_menu_wraps_inside_it(cx: &mut TestAppContext) {
             .first()
             .expect("the menu, open")
             .bounds();
-        let lines: Vec<_> = gpui_kit::base::test_support::texts(window)
+        let texts: Vec<_> = gpui_kit::base::test_support::texts(window)
             .into_iter()
             .filter(|text| LONG.starts_with(text.text()) || text.text().contains("mixed with yours"))
             .collect();
-        assert!(!lines.is_empty(), "the description is drawn");
-        for line in &lines {
+        assert!(!texts.is_empty(), "the description is drawn");
+        // As wide as the side panel at most: the menu widens up to that, no further.
+        let rem = window.rem_size();
+        // Layout rounds to the half pixel.
+        let widest = gargouille_ui::tokens::Width::Side.rems().to_pixels(rem)
+            + gargouille_ui::tokens::Space::Xxs.rems().to_pixels(rem);
+        for text in &texts {
             assert!(
-                line.bounds().right() <= menu.right(),
+                text.bounds().right() <= menu.right(),
                 "the description ends inside the menu, {:?} past it",
-                line.bounds().right() - menu.right()
+                text.bounds().right() - menu.right()
+            );
+            assert!(
+                text.bounds().size.width <= widest,
+                "no wider than the side panel: {:?}",
+                text.bounds().size.width
             );
         }
-        let whole: String = lines.iter().map(|line| line.text()).collect::<Vec<_>>().join(" ");
+        let whole: String = texts.iter().map(|text| text.text()).collect::<Vec<_>>().join(" ");
         assert!(whole.contains("mixed with yours"), "whole: {whole}");
-        let tall = lines
+        let tall = texts
             .iter()
-            .map(|line| line.bounds().size.height)
+            .map(|text| text.bounds().size.height)
             .fold(gpui_kit::Pixels::ZERO, gpui_kit::Pixels::max);
         let line_height = gargouille_ui::tokens::Typography::Xs
             .line_height()

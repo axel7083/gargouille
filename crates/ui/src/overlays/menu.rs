@@ -301,8 +301,9 @@ fn described_item(label: SharedString, description: SharedString, destructive: b
                     .when(destructive && !disabled, |label| label.text_color(danger)),
             )
             // gpui-kit keeps an entry on one line, and a text is as wide as its line until its
-            // width is known: the description wraps at the side panel's width, as a tooltip does,
-            // so the menu widens up to it and no further.
+            // width is known: the description wraps at the side panel's default width
+            // (`Width::Side`; a tooltip's text, shorter, wraps at `Width::Sidebar`), so the menu
+            // widens up to it and no further.
             .child(
                 div()
                     .max_w(Width::Side)

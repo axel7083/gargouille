@@ -1085,7 +1085,7 @@ fn document_head_heights(_: &mut Window, _: &mut App) -> AnyElement {
 }
 
 /// Two heads side by side: an item's tab says where it lives; a Settings tab has nothing to say,
-/// and its row keeps its height, so the content under both starts at the same top.
+/// so its head is only its tabs and its rule, and its content starts right under them.
 fn document_head_empty(_: &mut Window, _: &mut App) -> AnyElement {
     let page = |id: &'static str, head: DocumentHead, content: &'static str| {
         Island::new(id, "Open")
@@ -1121,7 +1121,7 @@ fn document_head_empty(_: &mut Window, _: &mut App) -> AnyElement {
                         .on_close("Close Connections", |_, _, _| {}),
                 ),
             ),
-            "The settings start here, at the same top.",
+            "The settings start right under the tabs.",
         ))
         .into_any_element()
 }

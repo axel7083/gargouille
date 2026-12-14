@@ -18328,7 +18328,8 @@ fn review_code_opens_the_changes_in_a_tab_with_their_files_and_threads(cx: &mut 
 }
 
 /// A view's, an item's and a review's tab heads are the same height, so the page under them
-/// starts at the same place whichever tab is shown (#580).
+/// starts at the same place whichever tab is shown (#580). A Settings tab's head has nothing
+/// under its tabs: it is only its tabs and its rule (#829).
 #[gpui_kit::test]
 fn a_views_an_items_and_a_reviews_heads_are_the_same_height(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
@@ -18352,12 +18353,17 @@ fn a_views_an_items_and_a_reviews_heads_are_the_same_height(cx: &mut TestAppCont
                     .height()
                     .to_pixels(window.rem_size());
                 let (head, tabs) = (gpui_kit::ElementId::from("head"), gpui_kit::ElementId::from("tabs"));
+                // The row itself has its padding; what it holds is checked.
+                let row = gpui_kit::ElementId::from((head.clone(), "row"));
                 let tall: Vec<String> = window
                     .elements()
                     .iter()
                     .filter(|element| {
                         let path = element.path();
-                        path.contains(&head) && path.last() != Some(&head) && !path.contains(&tabs)
+                        path.contains(&head)
+                            && path.last() != Some(&head)
+                            && path.last() != Some(&row)
+                            && !path.contains(&tabs)
                     })
                     .filter(|element| element.bounds().size.height > small)
                     .map(|element| format!("{:?}", element.path().last()))
@@ -18376,6 +18382,24 @@ fn a_views_an_items_and_a_reviews_heads_are_the_same_height(cx: &mut TestAppCont
             "the {kind}'s head: as tall as the item's, from the same top"
         );
     }
+
+    click(cx, window, "place-settings");
+    wait_until(cx, window, |window, _| {
+        window.try_find("settings-section-notifications").is_some()
+    });
+    click(cx, window, "settings-section-notifications");
+    wait_until(cx, window, |window, _| window.try_find("notifications-page").is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let (head, tabs) = (window.find("head").bounds(), window.find("tabs").bounds());
+        let hairline = gargouille_ui::tokens::Space::Xxs.rems().to_pixels(window.rem_size());
+        assert!(
+            head.bottom() - tabs.bottom() < hairline,
+            "a Settings tab's head: its tabs and its rule, {head:?} under tabs {tabs:?}"
+        );
+        assert!(head.size.height < first.size.height, "shorter than an item's");
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

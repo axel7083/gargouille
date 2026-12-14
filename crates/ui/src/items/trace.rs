@@ -131,11 +131,13 @@ impl RenderOnce for TraceLine {
             LineStatus::Pending | LineStatus::Running | LineStatus::Done => None,
         });
         let title = if self.status == LineStatus::Running {
-            ShimmerText::new(self.title.clone())
+            // One line, as every line's title: a long one is cut, never wrapped over the next.
+            ShimmerText::new(one_line(&self.title))
                 .id((self.id.clone(), "title"))
+                .truncate()
                 .into_any_element()
         } else {
-            Label::new(self.title.clone())
+            Label::new(one_line(&self.title))
                 .id((self.id.clone(), "title"))
                 .text_color(color)
                 .truncate()
@@ -156,7 +158,14 @@ impl RenderOnce for TraceLine {
             .rounded(Radius::Md.get(cx))
             .text_color(color)
             .child(Icon::new(icon).text_color(color))
-            .child(div().min_w_0().flex_shrink(1.).child(title))
+            .child(
+                div()
+                    .id((self.id.clone(), "title-room"))
+                    .test_support()
+                    .min_w_0()
+                    .flex_shrink(1.)
+                    .child(title),
+            )
             .children(self.description.map(|description| {
                 Label::secondary(description)
                     .id((self.id.clone(), "description"))
@@ -286,13 +295,15 @@ impl RenderOnce for Trace {
         // A running turn shows what it does, whatever the user folded before.
         let is_open = running || fold.read(cx).open;
         let summary = if self.running {
-            ShimmerText::new(self.summary.clone())
+            ShimmerText::new(one_line(&self.summary))
                 .id((self.id.clone(), "summary"))
+                .truncate()
                 .into_any_element()
         } else {
-            Label::new(self.summary.clone())
+            Label::new(one_line(&self.summary))
                 .id((self.id.clone(), "summary"))
                 .text_color(muted)
+                .truncate()
                 .into_any_element()
         };
         let header_id = ElementId::from((self.id.clone(), "header"));
@@ -309,7 +320,14 @@ impl RenderOnce for Trace {
             .gap(Space::Sm)
             .px(Space::Xs)
             .rounded(Radius::Md.get(cx))
-            .child(summary)
+            .child(
+                div()
+                    .id((self.id.clone(), "summary-room"))
+                    .test_support()
+                    .min_w_0()
+                    .flex_shrink(1.)
+                    .child(summary),
+            )
             .child(
                 Icon::new(if is_open {
                     IconName::ChevronDown
@@ -706,4 +724,11 @@ impl std::fmt::Debug for Questionnaire {
             .field("question", &self.question)
             .finish_non_exhaustive()
     }
+}
+
+/// A title as one line: gpui splits text on every line break, even in a cut line, so a command with
+/// several lines (a heredoc) would stand taller than its row. Its runs of white space, line breaks
+/// included, become one space; the whole text stays in the line's accessible name and its detail.
+fn one_line(text: &str) -> SharedString {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").into()
 }

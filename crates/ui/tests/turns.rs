@@ -3,6 +3,8 @@
 //! running or not, keeps to its one line however long, so lines never run over each other.
 
 use gargouille_model::agent::{ToolCall, ToolContent, ToolKind, ToolStatus};
+use gargouille_ui::LineStatus::{Done, Pending, Running};
+use gargouille_ui::tokens::{ActiveDensity as _, Row};
 use gargouille_ui::{Trace, TraceLine};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::theme::ThemeMode;
@@ -480,7 +482,6 @@ impl Render for LongCommands {
                 .description("exit 0")
                 .detail(div().child("output"))
         };
-        use gargouille_ui::LineStatus::{Done, Pending, Running};
         div()
             .id("pane")
             .test_support()
@@ -515,6 +516,7 @@ fn a_long_title_keeps_to_its_line_running_or_not(cx: &mut TestAppContext) {
                 cx.set_reduce_motion(!motion);
                 window.render_frame(cx);
                 let pane = window.find(ElementId::from("pane")).bounds();
+                let one_line = cx.density().row_height(Row::OneLine).to_pixels(window.rem_size());
                 let mut last_bottom = None;
                 for line in [
                     "done",
@@ -526,7 +528,6 @@ fn a_long_title_keeps_to_its_line_running_or_not(cx: &mut TestAppContext) {
                 ] {
                     let row = window.find((ElementId::from(line), "row")).bounds();
                     let title = window.find((ElementId::from(line), "title-room")).bounds();
-                    let one_line = row.size.height;
                     assert!(
                         title.top() >= row.top() && title.bottom() <= row.bottom(),
                         "{line} (motion {motion}): its title {title:?} stays in its row {row:?}"
@@ -540,7 +541,10 @@ fn a_long_title_keeps_to_its_line_running_or_not(cx: &mut TestAppContext) {
                         description.right() <= row.right() && description.left() >= title.right(),
                         "{line} (motion {motion}): its description {description:?} is after its title"
                     );
-                    assert_eq!(row.size.height, one_line);
+                    assert_eq!(
+                        row.size.height, one_line,
+                        "{line} (motion {motion}): its row is one line high"
+                    );
                     if let Some(bottom) = last_bottom {
                         assert!(
                             row.top() >= bottom,

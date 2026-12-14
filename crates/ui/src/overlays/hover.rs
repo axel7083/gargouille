@@ -12,7 +12,7 @@ type ContentBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
 /// What something is, shown while the pointer rests on it: an item's card over its reference, a
 /// person's over their name. Every hover of the app is one, so they all open, look and close
-/// alike.
+/// alike. While a context menu is open, no card shows.
 ///
 /// Follows [shadcn-svelte's hover card](https://www.shadcn-svelte.com/docs/components/hover-card).
 #[derive(IntoElement)]
@@ -75,11 +75,17 @@ impl RenderOnce for HoverCard {
                 )
                 .into_any_element();
         }
-        KitHoverCard::new(self.id)
+        let card = KitHoverCard::new(self.id)
             .trigger(self.trigger)
             .open_delay(OPEN_DELAY)
-            .close_delay(CLOSE_DELAY)
-            .w(Width::HoverCard)
+            .close_delay(CLOSE_DELAY);
+        // While a context menu is open (its trigger's, often), the card draws nothing: the menu
+        // is what the user asked for. Its state keeps following the pointer, so once the menu
+        // closes it shows again only if the pointer still rests on its trigger.
+        if super::a_menu_is_open(cx) {
+            return card.appearance(false).into_any_element();
+        }
+        card.w(Width::HoverCard)
             .p(Space::Md)
             .content(move |_, window, cx| content(window, cx))
             .into_any_element()

@@ -17,7 +17,7 @@ pub use layer::{
     open_alert_dialog, open_dialog, open_sheet, push_notification,
 };
 pub use menu::{ContextMenu, DropdownMenu, Menu, MenuItem};
-pub(crate) use menu::{MenuBuilder, menu_state, opens_menu};
+pub(crate) use menu::{MenuBuilder, a_menu_is_open, menu_state, opens_menu};
 pub(crate) use placement::larger_side;
 pub use suggestions::{Suggestion, SuggestionList};
 pub(crate) use tip::{Drawn, Escape, Tip};

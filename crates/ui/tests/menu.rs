@@ -219,3 +219,71 @@ fn described_options_fill_their_entries_so_their_checks_line_up(cx: &mut TestApp
         );
     });
 }
+
+const LONG: &str = "In your clone at ~/src/github.com/podman-desktop/podman-desktop, its branch and files as \
+                    they are, the agent's changes mixed with yours";
+
+/// A menu whose description is longer than a menu is wide.
+struct Long;
+
+impl Render for Long {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(DropdownMenu::new(Button::new("where", "Local"), |_, _| {
+                Menu::new()
+                    .item(MenuItem::new("New worktree").description("A detached copy, your clone untouched"))
+                    .item(MenuItem::new("Local").description(LONG))
+            }))
+    }
+}
+
+#[gpui_kit::test]
+fn a_description_longer_than_the_menu_wraps_inside_it(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Long);
+    open(cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let menu = window
+            .find_all_by_role(Role::Menu)
+            .first()
+            .expect("the menu, open")
+            .bounds();
+        let texts: Vec<_> = gpui_kit::base::test_support::texts(window)
+            .into_iter()
+            .filter(|text| LONG.starts_with(text.text()) || text.text().contains("mixed with yours"))
+            .collect();
+        assert!(!texts.is_empty(), "the description is drawn");
+        // As wide as the side panel at most: the menu widens up to that, no further.
+        let rem = window.rem_size();
+        // Layout rounds to the half pixel.
+        let widest = gargouille_ui::tokens::Width::Side.rems().to_pixels(rem)
+            + gargouille_ui::tokens::Space::Xxs.rems().to_pixels(rem);
+        for text in &texts {
+            assert!(
+                text.bounds().right() <= menu.right(),
+                "the description ends inside the menu, {:?} past it",
+                text.bounds().right() - menu.right()
+            );
+            assert!(
+                text.bounds().size.width <= widest,
+                "no wider than the side panel: {:?}",
+                text.bounds().size.width
+            );
+        }
+        let whole: String = texts.iter().map(|text| text.text()).collect::<Vec<_>>().join(" ");
+        assert!(whole.contains("mixed with yours"), "whole: {whole}");
+        let tall = texts
+            .iter()
+            .map(|text| text.bounds().size.height)
+            .fold(gpui_kit::Pixels::ZERO, gpui_kit::Pixels::max);
+        let line_height = gargouille_ui::tokens::Typography::Xs
+            .line_height()
+            .to_pixels(window.rem_size());
+        assert!(tall > line_height * 1.5, "on more than one line: {tall:?} tall");
+    });
+}

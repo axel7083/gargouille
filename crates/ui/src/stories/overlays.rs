@@ -56,6 +56,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: menu_checked_icons,
         },
         Story {
+            component: "Menu",
+            name: "menu-description-long",
+            size: size(rems(40.), rems(12.)),
+            render: menu_description_long,
+        },
+        Story {
             component: "DropdownMenu",
             name: "dropdown-menu",
             size: size(rems(24.), rems(3.)),
@@ -200,6 +206,26 @@ fn menu_checked_icons(window: &mut Window, cx: &mut App) -> AnyElement {
         .separator()
         .item(MenuItem::new("Clone a repository").icon(IconName::Download));
     div().w(rems(22.)).child(menu.preview(window, cx)).into_any_element()
+}
+
+/// A description longer than its menu could be wide: the menu widens to its widest, then the
+/// description wraps, inside it.
+fn menu_description_long(window: &mut Window, cx: &mut App) -> AnyElement {
+    let menu = Menu::new()
+        .item(
+            MenuItem::new("New worktree")
+                .description("A detached copy, your clone untouched")
+                .checked(true),
+        )
+        .item(
+            MenuItem::new("Local")
+                .description(
+                    "In your clone at ~/src/github.com/podman-desktop/podman-desktop, its branch and \
+                         files as they are, the agent's changes mixed with yours",
+                )
+                .checked(false),
+        );
+    div().flex().child(menu.preview(window, cx)).into_any_element()
 }
 
 fn dropdown_menu(_: &mut Window, _: &mut App) -> AnyElement {

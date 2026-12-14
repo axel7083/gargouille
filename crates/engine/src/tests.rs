@@ -2273,17 +2273,30 @@ fn an_agent_starts_with_the_path_it_was_found_on_unless_it_sets_its_own() {
         ))
         .unwrap()
     };
+    // The `PATH` an environment dump says; on Windows a variable's name has no case, and the
+    // process keeps the one it inherited (`Path`).
+    let path_of = |environment: &str| {
+        environment.lines().find_map(|line| {
+            let (name, value) = line.split_once('=')?;
+            let same = if cfg!(windows) {
+                name.eq_ignore_ascii_case("PATH")
+            } else {
+                name == "PATH"
+            };
+            same.then(|| value.to_owned())
+        })
+    };
     let found = start("fake");
     let environment = answer(&engine, found, "env");
-    assert!(
-        environment
-            .lines()
-            .any(|line| line == format!("PATH={}", resolved.to_string_lossy())),
-        "the login shell's PATH: {environment}"
+    assert_eq!(
+        path_of(&environment).as_deref(),
+        Some(resolved.to_string_lossy().as_ref()),
+        "the login shell's PATH"
     );
     let own = start("own");
-    assert!(
-        answer(&engine, own, "env").lines().any(|line| line == "PATH=/its/own"),
+    assert_eq!(
+        path_of(&answer(&engine, own, "env")).as_deref(),
+        Some("/its/own"),
         "its own PATH wins"
     );
 }

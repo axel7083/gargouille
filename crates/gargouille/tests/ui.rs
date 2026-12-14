@@ -1,6 +1,18 @@
 //! The main window, driven like a user would: through roles, labels and clicks, on a real
 //! engine reading a fake source.
 
+// Apple's linker warns that this test binary's `__eh_frame` passes the 16 MB its compact unwind
+// table can point into (19.6 MB in the `ci` profile, 17 MB in `dev`, measured on macos-26 with
+// ld-1267): unwinding a function past that mark reads the DWARF tables, which only slows a panic.
+// As for the app's binary (`src/main.rs`), the alternatives are worse: `-no_compact_unwind`
+// leaves most arm64 functions with no unwind information, `-no_keep_dwarf_unwind` is obsolete
+// in ld-prime, and the size is the UI stack's, linked into every test of the window. Allowed for
+// this test binary on macOS only.
+#![cfg_attr(
+    target_os = "macos",
+    allow(linker_messages, reason = "ld's oversized `__eh_frame` note on a large test binary")
+)]
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -2465,7 +2477,13 @@ fn check_menu(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Vec
 /// Chooses the entry of the menu open that says `label`.
 fn choose(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) {
     cx.update_window(window, |_, window, cx| {
-        let id = window.find_by_label(label).path().last().unwrap().clone();
+        // Among the menu's items only: the title bar's Close (Windows') says "Close" too.
+        let item = window
+            .find_all_by_role(Role::MenuItem)
+            .into_iter()
+            .find(|item| item.label() == Some(label))
+            .unwrap_or_else(|| panic!("an entry {label}: {:?}", menu_entries(window)));
+        let id = item.path().last().unwrap().clone();
         window.click(id, cx);
     })
     .unwrap();
@@ -9373,9 +9391,12 @@ fn a_secret_variable_is_kept_in_the_keychain_and_shown_only_when_asked(cx: &mut 
     click(cx, window, items[1].1.clone());
     wait_until(cx, window, |window, _| window.try_find(row.clone()).is_none());
     assert!(!std::fs::read_to_string(&path).unwrap().contains("MINE_API_KEY"));
-    cx.run_until_parked();
-    let kept = futures::executor::block_on(vault.get("agent/fake/MINE_API_KEY")).unwrap();
-    assert!(kept.is_none(), "gone from the keychain");
+    // Forgotten once agents.toml no longer names it, on the keychain's own thread.
+    wait_until(cx, window, |_, _| {
+        futures::executor::block_on(vault.get("agent/fake/MINE_API_KEY"))
+            .unwrap()
+            .is_none()
+    });
 }
 
 /// Opens the Edit dialog of agent variable `name`.
@@ -9465,7 +9486,8 @@ fn a_kept_secret_is_written_never_read_back_and_made_public_on_request(cx: &mut 
             .contains("MINE_API_KEY = \"public-value\""),
         "in agents.toml, in clear"
     );
-    assert!(kept(&vault, &account).is_none(), "removed from the keychain");
+    // Forgotten once agents.toml no longer names it, on the keychain's own thread.
+    wait_until(cx, window, |_, _| kept(&vault, &account).is_none());
 }
 
 #[gpui_kit::test]
@@ -21893,17 +21915,14 @@ fn the_new_session_command_opens_a_draft_its_field_with_the_keys(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn nothing_typed_the_palette_lists_the_items_opened_lately_first_and_keeps_them_across_a_restart(
-    cx: &mut TestAppContext,
-) {
+fn nothing_typed_the_palette_lists_the_items_opened_lately_first(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     *fake.entries.lock().unwrap() = vec![
         entry(1, Reason::ReviewRequested),
         entry(2, Reason::Mention),
         entry(3, Reason::Mention),
     ];
-    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
-    decorate_client_side(cx, window);
+    let window = open(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| {
         window.try_find(child("palette", "field")).is_some() && window.try_find(row_id(3)).is_some()
     });
@@ -21953,17 +21972,5 @@ fn nothing_typed_the_palette_lists_the_items_opened_lately_first_and_keeps_them_
     cx.simulate_keystrokes(window, "enter");
     cx.run_until_parked();
     assert_eq!(tabs(cx, window), [("acme/widget#1".to_owned(), true)]);
-    cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
-    cx.run_until_parked();
-
-    // A new engine reads them back.
-    cx.update(|cx| workspace.update(cx, Workspace::restart));
-    cx.run_until_parked();
-    wait_until(cx, window, |window, _| {
-        window.try_find(child("palette", "field")).is_some() && window.try_find(row_id(3)).is_some()
-    });
-    palette_find(cx, window, "");
-    wait_until(cx, window, |window, _| {
-        palette_rows(window, "recent") == ["acme/widget#1, Change 1", "acme/widget#2, Change 2"]
-    });
+    // Kept across restarts: the engine's and the store's tests reopen them.
 }

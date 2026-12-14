@@ -179,8 +179,8 @@ impl Worktrees {
         self.clones.age();
     }
 
-    /// Looking for clones may take `limit`.
-    #[cfg(test)]
+    /// Looking for clones may take `limit` (the unix tests: a git that never answers is a shell script).
+    #[cfg(all(test, unix))]
     pub(crate) fn limit_clones(&self, limit: std::time::Duration) {
         self.clones.set_limit(limit);
     }
@@ -824,7 +824,19 @@ fn clone_path(shared: &Shared, connection: &str, repository: &str) -> Result<Pat
     if !valid_repository(repository) {
         return Err(Error::Config(format!("{repository:?} is not a repository path")));
     }
-    Ok(shared.git.root.join("clones").join(connection).join(repository))
+    Ok(repository_under(
+        &shared.git.root.join("clones").join(connection),
+        repository,
+    ))
+}
+
+/// `repository` (`acme/widget`, a forge's path: `/` between its parts) under `base`, a part per
+/// component: on Windows a path's separator is `\`, and `acme/widget` joined whole would mix both.
+pub(crate) fn repository_under(base: &std::path::Path, repository: &str) -> PathBuf {
+    repository
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .fold(base.to_owned(), |path, part| path.join(part))
 }
 
 /// What `connection` lists, from the cache when fresh (and `refresh` not asked), else read from

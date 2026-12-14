@@ -84,8 +84,8 @@ impl Clones {
         *self.limit.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A read may take `limit` (tests).
-    #[cfg(test)]
+    /// A read may take `limit` (the unix tests: a git that never answers is a shell script).
+    #[cfg(all(test, unix))]
     pub(crate) fn set_limit(&self, limit: Duration) {
         *self.limit.lock().unwrap_or_else(PoisonError::into_inner) = limit;
     }
@@ -182,7 +182,7 @@ pub(crate) fn destination_under(
         .and_then(|host| host.rsplit('@').next())
         .filter(|host| !host.is_empty() && super::valid_repository(host))
         .unwrap_or(connection);
-    Ok(root.join(host).join(repository))
+    Ok(super::repository_under(&root.join(host), repository))
 }
 
 /// Where `repository` of `connection` is cloned for a session ([`destination_under`]): the first

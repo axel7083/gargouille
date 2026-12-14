@@ -1619,3 +1619,15 @@ fn a_first_message_refused_in_a_worktree_leaves_no_worktree() {
         "its branch removed"
     );
 }
+
+/// A repository's path is joined a part at a time: shown with the platform's separator only
+/// (Windows' `\`), never `acme/widget` whole under a Windows path.
+#[test]
+fn a_repository_path_is_joined_with_the_platform_s_separator() {
+    let base = std::path::Path::new("root");
+    let under = crate::git::repository_under(base, "acme/team/widget");
+    assert_eq!(
+        under.display().to_string(),
+        base.join("acme").join("team").join("widget").display().to_string()
+    );
+}

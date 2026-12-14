@@ -4,12 +4,15 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
+#[cfg(unix)]
 use std::time::Duration;
 
 /// How long the login shell may take to say its `PATH`.
+#[cfg(unix)]
 const LOGIN_SHELL_WAIT: Duration = Duration::from_secs(3);
 
 /// Around the `PATH` the login shell prints: what its start-up files print besides is left out.
+#[cfg(unix)]
 const MARK: &str = "__GARGOUILLE_PATH__";
 
 /// Where programs are looked up: the directories of a `PATH` value, and on Windows the extensions
@@ -108,11 +111,26 @@ pub struct Programs {
 
 struct Shared {
     current: RwLock<ProgramPath>,
-    /// `None`: fixed (tests); else the login shell to ask.
+    /// `None`: fixed (tests); else the login shell to ask. Unix only: elsewhere there is no login
+    /// shell to ask, and the `PATH` is this process's for good.
+    #[cfg(unix)]
     shell: Option<OsString>,
     /// Set once the first resolution is in.
     resolved: Mutex<bool>,
     changed: Condvar,
+}
+
+impl Shared {
+    /// Always `path`, resolved: no login shell to ask.
+    fn fixed(path: ProgramPath) -> Self {
+        Self {
+            current: RwLock::new(path),
+            #[cfg(unix)]
+            shell: None,
+            resolved: Mutex::new(true),
+            changed: Condvar::new(),
+        }
+    }
 }
 
 impl std::fmt::Debug for Programs {
@@ -126,38 +144,52 @@ impl std::fmt::Debug for Programs {
 impl Programs {
     /// The user's login shell's (`$SHELL`), resolved on a thread of its own from now on: until it
     /// is in, this process's `PATH`. Without a shell (Windows), this process's for good.
+    #[cfg(unix)]
     #[must_use]
     pub fn login_shell() -> Self {
-        #[cfg(unix)]
+        Self::asking_login_shell().unwrap_or_else(|| Self::fixed(ProgramPath::from_env()))
+    }
+
+    /// The user's login shell's (`$SHELL`), resolved on a thread of its own from now on: until it
+    /// is in, this process's `PATH`. Without a shell (Windows), this process's for good.
+    #[cfg(not(unix))]
+    #[must_use]
+    pub fn login_shell() -> Self {
+        Self::fixed(ProgramPath::from_env())
+    }
+
+    /// This process's `PATH` until `$SHELL` says its own, asked on a thread of its own from now
+    /// on; `None` without a `$SHELL`.
+    #[cfg(unix)]
+    fn asking_login_shell() -> Option<Self> {
         #[expect(clippy::disallowed_methods, reason = "the platform crate reads the environment")]
-        let shell = std::env::var_os("SHELL").filter(|shell| !shell.is_empty());
-        #[cfg(not(unix))]
-        let shell: Option<OsString> = None;
-        let programs = Self::with(ProgramPath::from_env(), shell.clone(), shell.is_none());
-        if shell.is_some() {
-            let resolving = programs.clone();
-            // Named, detached: it ends with the shell, bounded by its wait.
-            let _ = std::thread::Builder::new()
-                .name("login-shell-path".to_owned())
-                .spawn(move || resolving.refresh());
+        let shell = std::env::var_os("SHELL").filter(|shell| !shell.is_empty())?;
+        let programs = Self::asking(ProgramPath::from_env(), shell);
+        let resolving = programs.clone();
+        // Named, detached: it ends with the shell, bounded by its wait.
+        let _ = std::thread::Builder::new()
+            .name("login-shell-path".to_owned())
+            .spawn(move || resolving.refresh());
+        Some(programs)
+    }
+
+    /// `path` until login shell `shell` says its own ([`Programs::refresh`]).
+    #[cfg(unix)]
+    fn asking(path: ProgramPath, shell: OsString) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                shell: Some(shell),
+                resolved: Mutex::new(false),
+                ..Shared::fixed(path)
+            }),
         }
-        programs
     }
 
     /// Always `path`, which [`Programs::refresh`] keeps: tests give theirs, never the user's.
     #[must_use]
     pub fn fixed(path: ProgramPath) -> Self {
-        Self::with(path, None, true)
-    }
-
-    fn with(path: ProgramPath, shell: Option<OsString>, resolved: bool) -> Self {
         Self {
-            shared: Arc::new(Shared {
-                current: RwLock::new(path),
-                shell,
-                resolved: Mutex::new(resolved),
-                changed: Condvar::new(),
-            }),
+            shared: Arc::new(Shared::fixed(path)),
         }
     }
 
@@ -450,11 +482,7 @@ mod tests {
         let dir = TempDir::new();
         let shell = dir.program("bin", "shell");
         std::fs::write(&shell, format!("#!/bin/sh\nprintf '%s/first%s' {MARK} {MARK}\n")).unwrap();
-        let programs = Programs::with(
-            ProgramPath::new("/before", None),
-            Some(shell.clone().into_os_string()),
-            false,
-        );
+        let programs = Programs::asking(ProgramPath::new("/before", None), shell.clone().into_os_string());
         let waiting = programs.clone();
         programs.refresh();
         waiting.wait_resolved();

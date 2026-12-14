@@ -977,7 +977,11 @@ fn a_started_session_not_kept_is_removed() {
     let started = block_on(engine.start_with_message(draft_in(&root, "fake"), message)).unwrap();
     // Started (its folder made), not listed until kept.
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1, "started");
-    assert_eq!(block_on(engine.sessions()).unwrap().len(), 0, "not listed before it is kept");
+    assert_eq!(
+        block_on(engine.sessions()).unwrap().len(),
+        0,
+        "not listed before it is kept"
+    );
     drop(started);
     assert_eq!(nothing_left(&engine, &dir, &root), 1);
 }

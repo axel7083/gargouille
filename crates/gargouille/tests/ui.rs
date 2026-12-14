@@ -16890,24 +16890,19 @@ fn a_written_first_message_goes_to_the_session_it_started(cx: &mut TestAppContex
         window.press("enter", cx);
     })
     .unwrap();
-    // Meanwhile another session about the item starts elsewhere: the item's tab keeps its own
-    // start, then shows the session it started.
+    // Meanwhile another session about the item starts elsewhere: listed, the item's tab shows
+    // it (its own start's session, not kept yet, is not listed).
     let engine = engine(cx, &workspace);
     let options = gargouille_model::agent::StartOptions {
         about: Some(gargouille_model::agent::SessionAbout::Item(key(1))),
         ..Default::default()
     };
     let other = futures::executor::block_on(engine.start_session("plain".into(), dir.0.clone(), options)).unwrap();
-    cx.run_until_parked();
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(
-            window.try_find("start-composer").is_some(),
-            "still its start, its own session starting"
-        );
-    })
-    .unwrap();
-    // The message goes to the session its start started, shown in its tab; not to the other.
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        shell.session_panel(other).is_some()
+    });
+    // The message goes to the session its start started, in a tab of its own; not to the other.
     let mut started = None;
     wait_until(cx, window, |_, cx| {
         let shell = workspace.read(cx).shell().unwrap().read(cx);

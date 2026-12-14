@@ -10,7 +10,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, div,
 };
 
-use crate::tokens::{ActiveDensity as _, ControlSize, Space, Typography, TypographyExt as _};
+use crate::tokens::{ActiveDensity as _, ControlSize, Space, Typography, TypographyExt as _, Width};
 use crate::{Button, Label};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -300,7 +300,15 @@ fn described_item(label: SharedString, description: SharedString, destructive: b
                     .muted(disabled)
                     .when(destructive && !disabled, |label| label.text_color(danger)),
             )
-            .child(Label::secondary(description.clone()).typography(Typography::Xs))
+            // gpui-kit keeps an entry on one line, and a text is as wide as its line until its
+            // width is known: the description wraps at the side panel's width, as a tooltip does,
+            // so the menu widens up to it and no further.
+            .child(
+                div()
+                    .max_w(Width::Side)
+                    .whitespace_normal()
+                    .child(Label::secondary(description.clone()).typography(Typography::Xs)),
+            )
     })
     .accessibility_label(label)
 }

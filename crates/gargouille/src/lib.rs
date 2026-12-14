@@ -23,6 +23,7 @@ use gpui_kit::{
 
 pub mod app_settings;
 pub mod background;
+pub mod diagnostics;
 pub mod inbox;
 pub mod item;
 pub mod live;

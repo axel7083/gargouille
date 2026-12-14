@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -158,7 +158,30 @@ async fn not_due(shared: &Shared, feed: &FeedConfig) -> Option<Duration> {
 }
 
 /// Reads `feed` once and stores the outcome; returns how long to wait before the next read.
+/// In a `sync.feed` span (at `debug`): the entries listed, whether they were unchanged, the items
+/// changed in the store and the quota left; its requests are counted under it
+/// (`gargouille::diagnostics`), and it says how long the round took as it closes.
 pub(crate) async fn poll_once(
+    shared: &Shared,
+    connector: &dyn gargouille_source::Connector,
+    feed: &FeedConfig,
+    failures: &mut u32,
+) -> Duration {
+    use tracing::Instrument as _;
+
+    let span = tracing::debug_span!(
+        "sync.feed",
+        feed = feed.id.as_str(),
+        connection = feed.connection.as_str(),
+        entries = tracing::field::Empty,
+        unchanged = tracing::field::Empty,
+        changed = tracing::field::Empty,
+        remaining = tracing::field::Empty,
+    );
+    poll_once_in(shared, connector, feed, failures).instrument(span).await
+}
+
+async fn poll_once_in(
     shared: &Shared,
     connector: &dyn gargouille_source::Connector,
     feed: &FeedConfig,
@@ -195,6 +218,7 @@ pub(crate) async fn poll_once(
         shared,
         feed,
         stored: AtomicBool::new(false),
+        changed: AtomicUsize::new(0),
         progress: Mutex::new(None),
     };
     let outcome = connector.poll(feed, &state, &report).await;
@@ -223,9 +247,19 @@ pub(crate) async fn poll_once(
                 shared.poll_interval
             };
             let wait = pace(interval, poll.next_poll_after, poll.quota);
-            if let Err(error) = store_poll(shared, feed, &previous, poll, now, wait).await {
-                tracing::error!(feed = feed.id, "cannot store a poll: {error}");
+            let span = tracing::Span::current();
+            span.record("entries", poll.entries.len());
+            span.record("unchanged", poll.unchanged);
+            if let Some(quota) = poll.quota {
+                span.record("remaining", quota.remaining);
             }
+            match store_poll(shared, feed, &previous, poll, now, wait).await {
+                Ok(changed) => {
+                    report.changed.fetch_add(changed, Ordering::Relaxed);
+                }
+                Err(error) => tracing::error!(feed = feed.id, "cannot store a poll: {error}"),
+            }
+            span.record("changed", report.changed.load(Ordering::Relaxed));
             (wait, true)
         }
         Err(error) => {
@@ -260,6 +294,8 @@ struct Report<'a> {
     feed: &'a FeedConfig,
     /// Some entries were stored.
     stored: AtomicBool,
+    /// How many items the entries stored changed.
+    changed: AtomicUsize,
     /// The last progress told, for the log.
     progress: Mutex<Option<(u32, u32)>>,
 }
@@ -279,6 +315,7 @@ impl PollReport for Report<'_> {
             match stored {
                 Ok(((), commit)) => {
                     self.stored.store(true, Ordering::Relaxed);
+                    self.changed.fetch_add(items_changed(&commit), Ordering::Relaxed);
                     self.shared.publish(commit);
                 }
                 Err(error) => tracing::error!(feed = self.feed.id, "cannot store a poll's entries: {error}"),
@@ -301,7 +338,7 @@ async fn store_poll(
     poll: Poll,
     now: Timestamp,
     wait: Duration,
-) -> crate::Result<()> {
+) -> crate::Result<usize> {
     let cursor = FeedCursor {
         cursor: poll.state.cursor.clone(),
         // An incomplete read keeps the previous ETag: the next poll then reads everything again.
@@ -337,6 +374,7 @@ async fn store_poll(
             })
         })
         .await?;
+    let changed = items_changed(&commit);
     shared.publish(commit);
     shared.status.send_modify(|status| {
         let feed_status = status.feeds.entry(feed.id.clone()).or_default();
@@ -351,7 +389,16 @@ async fn store_poll(
             connection_status.quota = quota;
         }
     });
-    Ok(())
+    Ok(changed)
+}
+
+/// How many items `commit` changed.
+fn items_changed(commit: &gargouille_store::Commit) -> usize {
+    commit
+        .changes
+        .iter()
+        .filter(|change| change.entity == gargouille_store::Entity::Item)
+        .count()
 }
 
 /// Tests only: what stops a feed read fine before it stores ([`Shared`]'s `hold_store_poll`):

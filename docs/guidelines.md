@@ -8,7 +8,7 @@ Where a tool can enforce a rule, it does; the column says which.
 | Every public item is documented | `missing_docs = "deny"` |
 | Clippy `all` and `pedantic`; an exception is listed in `Cargo.toml` with its reason, not as a scattered `#[allow]` | clippy `-D warnings` |
 | Updates over HTTPS only: never `dangerous_insecure_transport_protocol` | clippy `disallowed-methods`, a test on the `Config` ([updates](updates.md)) |
-| No configuration or test hook from environment variables | clippy `disallowed-methods` (`std::env::var*`) |
+| No configuration or test hook from environment variables, but `RUST_LOG`, the log level ([diagnostics](configuration.md#diagnostics)) | clippy `disallowed-methods` (`std::env::var*`), one `#[expect]` where `RUST_LOG` is read |
 | Formatting | `rustfmt` (`max_width = 120`) |
 | The backend crates never depend on gpui ([architecture](architecture.md)) | `cargo xtask check-deps` |
 | A maintained crate over our own code | review, [dependencies](dependencies.md), `cargo deny` |

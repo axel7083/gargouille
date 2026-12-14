@@ -373,13 +373,37 @@ async fn read_connection(shared: &Shared, connector: Arc<dyn Connector>, items: 
 
 /// Reads `item`'s details with the stored validator and stores them when they changed, with the
 /// item's version they were read at (the rules read its reviews for that version only); the
-/// change is published. Says whether its checks, as stored now, still run.
+/// change is published. Says whether its checks, as stored now, still run. In a `details.read`
+/// span (at `debug`): the item's key, whether the source said they were unchanged, how many
+/// sections it sent; it says how long the read took as it closes.
 pub(crate) async fn read(shared: &Shared, connector: &dyn Connector, item: &Item) -> Result<bool> {
+    use tracing::Instrument as _;
+
+    let span = tracing::debug_span!(
+        "details.read",
+        item = %item.key,
+        unchanged = tracing::field::Empty,
+        sections = tracing::field::Empty,
+    );
+    read_in(shared, connector, item).instrument(span).await
+}
+
+async fn read_in(shared: &Shared, connector: &dyn Connector, item: &Item) -> Result<bool> {
     let lookup = item.key.clone();
     let cached = shared.store(move |store| store.read(|r| r.details(&lookup))).await?;
     let (validator, cached) = cached.map_or((None, None), |cached| (cached.validator, Some(cached.sections)));
     let validator = validator.map(Validator);
     let fetched = connector.details(&item.key, validator.as_ref()).await?;
+    let span = tracing::Span::current();
+    match &fetched {
+        Fetched::Fresh { value, .. } => {
+            span.record("unchanged", false);
+            span.record("sections", value.len());
+        }
+        Fetched::Unchanged => {
+            span.record("unchanged", true);
+        }
+    }
     let running = checks_running(match &fetched {
         Fetched::Fresh { value, .. } => value,
         Fetched::Unchanged => cached.as_deref().unwrap_or_default(),

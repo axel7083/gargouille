@@ -606,24 +606,13 @@ async fn write_due(shared: &Shared) -> Result<(bool, Option<usize>)> {
             // Read again: what changed since the round began is in the prompt.
             let lookup = row.item.key.clone();
             let latest = shared.store(move |store| store.read(|r| r.brief(&lookup))).await?;
-            let Some(Due {
-                mut brief,
-                prompt,
-                offered,
-            }) = prepare(shared, &row, latest.as_ref(), &asking, true).await?
-            else {
+            let Some(due) = prepare(shared, &row, latest.as_ref(), &asking, true).await? else {
                 continue;
             };
             day_left -= 1;
             writing.push(row.item.key.clone());
-            let in_a_row = failures_in_a_row(latest.as_ref(), &brief.fingerprint);
-            calls.push(async move {
-                ask(shared, &mut brief, prompt, &offered, choice).await;
-                if brief.failure.as_deref() == Some("call") {
-                    brief.call_failures = in_a_row;
-                }
-                brief
-            });
+            let in_a_row = failures_in_a_row(latest.as_ref(), &due.brief.fingerprint);
+            calls.push(call(shared, due, choice, in_a_row, (queue.len(), writing.len())));
         }
         let queued = queue.iter().take(day_left).map(|row| row.item.key.clone()).collect();
         let now = (writing.clone(), written);
@@ -652,6 +641,44 @@ async fn write_due(shared: &Shared) -> Result<(bool, Option<usize>)> {
     // version): told once.
     sync::notify_new(shared).await;
     Ok((wrote, Some(day_left)))
+}
+
+/// Asks the model for `due`'s brief, `in_a_row` calls for it having failed before; in a
+/// `brief.call` span (at `debug`) with how deep the round's queue was (`depth`: queued, being
+/// written), why it failed, and how long it took as it closes.
+async fn call(
+    shared: &Shared,
+    due: Due,
+    choice: &gargouille_llm::ModelChoice,
+    in_a_row: u32,
+    depth: (usize, usize),
+) -> NewBrief {
+    use tracing::Instrument as _;
+
+    let Due {
+        mut brief,
+        prompt,
+        offered,
+    } = due;
+    let span = tracing::debug_span!(
+        "brief.call",
+        item = %brief.item,
+        queued = depth.0,
+        writing = depth.1,
+        failure = tracing::field::Empty,
+    );
+    async move {
+        ask(shared, &mut brief, prompt, &offered, choice).await;
+        if let Some(failure) = brief.failure.as_deref() {
+            tracing::Span::current().record("failure", failure);
+        }
+        if brief.failure.as_deref() == Some("call") {
+            brief.call_failures = in_a_row;
+        }
+        brief
+    }
+    .instrument(span)
+    .await
 }
 
 /// No call left today: the items still in `queue` are written as waiting, in one transaction;

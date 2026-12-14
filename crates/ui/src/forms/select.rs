@@ -92,8 +92,8 @@ impl<D: SearchableListDelegate + 'static> Select<D> {
     }
 
     /// Its popup `width` wide rather than its trigger's: for a small trigger whose options (and
-    /// a lazy select's loading row) need more room. Still anchored at the trigger, kept in the
-    /// window, no wider than it.
+    /// a lazy select's loading row) need more room. Still anchored at the trigger, placed by
+    /// gpui-kit's dropdown placement (flipped and shifted into the window, never narrowed).
     #[must_use]
     pub fn popup_width(mut self, width: Width) -> Self {
         self.popup_width = Some(width);

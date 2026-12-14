@@ -566,6 +566,26 @@ fn a_select_made_loaded_asks_for_nothing_until_a_reload(cx: &mut TestAppContext)
     assert!(loading_shown(cx), "the loading row over the options it has");
 }
 
+#[gpui_kit::test]
+fn a_select_made_loaded_and_reloaded_while_closed_asks_as_it_opens(cx: &mut TestAppContext) {
+    let (owner, cx) = open_loaded_window(cx);
+    let fonts = cx.update(|_, cx| owner.read(cx).fonts.clone());
+    cx.update(|_, cx| fonts.update(cx, |fonts, cx| fonts.reload(cx)));
+    assert!(
+        heard(&owner, cx).is_empty(),
+        "closed, the reload waits for the next opening"
+    );
+    assert!(cx.update(|_, cx| fonts.read(cx).is_loading()));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        heard(&owner, cx),
+        [LazySelectEvent::Opened, LazySelectEvent::Load],
+        "as one made with `new` does"
+    );
+    assert!(loading_shown(cx), "the loading row over the options it has");
+}
+
 /// The bounds of the first row of the list the select opened, its loading row's: the list's
 /// width, inside the popup's padding.
 fn popup(cx: &mut VisualTestContext) -> gpui_kit::Bounds<gpui_kit::Pixels> {
@@ -593,8 +613,8 @@ fn a_narrow_triggers_popup_can_be_wider_still_at_its_trigger(cx: &mut TestAppCon
     );
     let note = cx.update(|window, _| window.find("loading").bounds());
     assert!(
-        note.right() > narrow.right(),
-        "so its loading row runs out of it: {note:?}"
+        note.right() <= narrow.right(),
+        "its loading row is cut to it, as its options are, never past its edge: {note:?}"
     );
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();

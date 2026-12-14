@@ -22028,14 +22028,16 @@ fn the_new_session_command_opens_a_draft_its_field_with_the_keys(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn nothing_typed_the_palette_lists_the_items_opened_lately_first(cx: &mut TestAppContext) {
+fn nothing_typed_the_palette_lists_the_items_opened_lately_first_and_keeps_them_across_a_restart(
+    cx: &mut TestAppContext,
+) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     *fake.entries.lock().unwrap() = vec![
         entry(1, Reason::ReviewRequested),
         entry(2, Reason::Mention),
         entry(3, Reason::Mention),
     ];
-    let window = open(cx, setup(&dir, &fake, SOURCES));
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| {
         window.try_find(child("palette", "field")).is_some() && window.try_find(row_id(3)).is_some()
     });
@@ -22085,5 +22087,18 @@ fn nothing_typed_the_palette_lists_the_items_opened_lately_first(cx: &mut TestAp
     cx.simulate_keystrokes(window, "enter");
     cx.run_until_parked();
     assert_eq!(tabs(cx, window), [("acme/widget#1".to_owned(), true)]);
-    // Kept across restarts: the engine's and the store's tests reopen them.
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
+    cx.run_until_parked();
+
+    // A new engine reads them back; the palette let go of the old one.
+    let old = weak_engine(cx, &workspace);
+    cx.update(|cx| workspace.update(cx, Workspace::restart));
+    wait_until(cx, window, |window, _| {
+        window.try_find(child("palette", "field")).is_some() && window.try_find(row_id(3)).is_some()
+    });
+    assert!(old.upgrade().is_none(), "the old engine is let go of");
+    palette_find(cx, window, "");
+    wait_until(cx, window, |window, _| {
+        palette_rows(window, "recent") == ["acme/widget#1, Change 1", "acme/widget#2, Change 2"]
+    });
 }

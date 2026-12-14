@@ -1144,7 +1144,8 @@ impl Render for Unreferenced {
         div().w(gargouille_ui::tokens::Width::Margin).child(
             gargouille_ui::ItemHeader::new(
                 "head",
-                ItemMark::new(ItemType::PullRequest, ItemState::Merged, samples::GITHUB),
+                ItemMark::new(ItemType::PullRequest, ItemState::Merged, samples::GITHUB)
+                    .label("head-mark", "Merged pull request"),
                 "podman-desktop/podman-desktop#20170",
                 "fix(extension/podman): warn when WSL is too old for the installed Podman version (backport #20063)",
             )
@@ -1186,9 +1187,10 @@ fn an_item_header_without_its_reference_starts_with_its_title(cx: &mut TestAppCo
             window.find("head").label(),
             Some(
                 "podman-desktop/podman-desktop#20170, \
-                 fix(extension/podman): warn when WSL is too old for the installed Podman version (backport #20063)"
+                 fix(extension/podman): warn when WSL is too old for the installed Podman version (backport #20063), \
+                 Merged pull request"
             ),
-            "its name still says the reference"
+            "its name still says the reference, and its mark not drawn, the state"
         );
     });
 }

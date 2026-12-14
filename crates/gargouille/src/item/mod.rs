@@ -435,6 +435,13 @@ impl Shown {
         let actions = actions::shown(&view.actions, sections, &context);
         let mut parts = sections::parts(sections, &item.key, &view.folds, engine, &view.avatars, now);
         menus(&mut parts, &view.actions, sections, &reference);
+        let status: Option<SharedString> = sections
+            .iter()
+            .find_map(|section| match section {
+                Section::Facts(facts) => facts.iter().find(|fact| fact.label == "status"),
+                _ => None,
+            })
+            .map(|fact| fact.value.clone().into());
         Self {
             brief: BriefShown::new(view, &actions, now),
             events: events::shown(sections),
@@ -442,19 +449,15 @@ impl Shown {
             state: item.state,
             actions,
             can_be_done: view.actions.contains(&Action::MarkDone),
-            status: sections
-                .iter()
-                .find_map(|section| match section {
-                    Section::Facts(facts) => facts.iter().find(|fact| fact.label == "status"),
-                    _ => None,
-                })
-                .map(|fact| fact.value.clone().into()),
+            status: status.clone(),
             participants: participants(item.author.as_deref().filter(|_| !item.author_is_bot), sections),
             reference: reference.into(),
             title: item.title.clone().into(),
+            // Where it stands in its workflow when its facts say it ("In Progress"): its colour
+            // can't tell those apart. Its state's word otherwise.
             state_label: rust_i18n::t!(
                 "item.state_of",
-                state = text(&format!("state.{}", item.state.as_str())),
+                state = status.unwrap_or_else(|| text(&format!("state.{}", item.state.as_str()))),
                 kind = text(&format!("item.kind.{}", item.item_type.as_str()))
             )
             .into_owned()

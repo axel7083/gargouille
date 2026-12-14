@@ -4506,6 +4506,8 @@ fn a_ticket_moves_to_a_status_its_workflow_offers_and_has_no_done(cx: &mut TestA
         window.try_find("item-action-transition").is_some() && window.try_find_by_label("Facts").is_some()
     });
     assert!(!shown(cx, window, "item-done"), "it cannot be done at its source");
+    // Its mark says where it stands in its workflow, which its colour can't tell.
+    assert_eq!(label_of(cx, window, "item-state"), "In Progress ticket");
     assert_eq!(label_of(cx, window, "item-action-transition"), "Move to");
     let items = menu_items(cx, window, "item-action-transition");
     assert_eq!(labels(&items), ["In Progress", "In Review", "Done"]);
@@ -14977,7 +14979,7 @@ fn the_item_chosen_in_a_sessions_linked_list_is_not_named_again_above_its_title(
             && window
                 .try_find("item-header")
                 .and_then(|header| header.label().map(str::to_owned))
-                .is_some_and(|name| name.ends_with("Change 12"))
+                .is_some_and(|name| name.ends_with("Change 12, Open pull request"))
     });
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -15004,8 +15006,8 @@ fn the_item_chosen_in_a_sessions_linked_list_is_not_named_again_above_its_title(
         assert_eq!(title.top(), header.top(), "its title comes first");
         assert_eq!(
             window.find("item-header").label(),
-            Some("acme/widget#12, Change 12"),
-            "its name still says its reference"
+            Some("acme/widget#12, Change 12, Open pull request"),
+            "its name still says its reference, and its state"
         );
         assert_eq!(
             window.find(child_of(&twelve, "tab")).label(),
@@ -15896,7 +15898,7 @@ fn a_chosen_item_no_longer_linked_keeps_the_list_until_the_tabs_item_is_chosen_a
         window
             .try_find("item-header")
             .and_then(|header| header.label().map(str::to_owned))
-            == Some("acme/widget#2, Change 2".into())
+            == Some("acme/widget#2, Change 2, Open pull request".into())
     });
 
     // The item, read again, links nothing any more.
@@ -16044,7 +16046,7 @@ fn an_items_head_never_starts_a_session(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| {
         window
             .try_find("item-header")
-            .is_some_and(|header| header.label() == Some("acme/widget#2, Change 2"))
+            .is_some_and(|header| header.label() == Some("acme/widget#2, Change 2, Open pull request"))
             && head_drawn(window)
     });
     cx.update_window(window, |_, window, _| {
@@ -16232,7 +16234,7 @@ fn a_linked_item_never_synced_gets_its_title(cx: &mut TestAppContext) {
                 .is_some_and(|header| header.label() == Some(name))
         }
     };
-    wait_until(cx, window, shown("acme/widget#2, Read by its key"));
+    wait_until(cx, window, shown("acme/widget#2, Read by its key, Draft pull request"));
     open_from_its_row(cx, window, &link_row(2));
     wait_until(cx, window, shown("Read by its key"));
     assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#2".to_owned(), true)));
@@ -16677,7 +16679,7 @@ fn choosing_a_linked_item_shows_it_without_moving_the_list(cx: &mut TestAppConte
         window
             .try_find("item-header")
             .and_then(|header| header.label().map(str::to_owned))
-            == Some("acme/widget#2, Change 2".to_owned())
+            == Some("acme/widget#2, Change 2, Open pull request".to_owned())
     });
     cx.update_window(window, |_, window, _| {
         assert_eq!(window.find(link_of(2)).selected(), Some(true));

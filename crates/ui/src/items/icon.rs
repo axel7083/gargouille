@@ -1,9 +1,10 @@
 use crate::tokens::Tone;
 use gargouille_model::{ItemState, ItemType};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, Hsla, Role, SharedString, TestSupportExt as _, Window, div};
+use gpui_kit::{AnyElement, App, ElementId, Hsla, Role, SharedString, TestSupportExt as _, Window, div};
 
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ColorName, Sizable as _};
@@ -31,7 +32,8 @@ impl ItemIcon {
         }
     }
 
-    /// Names it `label` ("Open pull request"), with the element id `id`.
+    /// Names it `label` ("Open pull request"), with the element id `id`: an image of that name,
+    /// the name in a tooltip on hover.
     #[must_use]
     pub fn label(mut self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         self.label = Some((id.into(), label.into()));
@@ -59,17 +61,27 @@ impl RenderOnce for ItemIcon {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let icon = Icon::new(self.name()).text_color(state_color(self.state, cx));
         match self.label {
-            Some((id, label)) => div()
-                .id(id)
-                .test_support()
-                .role(Role::Image)
-                .aria_label(label)
-                .flex()
-                .child(icon)
-                .into_any_element(),
+            Some((id, label)) => named(id, label, icon),
             None => icon.into_any_element(),
         }
     }
+}
+
+/// An item's picture (its [`ItemIcon`], its [`ItemMark`](crate::ItemMark)) named `label`, its
+/// kind and state: an image of that name, with the element id `id`, the name in a tooltip on
+/// hover. The one place a named item picture is drawn.
+pub(crate) fn named(id: ElementId, label: SharedString, picture: impl IntoElement) -> AnyElement {
+    let tip = label.clone();
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Image)
+        .aria_label(label)
+        .flex_shrink_0()
+        .flex()
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .child(picture)
+        .into_any_element()
 }
 
 /// The colour of an item's state, as GitHub and GitLab draw it.

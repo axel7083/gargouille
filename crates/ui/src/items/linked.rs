@@ -2,11 +2,8 @@ use gargouille_model::{ItemState, ItemType};
 use gpui_kit::StyleRefinement;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Icon;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, Role, SharedString, TestSupportExt as _, Window, div,
-};
+use gpui_kit::{AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, SharedString, Window, div};
 
 use gargouille_model::SourceIdentity;
 
@@ -54,6 +51,11 @@ impl ItemMark {
         self
     }
 
+    /// Its name ([`ItemMark::label`]), if it has one: what a head that leaves it out says instead.
+    pub(crate) fn name(&self) -> Option<&SharedString> {
+        self.label.as_ref().map(|(_, label)| label)
+    }
+
     /// The colour of what it sits on when not the island (a row selected): the disc under its
     /// source's mark takes it, so that it does not show as a blot over the icon.
     #[must_use]
@@ -74,19 +76,7 @@ impl ItemMark {
 impl RenderOnce for ItemMark {
     fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         match self.label.take() {
-            Some((id, label)) => {
-                let tip = label.clone();
-                div()
-                    .id(id)
-                    .test_support()
-                    .role(Role::Image)
-                    .aria_label(label)
-                    .flex_shrink_0()
-                    .flex()
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .child(self.drawn(cx))
-                    .into_any_element()
-            }
+            Some((id, label)) => super::icon::named(id, label, self.drawn(cx)),
             None => self.drawn(cx),
         }
     }

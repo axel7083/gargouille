@@ -188,8 +188,12 @@ impl RenderOnce for ItemHeader {
                 .gap(Space::Sm)
                 .child(tools);
             (
-                // As every item of the kit says itself: its reference first, then its title.
-                format!("{}, {}", self.reference, self.title).into(),
+                // As every item of the kit says itself: its reference first, then its title; its
+                // mark not drawn, its state after them.
+                match self.mark.name() {
+                    Some(state) => format!("{}, {}, {state}", self.reference, self.title).into(),
+                    None => format!("{}, {}", self.reference, self.title).into(),
+                },
                 div()
                     .flex()
                     .items_start()

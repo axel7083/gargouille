@@ -542,6 +542,9 @@ fn jira_ticket_frame(window: &mut Window, cx: &mut App) -> AnyElement {
         .child(
             section("ticket-details", "Details").content(
                 DescriptionList::new("ticket-facts", "Details")
+                    // Its workflow status, which its mark's colour can't tell apart ("To do" and
+                    // "In progress" are both open).
+                    .item("Status", "In progress")
                     .entry(
                         "Assignee",
                         line()
@@ -724,8 +727,7 @@ fn issue_start_frame(window: &mut Window, cx: &mut App) -> AnyElement {
         .item(
             LinkedItem::new(
                 "il-1288",
-                ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA)
-                    .label("ticket-state", "In progress ticket"),
+                ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA),
                 "KEY-1288",
                 "Release the extension for the 1.3 stream",
             )

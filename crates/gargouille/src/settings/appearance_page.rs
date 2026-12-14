@@ -1,6 +1,7 @@
 //! The Appearance page, as round 9 chose it (`settings-appearance`): the theme's cards, then the
-//! text and layout (text size, density, code font), then the language and motion. Each change
-//! holds at once in every window and is written to `settings.toml` ([`SharedSettings`]).
+//! text and layout (text size, density, code font, the discussions' order), then the language and
+//! motion. Each change holds at once in every window and is written to `settings.toml`
+//! ([`SharedSettings`]).
 
 use gargouille_ui::theme::{self, ThemeMode};
 use gargouille_ui::tokens::{ControlSize, Width};
@@ -14,7 +15,7 @@ use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, Win
 
 use super::layout::{file_refused, form_section, page, surface};
 use super::{Settings, SettingsPageView};
-use crate::app_settings::{Appearance, DEFAULT_TEXT_SIZE, Density, TEXT_SIZES, Theme};
+use crate::app_settings::{Appearance, DEFAULT_TEXT_SIZE, Density, DiscussionOrder, TEXT_SIZES, Theme};
 use crate::shared_settings::SharedSettings;
 use crate::text;
 
@@ -28,6 +29,12 @@ const THEMES: [(Theme, &str, Option<ThemeMode>); 3] = [
 
 /// The densities, as the toggles show them.
 const DENSITIES: [(Density, &str); 2] = [(Density::Comfortable, "comfortable"), (Density::Compact, "compact")];
+
+/// The orders a discussion reads in, as the toggles show them.
+const ORDERS: [(DiscussionOrder, &str); 2] = [
+    (DiscussionOrder::NewestFirst, "newest_first"),
+    (DiscussionOrder::OldestFirst, "oldest_first"),
+];
 
 /// One choice of a select: what it shows, and what choosing it sets.
 #[derive(Debug, Clone, PartialEq)]
@@ -272,10 +279,11 @@ impl AppearanceSelects {
 /// The Appearance page; its selects made with the page's view.
 pub(super) fn appearance(settings: &Settings, selects: &AppearanceSelects, cx: &App) -> AnyElement {
     let shared = settings.app.clone();
-    let (appearance, refused) = {
+    let (appearance, order, refused) = {
         let shared = shared.read(cx);
         (
             shared.settings().appearance.clone(),
+            shared.settings().discussion_order,
             file_refused("appearance-file-refused", shared.file()),
         )
     };
@@ -284,7 +292,7 @@ pub(super) fn appearance(settings: &Settings, selects: &AppearanceSelects, cx: &
         text("settings.section.appearance"),
         refused.into_iter().chain([
             theme_section(&shared, &appearance),
-            layout_section(&shared, &appearance, selects, cx),
+            layout_section(&shared, &appearance, order, selects, cx),
             language_section(&shared, selects, cx),
         ]),
     )
@@ -342,40 +350,63 @@ fn select<V: SearchableListItem + 'static>(
     Select::new(id, state, label).size(ControlSize::Sm)
 }
 
-/// The text size, the density (Comfortable or Compact) and the code font.
-fn layout_section(
+/// A row's choice of `choices`, one pressed at a time, `current` pressed; pressing one sets it with
+/// `set`.
+fn choice<V: Copy + PartialEq + 'static>(
+    id: &'static str,
+    label: SharedString,
+    choices: [(V, &'static str); 2],
+    key: &'static str,
+    current: V,
     shared: &Entity<SharedSettings>,
-    appearance: &Appearance,
-    selects: &AppearanceSelects,
-    cx: &App,
-) -> AnyElement {
-    let title = text("settings.appearance.density");
-    let density_shared = shared.clone();
-    let toggles = DENSITIES.into_iter().enumerate().fold(
-        ToggleGroup::new("appearance-density-choice", title.clone())
+    set: fn(&mut SharedSettings, V, &mut Context<SharedSettings>) -> std::io::Result<()>,
+) -> ToggleGroup {
+    let shared = shared.clone();
+    choices.into_iter().enumerate().fold(
+        ToggleGroup::new(SharedString::from(format!("{id}-choice")), label)
             .single(true)
             .segmented(true)
             .outline(true)
             .on_click(move |pressed: &Vec<bool>, window, cx| {
                 if let Some(at) = pressed.iter().position(|pressed| *pressed) {
-                    let density = DENSITIES[at].0;
-                    change(
-                        &density_shared,
-                        |shared, cx| shared.set_density(density, cx),
-                        window,
-                        cx,
-                    );
+                    let value = choices[at].0;
+                    change(&shared, |shared, cx| set(shared, value, cx), window, cx);
                 }
             }),
-        |group, (index, (density, id))| {
-            group.child(
-                Toggle::new(
-                    ("appearance-density", index),
-                    text(&format!("settings.appearance.density.{id}")),
-                )
-                .checked(appearance.density == density),
-            )
+        |group, (index, (value, name))| {
+            group.child(Toggle::new((id, index), text(&format!("{key}.{name}"))).checked(current == value))
         },
+    )
+}
+
+/// The text size, the density (Comfortable or Compact), the code font and the order discussions
+/// read in (newest or oldest first).
+fn layout_section(
+    shared: &Entity<SharedSettings>,
+    appearance: &Appearance,
+    discussion_order: DiscussionOrder,
+    selects: &AppearanceSelects,
+    cx: &App,
+) -> AnyElement {
+    let title = text("settings.appearance.density");
+    let toggles = choice(
+        "appearance-density",
+        title.clone(),
+        DENSITIES,
+        "settings.appearance.density",
+        appearance.density,
+        shared,
+        SharedSettings::set_density,
+    );
+    let order_title = text("settings.appearance.discussion_order");
+    let order = choice(
+        "appearance-discussion-order",
+        order_title.clone(),
+        ORDERS,
+        "settings.appearance.discussion_order",
+        discussion_order,
+        shared,
+        SharedSettings::set_discussion_order,
     );
     let text_size = text("settings.appearance.text_size");
     let code_font = text("settings.appearance.code_font");
@@ -403,6 +434,13 @@ fn layout_section(
                     Select::lazy("appearance-code-font-select", selects.code_font.read(cx), code_font)
                         .size(ControlSize::Sm),
                 ),
+        )
+        .item(
+            Item::new("appearance-discussion-order")
+                .size(ItemSize::Sm)
+                .title(order_title)
+                .description(text("settings.appearance.discussion_order.description"))
+                .action(order),
         );
     form_section(
         "appearance-layout",

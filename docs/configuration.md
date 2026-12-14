@@ -135,8 +135,8 @@ panels from animating; without it, Gargouille follows the system's setting: on L
 changes, on macOS and Windows each time a Gargouille window comes forward. A default is no key (motion following the system included). A Light or Dark theme is forced on the native
 windows too (their title bar, on macOS); System leaves them to the desktop.
 
-`[discussion] order` is the order every item's discussion reads in, chosen in the discussion's
-title: newest first, as a forge's timeline reads now, with the comment editor above the newest
+`[discussion] order` is the order every item's discussion reads in, chosen in Settings ›
+Appearance: newest first, as a forge's timeline reads now, with the comment editor above the newest
 comment; or oldest first, the editor under the newest. Either way, comments that come while an item
 is read wait behind a "Show new comments" button where they will show (in the title newest first,
 above the editor oldest first), so what is being read does not move. It is a key

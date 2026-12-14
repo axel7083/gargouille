@@ -674,12 +674,6 @@ item.event.added:
   en: "%{who} added %{value} to %{field}"
 item.event.removed:
   en: "%{who} removed %{value} from %{field}"
-item.comments.order:
-  en: "Order of the discussion"
-item.comments.order.newest_first:
-  en: "Newest first"
-item.comments.order.oldest_first:
-  en: "Oldest first"
 item.more:
   en: "More"
 item.copy_link:
@@ -1164,6 +1158,14 @@ settings.appearance.code_font.missing:
   en: "%{family} (not installed)"
 settings.appearance.code_font.looking:
   en: Looking for fonts…
+settings.appearance.discussion_order:
+  en: Order of the discussion
+settings.appearance.discussion_order.description:
+  en: Newest first puts the comment box on top. Oldest first reads top to bottom, the box at the end.
+settings.appearance.discussion_order.newest_first:
+  en: Newest first
+settings.appearance.discussion_order.oldest_first:
+  en: Oldest first
 settings.appearance.languages:
   en: Language and motion
 settings.appearance.language:

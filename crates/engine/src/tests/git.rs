@@ -986,37 +986,76 @@ fn a_first_snapshot_holds_what_was_committed_and_what_was_not() {
     assert_eq!(block_on(engine.snapshots(key)).unwrap().len(), 1);
 }
 
+/// The URLs of `numbers` in acme/widget, a line each.
+fn listing_of(numbers: impl IntoIterator<Item = u64>) -> String {
+    numbers.into_iter().fold(String::new(), |mut listing, number| {
+        use std::fmt::Write as _;
+        let _ = writeln!(listing, "https://forge.test/acme/widget/pull/{number}\tA change");
+        listing
+    })
+}
+
+/// The items offered to session `key`, in order.
+fn offered(engine: &Engine, key: SessionKey) -> Vec<ItemKey> {
+    block_on(engine.session_links(key))
+        .unwrap()
+        .into_iter()
+        .filter(|link| link.state == LinkState::Suggested)
+        .map(|link| link.item)
+        .collect()
+}
+
 /// A tool that lists pull requests (`gh pr list`, a log) is not work on them: what its output
-/// lists is not offered. What the agent gives a tool, and an output naming a few (one it
-/// created, one it viewed), are (#884).
+/// lists is not offered, nor what one call gives a tool by the dozen (a changelog written). What
+/// the agent names to a tool, and what an output names when it names a few (one created, one
+/// viewed), are (#884).
 #[test]
 fn a_listing_in_a_tool_s_output_is_not_offered() {
     let setup = Setup::new();
     let engine = setup.engine();
     let key = setup.start(&engine, "fake", WorktreeAt::Change(7)).unwrap();
     let path = block_on(engine.worktree(key)).unwrap().unwrap().path;
-    let listing = (100..133).fold(String::new(), |mut listing, number| {
-        use std::fmt::Write as _;
-        let _ = writeln!(listing, "https://forge.test/acme/widget/pull/{number}\tA change");
-        listing
-    });
-    std::fs::write(path.join("listing.txt"), listing).unwrap();
-    said(&engine, key, "run cat listing.txt");
-    assert!(
-        block_on(engine.session_links(key)).unwrap().is_empty(),
-        "33 listed, none worked on"
-    );
+    std::fs::write(path.join("listing.txt"), listing_of(100..133)).unwrap();
+    std::fs::write(path.join("four.txt"), listing_of(40..44)).unwrap();
+    // One printed four times, and two more: three in all.
+    std::fs::write(path.join("created.txt"), listing_of([50, 50, 50, 50, 51, 52])).unwrap();
 
-    // Named by the agent to its tool: offered, whatever the tool printed.
-    said(&engine, key, "run cat https://forge.test/acme/widget/pull/12");
-    // Printed alone: what the tool did (created it, viewed it).
-    said(&engine, key, "tool opened https://forge.test/acme/widget/pull/13");
-    let offered: Vec<_> = block_on(engine.session_links(key))
-        .unwrap()
-        .into_iter()
-        .map(|link| link.item)
-        .collect();
-    assert_eq!(offered, [change(12), change(13)]);
+    said(&engine, key, "run cat listing.txt");
+    said(&engine, key, "run cat four.txt");
+    assert!(offered(&engine, key).is_empty(), "37 listed, none worked on");
+
+    // Printed by the tool, named nowhere else: a few is the tool's work.
+    said(&engine, key, "run cat created.txt");
+    assert_eq!(offered(&engine, key), [change(50), change(51), change(52)]);
+
+    // Named by the agent to its tool, whatever the tool printed (a listing here).
+    said(
+        &engine,
+        key,
+        "run cat listing.txt https://forge.test/acme/widget/pull/12",
+    );
+    assert!(offered(&engine, key).contains(&change(12)));
+
+    // A dozen given to one call (a changelog written): not work on each.
+    let dozen = listing_of(60..72).replace(['\n', '\t'], " ");
+    said(&engine, key, &format!("tool {dozen}"));
+    assert!(
+        !offered(&engine, key).contains(&change(60)),
+        "{:?}",
+        offered(&engine, key)
+    );
+}
+
+/// What the session knows already (dismissed here) does not use up a turn's few: a branch pushed
+/// whose first pull requests were dismissed offers the next ones (#884).
+#[test]
+fn what_is_known_already_does_not_crowd_out_a_new_offer() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let key = setup.start(&engine, "fake", WorktreeAt::Change(7)).unwrap();
+    block_on(engine.dismiss_links(key, (100..110).map(change).collect())).unwrap();
+    said(&engine, key, "run git push origin HEAD:refs/heads/reused-branch");
+    assert_eq!(offered(&engine, key), (110..120).map(change).collect::<Vec<_>>());
 }
 
 /// What a turn offered is linked, or dismissed, all at once: one write; dismissed, none comes
@@ -1031,7 +1070,24 @@ fn what_a_turn_offered_is_linked_or_dismissed_all_at_once() {
         key,
         "tool opened https://forge.test/acme/widget/pull/12 and https://forge.test/acme/widget/pull/13",
     );
+    let mut changes = engine.changes();
+    while changes.try_recv().is_ok() {}
     block_on(engine.link_items(key, vec![change(12), change(13)])).unwrap();
+    let commits: Vec<_> = std::iter::from_fn(|| changes.try_recv().ok()).collect();
+    assert_eq!(commits.len(), 1, "one write");
+    assert_eq!(
+        commits[0]
+            .changes
+            .iter()
+            .filter(|change| change.entity == Changed::Session)
+            .count(),
+        1
+    );
+    assert!(block_on(engine.link_items(key, Vec::new())).is_ok(), "nothing to link");
+    assert!(
+        std::iter::from_fn(|| changes.try_recv().ok()).next().is_none(),
+        "nothing to link: nothing written"
+    );
     said(&engine, key, "tool opened https://forge.test/acme/widget/pull/14");
     said(&engine, key, "tool opened https://forge.test/acme/widget/pull/15");
     block_on(engine.dismiss_links(key, vec![change(14), change(15)])).unwrap();

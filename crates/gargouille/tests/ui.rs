@@ -16835,6 +16835,7 @@ fn what_the_agent_offers_is_linked_or_dismissed_all_at_once(cx: &mut TestAppCont
         [(key(2), LinkState::Linked), (key(3), LinkState::Linked)]
     );
 
+    // One offered: its own Link and Dismiss, no "all" of one.
     send(
         cx,
         window,
@@ -16842,19 +16843,54 @@ fn what_the_agent_offers_is_linked_or_dismissed_all_at_once(cx: &mut TestAppCont
         session,
         "tool opened https://example.com/acme/widget/pull/4",
     );
+    wait_until(cx, window, |window, _| window.try_find(link_of(4)).is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("linked-offered-dismiss-all").is_none());
+        assert!(window.try_find("linked-offered-link-all").is_none());
+    })
+    .unwrap();
+    send(
+        cx,
+        window,
+        &workspace,
+        session,
+        "tool opened https://example.com/acme/widget/pull/5 and https://example.com/acme/widget/pull/6",
+    );
     wait_until(cx, window, |window, _| {
         window.try_find("linked-offered-dismiss-all").is_some()
     });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("linked-offered-dismiss-all").label(), Some("Dismiss all 3"));
+    })
+    .unwrap();
     click(cx, window, "linked-offered-dismiss-all");
     wait_until(cx, window, |window, _| {
         window.try_find(child("linked-offered", "header")).is_none()
     });
+    // Named again: dismissed, they do not come back.
+    send(
+        cx,
+        window,
+        &workspace,
+        session,
+        "tool again https://example.com/acme/widget/pull/4 https://example.com/acme/widget/pull/5",
+    );
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(child("linked-offered", "header")).is_none());
+    })
+    .unwrap();
     assert_eq!(
         links_of(cx, &workspace, session),
         [
             (key(2), LinkState::Linked),
             (key(3), LinkState::Linked),
             (key(4), LinkState::Dismissed),
+            (key(5), LinkState::Dismissed),
+            (key(6), LinkState::Dismissed),
         ]
     );
 }

@@ -231,9 +231,11 @@ impl Margin<'_> {
         } else {
             linked.done(text("details.linked.done"), done)
         };
-        let offered = match (offered_keys.is_empty(), model) {
-            (false, Some(model)) => Some(self.offer_actions(offered, offered_keys, model.key())),
-            _ => None,
+        // Link all and Dismiss all once there are several: one has its own.
+        let offered = match (offered_keys.len(), model) {
+            (0, _) | (_, None) => None,
+            (1, Some(_)) => Some(offered),
+            (_, Some(model)) => Some(self.offer_actions(offered, offered_keys, model.key())),
         };
         Linked {
             offered,
@@ -242,7 +244,7 @@ impl Margin<'_> {
         }
     }
 
-    /// In the offer's title: Link all and Dismiss all of `items`, each one write.
+    /// In the offer's title: Link all and Dismiss all of `items` (several), each one write.
     fn offer_actions(&self, offered: LinkedItems, items: Vec<ItemKey>, session: SessionKey) -> LinkedItems {
         let count = items.len();
         let (to_link, to_dismiss) = (items.clone(), items);

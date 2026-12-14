@@ -3,7 +3,7 @@
 //! input: nothing parses an agent's output), and those of the branches pushed from the worktree
 //! during it, looked up at the source. Offered for linking, never linked.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use gargouille_model::agent::{Entry, SessionAbout, SessionKey, ToolContent, Window, Worktree};
 use gargouille_model::{ItemKey, ItemRef};
@@ -23,9 +23,9 @@ pub(crate) const OFFERED: usize = 10;
 const NAMED_BY_WORK: usize = 3;
 
 /// The pull and merge requests the tool calls of session `key`'s last turn worked on, in order:
-/// those the agent gave a tool, and those an output names when it names a few (a listing of
-/// many is not work on them, #884); [`OFFERED`] at most.
-pub(crate) async fn in_tool_calls(shared: &Shared, key: SessionKey) -> Result<Vec<ItemKey>> {
+/// what one call gives a tool or prints when it names a few (a listing of many, a text written,
+/// is not work on them, #884), none of those `known` already; [`OFFERED`] at most.
+pub(crate) async fn in_tool_calls(shared: &Shared, key: SessionKey, known: &HashSet<ItemKey>) -> Result<Vec<ItemKey>> {
     let (about, texts) = shared
         .store(move |store| {
             store.read(|r| {
@@ -80,7 +80,9 @@ pub(crate) async fn in_tool_calls(shared: &Shared, key: SessionKey) -> Result<Ve
     };
     let mut found: Vec<ItemKey> = Vec::new();
     for (input, output) in &texts {
-        let mut named = input.as_deref().map_or_default(changes);
+        // A few named in one call is work on them; more is a listing, or a text written (a
+        // changelog), whether given to the tool or printed by it.
+        let given = input.as_deref().map_or_default(changes);
         let printed: Vec<ItemKey> = output
             .iter()
             .flat_map(|text| changes(text))
@@ -90,21 +92,45 @@ pub(crate) async fn in_tool_calls(shared: &Shared, key: SessionKey) -> Result<Ve
                 }
                 all
             });
-        if printed.len() <= NAMED_BY_WORK {
-            named.extend(printed);
-        }
-        for item in named {
-            if found.len() < OFFERED && !found.contains(&item) {
-                found.push(item);
+        for named in [given, printed] {
+            if named.len() > NAMED_BY_WORK {
+                continue;
+            }
+            for item in named {
+                if found.len() < OFFERED && !known.contains(&item) && !found.contains(&item) {
+                    found.push(item);
+                }
             }
         }
     }
     Ok(found)
 }
 
+/// What session `key` knows already, never offered again nor counted in a turn's few: its links,
+/// whatever their state (offered, linked, dismissed), and the item it is about.
+pub(crate) async fn known(shared: &Shared, key: SessionKey) -> Result<HashSet<ItemKey>> {
+    shared
+        .store(move |store| {
+            store.read(|r| {
+                let mut known: HashSet<ItemKey> = r.session_links(key)?.into_iter().map(|link| link.item).collect();
+                if let Some(SessionAbout::Item(item)) = r.session(key)?.and_then(|session| session.about) {
+                    known.insert(item);
+                }
+                Ok(known)
+            })
+        })
+        .await
+}
+
 /// The pull and merge requests of the branches pushed from `worktree` since its remote-tracking
-/// refs were `before`, looked up at its source, [`OFFERED`] at most; a failure is logged.
-pub(crate) async fn pushed(shared: &Shared, worktree: &Worktree, before: &BTreeMap<String, String>) -> Vec<ItemKey> {
+/// refs were `before`, looked up at its source, none of those `known` already, [`OFFERED`] at
+/// most; a failure is logged.
+pub(crate) async fn pushed(
+    shared: &Shared,
+    worktree: &Worktree,
+    before: &BTreeMap<String, String>,
+    known: &HashSet<ItemKey>,
+) -> Vec<ItemKey> {
     let git = &shared.git.git;
     let branches = match (
         repo::remote_refs(git, &worktree.path).await,
@@ -144,7 +170,10 @@ pub(crate) async fn pushed(shared: &Shared, worktree: &Worktree, before: &BTreeM
                     if found.len() >= OFFERED {
                         return found;
                     }
-                    if matches!(item.key.item(), ItemRef::Change(_)) && !found.contains(&item.key) {
+                    if matches!(item.key.item(), ItemRef::Change(_))
+                        && !known.contains(&item.key)
+                        && !found.contains(&item.key)
+                    {
                         found.push(item.key);
                     }
                 }

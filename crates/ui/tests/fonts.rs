@@ -1,6 +1,6 @@
 //! Every bundled font loads on this platform's own text system (Core Text, DirectWrite,
-//! cosmic-text; never a stand-in that lists nothing), and the emoji family draws a reaction (on macOS, through Core Text's cascade to
-//! Apple Color Emoji). The code font: only installed monospace families are offered, and a
+//! cosmic-text; never a stand-in that lists nothing), and the emoji family draws a reaction (on
+//! macOS, through Core Text's cascade to Apple Color Emoji). The code font: only installed monospace families are offered, and a
 //! family the machine lacks is never used.
 //!
 //! Its own `main`, not libtest's: macOS builds its platform only on the main thread, where libtest
@@ -63,8 +63,9 @@ fn main() {
 
 /// This platform's own text system. Windows' headless platform has none: a no-op one that lists
 /// no family and takes any font, so on Windows the platform is made as the app makes it (its
-/// DirectWrite text system; no window is opened). Made once: the tests share it, as the app's
-/// windows do.
+/// DirectWrite text system; no window is opened). Made once per process, so the tests never build
+/// a second Windows platform beside the first; the second test then finds the bundled fonts
+/// added twice, which only lists their names twice (its checks look for one).
 fn platform_text_system() -> std::sync::Arc<dyn gpui_kit::PlatformTextSystem> {
     static TEXT_SYSTEM: std::sync::OnceLock<std::sync::Arc<dyn gpui_kit::PlatformTextSystem>> =
         std::sync::OnceLock::new();

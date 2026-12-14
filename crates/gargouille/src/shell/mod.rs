@@ -46,7 +46,7 @@ use crate::review::{ReviewPage, SendToAgent};
 use crate::sessions::{
     Chose, DraftEvent, DraftPanel, ItemAbout, Listed, Margin, OpenHandler, OpenSession, Reads, SessionDetails,
     SessionPanel, SessionsView, StartSession, StartedSession, WhereItRuns, WorkIn, agent_to_start, conversation_start,
-    item_about, start_problem, start_status, workplace_of,
+    item_about, listed_in, start_problem, start_status, workplace_of,
 };
 use crate::settings::{OpenPage, Section, Settings, SettingsPage, SettingsTab, add_connection, sections_panel};
 use crate::state::{Bridge, ItemModel, SessionModel, session_title};
@@ -1724,6 +1724,58 @@ impl Shell {
         cx.notify();
     }
 
+    /// Shows `key` where it was clicked (a chip in a conversation, a reference): in the active
+    /// tab's margin when its list holds it, as drawn ([`listed_in`]), chosen there; otherwise in
+    /// its own tab. Its menu's "Open" always opens its tab.
+    pub fn show_item(&mut self, key: ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+        if self.margin_lists(&key, cx) {
+            self.choose(&key, window, cx);
+        } else {
+            self.open_item(key, window, cx);
+        }
+    }
+
+    /// What an item tab's margin lists first: the item, then the items it links.
+    fn item_first(key: &ItemKey, model: &Entity<ItemModel>, cx: &App) -> Vec<Listed> {
+        let mut first = vec![Listed {
+            key: key.clone(),
+            relation: None,
+        }];
+        if let Some(view) = model.read(cx).view() {
+            first.extend(crate::item::links(view).into_iter().map(|(key, relation)| Listed {
+                key,
+                relation: Some(relation),
+            }));
+        }
+        first
+    }
+
+    /// What a session tab's margin lists first: the item it is about, when it is.
+    fn session_first(tab: &SessionTab) -> Vec<Listed> {
+        tab.home
+            .iter()
+            .map(|(key, _)| Listed {
+                key: key.clone(),
+                relation: None,
+            })
+            .collect()
+    }
+
+    /// Whether the active tab's margin lists `key`, as it draws its list ([`listed_in`]): the
+    /// tab's item, the items an item's tab links (a session's own tab lists only its item), and
+    /// those its session links; only of a source the app knows.
+    fn margin_lists(&self, key: &ItemKey, cx: &App) -> bool {
+        let (first, conversation) = match self.tabs.active() {
+            Some(OpenTab::Item(tab)) => (Self::item_first(&tab.key, &tab.model, cx), tab.conversation.as_ref()),
+            Some(OpenTab::Session(tab)) => (Self::session_first(tab), Some(&tab.conversation)),
+            Some(OpenTab::Draft(_) | OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_)) | None => {
+                return false;
+            }
+        };
+        let links = conversation.map_or(&[][..], |conversation| conversation.model.read(cx).links());
+        listed_in(&first, links, |listed| self.source(listed).is_some()).contains(key)
+    }
+
     /// Makes the tab at `index` the active one.
     pub fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.tabs.activate(index) {
@@ -2057,16 +2109,7 @@ impl Shell {
                 }
                 let name: SharedString = engine.reference(key).into();
                 let column = self.render_item_column(tab, cx);
-                let mut first = vec![Listed {
-                    key: key.clone(),
-                    relation: None,
-                }];
-                if let Some(view) = tab.model.read(cx).view() {
-                    first.extend(crate::item::links(view).into_iter().map(|(key, relation)| Listed {
-                        key,
-                        relation: Some(relation),
-                    }));
-                }
+                let first = Self::item_first(key, &tab.model, cx);
                 let shown = Shown {
                     name: name.clone(),
                     first,
@@ -2078,14 +2121,7 @@ impl Shell {
             }
             OpenTab::Session(tab) => {
                 let name = session_tab_name(&engine, &tab.conversation.model, cx);
-                let first: Vec<Listed> = tab
-                    .home
-                    .iter()
-                    .map(|(key, _)| Listed {
-                        key: key.clone(),
-                        relation: None,
-                    })
-                    .collect();
+                let first = Self::session_first(tab);
                 let shown = Shown {
                     name: tab
                         .home
@@ -2538,8 +2574,9 @@ impl Shell {
                 .child(linked.linked)
                 .children(also_in)
         });
-        // A row drawn above the item shown names it: its header doesn't again.
-        let named_above = !repeats_only_its_item && chosen_key.is_some_and(|key| linked.listed.contains(key));
+        // A row drawn above the item shown, in sight, names it: its header doesn't again. One
+        // folded under "Merged or closed" doesn't: the header names it.
+        let named_above = !repeats_only_its_item && chosen_key.is_some_and(|key| linked.in_sight.contains(key));
         let panel = chosen
             .map(|chosen| &chosen.panel)
             .or(shown.own.map(|(_, panel)| panel))

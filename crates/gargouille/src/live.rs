@@ -18,8 +18,9 @@ use crate::inbox::item_menu;
 use crate::shell::Shell;
 use crate::state::LiveItems;
 
-/// The items of the app's engine: one entity each, made by the bridge ([`LiveItems`]); opened in
-/// their tab, with the inbox row's menu.
+/// The items of the app's engine: one entity each, made by the bridge ([`LiveItems`]); a click
+/// shows one in the tab's margin when it lists it, else in its own tab; its menu is the inbox
+/// row's ("Open" its tab).
 pub struct AppDirectory {
     live: Rc<LiveItems>,
     engine: Arc<Engine>,
@@ -35,7 +36,7 @@ impl std::fmt::Debug for AppDirectory {
 }
 
 impl AppDirectory {
-    /// The items of `live`, opened in `shell`'s tabs.
+    /// The items of `live`, shown in `shell`'s margin or tabs.
     #[must_use]
     pub fn new(live: Rc<LiveItems>, engine: Arc<Engine>, shell: WeakEntity<Shell>) -> Self {
         Self { live, engine, shell }
@@ -54,26 +55,26 @@ impl ItemDirectory for AppDirectory {
         self.live.item(key)
     }
 
+    /// A click on the item where it is named: shown in the active tab's margin when it lists it,
+    /// otherwise in its tab ([`Shell::show_item`]).
     fn open(&self, key: &ItemKey, window: &mut Window, cx: &mut App) {
-        open_in(&self.shell, key, window, cx);
+        let _ = self
+            .shell
+            .update(cx, |shell, cx| shell.show_item(key.clone(), window, cx));
     }
 
+    /// Its menu wherever it is named: "Open" (its tab) always, the inbox's moves when the inbox
+    /// holds it (one only linked, or a view's, is in none), as a margin's row has it.
     fn menu(&self, key: &ItemKey, _window: &mut Window, _cx: &mut App) -> Menu {
-        let Some((group, done)) = self.live.place(key) else {
-            return Menu::new();
-        };
+        let (group, done) = self
+            .live
+            .place(key)
+            .map_or((None, false), |(group, done)| (Some(group), done));
         let (shell, open) = (self.shell.clone(), key.clone());
         let agent = self.live.agent_sorted();
-        item_menu(
-            &self.engine,
-            key.clone(),
-            Some(group),
-            done,
-            agent,
-            move |window, cx| {
-                open_in(&shell, &open, window, cx);
-            },
-        )
+        item_menu(&self.engine, key.clone(), group, done, agent, move |window, cx| {
+            open_in(&shell, &open, window, cx);
+        })
     }
 
     fn suggest(&self, query: &str, _cx: &mut App) -> Vec<ItemKey> {

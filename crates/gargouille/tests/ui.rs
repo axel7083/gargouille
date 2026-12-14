@@ -20462,6 +20462,204 @@ fn user_messages(cx: &mut TestAppContext, workspace: &gpui_kit::Entity<Workspace
     })
 }
 
+/// In a session about several items, an item clicked where it is named (its chip in the
+/// conversation) shows in the session's margin, chosen there with its details under the list,
+/// and no tab opens; its menu's "Open" opens its tab; one the margin doesn't list opens in its
+/// tab, as anywhere (#873).
+#[gpui_kit::test]
+fn an_item_clicked_in_a_session_about_several_shows_in_its_margin(cx: &mut TestAppContext) {
+    let (_dir, window, workspace) = inbox_of_three(cx);
+    draft_with_chosen(cx, window, &workspace, &[3, 1]);
+    send_draft(
+        cx,
+        window,
+        "compare https://example.com/acme/widget/pull/3 with https://example.com/acme/widget/pull/2",
+    );
+    let mut chips = (None, None);
+    wait_until(cx, window, |window, cx| {
+        chips = (chip_of(window, "acme/widget#3"), chip_of(window, "acme/widget#2"));
+        workspace.read(cx).shell().unwrap().read(cx).active_session().is_some()
+            && window.try_find(link_id(&key(3))).is_some()
+            && chips.0.is_some()
+            && chips.1.is_some()
+    });
+    let (three, two) = (chips.0.unwrap().1, chips.1.unwrap().1);
+    let before = tabs(cx, window);
+
+    // A click on #3's chip: shown in the margin, its row chosen, its details under the list.
+    click(cx, window, three.clone());
+    assert_eq!(tabs(cx, window), before, "no tab opened");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(link_id(&key(3))).selected(),
+            Some(true),
+            "chosen in its list"
+        );
+        assert!(in_margin(window, &"item-header".into()), "its details under the list");
+    })
+    .unwrap();
+
+    // Its menu's "Open": its tab.
+    cx.update_window(window, |_, window, cx| window.right_click(three, cx))
+        .unwrap();
+    click_labelled(cx, window, "Open");
+    assert!(
+        tabs(cx, window).contains(&("acme/widget#3".to_owned(), true)),
+        "its menu opens its tab: {:?}",
+        tabs(cx, window)
+    );
+
+    // Back in the session, #2 (which it doesn't link): its tab.
+    let session_tab = cx
+        .update_window(window, |_, window, _| {
+            window
+                .find_all_by_role(Role::Tab)
+                .into_iter()
+                .find(|tab| tab.label().is_some_and(|label| label.starts_with("Session")))
+                .and_then(|tab| tab.path().last().cloned())
+        })
+        .unwrap()
+        .expect("the session's tab");
+    click(cx, window, session_tab);
+    let two = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            chip_of(window, "acme/widget#2").map(|(_, id)| id)
+        })
+        .unwrap()
+        .unwrap_or(two);
+    click(cx, window, two);
+    assert!(
+        tabs(cx, window).contains(&("acme/widget#2".to_owned(), true)),
+        "its own tab: {:?}",
+        tabs(cx, window)
+    );
+}
+
+/// The chips of `references` in the conversation, once all are drawn (one the inbox doesn't hold
+/// is read by its key once the reads are quiet).
+fn chips_of(cx: &mut TestAppContext, window: AnyWindowHandle, references: &[&str]) -> Vec<gpui_kit::ElementId> {
+    let mut chips = Vec::new();
+    wait_with_clock(cx, window, |window, _| {
+        chips = references
+            .iter()
+            .filter_map(|reference| chip_of(window, reference).map(|(_, id)| id))
+            .collect();
+        chips.len() == references.len()
+    });
+    chips
+}
+
+/// In an item's tab, an item named in its conversation that the item links shows in the margin,
+/// chosen there, even folded under "Merged or closed" (its header then names it), and its menu
+/// opens its tab though no inbox holds it; one the item doesn't link opens in its tab (#873).
+#[gpui_kit::test]
+fn an_item_clicked_in_an_items_conversation_shows_in_its_margin_when_it_links_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    // #2, merged, is in no inbox: read by its key, as #1 links it.
+    let mut merged = entry(2, Reason::Other).item;
+    merged.state = ItemState::Merged;
+    fake.found.lock().unwrap().push(merged);
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(3, Reason::Mention)];
+    *fake.details.lock().unwrap() = Some(linked_details());
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    open_pull_request_tab(cx, window, &workspace);
+    send_from_start(
+        cx,
+        window,
+        "compare https://example.com/acme/widget/pull/2 with https://example.com/acme/widget/pull/3",
+    );
+    let chips = chips_of(cx, window, &["acme/widget#2", "acme/widget#3"]);
+    let before = tabs(cx, window);
+
+    // #2, which #1 fixes, merged: chosen in the margin, folded, so its header names it.
+    click(cx, window, chips[0].clone());
+    assert_eq!(tabs(cx, window), before, "no tab opened");
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find("item-header")
+            .is_some_and(|header| header.label().is_some_and(|label| label.contains("Change 2")))
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(child_of("item-header", "reference")).label(),
+            Some("acme/widget#2"),
+            "its row is folded under Merged or closed: its header names it"
+        );
+    })
+    .unwrap();
+
+    // Its menu, though the inbox doesn't hold it: "Open" opens its tab.
+    cx.update_window(window, |_, window, cx| window.right_click(chips[0].clone(), cx))
+        .unwrap();
+    click_labelled(cx, window, "Open");
+    assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#2".to_owned(), true)));
+
+    // Back in #1's tab, #3, which #1 doesn't link: its tab.
+    click(cx, window, row_id(1));
+    let three = chips_of(cx, window, &["acme/widget#3"]).remove(0);
+    click(cx, window, three);
+    assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#3".to_owned(), true)));
+}
+
+/// A session's own tab about an item lists only that item: one the item links, named in the
+/// conversation, opens in its tab, as the margin has no row for it (#873).
+#[gpui_kit::test]
+fn an_item_clicked_in_a_session_tab_about_an_item_shows_in_its_margin_only_when_listed(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Author)];
+    *fake.details.lock().unwrap() = Some(linked_details());
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
+    let options = gargouille_model::agent::StartOptions {
+        about: Some(gargouille_model::agent::SessionAbout::Item(key(1))),
+        ..Default::default()
+    };
+    let engine = engine(cx, &workspace);
+    let session = futures::executor::block_on(engine.start_session("fake".into(), dir.0.clone(), options)).unwrap();
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        shell.sessions().read(cx).list().read(cx).summary(session).is_some()
+    });
+    cx.update_window(window, |_, window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().clone();
+        shell.update(cx, |shell, cx| shell.open_session(session, window, cx));
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    send(
+        cx,
+        window,
+        &workspace,
+        session,
+        "compare https://example.com/acme/widget/pull/1 with https://example.com/acme/widget/pull/2",
+    );
+    let chips = chips_of(cx, window, &["acme/widget#1", "acme/widget#2"]);
+    let before = tabs(cx, window);
+
+    // #1, its item: shown in its margin.
+    click(cx, window, chips[0].clone());
+    assert_eq!(tabs(cx, window), before, "no tab opened");
+
+    // #2, which #1 links but the margin doesn't list: its tab.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(link_id(&key(2))).is_none(), "no row for #2");
+    })
+    .unwrap();
+    click(cx, window, chips[1].clone());
+    assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#2".to_owned(), true)));
+}
+
+/// The row of `key` in a margin's linked list.
+fn link_id(key: &ItemKey) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::Name(format!("link-{key}").into())
+}
+
 #[gpui_kit::test]
 fn items_chosen_together_open_a_draft_reading_them_and_its_first_message_starts_it(cx: &mut TestAppContext) {
     let (dir, window, workspace) = inbox_of_three(cx);

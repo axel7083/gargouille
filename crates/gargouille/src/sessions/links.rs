@@ -41,6 +41,8 @@ pub struct Linked {
     pub linked: LinkedItems,
     /// The items listed, in their order.
     pub listed: Vec<ItemKey>,
+    /// Those of them listed in sight: not folded under "Merged or closed".
+    pub in_sight: Vec<ItemKey>,
 }
 
 impl Linked {
@@ -100,6 +102,24 @@ fn found_said(found: LinkFound) -> SharedString {
 /// Whether an item in `state` is over: it goes under "Merged or closed", folded.
 fn over(state: ItemState) -> bool {
     matches!(state, ItemState::Merged | ItemState::Closed | ItemState::Done)
+}
+
+/// The items a margin lists, in its order: `first` (a tab's item, those it links), then the
+/// items its session `links` (linked by the user), each once; only those of a source the app
+/// knows (`known`). What [`Margin::linked_items`] draws, and what a click on an item named
+/// elsewhere shows there.
+pub fn listed_in(first: &[Listed], links: &[SessionLink], known: impl Fn(&ItemKey) -> bool) -> Vec<ItemKey> {
+    let mut listed: Vec<ItemKey> = Vec::new();
+    let linked = links
+        .iter()
+        .filter(|link| link.state == LinkState::Linked)
+        .map(|link| &link.item);
+    for key in first.iter().map(|item| &item.key).chain(linked) {
+        if known(key) && !listed.contains(key) {
+            listed.push(key.clone());
+        }
+    }
+    listed
 }
 
 impl Margin<'_> {
@@ -183,43 +203,48 @@ impl Margin<'_> {
     /// above it (each with Link and Dismiss: not links themselves, their buttons are what a
     /// click or a key does).
     pub fn linked_items(&self, first: &[Listed], session: Option<&Entity<SessionModel>>, cx: &App) -> Linked {
-        let mut listed: Vec<&ItemKey> = Vec::new();
+        let model = session.map(|session| session.read(cx));
+        let links: &[SessionLink] = model.map_or(&[], |model| model.links());
+        let listed = listed_in(first, links, |key| (self.source)(key).is_some());
         let (mut going, mut done): (Vec<LinkedItem>, Vec<LinkedItem>) = (Vec::new(), Vec::new());
-        for item in first {
-            let Some(source) = (self.source)(&item.key) else {
+        let mut in_sight = Vec::new();
+        for key in &listed {
+            let Some(source) = (self.source)(key) else {
                 continue;
             };
-            if listed.contains(&&item.key) {
-                continue;
-            }
-            listed.push(&item.key);
-            let (row, is_over) = self.row(&item.key, source, SharedString::default(), cx);
-            let row = match &item.relation {
+            // One of `first` says how it relates; one only the session links, who found it.
+            let of_first = first.iter().find(|item| &item.key == key);
+            let said = match of_first {
+                Some(_) => SharedString::default(),
+                None => found_said(
+                    links
+                        .iter()
+                        .find(|link| &link.item == key)
+                        .map_or(LinkFound::User, |link| link.found),
+                ),
+            };
+            let (row, is_over) = self.row(key, source, said, cx);
+            let row = match of_first.and_then(|item| item.relation.as_ref()) {
                 Some(relation) => row.relation(relation.clone()),
                 None => row,
             };
+            if !is_over {
+                in_sight.push(key.clone());
+            }
             if is_over { &mut done } else { &mut going }.push(row);
         }
         let mut offered = LinkedItems::new("linked-offered", text("session.link.offered"));
         let mut offered_keys: Vec<ItemKey> = Vec::new();
-        let model = session.map(|session| session.read(cx));
-        let links: &[SessionLink] = model.map_or(&[], |model| model.links());
         for link in links {
             let Some(source) = (self.source)(&link.item) else {
                 continue;
             };
-            match (link.state, model) {
-                // Listed already (the tab's item links it): not offered again.
-                (LinkState::Suggested, Some(model)) if !listed.contains(&&link.item) => {
-                    offered_keys.push(link.item.clone());
-                    offered = offered.item(self.offered(link, source, model.key()));
-                }
-                (LinkState::Linked, _) if !listed.contains(&&link.item) => {
-                    listed.push(&link.item);
-                    let (row, is_over) = self.row(&link.item, source, found_said(link.found), cx);
-                    if is_over { &mut done } else { &mut going }.push(row);
-                }
-                _ => {}
+            // Listed already (the tab's item links it): not offered again.
+            if let (LinkState::Suggested, Some(model)) = (link.state, model)
+                && !listed.contains(&link.item)
+            {
+                offered_keys.push(link.item.clone());
+                offered = offered.item(self.offered(link, source, model.key()));
             }
         }
         let linked = going.into_iter().fold(
@@ -239,8 +264,9 @@ impl Margin<'_> {
         };
         Linked {
             offered,
-            listed: listed.into_iter().cloned().collect(),
             linked,
+            listed,
+            in_sight,
         }
     }
 

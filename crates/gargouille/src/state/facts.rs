@@ -1,9 +1,8 @@
-//! What a list's row says of an item besides its title, in words: why it is here, how its checks
-//! stand, how many comments it has.
+//! What a list's row says of an item besides its title, in words: why it is here.
 
 use gargouille_engine::{BriefRule, InboxRow, Why};
-use gargouille_model::{ChecksSummary, Reason};
-use gargouille_ui::{CheckState, Tone};
+use gargouille_model::Reason;
+use gargouille_ui::Tone;
 use gpui_kit::SharedString;
 
 use crate::text;
@@ -56,31 +55,5 @@ fn reason_tone(reason: Reason) -> Tone {
         | Reason::Subscribed
         | Reason::Watching
         | Reason::Other => Tone::Muted,
-    }
-}
-
-/// How `checks` stand, how many failed (none shown at zero), and in words: failing first, then
-/// running, else passing.
-pub(super) fn checks(checks: ChecksSummary) -> (CheckState, u32, SharedString) {
-    match checks {
-        ChecksSummary { failed: 1, .. } => (CheckState::Failure, 1, text("row.checks.failing.one")),
-        ChecksSummary { failed, .. } if failed > 1 => (
-            CheckState::Failure,
-            failed,
-            rust_i18n::t!("row.checks.failing.other", count = failed)
-                .into_owned()
-                .into(),
-        ),
-        ChecksSummary { running, .. } if running > 0 => (CheckState::Pending, 0, text("row.checks.running")),
-        ChecksSummary { .. } => (CheckState::Success, 0, text("row.checks.passing")),
-    }
-}
-
-/// `count` comments, in words.
-pub(super) fn comments(count: u32) -> SharedString {
-    if count == 1 {
-        text("row.comments.one")
-    } else {
-        rust_i18n::t!("row.comments.other", count = count).into_owned().into()
     }
 }

@@ -116,7 +116,7 @@ fn a_list_feeds_items_are_in_views_and_never_in_the_inbox() {
 fn a_list_feeds_items_are_neither_notified_briefed_nor_read_in_the_background() {
     let dir = TempDir::new();
     let script = Arc::new(Script::default());
-    *script.refresh_every.lock().unwrap() = Some(Duration::from_mins(10));
+    *script.in_background.lock().unwrap() = true;
     let fresh = Timestamp(Timestamp::now().0 + 60_000);
     script.by_feed.lock().unwrap().insert(
         "mine".into(),

@@ -398,7 +398,7 @@ async fn prepare(
     // again once they are. Not when they won't come (refused, failed, the quota kept for the
     // user): briefed from its row, the item is placed, not held back for good (#583).
     if sections.is_none()
-        && details::every(connector.as_ref(), row).is_some()
+        && details::in_background(connector.as_ref(), row)
         && details::coming(shared, item, std::time::Instant::now())
     {
         return Ok(None);

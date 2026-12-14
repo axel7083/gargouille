@@ -38,8 +38,9 @@ struct Script {
     reported: Mutex<Option<Reported>>,
     /// What each feed's polls return, by feed, taken before `polls`.
     by_feed: Mutex<std::collections::HashMap<String, VecDeque<Result<Poll, SourceError>>>>,
-    /// What `refresh_every` answers for any item: `None` keeps details out of the background.
-    refresh_every: Mutex<Option<Duration>>,
+    /// What `reads_in_background` answers for any item: `false` keeps details out of the
+    /// background.
+    in_background: Mutex<bool>,
     /// The next answers to a details read, in order; then the same sections, always fresh.
     details: Mutex<VecDeque<Result<Fetched<Vec<Section>>, SourceError>>>,
     /// Each details read: the item, the validator it was given.
@@ -426,9 +427,9 @@ impl Connector for FakeConnector {
         Box::pin(async move { changes.ok_or(SourceError::Unsupported) })
     }
 
-    fn refresh_every(&self, _item: &Item, care: Option<Care>) -> Option<Duration> {
+    fn reads_in_background(&self, _item: &Item, care: Option<Care>) -> bool {
         assert_eq!(care, Some(Care::NeedsMe), "only what needs the user is asked about");
-        *self.0.refresh_every.lock().unwrap()
+        *self.0.in_background.lock().unwrap()
     }
 
     fn perform<'a>(

@@ -314,8 +314,8 @@ async fn whole(
     every: Duration,
 ) -> Next {
     match details::read(shared, connector, item).await {
-        Ok(()) => {
-            shared.details.read(item, now);
+        Ok(running) => {
+            shared.details.read(item, now, running);
             Next::After(every)
         }
         Err(Error::Source(error)) => stop_on(shared, &item.connection, error, now, every),

@@ -10,8 +10,8 @@ use gargouille_model::{
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
 use gargouille_source::{
-    Account, Auth, CHECKS_EVERY, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Scopes,
-    Secrets, SourceKind as _, Target, TokenUse, Unreported,
+    Account, Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Scopes, Secrets,
+    SourceKind as _, Target, TokenUse, Unreported,
 };
 
 use crate::{GitLab, GitLabConnector, site};
@@ -1621,7 +1621,7 @@ fn a_merge_request_merges_rebases_retries_and_merges_when_the_pipeline_succeeds(
 }
 
 #[test]
-fn open_merge_requests_that_need_me_have_their_pipeline_read_every_ten_minutes() {
+fn open_merge_requests_that_need_me_are_read_in_the_background() {
     let (connector, _, _) = connector();
     let item = |item_type, state| gargouille_model::Item {
         key: request(4),
@@ -1638,23 +1638,16 @@ fn open_merge_requests_that_need_me_have_their_pipeline_read_every_ten_minutes()
         ext: None,
         author_avatar: None,
     };
-    let every = |item: &gargouille_model::Item, care| connector.refresh_every(item, Some(care));
+    let reads = |item: &gargouille_model::Item, care| connector.reads_in_background(item, Some(care));
     let open = item(ItemType::MergeRequest, ItemState::Open);
 
-    assert_eq!(every(&open, Care::NeedsMe), Some(CHECKS_EVERY));
-    assert_eq!(
-        every(&item(ItemType::MergeRequest, ItemState::Draft), Care::NeedsMe),
-        Some(CHECKS_EVERY)
-    );
-    assert_eq!(every(&open, Care::Later), None);
-    assert_eq!(
-        every(&item(ItemType::MergeRequest, ItemState::Merged), Care::NeedsMe),
-        None
-    );
-    assert_eq!(
-        every(&item(ItemType::Issue, ItemState::Open), Care::NeedsMe),
-        None,
-        "no pipeline"
+    assert!(reads(&open, Care::NeedsMe));
+    assert!(reads(&item(ItemType::MergeRequest, ItemState::Draft), Care::NeedsMe));
+    assert!(!reads(&open, Care::Later));
+    assert!(!reads(&item(ItemType::MergeRequest, ItemState::Merged), Care::NeedsMe));
+    assert!(
+        !reads(&item(ItemType::Issue, ItemState::Open), Care::NeedsMe),
+        "an issue: only when opened"
     );
 }
 

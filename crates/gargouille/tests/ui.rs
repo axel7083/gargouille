@@ -4957,8 +4957,6 @@ fn ten_thousand_rows_draw_only_those_in_view_a_page_at_a_time(cx: &mut TestAppCo
             author: Some("someone".into()),
             author_picture: None,
             brief: None,
-            checks: None,
-            comments: None,
             time: ("2h".into(), "2026-12-11 10:00 UTC".into()),
             group: None,
             moved: false,
@@ -17062,22 +17060,30 @@ fn a_view_opens_in_its_tab_in_groups_and_the_filter_narrows_it(cx: &mut TestAppC
     assert_eq!(view_groups(cx, window), [("Drafts".to_owned(), vec![3])]);
 }
 
+/// A row says who wrote it, why it is here and when, never its checks nor its comment count
+/// (#797): those cost a read per item, kept for its page.
 #[gpui_kit::test]
-fn inbox_and_view_rows_say_who_wrote_it_why_it_is_here_its_checks_comments_and_when(cx: &mut TestAppContext) {
+fn inbox_and_view_rows_say_who_wrote_it_why_it_is_here_and_when_not_its_checks_nor_comments(cx: &mut TestAppContext) {
     let fake = views_fake();
     *fake.details.lock().unwrap() = Some(pull_request_details());
     let dir = TempDir::new();
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES_WITH_BOARD));
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
-    // What its details say, once read (the item opened once): no row reads them.
+    // Its details read (the item opened once): one check failed, another runs, 64 comments.
     futures::executor::block_on(engine(cx, &workspace).refresh_details(key(1))).unwrap();
-    // Its state; why it is here, now its reviews say the review asked was given; its author; one
-    // check failed (another runs), its comments as its source counts them; when it changed.
-    let said = "Change 1, Open, reviewed, someone, acme/widget#1, 1 check failing, 64 comments, 1970-01-01 00:00 UTC";
+    // Its state; why it is here, now its reviews say the review asked was given; its author;
+    // where it is; when it changed. Nothing of its checks nor its comments.
+    let said = "Change 1, Open, reviewed, someone, acme/widget#1, 1970-01-01 00:00 UTC";
     wait_until(cx, window, |window, _| window.find(row_id(1)).label() == Some(said));
     cx.update_window(window, |_, window, _| {
         assert_eq!(said_label(window, (row_id(1), "reason")).as_deref(), Some("reviewed"));
-        // Details never read: who and why, no checks nor comments.
+        let checks = gpui_kit::ElementId::Name(format!("row-{}-checks", key(1)).into());
+        assert!(window.try_find(checks).is_none(), "no checks drawn");
+        assert!(
+            window.try_find((row_id(1), "comments")).is_none(),
+            "no comment count drawn"
+        );
+        // Details never read: the same.
         assert_eq!(
             window.find(row_id(4)).label(),
             Some("Change 4, Open, mentioned, someone, acme/widget#4, 1970-01-01 00:00 UTC")

@@ -23,9 +23,9 @@ use futures::future::BoxFuture;
 use gargouille_model::{Action, Care, CheckStatus, Item, ItemKey, ItemRef, ItemState, ItemType, Reason, Section};
 use gargouille_source::http::{Authorization, Http, Method, Request, Response, Transport};
 use gargouille_source::{
-    Account, Auth, CHECKS_EVERY, ChangeRequest, ConnectionConfig, Connector, DefaultView, Error, FeedConfig, FeedKind,
-    FeedState, Fetched, GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Scopes, Secrets,
-    SourceKind, Target, TokenUse, Validator,
+    Account, Auth, ChangeRequest, ConnectionConfig, Connector, DefaultView, Error, FeedConfig, FeedKind, FeedState,
+    Fetched, GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Scopes, Secrets, SourceKind,
+    Target, TokenUse, Validator,
 };
 
 /// The kind's id, in `sources.toml` and in item keys.
@@ -448,11 +448,11 @@ impl Connector for GitLabConnector {
         })
     }
 
-    fn refresh_every(&self, item: &Item, care: Option<Care>) -> Option<std::time::Duration> {
+    fn reads_in_background(&self, item: &Item, care: Option<Care>) -> bool {
         // GitLab's REST API has no conditional requests: each read costs its requests, so only
-        // what has a pipeline is read in the background.
+        // a merge request, whose approvals the rules read, is read in the background.
         let open = matches!(item.state, ItemState::Open | ItemState::Draft);
-        (item.item_type == ItemType::MergeRequest && open && care == Some(Care::NeedsMe)).then_some(CHECKS_EVERY)
+        item.item_type == ItemType::MergeRequest && open && care == Some(Care::NeedsMe)
     }
 
     fn live(&self, _key: &ItemKey, sections: &[Section]) -> Option<LiveSpec> {

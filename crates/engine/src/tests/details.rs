@@ -1,5 +1,5 @@
 //! Open items that need the user have their details read in the background (#298): on each sync
-//! round when they changed, their checks every ten minutes, never at the cost of the quota.
+//! round when they changed, never on a timer (#797), never at the cost of the quota.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,12 +11,10 @@ use gargouille_source::{Error as SourceError, Fetched, Quota};
 use super::{Script, TempDir, entry, key, poll, start_idle};
 use crate::{Changed, CommentFold, Engine, InboxQuery, Origin, Why};
 
-const CHECKS_EVERY: Duration = Duration::from_mins(10);
-
-/// An engine whose source keeps what needs the user fresh every ten minutes.
+/// An engine whose source has what needs the user read in the background.
 fn engine(dir: &TempDir) -> (Arc<Script>, Engine) {
     let script = Arc::new(Script::default());
-    *script.refresh_every.lock().unwrap() = Some(CHECKS_EVERY);
+    *script.in_background.lock().unwrap() = true;
     let engine = start_idle(dir, &script);
     (script, engine)
 }
@@ -108,8 +106,11 @@ fn open_items_that_need_me_are_read_on_each_round_they_changed_and_no_others() {
     assert_eq!(read(&script), [1]);
 }
 
+/// Details are read again only when the item changes (#797): nothing re-reads an unchanged item
+/// on a timer, its checks or its comment count included (an open item's page reads its running
+/// checks live).
 #[test]
-fn checks_are_read_again_every_ten_minutes_of_a_paused_clock() {
+fn an_unchanged_item_is_not_read_again_however_long() {
     let dir = TempDir::new();
     let (script, engine) = engine(&dir);
     script
@@ -126,24 +127,171 @@ fn checks_are_read_again_every_ten_minutes_of_a_paused_clock() {
     let read_at = Instant::now();
     assert_eq!(read(&script), [1]);
 
+    for later in [
+        Duration::from_mins(11),
+        Duration::from_hours(5),
+        Duration::from_hours(48),
+    ] {
+        round(&engine, read_at + later);
+        assert_eq!(read(&script), Vec::<u64>::new(), "not read again {later:?} on");
+    }
+
+    // It changes at its source: read again, with what identifies the version stored.
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(200))], "e2")));
+    sync(&engine);
+    let again: Vec<_> = script.details_read.lock().unwrap().drain(..).collect();
+    assert_eq!(again, [(key(1), Some("v1".to_owned()))]);
+}
+
+/// A read that failed is tried again later and later, as a feed's are (`sync::backoff`: here a
+/// poll interval of an hour, capped at half an hour), or once the item changes; not on every
+/// round.
+#[test]
+fn a_failed_read_is_tried_again_later_not_on_every_round() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(100))], "e1")));
+    script
+        .details
+        .lock()
+        .unwrap()
+        .push_back(Err(SourceError::Other("boom".into())));
+    sync(&engine);
+    let failed_at = Instant::now();
+    assert_eq!(read(&script), [1]);
+
+    round(&engine, failed_at + Duration::from_mins(20));
+    assert_eq!(read(&script), Vec::<u64>::new(), "not on every round");
+
+    round(&engine, failed_at + Duration::from_mins(31));
+    assert_eq!(read(&script), [1], "later");
+    round(&engine, failed_at + Duration::from_hours(5));
+    assert_eq!(read(&script), Vec::<u64>::new(), "read: not again");
+}
+
+/// Checks still running when an item is read are read again every ten minutes until they end
+/// (#797): the rules and its brief say how they ended (checks failed, ready to merge). Once they
+/// have, nothing more.
+#[test]
+fn running_checks_are_read_again_until_they_end() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(100))], "e1")));
+    let checks = |status| {
+        vec![Section::Checks(vec![gargouille_model::Check {
+            name: "test".into(),
+            status,
+            conclusion: (status == gargouille_model::CheckStatus::Completed)
+                .then_some(gargouille_model::CheckConclusion::Success),
+            url: None,
+            run_id: Some("7".into()),
+            job_id: None,
+            started_at: None,
+            completed_at: None,
+            steps: Vec::new(),
+        }])]
+    };
+    script.details.lock().unwrap().extend([
+        Ok(Fetched::Fresh {
+            value: checks(gargouille_model::CheckStatus::InProgress),
+            validator: Some(gargouille_source::Validator("v1".into())),
+        }),
+        // Ten minutes on, unchanged: still running.
+        Ok(Fetched::Unchanged),
+        Ok(Fetched::Fresh {
+            value: checks(gargouille_model::CheckStatus::Completed),
+            validator: Some(gargouille_source::Validator("v2".into())),
+        }),
+    ]);
+    sync(&engine);
+    let read_at = Instant::now();
+    assert_eq!(read(&script), [1]);
+
     round(&engine, read_at + Duration::from_mins(9));
     assert_eq!(read(&script), Vec::<u64>::new(), "not yet");
-
-    script.details.lock().unwrap().push_back(Ok(Fetched::Fresh {
-        value: facts("failed"),
-        validator: Some(gargouille_source::Validator("v2".into())),
-    }));
-    round(&engine, read_at + CHECKS_EVERY + Duration::from_secs(1));
-    let again: Vec<_> = script.details_read.lock().unwrap().drain(..).collect();
+    round(&engine, read_at + Duration::from_mins(11));
+    assert_eq!(read(&script), [1], "running: ten minutes on");
+    round(&engine, read_at + Duration::from_mins(22));
+    assert_eq!(read(&script), [1], "still running then: again");
     assert_eq!(
-        again,
-        [(key(1), Some("v1".to_owned()))],
-        "ten minutes on, with what identifies the version stored"
+        stored(&engine, 1),
+        Some(checks(gargouille_model::CheckStatus::Completed))
     );
-    assert_eq!(stored(&engine, 1), Some(facts("failed")));
 
-    round(&engine, read_at + CHECKS_EVERY + Duration::from_mins(5));
-    assert_eq!(read(&script), Vec::<u64>::new(), "ten minutes from the last read");
+    round(&engine, read_at + Duration::from_mins(33));
+    round(&engine, read_at + Duration::from_hours(5));
+    assert_eq!(read(&script), Vec::<u64>::new(), "ended: not again");
+}
+
+/// What the rules say on the row follows checks that end after the item was read, though the
+/// item itself does not change (#797): running, nothing found; read again once they failed, the
+/// rules find it, and the row says so.
+#[test]
+fn the_rules_word_follows_checks_that_end_without_the_item_changing() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    // The user's own change.
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::CiFailed, Timestamp(100))], "e1")));
+    let check = |status, conclusion| {
+        vec![Section::Checks(vec![gargouille_model::Check {
+            name: "lint".into(),
+            status,
+            conclusion,
+            url: None,
+            run_id: Some("7".into()),
+            job_id: None,
+            started_at: None,
+            completed_at: None,
+            steps: Vec::new(),
+        }])]
+    };
+    script.details.lock().unwrap().extend([
+        Ok(Fetched::Fresh {
+            value: check(gargouille_model::CheckStatus::InProgress, None),
+            validator: None,
+        }),
+        Ok(Fetched::Fresh {
+            value: check(
+                gargouille_model::CheckStatus::Completed,
+                Some(gargouille_model::CheckConclusion::Failure),
+            ),
+            validator: None,
+        }),
+    ]);
+    sync(&engine);
+    let read_at = Instant::now();
+    let rule = |engine: &Engine| {
+        block_on(engine.inbox(InboxQuery::default())).unwrap().rows[0]
+            .brief
+            .as_ref()
+            .and_then(|brief| brief.rule)
+    };
+    assert_ne!(rule(&engine), Some(crate::BriefRule::ChecksFailed), "still running");
+
+    round(&engine, read_at + Duration::from_mins(11));
+    block_on(engine.retry_briefs()).unwrap();
+
+    assert_eq!(
+        rule(&engine),
+        Some(crate::BriefRule::ChecksFailed),
+        "the row says it now"
+    );
 }
 
 #[test]
@@ -163,13 +311,20 @@ fn an_unchanged_answer_writes_nothing_and_keeps_what_is_stored() {
         Ok(Fetched::Unchanged),
     ]);
     sync(&engine);
+    drop(engine);
+    // Started again: each item is read once more, with what identifies the version stored.
+    let engine = start_idle(&dir, &script);
+    block_on(engine.ready()).unwrap();
     let mut changes = engine.changes();
 
-    round(&engine, Instant::now() + CHECKS_EVERY + Duration::from_secs(1));
+    round(&engine, Instant::now());
 
     let asked: Vec<_> = script.details_read.lock().unwrap().drain(..).collect();
     assert_eq!(asked[1], (key(1), Some("v1".to_owned())), "a conditional read");
-    assert!(changes.try_recv().is_err(), "nothing written, nothing published");
+    let details_told = std::iter::from_fn(|| changes.try_recv().ok())
+        .flat_map(|commit| commit.changes)
+        .any(|change| change.entity == Changed::Details);
+    assert!(!details_told, "nothing written, nothing published");
     assert_eq!(stored(&engine, 1), Some(facts("green")));
 }
 
@@ -188,20 +343,28 @@ fn a_spent_quota_stops_the_round_keeps_what_is_stored_and_waits_for_the_reset() 
     let mut first = read(&script);
     first.sort_unstable();
     assert_eq!(first, [1, 2]);
+    // Both change.
+    script.polls.lock().unwrap().push_back(Ok(poll(
+        vec![
+            entry(1, Reason::ReviewRequested, Timestamp(300)),
+            entry(2, Reason::ReviewRequested, Timestamp(400)),
+        ],
+        "e2",
+    )));
     let reset_at = Timestamp(Timestamp::now().0 + 3_600_000);
     script.details.lock().unwrap().push_back(Err(SourceError::RateLimited {
         reset_at: Some(reset_at),
     }));
     let now = Instant::now();
 
-    round(&engine, now + CHECKS_EVERY + Duration::from_secs(1));
+    sync(&engine);
     assert_eq!(read(&script), [2], "the newest first; the quota spent, the round stops");
     assert!(stored(&engine, 1).is_some() && stored(&engine, 2).is_some(), "kept");
 
-    round(&engine, now + CHECKS_EVERY + Duration::from_mins(5));
+    round(&engine, now + Duration::from_mins(5));
     assert_eq!(read(&script), Vec::<u64>::new(), "waits for the quota's reset");
 
-    round(&engine, now + CHECKS_EVERY + Duration::from_mins(75));
+    round(&engine, now + Duration::from_mins(75));
     let mut after = read(&script);
     after.sort_unstable();
     assert_eq!(after, [1, 2], "after the reset");
@@ -254,7 +417,7 @@ fn items_leaving_needs_me_or_closing_are_not_read_again() {
     merged.item.state = ItemState::Merged;
     script.polls.lock().unwrap().push_back(Ok(poll(vec![merged], "e2")));
     sync(&engine);
-    round(&engine, Instant::now() + CHECKS_EVERY * 2);
+    round(&engine, Instant::now() + Duration::from_hours(1));
 
     assert_eq!(read(&script), Vec::<u64>::new());
 }
@@ -309,7 +472,7 @@ fn a_round_reads_a_bounded_number_of_items_the_newest_first() {
 fn opening_an_item_counts_as_a_read() {
     let dir = TempDir::new();
     let (script, engine) = engine(&dir);
-    *script.refresh_every.lock().unwrap() = None;
+    *script.in_background.lock().unwrap() = false;
     script
         .polls
         .lock()
@@ -317,7 +480,7 @@ fn opening_an_item_counts_as_a_read() {
         .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(100))], "e1")));
     sync(&engine);
     assert_eq!(read(&script), Vec::<u64>::new(), "a kind that does not ask is not read");
-    *script.refresh_every.lock().unwrap() = Some(CHECKS_EVERY);
+    *script.in_background.lock().unwrap() = true;
 
     block_on(engine.refresh_details(key(1))).unwrap();
     assert_eq!(read(&script), [1]);
@@ -337,9 +500,9 @@ fn rounds_started_together_read_each_item_once() {
         ],
         "e1",
     )));
-    *script.refresh_every.lock().unwrap() = None;
+    *script.in_background.lock().unwrap() = false;
     sync(&engine);
-    *script.refresh_every.lock().unwrap() = Some(CHECKS_EVERY);
+    *script.in_background.lock().unwrap() = true;
     let (open, gate) = futures::channel::oneshot::channel();
     *script.details_gate.lock().unwrap() = Some(gate);
     let at = Instant::now();
@@ -587,7 +750,7 @@ fn reviews_read_before_the_item_changed_do_not_decide() {
 
     // It changed; its details are not read (they are read for what needs me only, and the
     // source could not be asked): the feed's reason decides until they are.
-    *script.refresh_every.lock().unwrap() = None;
+    *script.in_background.lock().unwrap() = false;
     script
         .polls
         .lock()

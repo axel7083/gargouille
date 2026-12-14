@@ -972,7 +972,7 @@ impl Engine {
 
     /// Reads `key`'s details from its source and stores them; a change is published when they
     /// differ from the cached ones. The open items that need the user are also read in the
-    /// background, on each sync round (see [`Connector::refresh_every`]); the briefs due are
+    /// background, on each sync round they changed (see [`Connector::reads_in_background`]); the briefs due are
     /// written after.
     pub fn refresh_details(&self, key: ItemKey) -> Handle<()> {
         self.spawn(move |shared| {
@@ -1970,9 +1970,9 @@ pub(crate) async fn refresh_details(shared: &Shared, key: ItemKey) -> Result<()>
         .await?
         .ok_or_else(|| Error::UnknownItem(key.clone()))?;
     let connector = shared.connector(&item.connection)?;
-    details::read(shared, connector.as_ref(), &item).await?;
+    let running = details::read(shared, connector.as_ref(), &item).await?;
     // A read for the background schedule too.
-    shared.details.read(&item, std::time::Instant::now());
+    shared.details.read(&item, std::time::Instant::now(), running);
     Ok(())
 }
 

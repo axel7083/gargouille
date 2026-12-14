@@ -70,7 +70,8 @@ pub(crate) fn in_background(shared: &Arc<Shared>) {
 }
 
 /// Reads the details of what needs the user after each feed read, and at least every poll
-/// interval (their checks come due on their own).
+/// interval: what is read again without changing (checks still running, a read that failed) and
+/// the logins not known yet come due on their own.
 async fn run_details(shared: Arc<Shared>) {
     loop {
         tokio::select! {
@@ -516,6 +517,12 @@ pub(crate) fn backoff(interval: Duration, failures: u32, error: &SourceError) ->
         let until_reset = u64::try_from(reset_at.0.saturating_sub(Timestamp::now().0)).unwrap_or(0);
         return Duration::from_millis(until_reset).max(interval);
     }
+    doubling(interval, failures)
+}
+
+/// How long to wait after `failures` failures in a row that say nothing of when to try again: the
+/// interval, doubling with each failure, up to [`MAX_BACKOFF`].
+pub(crate) fn doubling(interval: Duration, failures: u32) -> Duration {
     let factor = 2u32.saturating_pow(failures.saturating_sub(1).min(16));
     interval.saturating_mul(factor).min(MAX_BACKOFF)
 }

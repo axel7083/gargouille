@@ -28,9 +28,9 @@ use gargouille_model::{
 };
 use gargouille_source::http::{Authorization, Http, Method, Request, Response, Transport};
 use gargouille_source::{
-    Account, Auth, CHECKS_EVERY, ChangeRequest, ConnectionConfig, Connector, DefaultView, Error, FeedConfig, FeedKind,
-    FeedLimit, FeedState, Fetched, GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Scopes,
-    Secrets, SourceKind, Target, TokenUse, Validator,
+    Account, Auth, ChangeRequest, ConnectionConfig, Connector, DefaultView, Error, FeedConfig, FeedKind, FeedLimit,
+    FeedState, Fetched, GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Scopes, Secrets,
+    SourceKind, Target, TokenUse, Validator,
 };
 
 /// The kind's id, in `sources.toml` and in item keys.
@@ -407,9 +407,9 @@ impl Connector for GitHubConnector {
         })
     }
 
-    fn refresh_every(&self, item: &Item, care: Option<Care>) -> Option<Duration> {
+    fn reads_in_background(&self, item: &Item, care: Option<Care>) -> bool {
         let open = matches!(item.state, ItemState::Open | ItemState::Draft);
-        (item.item_type == ItemType::PullRequest && open && care == Some(Care::NeedsMe)).then_some(CHECKS_EVERY)
+        item.item_type == ItemType::PullRequest && open && care == Some(Care::NeedsMe)
     }
 
     fn live(&self, _key: &ItemKey, sections: &[Section]) -> Option<LiveSpec> {

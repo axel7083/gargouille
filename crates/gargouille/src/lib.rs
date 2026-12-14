@@ -11,7 +11,8 @@ use gargouille_engine::Engine;
 use gargouille_platform::instance::{self, Instance};
 use gargouille_platform::{AppIdentity, Paths};
 use gargouille_ui::{
-    AppFrame, FocusCommandPalette, SidePanelWidth, TitleBar, WindowControlLabels, theme, tokens::Width,
+    AlertVariant, AppFrame, FocusCommandPalette, Notification, SidePanelWidth, TitleBar, WindowControlLabels,
+    push_notification, theme, tokens::Width,
 };
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
@@ -115,9 +116,6 @@ const PALETTE_KEYS: [&str; 2] = ["cmd-k", "cmd-shift-p"];
 const PALETTE_KEYS: [&str; 2] = ["ctrl-k", "ctrl-shift-p"];
 /// The key context of the main window, where its shortcuts apply.
 const WORKSPACE: &str = "Workspace";
-/// How long a restart waits at most for the old engine to be let go of, before it starts the new
-/// one over it (and says so).
-const RESTART_GIVES_UP: Duration = Duration::from_secs(5);
 /// How long the window waits after the side panels stop being resized before it saves their width.
 const SAVE_UI_STATE_AFTER: Duration = Duration::from_millis(500);
 
@@ -307,7 +305,13 @@ fn open_workspace_window(
                 counted: None,
                 ui_state,
                 carry: None,
-                starting: None,
+                overlaps: Background::global(cx)
+                    .map_or(0, |background| background.read(cx).started_over_a_running_engine()),
+                _engine: Background::global(cx).map(|background| {
+                    cx.observe_in(&background, window, |workspace, background, window, cx| {
+                        workspace.engine_changed(&background, window, cx);
+                    })
+                }),
                 pending: None,
                 saving: None,
                 _resized: resized,
@@ -365,8 +369,11 @@ pub struct Workspace {
     ui_state: UiStateFile,
     /// The settings' tabs of the frame stopped, for the next one.
     carry: Option<SettingsCarry>,
-    /// Starting the engine again, once the old one is let go of.
-    starting: Option<Task<()>>,
+    /// How many engines had started over a running one when its frame last started: one more
+    /// since is told.
+    overlaps: usize,
+    /// The engine restarted: the frame starts again once it runs.
+    _engine: Option<Subscription>,
     /// What `ui.toml` is to say once the resizing stops, or the side panel was collapsed or
     /// shown; saved when the workspace goes, if it has not been yet.
     pending: Option<UiState>,
@@ -408,6 +415,16 @@ impl Workspace {
             || Err(text("engine.failed")),
             |background| background.read(cx).running(),
         );
+        let overlaps =
+            Background::global(cx).map_or(0, |background| background.read(cx).started_over_a_running_engine());
+        if overlaps > self.overlaps {
+            push_notification(
+                window,
+                cx,
+                Notification::new(AlertVariant::Warning, text("engine.restarted_over_busy")),
+            );
+        }
+        self.overlaps = overlaps;
         match running {
             Ok((engine, bridge)) => {
                 let status = bridge.read(cx).status().clone();
@@ -464,36 +481,25 @@ impl Workspace {
     }
 
     /// Starts the engine again on what the files say now, after the settings changed them: once
-    /// the current update is over, in the main window. The old engine is let go of first, and
-    /// what held it released, so that two never run on one database.
+    /// the current update is over. The frame lets go of the engine at once and starts again once
+    /// the next engine runs ([`Background::restart_engine`], which waits for the old one to be
+    /// dropped first).
     pub fn restart(&mut self, cx: &mut Context<Self>) {
-        let (handle, workspace) = (self.window, cx.entity());
+        let (handle, workspace) = (self.window, cx.entity().downgrade());
         // Out of the settings' update, which asks for it.
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, _, cx| workspace.update(cx, Workspace::stop));
             if let Some(background) = Background::global(cx) {
-                background.update(cx, Background::stop_engine);
+                background.update(cx, Background::restart_engine);
             }
-            // Once what held the old engine (the frame's views, the bridge, a call in flight) let
-            // go of it: told as it drops, not looked at on a clock.
-            let released = Background::global(cx).map(|background| background.read(cx).engine_released());
-            let holder = workspace.clone();
-            let starting = cx.spawn(async move |cx| {
-                if let Some(released) = released {
-                    let given_up = cx.background_executor().timer(RESTART_GIVES_UP);
-                    futures::future::select(std::pin::pin!(released), given_up).await;
-                }
-                cx.update(|cx| {
-                    if let Some(background) = Background::global(cx) {
-                        background.update(cx, Background::start_engine);
-                    }
-                    let _ = handle.update(cx, |_, window, cx| {
-                        workspace.update(cx, |workspace, cx| workspace.start(window, cx));
-                    });
-                });
-            });
-            holder.update(cx, |workspace, _| workspace.starting = Some(starting));
         });
+    }
+
+    /// The engine restarted, or is restarting: a stopped frame starts again once it runs.
+    fn engine_changed(&mut self, background: &Entity<Background>, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.content, Content::Starting) && !background.read(cx).restarting() {
+            self.start(window, cx);
+        }
     }
 
     /// The running engine, if it started.

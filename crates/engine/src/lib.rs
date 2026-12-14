@@ -772,9 +772,11 @@ impl Engine {
         })
     }
 
-    /// Resolves once this engine is dropped, every holder having let go of it, on any executor:
-    /// what a restart waits for before it starts the next one over the same database. It holds
-    /// nothing of the engine.
+    /// Resolves once this engine is dropped, every holder having let go of it, on any executor; it
+    /// holds nothing of the engine. Dropped means its handle: the agents' queued transcripts are
+    /// written and its runtime is told to stop, but work in flight on the runtime's blocking
+    /// threads (a store call, say) may still finish after, and an agent's process ends as its task
+    /// is dropped with the runtime's workers.
     pub fn released(&self) -> impl std::future::Future<Output = ()> + Send + use<> {
         let (sender, receiver) = futures::channel::oneshot::channel();
         self.released

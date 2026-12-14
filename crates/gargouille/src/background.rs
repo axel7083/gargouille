@@ -72,6 +72,8 @@ pub struct Background {
     instance: Option<Task<()>>,
     /// The last engine started, to tell whether it is gone when the next one starts.
     last_engine: std::sync::Weak<Engine>,
+    /// Restarting the engine: the old one let go of, waiting for it to be dropped.
+    restarting: Option<Task<()>>,
     /// How many engines started while the one before still ran (on the same database).
     overlaps: usize,
     /// A close or quit prompt was opened, and is open while the window shows a dialog.
@@ -99,6 +101,10 @@ struct Running {
     /// The tray's menu follows the inbox, the sessions and the status.
     _tray: Vec<Subscription>,
 }
+
+/// How long a restart waits at most for the old engine to be dropped before it starts the next
+/// one over it.
+const RESTART_GIVES_UP: Duration = Duration::from_secs(5);
 
 /// The tray icon and what its menu's entries do.
 struct TrayHost {
@@ -155,6 +161,7 @@ impl Background {
                 work: Vec::new(),
                 instance: None,
                 last_engine: std::sync::Weak::new(),
+                restarting: None,
                 overlaps: 0,
                 prompting: false,
                 quitting: false,
@@ -191,7 +198,8 @@ impl Background {
     }
 
     /// Starts the engine on the setup's files; call [`Background::stop_engine`] first, and let the
-    /// views go, so that two engines never run on one database.
+    /// views go, so that two engines do not run on one database ([`Background::restart_engine`]
+    /// waits for that, then starts it).
     pub fn start_engine(&mut self, cx: &mut Context<Self>) {
         self.engine = Err(SharedString::default());
         if self.last_engine.upgrade().is_some() {
@@ -249,13 +257,40 @@ impl Background {
 
     /// Resolves once the last engine started is dropped, every holder having let go of it (at
     /// once when none runs); it holds nothing of the engine.
-    pub fn engine_released(&self) -> impl std::future::Future<Output = ()> + use<> {
+    fn engine_released(&self) -> impl std::future::Future<Output = ()> + use<> {
         let released = self.last_engine.upgrade().map(|engine| engine.released());
         async move {
             if let Some(released) = released {
                 released.await;
             }
         }
+    }
+
+    /// Starts the engine again on what the files say now: the running one let go of, the next
+    /// starts once it is dropped (whatever held it: the window's views, the bridge, a call in
+    /// flight), so that two never run on one database. Waiting is the app's, not a window's:
+    /// it goes on with no window. After 5 s the next starts anyway, over the old
+    /// one ([`Background::started_over_a_running_engine`] counts it, the window says so).
+    pub fn restart_engine(&mut self, cx: &mut Context<Self>) {
+        self.stop_engine(cx);
+        let released = self.engine_released();
+        self.restarting = Some(cx.spawn(async move |this, cx| {
+            let given_up = cx.background_executor().timer(RESTART_GIVES_UP);
+            futures::future::select(std::pin::pin!(released), given_up).await;
+            let _ = this.update(cx, |this, cx| {
+                this.restarting = None;
+                if !this.quitting {
+                    this.start_engine(cx);
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Whether the engine is restarting: the old one let go of, the next not started yet.
+    #[must_use]
+    pub fn restarting(&self) -> bool {
+        self.restarting.is_some()
     }
 
     /// How many engines started while the one before still ran: none, when restarts let go of

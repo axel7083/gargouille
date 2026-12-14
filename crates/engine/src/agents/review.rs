@@ -220,6 +220,7 @@ mod tests {
                     body: body.into(),
                     at: Timestamp(1),
                     avatar: None,
+                    review: None,
                 },
                 Comment {
                     id: "2".into(),
@@ -228,6 +229,7 @@ mod tests {
                     body: "Agreed.".into(),
                     at: Timestamp(2),
                     avatar: None,
+                    review: None,
                 },
             ],
         })
@@ -356,6 +358,7 @@ mod tests {
                 body: format!("comment number {n}."),
                 at: Timestamp(n),
                 avatar: None,
+                review: None,
             })
             .collect();
         let comments = [

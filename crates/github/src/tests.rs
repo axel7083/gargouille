@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use gargouille_model::{
-    Action, Branch, Care, CheckStatus, Discussion, Happened, ItemKey, ItemState, LineComment, Link, MergeMethod,
-    MergeStatus, Reason, Relation, ReviewState, Section, Side, Verdict,
+    Action, Branch, Care, CheckStatus, CommentReview, Discussion, Happened, ItemKey, ItemState, LineComment, Link,
+    MergeMethod, MergeStatus, Reason, Relation, ReviewState, Section, Side, Verdict,
 };
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
@@ -446,12 +446,20 @@ fn pull_request_routes(read: &Replay) {
 
 /// Pull request 12's routes, `graphql` as GitHub's answer about its merge box.
 fn pull_request_routes_with(read: &Replay, graphql: &str) {
-    pull_request_routes_of(read, fixture!("pull-12.json"), fixture!("reviews-12.json"), graphql);
+    pull_request_routes_of(
+        read,
+        fixture!("pull-12.json"),
+        fixture!("reviews-12.json"),
+        Some("[]"),
+        graphql,
+    );
 }
 
 /// Pull request 12's routes: the pull request `pull`, its `reviews`, `graphql` as GitHub's
 /// answer about its merge box.
-fn pull_request_routes_of(read: &Replay, pull: &str, reviews: &str, graphql: &str) {
+/// The routes of pull request 12: `pull`, its `reviews`, the comments on its code
+/// (`review_comments`), and `graphql`'s answer.
+fn pull_request_routes_of(read: &Replay, pull: &str, reviews: &str, review_comments: Option<&str>, graphql: &str) {
     let last = r#"<https://api.github.com/repositories/1/issues/12/comments?page=3>; rel="last""#;
     let prev = r#"<https://api.github.com/repositories/1/issues/12/comments?page=2>; rel="prev""#;
     // 101 comments: the last page holds one, so the page before it is read too.
@@ -472,6 +480,13 @@ fn pull_request_routes_of(read: &Replay, pull: &str, reviews: &str, graphql: &st
     let page_2 = comments(50, 50);
     let page_3 = comments(1, 100);
     me_routes(read);
+    if let Some(review_comments) = review_comments {
+        read.on(
+            Method::Get,
+            "/repos/acme/widget/pulls/12/comments",
+            ok(review_comments, &[]),
+        );
+    }
     read.on(
         Method::Get,
         "/repos/acme/widget/pulls/12",
@@ -657,7 +672,7 @@ fn my_team_asked_on_my_own_pull_request_is_not_pending_on_me() {
 fn a_dismissed_or_out_of_date_review_of_mine_leaves_my_team_asked() {
     for (state, commit) in [("DISMISSED", "abc123"), ("APPROVED", "old456")] {
         let (connector, read, _) = connector();
-        let mine = serde_json::json!([{"user": {"login": "me", "type": "User"}, "state": state, "body": "",
+        let mine = serde_json::json!([{"id": 701, "user": {"login": "me", "type": "User"}, "state": state, "body": "",
             "submitted_at": "2026-11-24T08:00:00Z", "commit_id": commit}]);
         // Recorded before the usual routes: it answers first.
         read.on(
@@ -938,6 +953,141 @@ fn a_pull_request_has_facts_merge_box_reviews_checks_and_comments() {
     );
 
     assert!(connector.live(&pull(12), &sections).is_some(), "a check is running");
+}
+
+/// Pull request 12's routes with reviews of every kind (#885): commented with a body and
+/// comments on the code, changes asked with none but one on the code, a bare approval, a pending
+/// review, and a reply in a thread on the code (GitHub makes a review of each).
+fn reviewed_pull_routes(read: &Replay) {
+    let reviews = r#"[
+      {"id": 501, "user": {"login": "alice", "type": "User"}, "state": "APPROVED", "body": "",
+       "submitted_at": "2026-12-01T08:00:00Z", "commit_id": "abc123"},
+      {"id": 502, "user": {"login": "benoitf", "type": "User", "avatar_url": "https://avatars.githubusercontent.com/u/7?v=4"},
+       "state": "COMMENTED", "body": "A few things on the parser.",
+       "submitted_at": "2026-12-01T09:00:00Z", "commit_id": "abc123"},
+      {"id": 503, "user": {"login": "bob", "type": "User"}, "state": "CHANGES_REQUESTED", "body": null,
+       "submitted_at": "2026-12-01T10:00:00Z", "commit_id": "abc123"},
+      {"id": 504, "user": {"login": "carol", "type": "User"}, "state": "PENDING", "body": "draft",
+       "commit_id": "abc123"},
+      {"id": 505, "user": {"login": "benoitf", "type": "User"}, "state": "COMMENTED", "body": "",
+       "submitted_at": "2026-12-01T11:00:00Z", "commit_id": "abc123"}
+    ]"#;
+    let on_code = r#"[
+      {"id": 9001, "pull_request_review_id": 502, "user": {"login": "benoitf", "type": "User"},
+       "body": "off by one", "created_at": "2026-12-01T09:00:00Z"},
+      {"id": 9002, "pull_request_review_id": 502, "user": {"login": "benoitf", "type": "User"},
+       "body": "and here", "created_at": "2026-12-01T09:00:00Z"},
+      {"id": 9003, "pull_request_review_id": 503, "user": {"login": "bob", "type": "User"},
+       "body": "needs a test", "created_at": "2026-12-01T10:00:00Z"},
+      {"id": 9004, "pull_request_review_id": 505, "in_reply_to_id": 9003, "user": {"login": "benoitf", "type": "User"},
+       "body": "agreed", "created_at": "2026-12-01T11:00:00Z"}
+    ]"#;
+    pull_request_routes_of(
+        read,
+        fixture!("pull-12.json"),
+        reviews,
+        Some(on_code),
+        fixture!("graphql-pull-12.json"),
+    );
+}
+
+/// A review that says something (its body) or comments on the code is in the Discussion, as its
+/// reviewer's entry among the comments, by when it was given: its body, its verdict, and how many
+/// comments on the code it holds. A bare approval says nothing more than Reviews does.
+#[test]
+fn a_review_with_a_body_or_comments_on_the_code_is_in_the_discussion() {
+    let (connector, read, _) = connector();
+    reviewed_pull_routes(&read);
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&pull(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+    let Some(discussion) = sections.iter().find_map(|section| match section {
+        Section::Discussion(discussion) => Some(discussion),
+        _ => None,
+    }) else {
+        panic!("a discussion: {sections:#?}");
+    };
+    let comments = &discussion.comments;
+    assert_eq!(comments.len(), 50, "the latest 50, reviews among them");
+    let last: Vec<_> = comments[48..]
+        .iter()
+        .map(|comment| {
+            (
+                comment.id.as_str(),
+                comment.author.as_str(),
+                comment.body.as_str(),
+                comment.review,
+            )
+        })
+        .collect();
+    assert_eq!(
+        last,
+        [
+            (
+                "review-502",
+                "benoitf",
+                "A few things on the parser.",
+                Some(CommentReview {
+                    state: ReviewState::Commented,
+                    on_code: 2
+                })
+            ),
+            (
+                "review-503",
+                "bob",
+                "",
+                Some(CommentReview {
+                    state: ReviewState::ChangesRequested,
+                    on_code: 1
+                })
+            ),
+        ],
+        "after the comments said before them; alice's bare approval, carol's pending review and \
+         benoitf's reply in a thread on the code (GitHub makes a review of each) are not"
+    );
+    let asked = read.sent();
+    let on_code = asked
+        .iter()
+        .find(|request| request.path.ends_with("/pulls/12/comments"))
+        .expect("the comments on the code are read");
+    let query = |name: &str| {
+        on_code
+            .query
+            .iter()
+            .find(|(asked, _)| asked == name)
+            .map(|(_, value)| value.as_str())
+    };
+    assert_eq!(
+        (query("sort"), query("direction")),
+        (Some("created"), Some("desc")),
+        "the newest first: what a cap on pages leaves out is the oldest"
+    );
+    assert_eq!(
+        comments[48].avatar.as_deref(),
+        Some("https://avatars.githubusercontent.com/u/7?v=4")
+    );
+    assert!(
+        comments[..48].iter().all(|comment| comment.review.is_none()),
+        "comments are comments"
+    );
+}
+
+/// A pull request with no comments on its code: they are not asked for.
+#[test]
+fn a_pull_request_without_comments_on_its_code_does_not_ask_for_them() {
+    let (connector, read, _) = connector();
+    let answer = fixture!("pull-12.json").replace("\"review_comments\": 7", "\"review_comments\": 0");
+    assert_ne!(answer, fixture!("pull-12.json"));
+    // No route for them: asked, the replay panics.
+    pull_request_routes_of(
+        &read,
+        &answer,
+        fixture!("reviews-12.json"),
+        None,
+        fixture!("graphql-pull-12.json"),
+    );
+    assert!(block_on(connector.details(&pull(12), None)).is_ok());
 }
 
 /// The events of `sections`, each as (who, by the user, what).
@@ -3224,7 +3374,7 @@ fn merge_box_read(
     for (field, value) in changes {
         answer[field] = value;
     }
-    pull_request_routes_of(read, &answer.to_string(), reviews, graphql);
+    pull_request_routes_of(read, &answer.to_string(), reviews, Some("[]"), graphql);
     let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&pull(12), None)).unwrap() else {
         panic!("details are always read");
     };
@@ -3257,7 +3407,7 @@ fn changes_requested_by_github_alone_still_block() {
     use gargouille_model::{MergeRequirement, MergeRule, RuleState};
     // A request for changes GitHub counts that the reviews read do not show (dismissed since,
     // on a later page).
-    let reviews = r#"[{"user": {"login": "alice", "type": "User"}, "state": "APPROVED", "body": "",
+    let reviews = r#"[{"id": 601, "user": {"login": "alice", "type": "User"}, "state": "APPROVED", "body": "",
         "submitted_at": "2026-11-21T08:00:00Z"}]"#;
     let merge = merge_box_of(
         serde_json::json!({}),

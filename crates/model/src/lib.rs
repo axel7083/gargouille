@@ -25,9 +25,9 @@ pub use review::{
 };
 pub use section::{
     ApprovalRule, ApprovalRuleKind, Branch, ChangeSize, Check, CheckConclusion, CheckStatus, CheckStep, Comment,
-    Discussion, Fact, Happened, LATEST_COMMENTS, LATEST_EVENTS, Link, MergeMessage, MergeRequirement, MergeRule,
-    MergeStatus, Mergeability, Relation, Review, ReviewState, Reviews, RuleState, Section, SourceEvent, Transition,
-    change_branches, latest_events, reruns, run_ended,
+    CommentReview, Discussion, Fact, Happened, LATEST_COMMENTS, LATEST_EVENTS, Link, MergeMessage, MergeRequirement,
+    MergeRule, MergeStatus, Mergeability, Relation, Review, ReviewState, Reviews, RuleState, Section, SourceEvent,
+    Transition, change_branches, latest_events, reruns, run_ended,
 };
 pub use source::{Reaction, SourceIdentity};
 pub use time::{Quota, Revision, Timestamp};

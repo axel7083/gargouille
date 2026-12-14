@@ -162,6 +162,17 @@ pub(crate) struct CommentShown {
     pub(crate) home: ItemKey,
     /// When it was said: the ones said after what the user saw wait.
     pub(crate) at: Timestamp,
+    /// A review rather than a comment: its verdict and its comments on the code.
+    pub(crate) review: Option<ReviewNote>,
+}
+
+/// What a review in the Discussion says besides its words.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ReviewNote {
+    /// Its verdict, in words ("approved these changes"), when it is more than a comment.
+    pub(crate) verdict: Option<SharedString>,
+    /// How many comments on the code it holds: the review shows them.
+    pub(crate) on_code: u32,
 }
 
 /// A linked item: its kind, its reference, how it relates.
@@ -620,17 +631,40 @@ fn comment_shown(
         .iter()
         .find(|fold| fold.comment == comment.id)
         .map_or(comment.author_is_bot, |fold| fold.folded);
+    let review = comment.review.map(|review| ReviewNote {
+        verdict: match review.state {
+            gargouille_model::ReviewState::Approved => Some(text("comment.review.approved")),
+            gargouille_model::ReviewState::ChangesRequested => Some(text("comment.review.changes_requested")),
+            gargouille_model::ReviewState::Dismissed => Some(text("comment.review.dismissed")),
+            gargouille_model::ReviewState::Commented | gargouille_model::ReviewState::Requested => None,
+        },
+        on_code: review.on_code,
+    });
+    let excerpt = gargouille_ui::Markdown::excerpt(&comment.body);
+    // Folded, a review without words says what it is.
+    let excerpt = match &review {
+        Some(note) if excerpt.trim().is_empty() => note
+            .verdict
+            .iter()
+            .map(SharedString::to_string)
+            .chain((note.on_code > 0).then(|| on_code_said(note.on_code)))
+            .collect::<Vec<_>>()
+            .join(" · ")
+            .into(),
+        _ => excerpt,
+    };
     CommentShown {
         id: comment.id.clone(),
         author: comment.author.clone().into(),
         avatar: avatar(comment.avatar.as_deref(), avatars),
         bot: comment.author_is_bot,
         folded,
-        excerpt: gargouille_ui::Markdown::excerpt(&comment.body),
+        excerpt,
         time: TimeShown::new(comment.at, now),
         body: cut(&comment.body, COMMENT_LINES).into(),
         home: home.clone(),
         at: comment.at,
+        review,
     }
 }
 
@@ -788,8 +822,11 @@ pub(crate) fn render(index: usize, part: &Part, extras: &mut Extras, cx: &App) -
             extras.order,
             extras.seen,
             extras.editor.take(),
-            extras.reply.as_ref(),
-            extras.fold.as_ref(),
+            DiscussionActions {
+                reply: extras.reply.as_ref(),
+                fold: extras.fold.as_ref(),
+                review: extras.review.as_ref(),
+            },
             extras.show_held.take(),
         ),
         Part::Links(links) => render_links(index, links),
@@ -805,6 +842,59 @@ fn section(id: impl Into<ElementId>, title: &str, count: Option<usize>, content:
         Some(count) => section.count(count),
         None => section,
     }
+}
+
+/// What a Discussion's entries can do; none when the item cannot (a preview).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DiscussionActions<'a> {
+    /// Quotes a comment in the editor.
+    pub(crate) reply: Option<&'a ReplyHandler>,
+    /// Folds or unfolds a comment.
+    pub(crate) fold: Option<&'a FoldHandler>,
+    /// Opens the item's review: where a review's comments on the code are.
+    pub(crate) review: Option<&'a ReviewHandler>,
+}
+
+/// Under a review's words: its verdict, then the way to its comments on the code (the review),
+/// when it has some and the review can be opened.
+/// Nothing when the review says no more than its words (a comment, none on the code). The way to
+/// the review is a link inside the app where the item can open it, the same words as text where
+/// it cannot (a merged change).
+fn review_footer(id: &str, note: &ReviewNote, review: Option<&ReviewHandler>) -> Option<AnyElement> {
+    if note.verdict.is_none() && note.on_code == 0 {
+        return None;
+    }
+    let on_code = (note.on_code > 0).then(|| {
+        let link = TextLink::new(
+            ElementId::Name(format!("{id}-on-code").into()),
+            on_code_said(note.on_code),
+        );
+        match review.cloned() {
+            Some(open) => link.on_click(move |_, window, cx| open(window, cx)),
+            None => link,
+        }
+    });
+    Some(
+        div()
+            .flex()
+            .flex_wrap()
+            .min_w_0()
+            .items_center()
+            .gap_x(Space::Sm)
+            .children(note.verdict.clone().map(Label::secondary))
+            .children(on_code)
+            .into_any_element(),
+    )
+}
+
+/// "N comments on the code".
+fn on_code_said(count: u32) -> String {
+    if count == 1 {
+        rust_i18n::t!("comment.review.on_code.one", count = count)
+    } else {
+        rust_i18n::t!("comment.review.on_code.other", count = count)
+    }
+    .into_owned()
 }
 
 /// One under the other, the step between them `gap`.
@@ -986,10 +1076,10 @@ pub(crate) fn render_discussion(
     order: DiscussionOrder,
     seen: Option<Timestamp>,
     editor: Option<AnyElement>,
-    reply: Option<&ReplyHandler>,
-    fold: Option<&FoldHandler>,
+    actions: DiscussionActions<'_>,
     show_held: Option<AnyElement>,
 ) -> AnyElement {
+    let DiscussionActions { reply, fold, review } = actions;
     let count = comments.len();
     let mut drawn: Vec<(usize, &CommentShown)> = comments
         .iter()
@@ -1035,12 +1125,24 @@ pub(crate) fn render_discussion(
                 .on_click(move |_, window, cx| reply(&author, &body, window, cx)),
             );
         }
-        let view = view
-            .time(comment.time.element(ElementId::Name(format!("{id}-time").into())))
-            .body(
+        let view = view.time(comment.time.element(ElementId::Name(format!("{id}-time").into())));
+        // A review without words has no body: its verdict follows who and when.
+        let view = if comment.body.trim().is_empty() && comment.review.is_some() {
+            view
+        } else {
+            view.body(
                 Markdown::new(ElementId::Name(format!("{id}-body").into()), comment.body.clone())
                     .home(comment.home.clone()),
-            );
+            )
+        };
+        let view = match comment
+            .review
+            .as_ref()
+            .and_then(|note| review_footer(&id, note, review))
+        {
+            Some(footer) => view.footer(footer),
+            None => view,
+        };
         if comment.bot {
             view.role(text("comment.bot"))
         } else {
@@ -1427,6 +1529,7 @@ mod tests {
             body: "Looks good.".into(),
             at: Timestamp(0),
             avatar: Some("https://avatars.example/u/1".into()),
+            review: None,
         };
         let shown = comment_shown(&comment, &home, &[], Timestamp(0), &avatars);
         assert_eq!(shown.avatar.as_deref(), Some(kept.as_path()));
@@ -1445,6 +1548,7 @@ mod tests {
             body: "**Coverage**: 87%\n\nMore below.".into(),
             at: Timestamp(1),
             avatar: None,
+            review: None,
         };
         let fold = |comment: &str, folded: bool| CommentFold {
             comment: comment.into(),
@@ -1491,6 +1595,7 @@ mod tests {
                 body: format!("\n \n**bold** [link](https://example.com)\n{long}"),
                 at: Timestamp(0),
                 avatar: None,
+                review: None,
             },
             &home,
             &[],

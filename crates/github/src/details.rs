@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 
 use gargouille_model::{
-    Branch, ChangeSize, Check, CheckConclusion, CheckStatus, CheckStep, Comment, Discussion, Fact, Happened, ItemKey,
-    Link, MergeMessage, MergeMethod, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review,
-    ReviewState, RuleState, Section, SourceEvent, Timestamp,
+    Branch, ChangeSize, Check, CheckConclusion, CheckStatus, CheckStep, Comment, CommentReview, Discussion, Fact,
+    Happened, ItemKey, Link, MergeMessage, MergeMethod, MergeRequirement, MergeRule, MergeStatus, Mergeability,
+    Relation, Review, ReviewState, RuleState, Section, SourceEvent, Timestamp,
 };
 use gargouille_source::http::{Method, Request, Transport, last_pages};
 use gargouille_source::{Error, Fetched, Result, Validator};
@@ -94,12 +94,13 @@ pub(crate) async fn pull_request(
     };
     let open = pull.state == "open" && !pull.merged;
     let owner = repository.split('/').next().unwrap_or_default();
-    let (reviews, settings, comments, rules, events) = futures::try_join!(
+    let (reviews, on_code, settings, comments, rules, events) = futures::try_join!(
         pages::<api::Review, Vec<api::Review>>(
             transport,
             Request::get(format!("{base}/pulls/{number}/reviews")).query("per_page", "100"),
             |page| page,
         ),
+        code_comments(transport, &base, number, pull.review_comments),
         get::<api::RepositorySettings>(transport, Request::get(base.clone())),
         comments(transport, &base, number),
         merge_rules(connector, repository, number, open),
@@ -125,6 +126,7 @@ pub(crate) async fn pull_request(
             files: pull.changed_files,
         }),
     ];
+    let comments = with_reviews(comments, &reviews, &on_code);
     let reviews = reviews_of(&pull, reviews, me.as_deref(), owner);
     let checks: Vec<Check> = runs
         .into_iter()
@@ -313,8 +315,88 @@ async fn comments(transport: &dyn Transport, base: &str, number: u64) -> Result<
             avatar: comment.user.and_then(|user| user.avatar_url),
             body: comment.body,
             at: Timestamp::parse(&comment.created_at).unwrap_or(Timestamp(0)),
+            review: None,
         })
         .collect())
+}
+
+/// The comments on the code of pull request `number` (`count` of them, as it says): none asked
+/// for when it has none; the newest first, so that what the cap on pages leaves out is the
+/// oldest.
+async fn code_comments(
+    transport: &dyn Transport,
+    base: &str,
+    number: u64,
+    count: u32,
+) -> Result<Vec<api::CodeComment>> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    pages::<api::CodeComment, Vec<api::CodeComment>>(
+        transport,
+        Request::get(format!("{base}/pulls/{number}/comments"))
+            .query("per_page", "100")
+            .query("sort", "created")
+            .query("direction", "desc"),
+        |page| page,
+    )
+    .await
+}
+
+/// The conversation of a pull request: its `comments`, and among them, by when they were given,
+/// the `reviews` that say something (a body) or hold comments on the code of their own
+/// (`on_code`, counted per review), as their reviewer's entries; the latest [`COMMENTS`]. A bare
+/// approval says no more than the Reviews section does; a pending review is the reviewer's own
+/// draft; a review holding only replies in threads on the code is how GitHub keeps a reply, not
+/// something said to the change.
+fn with_reviews(comments: Vec<Comment>, reviews: &[api::Review], on_code: &[api::CodeComment]) -> Vec<Comment> {
+    // Each review's comments on the code: (all of them, its own: not replies).
+    let mut held: HashMap<u64, (u32, u32)> = HashMap::new();
+    for comment in on_code {
+        if let Some(review) = comment.pull_request_review_id {
+            let counts = held.entry(review).or_default();
+            counts.0 = counts.0.saturating_add(1);
+            if comment.in_reply_to_id.is_none() {
+                counts.1 = counts.1.saturating_add(1);
+            }
+        }
+    }
+    let mut entries: Vec<Comment> = comments;
+    for review in reviews {
+        let state = match review.state.as_str() {
+            "APPROVED" => ReviewState::Approved,
+            "CHANGES_REQUESTED" => ReviewState::ChangesRequested,
+            "COMMENTED" => ReviewState::Commented,
+            "DISMISSED" => ReviewState::Dismissed,
+            _ => continue,
+        };
+        let (all, own) = held.get(&review.id).copied().unwrap_or_default();
+        let body = review.body.clone().unwrap_or_default();
+        if body.trim().is_empty() && own == 0 {
+            continue;
+        }
+        entries.push(Comment {
+            id: format!("review-{}", review.id),
+            author: review
+                .user
+                .as_ref()
+                .map_or_else(|| "ghost".to_owned(), |user| user.login.clone()),
+            author_is_bot: review.user.as_ref().is_some_and(api::User::is_bot),
+            avatar: review.user.as_ref().and_then(|user| user.avatar_url.clone()),
+            body,
+            at: review
+                .submitted_at
+                .as_deref()
+                .and_then(Timestamp::parse)
+                .unwrap_or(Timestamp(0)),
+            review: Some(CommentReview { state, on_code: all }),
+        });
+    }
+    // Stable: comments said in the same second keep GitHub's order.
+    entries.sort_by_key(|entry| entry.at);
+    let skip = entries.len().saturating_sub(COMMENTS);
+    entries.drain(..skip);
+    entries
 }
 
 /// The latest events of issue or pull request `number`, oldest first, from its timeline (its end:

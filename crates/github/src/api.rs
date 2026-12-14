@@ -157,6 +157,8 @@ pub(crate) struct Team {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Review {
+    /// GitHub's id for it: what its comments on the code name.
+    pub id: u64,
     pub user: Option<User>,
     pub state: String,
     pub body: Option<String>,
@@ -290,6 +292,16 @@ pub(crate) struct Comment {
     #[serde(default, deserialize_with = "null_as_default")]
     pub body: String,
     pub created_at: String,
+}
+
+/// A comment on a pull request's code (`GET /pulls/{n}/comments`): only the review it belongs to
+/// is read.
+#[derive(Debug, Deserialize)]
+pub(crate) struct CodeComment {
+    pub pull_request_review_id: Option<u64>,
+    /// The comment it answers, in a thread on the code: a reply, not a review's own comment.
+    #[serde(default)]
+    pub in_reply_to_id: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]

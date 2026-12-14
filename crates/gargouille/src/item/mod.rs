@@ -1433,7 +1433,12 @@ impl ItemPanel {
         let input = self.editor.read(cx).input().clone();
         // What is written already stays: the reply goes after it.
         let draft = input.read(cx).value().trim_end().to_owned();
-        let reply = format!("{}\n\n@{author} ", quoted.join("\n"));
+        // A comment without words (a review's verdict alone): the mention alone.
+        let reply = if quoted.is_empty() {
+            format!("@{author} ")
+        } else {
+            format!("{}\n\n@{author} ", quoted.join("\n"))
+        };
         let reply = if draft.is_empty() {
             reply
         } else {
@@ -1964,10 +1969,16 @@ impl Render for ItemPanel {
                     .map(|(index, part)| sections::render(index, part, &mut extras, cx))
                     .collect();
                 // Nobody said anything yet: the discussion is its editor.
-                let editor = extras
-                    .editor
-                    .take()
-                    .map(|editor| sections::render_discussion(&[], extras.order, None, Some(editor), None, None, None));
+                let editor = extras.editor.take().map(|editor| {
+                    sections::render_discussion(
+                        &[],
+                        extras.order,
+                        None,
+                        Some(editor),
+                        sections::DiscussionActions::default(),
+                        None,
+                    )
+                });
                 div()
                     .flex()
                     .flex_col()

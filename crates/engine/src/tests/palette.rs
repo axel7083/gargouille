@@ -182,6 +182,7 @@ fn free_text_is_ranked_through_the_index_with_where_it_matched() {
                             body: "Fixed by the leak sanitizer run on the nightly build.".into(),
                             at: Timestamp(5),
                             avatar: None,
+                            review: None,
                         }],
                         total: Some(1),
                     }),

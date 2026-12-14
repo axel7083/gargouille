@@ -375,6 +375,7 @@ impl Thread {
                     avatar: comment.author.and_then(|author| author.avatar_url),
                     body: comment.body,
                     at: Timestamp::parse(&comment.created_at).unwrap_or(Timestamp(0)),
+                    review: None,
                 })
                 .collect(),
         }

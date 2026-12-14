@@ -368,6 +368,7 @@ fn comments(notes: Vec<api::Note>) -> Vec<Comment> {
             avatar: note.author.avatar_url,
             body: note.body,
             at: Timestamp::parse(&note.created_at).unwrap_or(Timestamp(0)),
+            review: None,
         })
         .collect();
     comments.reverse();

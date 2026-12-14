@@ -554,6 +554,19 @@ pub struct Comment {
     /// Its author's picture, where the source keeps it (a URL).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+    /// A review of a change rather than a comment: its verdict and how many comments on the code
+    /// it holds (its body is the review's own words, maybe none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<CommentReview>,
+}
+
+/// A review as an entry of a change's conversation ([`Comment::review`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentReview {
+    /// What the reviewer said of the change.
+    pub state: ReviewState,
+    /// How many comments on the code it holds, read on the review.
+    pub on_code: u32,
 }
 
 /// A related item.

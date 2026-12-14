@@ -838,6 +838,16 @@ item.byline.opened:
   en: "opened by %{author}"
 comment.bot:
   en: Bot
+comment.review.approved:
+  en: approved these changes
+comment.review.changes_requested:
+  en: requested changes
+comment.review.dismissed:
+  en: review dismissed
+comment.review.on_code.one:
+  en: "%{count} comment on the code"
+comment.review.on_code.other:
+  en: "%{count} comments on the code"
 comment.show:
   en: "Show %{author}'s comment"
 comment.fold:

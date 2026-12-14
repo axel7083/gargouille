@@ -102,7 +102,8 @@ pub enum ComposerEvent {
     /// an owner that refuses it (an attachment that can't go, a turn running) does nothing, and
     /// the text, its mentions and what is attached stay as they were.
     Send(Prompt),
-    /// Stop the running turn.
+    /// Stop the running turn, or what its owner does when it can be stopped
+    /// ([`ComposerStatus::stoppable`]).
     Stop,
     /// Attach these: pasted or dropped, in order.
     Attach(Vec<Attached>),
@@ -305,7 +306,7 @@ impl ComposerState {
         self.changed(window, cx);
     }
 
-    /// Asks to stop the running turn.
+    /// Asks to stop the running turn, or the owner's stoppable progress.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         cx.emit(ComposerEvent::Stop);
     }
@@ -549,8 +550,9 @@ impl std::fmt::Debug for ComposerStatus {
 
 /// Where the user writes to the agent: several lines that grow (Enter sends, Shift+Enter starts a
 /// line), items mentioned inline (`@` lists them; a reference typed in full becomes one), what is
-/// attached, the agent, and send, or stop while the agent works. Up writes the last message
-/// again; Escape closes the list, or stops the turn.
+/// attached, the agent, and send, or stop while the agent works or its owner's progress can be
+/// stopped. Up writes the last message again; Escape closes the list, or stops the turn or that
+/// progress.
 ///
 /// Follows the prompt input of [shadcn-svelte's AI elements](https://www.shadcn-svelte.com/docs/components).
 #[derive(IntoElement)]

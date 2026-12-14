@@ -668,6 +668,8 @@ fn enter_sends_nothing_while_a_turn_runs_or_a_question_waits(cx: &mut TestAppCon
     });
     cx.run_until_parked();
     key(cx, "enter");
+    // Nothing to stop: Escape in the field stops nothing either.
+    key(cx, "escape");
     cx.update(|window, cx| {
         window.render_frame(cx);
         let send = window.find((ElementId::from("composer"), "send"));
@@ -1562,6 +1564,19 @@ fn a_progress_that_can_be_stopped_offers_stop_and_tells_its_owner(cx: &mut TestA
     gargouille_ui::test_support::press(cx, "enter");
     cx.run_until_parked();
     cx.read(|cx| assert_eq!(session.read(cx).events, [ComposerEvent::Stop], "its owner told"));
+    gargouille_ui::test_support::press(cx, "space");
+    cx.run_until_parked();
+    let at = cx.update(|window, _| window.find(stop.clone()).bounds().center());
+    cx.simulate_click(at, gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            session.read(cx).events,
+            [ComposerEvent::Stop, ComposerEvent::Stop, ComposerEvent::Stop],
+            "Space on it and a click tell it too"
+        );
+    });
+    session.update(cx, |session, _| session.events.clear());
     // Escape in the field stops it too, as a turn.
     cx.update(|window, cx| {
         let input = session.read(cx).composer.read(cx).input().clone();
@@ -1569,11 +1584,5 @@ fn a_progress_that_can_be_stopped_offers_stop_and_tells_its_owner(cx: &mut TestA
     });
     cx.run_until_parked();
     key(cx, "escape");
-    cx.read(|cx| {
-        assert_eq!(
-            session.read(cx).events,
-            [ComposerEvent::Stop, ComposerEvent::Stop],
-            "Escape tells it too"
-        );
-    });
+    cx.read(|cx| assert_eq!(session.read(cx).events, [ComposerEvent::Stop], "Escape tells it too"));
 }

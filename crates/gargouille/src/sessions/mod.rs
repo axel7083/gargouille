@@ -24,7 +24,9 @@ mod workplace;
 use std::sync::Arc;
 
 use gargouille_engine::{AgentFailure, Engine, Error};
-use gargouille_model::agent::{ConfiguredAgent, SessionKey, SessionState, SessionStatus, StopReason, UnsavedWork};
+use gargouille_model::agent::{
+    BackgroundWork, ConfiguredAgent, SessionKey, SessionState, SessionStatus, StopReason, SubagentState, UnsavedWork,
+};
 use gargouille_model::{ItemKey, ItemState, ItemType, SourceIdentity};
 use gargouille_ui::{
     AgentState, AlertDialog, AlertVariant, Dialog, Empty, Field, Form, GroupedList, IconName, Input, InputState,
@@ -43,7 +45,7 @@ pub use self::links::{Linked, Listed, Margin, OpenHandler};
 pub use self::panel::{SessionPanel, SessionView};
 pub(crate) use self::start::{Reads, conversation_start, start_column, start_problem, start_status};
 pub(crate) use self::workplace::{Chose, ItemAbout, WhereItRuns, WorkIn, item_about, workplace_of};
-use crate::state::{Bridge, SessionList, SessionRow};
+use crate::state::{Bridge, SessionList, SessionModel, SessionRow};
 use crate::text;
 
 /// What can be done to a session, from its tab or its row.
@@ -97,6 +99,73 @@ pub fn agent_state(status: SessionStatus, state: Option<&SessionState>, unread: 
         );
     }
     (state, label)
+}
+
+/// What a tab showing `session` says of its agent, in a dot and words: it waits for the user (a
+/// request of it or of a sub-agent of it is open), or it works (its turn, or work in the
+/// background); otherwise nothing.
+#[must_use]
+pub fn tab_status(session: &SessionModel) -> Option<(AgentState, SharedString)> {
+    tab_said(
+        session.summary().map(|summary| summary.status),
+        session.state().as_ref(),
+        conversation::waits(session.entries()),
+        session.background().unwrap_or_default(),
+        session.subagents().unwrap_or_default(),
+    )
+}
+
+/// What a tab says of the agent of a session (`status`, `None` until read; its `state`; whether
+/// a request of its `waits` in its transcript; its `background` work as its agent lists it; its
+/// `subagents`): it waits for the user (a permission or a question of it, or of a sub-agent of
+/// it, is open), or it works (its turn runs, or work of it runs in the background: what its
+/// agent lists, and its sub-agents running that the list does not name); otherwise nothing,
+/// and nothing for a session not open.
+fn tab_said(
+    status: Option<SessionStatus>,
+    state: Option<&SessionState>,
+    waits: bool,
+    background: &[BackgroundWork],
+    subagents: &[gargouille_model::agent::SessionSummary],
+) -> Option<(AgentState, SharedString)> {
+    if status != Some(SessionStatus::Open) {
+        return None;
+    }
+    // A sub-agent's state counts only while an agent runs for it.
+    let subagent_in = |wanted: fn(&SubagentState) -> bool| {
+        subagents.iter().filter(move |subagent| {
+            subagent.status == SessionStatus::Open
+                && subagent
+                    .subagent
+                    .as_ref()
+                    .and_then(|subagent| subagent.state.as_ref())
+                    .is_some_and(wanted)
+        })
+    };
+    let asks = waits
+        || matches!(state, Some(SessionState::RequiresAction))
+        || subagent_in(|state| matches!(state, SubagentState::RequiresAction))
+            .next()
+            .is_some();
+    if asks {
+        return Some((AgentState::NeedsYou, text("session.tab.needs_you")));
+    }
+    let unlisted = subagent_in(|state| matches!(state, SubagentState::Running))
+        .filter(|subagent| !background.contains(&BackgroundWork::Subagent(subagent.agent_session.clone())))
+        .count();
+    let count = background.len() + unlisted;
+    let turn = matches!(state, Some(SessionState::Running));
+    let label = match (turn, count) {
+        (true, 0) => text("session.tab.working"),
+        (false, 0) => return None,
+        (true, count) => rust_i18n::t!("session.tab.working_background", count = count)
+            .into_owned()
+            .into(),
+        (false, count) => rust_i18n::t!("session.tab.background", count = count)
+            .into_owned()
+            .into(),
+    };
+    Some((AgentState::Working, label))
 }
 
 /// What went wrong with an engine call, as the user is told.
@@ -646,6 +715,120 @@ mod tests {
             Some("a")
         );
         assert!(crate::state::agent_for(&[], None).is_none());
+    }
+
+    /// Sub-agent `id` of a session, open or not, in `state`.
+    fn subagent(id: &str, status: SessionStatus, state: SubagentState) -> gargouille_model::agent::SessionSummary {
+        gargouille_model::agent::SessionSummary {
+            key: SessionKey(2),
+            agent: "fake".into(),
+            agent_session: gargouille_model::agent::SessionId(id.into()),
+            folder: "/tmp".into(),
+            additional_directories: Vec::new(),
+            about: None,
+            title: None,
+            agent_title: None,
+            created_at: gargouille_model::Timestamp(0),
+            updated_at: gargouille_model::Timestamp(0),
+            last_message_at: None,
+            done_at: None,
+            unread: false,
+            system_prompt_sent: None,
+            status,
+            parent: Some(SessionKey(1)),
+            subagent: Some(gargouille_model::agent::Subagent {
+                title: None,
+                description: None,
+                capabilities: gargouille_model::agent::SubagentCapabilities::default(),
+                state: Some(state),
+            }),
+            background: None,
+            linked: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_tab_says_its_agent_works_or_waits_for_you() {
+        use SessionStatus::{Closed, Open};
+        let said = |status, state: Option<SessionState>, waits, background: &[BackgroundWork], subagents: &[_]| {
+            tab_said(status, state.as_ref(), waits, background, subagents)
+                .map(|(state, label)| (state, label.to_string()))
+        };
+        let working = |label: &str| Some((AgentState::Working, label.to_owned()));
+        let needs_you = Some((AgentState::NeedsYou, "Waiting for you".to_owned()));
+        let idle = SessionState::Idle {
+            stop_reason: StopReason::EndTurn,
+            error: None,
+        };
+        let watcher = [BackgroundWork::ToolCall("watch".into())];
+
+        assert_eq!(said(Some(Open), Some(idle.clone()), false, &[], &[]), None, "idle");
+        assert_eq!(
+            said(Some(Open), Some(SessionState::Running), false, &[], &[]),
+            working("Working")
+        );
+        assert_eq!(
+            said(Some(Open), Some(SessionState::RequiresAction), false, &[], &[]),
+            needs_you
+        );
+        // A request open without the agent saying so: it waits all the same, as its composer.
+        assert_eq!(said(Some(Open), Some(SessionState::Running), true, &[], &[]), needs_you);
+        assert_eq!(said(Some(Open), Some(idle.clone()), true, &[], &[]), needs_you);
+        // Background work with the turn running, and on its own.
+        assert_eq!(
+            said(Some(Open), Some(SessionState::Running), false, &watcher, &[]),
+            working("Working · 1 in the background")
+        );
+        assert_eq!(
+            said(Some(Open), Some(idle.clone()), false, &watcher, &[]),
+            working("1 in the background")
+        );
+        // Not open, or not read: nothing, whatever was last said.
+        for status in [Some(Closed), None] {
+            assert_eq!(said(status, Some(SessionState::Running), true, &watcher, &[]), None);
+        }
+    }
+
+    #[test]
+    fn a_tabs_status_counts_its_sub_agents_once_and_their_requests() {
+        use SessionStatus::{Detached, Open};
+        let said = |subagents: &[_], background: &[BackgroundWork]| {
+            let idle = SessionState::Idle {
+                stop_reason: StopReason::EndTurn,
+                error: None,
+            };
+            tab_said(Some(Open), Some(&idle), false, background, subagents)
+                .map(|(state, label)| (state, label.to_string()))
+        };
+        let running = |id| subagent(id, Open, SubagentState::Running);
+        let listed = [BackgroundWork::Subagent(gargouille_model::agent::SessionId("a".into()))];
+
+        assert_eq!(
+            said(&[running("a"), running("b")], &listed),
+            Some((AgentState::Working, "2 in the background".to_owned())),
+            "the listed one once, the other added"
+        );
+        assert_eq!(
+            said(&[running("a"), subagent("b", Open, SubagentState::RequiresAction)], &[]),
+            Some((AgentState::NeedsYou, "Waiting for you".to_owned())),
+            "a sub-agent asking"
+        );
+        assert_eq!(
+            said(
+                &[
+                    subagent("a", Detached, SubagentState::Running),
+                    subagent("b", Detached, SubagentState::RequiresAction)
+                ],
+                &[]
+            ),
+            None,
+            "a sub-agent not open says nothing"
+        );
+        assert_eq!(
+            said(&[subagent("a", Open, SubagentState::Idle { stop_reason: None })], &[]),
+            None,
+            "an idle sub-agent"
+        );
     }
 
     #[test]

@@ -11806,6 +11806,122 @@ fn a_running_turn_is_cancelled_from_the_composer(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+/// What the open tab `index` says of its agent, the frame drawn: its status after its name, and
+/// whether its dot shows.
+fn tab_status(cx: &mut TestAppContext, window: AnyWindowHandle, index: usize) -> (Option<String>, bool) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let said = window
+            .find(format!("tabs-tab-{index}"))
+            .description()
+            .map(str::to_owned);
+        (said, window.try_find(format!("tabs-status-{index}")).is_some())
+    })
+    .unwrap()
+}
+
+/// Waits until the open tab `index` says `said` of its agent, its dot shown with it.
+fn tab_says(cx: &mut TestAppContext, window: AnyWindowHandle, index: usize, said: Option<&str>) {
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find(format!("tabs-tab-{index}"))
+            .is_some_and(|tab| tab.description() == said)
+    });
+    assert_eq!(
+        tab_status(cx, window, index),
+        (said.map(str::to_owned), said.is_some()),
+        "the dot shows with the status"
+    );
+}
+
+#[gpui_kit::test]
+fn a_session_tab_says_its_agent_works_or_waits_for_you_until_the_turn_ends(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
+    assert_eq!(tab_status(cx, window, 0), (None, false), "nothing runs: no status");
+
+    // A turn running: working, until it is stopped.
+    send(cx, window, &workspace, key, "wait");
+    tab_says(cx, window, 0, Some("Working"));
+    let panel = session_panel(cx, &workspace, key);
+    cx.update(|cx| panel.update(cx, |panel, cx| panel.cancel(cx)));
+    tab_says(cx, window, 0, None);
+
+    // A permission asked: the agent waits for the user, until the turn ends.
+    send(cx, window, &workspace, key, "permission-wait");
+    let model = session_model(cx, &workspace, key);
+    permission_request(cx, window, &model);
+    tab_says(cx, window, 0, Some("Waiting for you"));
+    cx.update(|cx| panel.update(cx, |panel, cx| panel.cancel(cx)));
+    tab_says(cx, window, 0, None);
+}
+
+#[gpui_kit::test]
+fn a_tab_not_shown_follows_its_agent_too(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
+    // A second session's tab, active: the first one's is behind it.
+    start_in_folder(cx, window, &workspace, &dir.0);
+    assert_eq!(
+        tabs(cx, window).iter().map(|(_, active)| *active).collect::<Vec<_>>(),
+        [false, true]
+    );
+
+    let engine = engine(cx, &workspace);
+    let _turn = engine.prompt_text(key, "permission-wait".into());
+    tab_says(cx, window, 0, Some("Waiting for you"));
+    assert_eq!(tab_status(cx, window, 1), (None, false), "the active one does nothing");
+    let panel = session_panel(cx, &workspace, key);
+    cx.update(|cx| panel.update(cx, |panel, cx| panel.cancel(cx)));
+    tab_says(cx, window, 0, None);
+}
+
+#[gpui_kit::test]
+fn a_session_tab_counts_the_work_running_in_the_background(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &["--protocol", "2"]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
+
+    // A turn running with a watcher and a terminal in the background.
+    send(cx, window, &workspace, key, "background-wait");
+    tab_says(cx, window, 0, Some("Working · 2 in the background"));
+}
+
+#[gpui_kit::test]
+fn an_item_tab_says_its_conversations_agent_works(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
+        .unwrap();
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    assert_eq!(tab_status(cx, window, 0), (None, false), "no conversation: no status");
+
+    write_first_message(cx, window, "wait");
+    session_starts(cx, window);
+    tab_says(cx, window, 0, Some("Working"));
+    assert_eq!(tabs(cx, window), [("acme/widget#1".to_owned(), true)], "the item's tab");
+    let key = cx
+        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .unwrap();
+    let panel = session_panel(cx, &workspace, key);
+    cx.update(|cx| panel.update(cx, |panel, cx| panel.cancel(cx)));
+    tab_says(cx, window, 0, None);
+}
+
 #[gpui_kit::test]
 fn a_session_detached_by_a_restart_is_resumed_or_explained(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));

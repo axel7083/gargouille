@@ -1967,17 +1967,19 @@ impl Shell {
                     let name = self.bridge.read(cx).engine().reference(&tab.key);
                     let (item_type, state, source) = self.mark(tab, cx);
                     let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
-                    Tab::new(name)
+                    let view = Tab::new(name)
                         .leading(move |_, _| match source {
                             Some(source) => ItemMark::new(item_type, state, source).into_any_element(),
                             None => ItemIcon::new(item_type, state).into_any_element(),
                         })
-                        .on_close(close, on_close)
+                        .on_close(close, on_close);
+                    with_status(view, tab.conversation.as_ref(), cx)
                 }
                 OpenTab::Session(tab) => {
                     let name = session_tab_name(self.bridge.read(cx).engine(), &tab.conversation.model, cx);
                     let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
-                    Tab::new(name).icon(IconName::Bot).on_close(close, on_close)
+                    let view = Tab::new(name).icon(IconName::Bot).on_close(close, on_close);
+                    with_status(view, Some(&tab.conversation), cx)
                 }
                 OpenTab::Draft(_) => {
                     let name = text("session.draft.tab");
@@ -2608,6 +2610,15 @@ impl Render for Shell {
         };
         let frame = frame.center(self.render_center(window, cx)).status(status);
         frame.title_bar(crate::title_bar(cx).center(self.palette.clone()))
+    }
+}
+
+/// `tab`, saying what the agent of its `conversation`, if any, does: as a dot in its close
+/// button's place and in its tooltip. Its tab follows the session's model, so it stays current.
+fn with_status(tab: Tab, conversation: Option<&Conversation>, cx: &App) -> Tab {
+    match conversation.and_then(|conversation| crate::sessions::tab_status(conversation.model.read(cx))) {
+        Some((state, label)) => tab.status(state, label.clone()).tooltip(label),
+        None => tab,
     }
 }
 

@@ -145,6 +145,31 @@ pub(super) fn stories() -> Vec<Story> {
         ),
         story("ReviewDiff", "review-diff-html-css", 60., 20., review_diff_html_css),
         story("ReviewDiff", "review-diff-not-shown", 60., 18., review_diff_not_shown),
+        // A narrow pane: long lines cut, then wrapped, in one column and side by side.
+        story("ReviewDiff", "review-diff-long-lines-cut", 32., 24., |window, cx| {
+            review_diff_long_lines("rd-cut", false, false, window, cx)
+        }),
+        story(
+            "ReviewDiff",
+            "review-diff-long-lines-wrapped",
+            32.,
+            24.,
+            |window, cx| review_diff_long_lines("rd-wrapped", false, true, window, cx),
+        ),
+        story(
+            "ReviewDiff",
+            "review-diff-split-long-lines-cut",
+            64.,
+            24.,
+            |window, cx| review_diff_long_lines("rd-split-cut", true, false, window, cx),
+        ),
+        story(
+            "ReviewDiff",
+            "review-diff-split-long-lines-wrapped",
+            64.,
+            24.,
+            |window, cx| review_diff_long_lines("rd-split-wrapped", true, true, window, cx),
+        ),
         story("ReviewThread", "review-thread", 44., 44., review_threads),
         story(
             "ReviewThread",
@@ -354,6 +379,22 @@ fn review_diff_highlighted(window: &mut Window, cx: &mut App) -> AnyElement {
             ReviewDiff::new("rd-highlighted", &state, review_diff_labels())
                 .on_viewed(|_, _, _, _| {})
                 .on_comment_file(|_, _, _| {}),
+        )
+        .into_any_element()
+}
+
+/// podman-desktop/podman-desktop#20288's parser (TypeScript), its long lines in a narrow pane:
+/// cut at the pane's edge, or wrapped (`wrap`), a wrapped line's number on its first line.
+fn review_diff_long_lines(key: &'static str, split: bool, wrap: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = window.use_keyed_state(key, cx, |_, cx| {
+        ReviewDiffState::new(files(PATCH_PD_20288).into_iter().skip(1), cx)
+    });
+    div()
+        .size_full()
+        .child(
+            ReviewDiff::new(key, &state, review_diff_labels())
+                .split(split)
+                .wrap_lines(wrap),
         )
         .into_any_element()
 }

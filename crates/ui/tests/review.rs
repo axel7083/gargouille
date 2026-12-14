@@ -1839,3 +1839,144 @@ fn a_file_named_for_its_language_is_painted_in_it(cx: &mut TestAppContext) {
         assert!(zshrc.iter().any(|word| word == "export"), "a shell keyword: {zshrc:?}");
     });
 }
+
+/// A lock file's long line beside a short one, in a narrow pane: wrapped or cut.
+struct Wrapping {
+    state: Entity<ReviewDiffState>,
+    wrap: bool,
+    split: bool,
+}
+
+const LONG_LINE_PATCH: &str = "diff --git a/package-lock.json b/package-lock.json\n\
+--- a/package-lock.json\n\
++++ b/package-lock.json\n\
+@@ -1,2 +1,2 @@\n\
+-      \"integrity\": \"sha512-old\",\n\
++      \"integrity\": \"sha512-8Kz1Q9cX0b4mYt3rYQd6pHjVw3n2M7uS0aQe5Lr9VtWZk1Fh2Gx8Pc4Nd7Bb6Ys0Ej3Uo5Ti9Rw2Al1Mq7Hv4Jz8Ck==\",\n\
+       \"dev\": true\n";
+
+impl Render for Wrapping {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        #[expect(clippy::disallowed_methods, reason = "a narrow pane, in pixels")]
+        let width = gpui_kit::px(420.);
+        div().w(width).h_full().child(
+            ReviewDiff::new("diff", &self.state, diff_labels())
+                .split(self.split)
+                .wrap_lines(self.wrap),
+        )
+    }
+}
+
+/// Where the code of the diff's rows is drawn, top to bottom, and their line numbers.
+struct Rows {
+    sources: Vec<gpui_kit::Bounds<gpui_kit::Pixels>>,
+    numbers: Vec<gpui_kit::Bounds<gpui_kit::Pixels>>,
+}
+
+impl Rows {
+    fn heights(&self) -> Vec<gpui_kit::Pixels> {
+        self.sources.iter().map(|row| row.size.height).collect()
+    }
+
+    /// Every row one line high, in its column.
+    fn assert_cut(&self) {
+        let heights = self.heights();
+        assert!(heights.len() >= 2, "the removed and the added line: {heights:?}");
+        assert!(
+            heights.windows(2).all(|pair| pair[0] == pair[1]),
+            "one line each: {heights:?}"
+        );
+    }
+
+    /// The long line takes several lines, its number on the first of them, one line high.
+    fn assert_wrapped(&self) {
+        let heights = self.heights();
+        assert!(
+            !heights.is_empty() && !self.numbers.is_empty(),
+            "rows and line numbers drawn"
+        );
+        let shortest = heights.iter().copied().fold(heights[0], gpui_kit::Pixels::min);
+        assert!(
+            heights.iter().any(|height| *height >= shortest * 2.),
+            "the long line takes several lines, its gutter beside all of them: {heights:?}"
+        );
+        for number in &self.numbers {
+            assert!(
+                number.size.height <= shortest,
+                "a line's number is one line high: {number:?}"
+            );
+            assert!(
+                self.sources.iter().any(|source| source.top() == number.top()),
+                "a line's number sits on its first line: {number:?} beside {:?}",
+                self.sources
+            );
+        }
+    }
+}
+
+fn rows(cx: &mut VisualTestContext) -> Rows {
+    for _ in 0..3 {
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+    }
+    cx.update(|window, _| {
+        let bounds = |id: ElementId| {
+            let mut rows: Vec<_> = window.find_all(id).into_iter().map(|row| row.bounds()).collect();
+            rows.sort_by(|a, b| a.top().partial_cmp(&b.top()).expect("ordered"));
+            rows
+        };
+        Rows {
+            sources: bounds("source".into()),
+            numbers: bounds(("line", 0usize).into()),
+        }
+    })
+}
+
+fn wrapping(cx: &mut TestAppContext, wrap: bool, split: bool) -> (Entity<Wrapping>, &mut VisualTestContext) {
+    init(cx);
+    cx.add_window_view(move |_, cx| Wrapping {
+        state: cx.new(|cx| ReviewDiffState::new(patch_files(LONG_LINE_PATCH), cx)),
+        wrap,
+        split,
+    })
+}
+
+#[gpui_kit::test]
+fn a_long_line_is_cut_unless_lines_wrap(cx: &mut TestAppContext) {
+    let (_, cx) = wrapping(cx, false, false);
+    rows(cx).assert_cut();
+}
+
+#[gpui_kit::test]
+fn a_long_line_is_cut_side_by_side_unless_lines_wrap(cx: &mut TestAppContext) {
+    let (_, cx) = wrapping(cx, false, true);
+    rows(cx).assert_cut();
+}
+
+#[gpui_kit::test]
+fn a_long_line_wraps_in_the_unified_view(cx: &mut TestAppContext) {
+    let (_, cx) = wrapping(cx, true, false);
+    rows(cx).assert_wrapped();
+}
+
+#[gpui_kit::test]
+fn a_long_line_wraps_in_the_split_view(cx: &mut TestAppContext) {
+    let (_, cx) = wrapping(cx, true, true);
+    rows(cx).assert_wrapped();
+}
+
+#[gpui_kit::test]
+fn the_same_diff_wraps_then_cuts_its_lines_as_the_option_changes(cx: &mut TestAppContext) {
+    let (view, cx) = wrapping(cx, false, false);
+    let set = |cx: &mut VisualTestContext, wrap: bool| {
+        view.update(cx, |view, cx| {
+            view.wrap = wrap;
+            cx.notify();
+        });
+    };
+    rows(cx).assert_cut();
+    set(cx, true);
+    rows(cx).assert_wrapped();
+    set(cx, false);
+    rows(cx).assert_cut();
+}

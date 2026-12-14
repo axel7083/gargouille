@@ -490,6 +490,7 @@ pub struct ReviewDiff {
     state: Entity<ReviewDiffState>,
     labels: ReviewDiffLabels,
     split: bool,
+    wrap_lines: bool,
     threads: Vec<(Place, ThreadBuilder)>,
     viewed: Rc<HashSet<SharedString>>,
     on_viewed: Option<ViewedHandler>,
@@ -506,6 +507,7 @@ impl ReviewDiff {
             state: state.clone(),
             labels,
             split: false,
+            wrap_lines: false,
             threads: Vec::new(),
             viewed: Rc::default(),
             on_viewed: None,
@@ -519,6 +521,16 @@ impl ReviewDiff {
     #[must_use]
     pub fn split(mut self, split: bool) -> Self {
         self.split = split;
+        self
+    }
+
+    /// Long lines wrap at the column's width instead of being cut (scrolled sideways), in one
+    /// column or side by side: a wrapped line keeps its number on its first line, and its
+    /// gutter and its added or removed colour along all of them. The rows still come as they
+    /// scroll into view, each as tall as it is drawn.
+    #[must_use]
+    pub fn wrap_lines(mut self, wrap: bool) -> Self {
+        self.wrap_lines = wrap;
         self
     }
 
@@ -611,6 +623,7 @@ impl RenderOnce for ReviewDiff {
         let mut diff = KitDiff::new(&state)
             .code_font(cx)
             .hover_highlight(DiffHoverHighlight::Both)
+            .soft_wrap(self.wrap_lines)
             .annotations(annotations)
             .render_annotation(move |annotation, window, cx| {
                 let index = match annotation.id() {

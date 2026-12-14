@@ -1839,3 +1839,94 @@ fn a_file_named_for_its_language_is_painted_in_it(cx: &mut TestAppContext) {
         assert!(zshrc.iter().any(|word| word == "export"), "a shell keyword: {zshrc:?}");
     });
 }
+
+/// A lock file's long line beside a short one, in a narrow pane: wrapped or cut.
+struct Wrapping {
+    state: Entity<ReviewDiffState>,
+    wrap: bool,
+    split: bool,
+}
+
+const LONG_LINE_PATCH: &str = "diff --git a/package-lock.json b/package-lock.json\n\
+--- a/package-lock.json\n\
++++ b/package-lock.json\n\
+@@ -1,2 +1,2 @@\n\
+-      \"integrity\": \"sha512-old\",\n\
++      \"integrity\": \"sha512-8Kz1Q9cX0b4mYt3rYQd6pHjVw3n2M7uS0aQe5Lr9VtWZk1Fh2Gx8Pc4Nd7Bb6Ys0Ej3Uo5Ti9Rw2Al1Mq7Hv4Jz8Ck==\",\n\
+       \"dev\": true\n";
+
+impl Render for Wrapping {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        #[expect(clippy::disallowed_methods, reason = "a narrow pane, in pixels")]
+        let width = gpui_kit::px(420.);
+        div().w(width).h_full().child(
+            ReviewDiff::new("diff", &self.state, diff_labels())
+                .split(self.split)
+                .wrap_lines(self.wrap),
+        )
+    }
+}
+
+/// The heights of the code of the diff's rows, top to bottom, and of their line numbers.
+fn row_heights(cx: &mut VisualTestContext) -> (Vec<gpui_kit::Pixels>, Vec<gpui_kit::Pixels>) {
+    for _ in 0..3 {
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+    }
+    cx.update(|window, _| {
+        let heights = |id: ElementId| {
+            let mut rows: Vec<_> = window.find_all(id).into_iter().map(|row| row.bounds()).collect();
+            rows.sort_by(|a, b| a.top().partial_cmp(&b.top()).expect("ordered"));
+            rows.into_iter().map(|row| row.size.height).collect::<Vec<_>>()
+        };
+        (heights("source".into()), heights(("line", 0usize).into()))
+    })
+}
+
+fn wrapping(cx: &mut TestAppContext, wrap: bool, split: bool) -> (Vec<gpui_kit::Pixels>, Vec<gpui_kit::Pixels>) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(move |_, cx| Wrapping {
+        state: cx.new(|cx| ReviewDiffState::new(patch_files(LONG_LINE_PATCH), cx)),
+        wrap,
+        split,
+    });
+    row_heights(cx)
+}
+
+#[gpui_kit::test]
+fn a_long_line_is_cut_unless_lines_wrap(cx: &mut TestAppContext) {
+    let (heights, _) = wrapping(cx, false, false);
+    assert!(heights.len() >= 2, "the removed and the added line: {heights:?}");
+    assert!(
+        heights.windows(2).all(|pair| pair[0] == pair[1]),
+        "one line each: {heights:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_long_line_wraps_in_the_unified_view(cx: &mut TestAppContext) {
+    let (heights, numbers) = wrapping(cx, true, false);
+    let shortest = heights.iter().copied().fold(heights[0], gpui_kit::Pixels::min);
+    assert!(
+        numbers.iter().all(|number| *number <= shortest),
+        "a line's number takes its first line only: {numbers:?} beside {heights:?}"
+    );
+    assert!(
+        heights.iter().any(|height| *height >= shortest * 2.),
+        "the long line takes several lines, its gutter beside all of them: {heights:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_long_line_wraps_in_the_split_view(cx: &mut TestAppContext) {
+    let (heights, numbers) = wrapping(cx, true, true);
+    let shortest = heights.iter().copied().fold(heights[0], gpui_kit::Pixels::min);
+    assert!(
+        numbers.iter().all(|number| *number <= shortest),
+        "a line's number takes its first line only: {numbers:?} beside {heights:?}"
+    );
+    assert!(
+        heights.iter().any(|height| *height >= shortest * 2.),
+        "the long line takes several lines in its column: {heights:?}"
+    );
+}

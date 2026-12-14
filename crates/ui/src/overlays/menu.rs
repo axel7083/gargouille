@@ -1,3 +1,5 @@
+use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -6,8 +8,8 @@ use gpui_kit::component::switch::Switch as KitSwitch;
 use gpui_kit::component::{ActiveTheme as _, Icon, Side, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action, Anchor, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Role, SharedString,
-    TestSupportExt as _, Window, div,
+    Action, Anchor, AnyElement, AnyWindowHandle, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Role,
+    SharedString, TestSupportExt as _, Window, div,
 };
 
 use super::placement;
@@ -416,6 +418,7 @@ impl RenderOnce for DropdownMenu {
                 },
                 move |popup, window, cx| {
                     let popup = menu(window, cx).fill(popup, window, cx);
+                    counts_open(window, cx);
                     // No taller than the room on its side: its entries scroll.
                     match placed.room {
                         Some(room) => popup.max_h(room).scrollable(true),
@@ -525,13 +528,12 @@ fn context_popup(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    // While it is open, no hover card shows (`HoverCard`): the two never cover each other.
-    menu_opened(cx);
-    let counted = Rc::new(std::cell::Cell::new(true));
-    let closed = counted.clone();
-    cx.subscribe_self(move |_, _: &gpui_kit::DismissEvent, cx| menu_closed(&closed, cx))
-        .detach();
-    cx.on_release(move |_, cx| menu_closed(&counted, cx)).detach();
+    let popup = menu(window, cx).fill(popup, window, cx);
+    // gpui-kit drops an empty menu unseen: it never opens.
+    if popup.is_empty() {
+        return popup;
+    }
+    counts_open(window, cx);
     if let Some(open) = open {
         set_open(open, true, cx);
         let closed = open.clone();
@@ -540,7 +542,7 @@ fn context_popup(
         let closed = open.clone();
         cx.on_release(move |_, cx| set_open(&closed, false, cx)).detach();
     }
-    menu(window, cx).fill(popup, window, cx)
+    popup
 }
 
 /// Whether the menu of the element `id` is open, kept with it, if it `has` one: while it is,
@@ -551,31 +553,43 @@ pub(crate) fn menu_state(id: &ElementId, has: bool, window: &mut Window, cx: &mu
     (open, opened)
 }
 
-/// How many context menus are open in the app.
+/// How many menus are open in each window: while one is, no [`HoverCard`](crate::HoverCard) of
+/// that window shows, so the two never cover each other. Observed by the cards.
 #[derive(Default)]
-struct OpenMenus(usize);
+pub(crate) struct OpenMenus(HashMap<AnyWindowHandle, usize>);
 
 impl gpui_kit::Global for OpenMenus {}
 
-/// A context menu opened.
-fn menu_opened(cx: &mut App) {
-    cx.default_global::<OpenMenus>().0 += 1;
-    cx.refresh_windows();
+/// Whether a menu is open in `window`.
+pub(crate) fn a_menu_is_open(window: &Window, cx: &App) -> bool {
+    cx.try_global::<OpenMenus>()
+        .is_some_and(|open| open.0.contains_key(&window.window_handle()))
 }
 
-/// A context menu closed, counted once however it closed (dismissed, then released): `counted`
-/// says whether it still counts.
-fn menu_closed(counted: &std::cell::Cell<bool>, cx: &mut App) {
-    if counted.replace(false) {
-        let open = cx.default_global::<OpenMenus>();
-        open.0 = open.0.saturating_sub(1);
-        cx.refresh_windows();
+/// Counts the menu `cx` is open in `window` until it is dismissed (Escape, a click outside, an
+/// item chosen, another menu in its place) or gone, whichever comes first: once.
+fn counts_open(window: &Window, cx: &mut Context<PopupMenu>) {
+    let window = window.window_handle();
+    *cx.default_global::<OpenMenus>().0.entry(window).or_default() += 1;
+    let counted = Rc::new(Cell::new(true));
+    let closed = counted.clone();
+    cx.subscribe_self(move |_, _: &gpui_kit::DismissEvent, cx| closes(window, &closed, cx))
+        .detach();
+    cx.on_release(move |_, cx| closes(window, &counted, cx)).detach();
+}
+
+/// A menu of `window` closed, if it still `counted`.
+fn closes(window: AnyWindowHandle, counted: &Cell<bool>, cx: &mut App) {
+    if !counted.replace(false) {
+        return;
     }
-}
-
-/// Whether a context menu is open: a hover card waits until none is.
-pub(crate) fn a_menu_is_open(cx: &App) -> bool {
-    cx.try_global::<OpenMenus>().is_some_and(|open| open.0 > 0)
+    let open = &mut cx.default_global::<OpenMenus>().0;
+    if let Some(count) = open.get_mut(&window) {
+        *count -= 1;
+        if *count == 0 {
+            open.remove(&window);
+        }
+    }
 }
 
 fn set_open(open: &Entity<bool>, value: bool, cx: &mut App) {

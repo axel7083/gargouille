@@ -198,17 +198,11 @@ fn search_popover(
     (popover, placed_at)
 }
 
-/// The room a popover under or over a button at `placed` has, on its larger side, inside it:
-/// the window's height less the button, the gap to it, its padding and an edge.
+/// The room a popover under or over a button at `placed` has, on its larger side, inside it: what
+/// the kit's popups leave on that side ([`larger_side`](crate::overlays::larger_side)), less the popover's padding.
 fn room(placed: Option<Bounds<Pixels>>, window: &Window) -> Pixels {
-    let rem = window.rem_size();
-    let window_height = window.viewport_size().height;
-    let side = placed.map_or(window_height, |at| (window_height - at.bottom()).max(at.top()));
-    let mut around = Space::Xs.rems();
-    for part in [Space::Md.rems(), Space::Md.rems(), Space::Sm.rems()] {
-        around += part;
-    }
-    (side - around.to_pixels(rem)).max(Pixels::ZERO)
+    let padding = Space::Md.rems().to_pixels(window.rem_size()) * 2.;
+    (crate::overlays::larger_side(placed, window) - padding).max(Pixels::ZERO)
 }
 
 impl RenderOnce for SessionSetting {

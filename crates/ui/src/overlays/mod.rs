@@ -5,6 +5,7 @@ mod hover;
 mod info_tip;
 mod layer;
 mod menu;
+mod placement;
 mod suggestions;
 mod tip;
 
@@ -17,5 +18,6 @@ pub use layer::{
 };
 pub use menu::{ContextMenu, DropdownMenu, Menu, MenuItem};
 pub(crate) use menu::{MenuBuilder, menu_state, opens_menu};
+pub(crate) use placement::larger_side;
 pub use suggestions::{Suggestion, SuggestionList};
 pub(crate) use tip::{Drawn, Escape, Tip};

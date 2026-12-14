@@ -18,7 +18,7 @@ use crate::{
 };
 
 pub(super) fn stories() -> Vec<Story> {
-    vec![
+    let mut stories = vec![
         Story {
             component: "HoverCard",
             name: "hover-card",
@@ -114,6 +114,26 @@ pub(super) fn stories() -> Vec<Story> {
             name: "notifications",
             size: size(rems(30.), rems(26.)),
             render: notifications,
+        },
+    ];
+    stories.extend(edge_stories());
+    stories
+}
+
+/// Popovers opened from a button at the window's edges (#802).
+fn edge_stories() -> Vec<Story> {
+    vec![
+        Story {
+            component: "Popover",
+            name: "popover-right-edge",
+            size: size(rems(36.), rems(12.)),
+            render: popover_right_edge,
+        },
+        Story {
+            component: "Popover",
+            name: "popover-bottom-edge",
+            size: size(rems(36.), rems(12.)),
+            render: popover_bottom_edge,
         },
     ]
 }
@@ -278,9 +298,14 @@ fn context_menu(window: &mut Window, cx: &mut App) -> AnyElement {
 }
 
 fn popover(_: &mut Window, _: &mut App) -> AnyElement {
-    let display = Popover::new(
-        "display",
-        Button::new("display-trigger", "Display").leading_icon(IconName::Settings2),
+    div().flex().child(display_popover("display")).into_any_element()
+}
+
+/// Display options, open under their button.
+fn display_popover(id: &'static str) -> Popover {
+    Popover::new(
+        id,
+        Button::new((gpui_kit::ElementId::from(id), "trigger"), "Display").leading_icon(IconName::Settings2),
         |_, _| {
             div()
                 .flex()
@@ -292,8 +317,30 @@ fn popover(_: &mut Window, _: &mut App) -> AnyElement {
                 .into_any_element()
         },
     )
-    .default_open(true);
-    div().flex().child(display).into_any_element()
+    .default_open(true)
+}
+
+/// A popover whose button is at the window's right edge: it stays in the window, shifted along
+/// its button's edge, still under it.
+fn popover_right_edge(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .justify_end()
+        .items_start()
+        .child(display_popover("display-right"))
+        .into_any_element()
+}
+
+/// A popover whose button is at the window's bottom edge: it opens over its button, where it fits.
+fn popover_bottom_edge(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .justify_end()
+        .items_end()
+        .child(display_popover("display-bottom"))
+        .into_any_element()
 }
 
 /// Choices for what is being typed: generic marks, names and details.

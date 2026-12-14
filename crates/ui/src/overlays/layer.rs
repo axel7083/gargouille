@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::Selectable;
+use gpui_kit::component::ThemeStyled as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button as KitButton;
 use gpui_kit::component::button::ButtonVariants as _;
@@ -17,6 +18,7 @@ use gpui_kit::{
     StyleRefinement, TestSupportExt as _, Window, div,
 };
 
+use super::placement;
 use crate::tokens::{ActiveDensity as _, Space, Typography, TypographyExt as _, Width};
 use crate::{AlertVariant, Button, Label};
 
@@ -99,7 +101,9 @@ pub struct Popover {
 }
 
 impl Popover {
-    /// `trigger` opens what `content` draws.
+    /// `trigger` opens what `content` draws. As it opens, `content` runs once more to be
+    /// measured (its side is chosen from its size): that copy is never shown, and laid out apart
+    /// from the window's elements.
     pub fn new(
         id: impl Into<ElementId>,
         trigger: Button,
@@ -112,7 +116,8 @@ impl Popover {
     }
 
     /// `trigger` opens what `content` draws, given what closes it: a list whose choice, once
-    /// taken, closes it.
+    /// taken, closes it. As it opens, `content` runs once more to be measured, given a dismiss
+    /// that closes nothing: keep the one given last, as the copy shown runs after it.
     pub fn dismissable(
         id: impl Into<ElementId>,
         trigger: Button,
@@ -260,36 +265,73 @@ impl RenderOnce for PopoverAnchor {
 }
 
 impl RenderOnce for Popover {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (content, label) = (self.content, self.label);
+        // A popover opened from its button goes on the other side of it where it doesn't fit on
+        // its own (#802); one its owner anchors is placed by its owner, in its room.
+        let opening = self
+            .trigger
+            .is_some()
+            .then(|| placement::opening(&self.id, self.default_open || self.open == Some(true), window, cx));
+        let placed = match &opening {
+            Some(opening) => {
+                if let Some(open) = self.open {
+                    placement::set_open(opening, open, cx);
+                }
+                let measured = content.clone();
+                placement::placed(
+                    opening,
+                    self.side == PopoverSide::Above,
+                    self.within.unwrap_or_else(|| placement::room(window)),
+                    move |window, cx| {
+                        // What it would draw, closed by nothing: measured, never shown.
+                        let dismiss = PopoverDismiss(gpui_kit::WeakEntity::new_invalid());
+                        surface(measured(&dismiss, window, cx), None, cx)
+                    },
+                    self.within.map(|room| room.size.width),
+                    window,
+                    cx,
+                )
+            }
+            None => placement::Placed::default(),
+        };
+        let (flipped, cap) = (placed.flipped, placed.room);
         let popover = KitPopover::new(self.id)
-            .anchor(match self.side {
-                PopoverSide::Below => Anchor::TopLeft,
-                PopoverSide::Above => Anchor::BottomLeft,
-                PopoverSide::BelowEnd => Anchor::TopRight,
+            .anchor(match (self.side, flipped) {
+                (PopoverSide::Below, false) | (PopoverSide::Above, true) => Anchor::TopLeft,
+                (PopoverSide::Above, false) | (PopoverSide::Below, true) => Anchor::BottomLeft,
+                (PopoverSide::BelowEnd, false) => Anchor::TopRight,
+                (PopoverSide::BelowEnd, true) => Anchor::BottomRight,
             })
+            .appearance(false)
             .default_open(self.default_open)
             .when_some(self.within, |popover, room| {
                 popover.boundary(room).max_w(room.size.width)
             })
             .when_some(self.open, KitPopover::open)
             .when_some(self.keep_focus, |popover, focus| popover.track_focus(&focus))
-            .when(self.on_dismiss.is_some() || self.on_open_change.is_some(), |popover| {
-                let (dismiss, change) = (self.on_dismiss, self.on_open_change);
-                popover.on_open_change(move |open, window, cx| {
-                    if let Some(change) = &change {
-                        change(open, window, cx);
-                    }
-                    if let (false, Some(dismiss)) = (*open, &dismiss) {
-                        dismiss(window, cx);
-                    }
-                })
-            })
+            .when(
+                opening.is_some() || self.on_dismiss.is_some() || self.on_open_change.is_some(),
+                |popover| {
+                    let (dismiss, change, opening) = (self.on_dismiss, self.on_open_change, opening.clone());
+                    popover.on_open_change(move |open, window, cx| {
+                        if let Some(opening) = &opening {
+                            placement::set_open(opening, *open, cx);
+                        }
+                        if let Some(change) = &change {
+                            change(open, window, cx);
+                        }
+                        if let (false, Some(dismiss)) = (*open, &dismiss) {
+                            dismiss(window, cx);
+                        }
+                    })
+                },
+            )
             .content(move |_, window, cx| {
                 let dismiss = PopoverDismiss(cx.entity().downgrade());
                 let content = content(&dismiss, window, cx);
                 // The kit's dialog takes no name: what is in it is a group of that name.
-                match &label {
+                let content = match &label {
                     Some(label) => div()
                         .id("named")
                         .test_support()
@@ -298,17 +340,44 @@ impl RenderOnce for Popover {
                         .child(content)
                         .into_any_element(),
                     None => content,
-                }
+                };
+                surface(content, cap, cx)
             });
-        match self.trigger {
-            Some(trigger) => {
+        match (self.trigger, opening) {
+            (Some(trigger), Some(opening)) => {
                 let size = trigger.size_or(cx.density().size());
-                popover.trigger(Expanding(trigger.into_kit(size).dropdown_caret(self.caret)))
+                popover
+                    .trigger(placement::Tracked::new(
+                        Expanding(trigger.into_kit(size).dropdown_caret(self.caret)),
+                        opening,
+                    ))
+                    .into_any_element()
             }
-            None => popover
+            _ => popover
                 .trigger(PopoverAnchor(false))
-                .trigger_style(StyleRefinement::default().w_full()),
+                .trigger_style(StyleRefinement::default().w_full())
+                .into_any_element(),
         }
+    }
+}
+
+/// A popover's surface around what it holds: drawn here rather than by gpui-kit, so that it is
+/// measured as it opens ([`placement`]), its padding a token. No taller than `cap`, the room on
+/// its side: what it holds scrolls, inside its padding.
+fn surface(content: AnyElement, cap: Option<Pixels>, cx: &App) -> AnyElement {
+    let surface = div()
+        .id("surface")
+        .test_support()
+        .flex()
+        .flex_col()
+        .popover_style(cx)
+        .p(Space::Md);
+    match cap {
+        Some(cap) => surface
+            .max_h(cap)
+            .child(div().id("scroll").min_h_0().overflow_y_scroll().child(content))
+            .into_any_element(),
+        None => surface.child(content).into_any_element(),
     }
 }
 

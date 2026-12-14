@@ -965,11 +965,12 @@ impl WhereItRuns {
     }
 
     /// Adds to `start`, after its agent, where `this` runs (setting `ids.0`) and, in a
-    /// repository, how (`ids.1`).
+    /// repository, how (`ids.1`): both off for `off`'s reason, when given.
     pub fn settings(
         this: &Entity<Self>,
         start: ConversationStart,
         ids: (&'static str, &'static str),
+        off: Option<&SharedString>,
         cx: &App,
     ) -> ConversationStart {
         let state = this.read(cx);
@@ -997,11 +998,15 @@ impl WhereItRuns {
             move |_, cx| retrying.update(cx, |choices, cx| choices.refresh(cx)),
             &shown,
         );
-        let start = start.setting(place);
+        let held = |setting: SessionSetting| match off {
+            Some(reason) => setting.disabled(reason.clone()),
+            None => setting,
+        };
+        let start = start.setting(held(place));
         match state.decided.checkout() {
             Some(checkout) => {
                 let this = this.downgrade();
-                start.setting(checkout_setting(
+                start.setting(held(checkout_setting(
                     ids.1,
                     checkout,
                     worktree_possible(&state.decided.place),
@@ -1009,7 +1014,7 @@ impl WhereItRuns {
                     move |chosen, _, cx| {
                         let _ = this.update(cx, |this, cx| this.choose_checkout(chosen, cx));
                     },
-                ))
+                )))
             }
             None => start,
         }

@@ -92,7 +92,11 @@ impl DraftPanel {
                             .attachments
                             .update(cx, |attachments, cx| attachments.attach(attached, cx));
                     }
-                    ComposerEvent::Stop => {}
+                    // Its start stopped: the message stays in the composer, nothing is left.
+                    ComposerEvent::Stop => {
+                        draft.sending = None;
+                        draft.start.update(cx, |start, cx| start.stop(cx));
+                    }
                 },
             ),
             cx.subscribe(&attachments, |_, _, AttachmentsChanged, cx| cx.notify()),

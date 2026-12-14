@@ -983,8 +983,17 @@ impl Shell {
         let send = {
             let key = key.clone();
             cx.subscribe_in(&composer, window, move |shell, _, event: &ComposerEvent, window, cx| {
-                if let ComposerEvent::Send(prompt) = event {
-                    shell.start_about(&key, prompt.clone(), window, cx);
+                match event {
+                    ComposerEvent::Send(prompt) => shell.start_about(&key, prompt.clone(), window, cx),
+                    // Its session's start stopped: what was written stays, nothing is left.
+                    ComposerEvent::Stop => {
+                        if let Some(tab) = shell.item_tab(&key) {
+                            tab.start.sending = None;
+                            let session = tab.start.session.clone();
+                            session.update(cx, |session, cx| session.stop(cx));
+                        }
+                    }
+                    ComposerEvent::Attach(_) => {}
                 }
             })
         };

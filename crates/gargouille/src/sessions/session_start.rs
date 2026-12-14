@@ -277,6 +277,21 @@ impl SessionStart {
         cx.notify();
     }
 
+    /// Stops the start going on or waiting (Stop, Escape in its composer): as its owner going,
+    /// it leaves nothing (the clone stops, the session made meanwhile is deleted with its
+    /// agent). Its owner keeps the message; the settings are free again.
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if !self.busy() {
+            return;
+        }
+        self.starting = None;
+        self.waiting = None;
+        self.cloning = None;
+        self.where_it_runs
+            .update(cx, |where_it_runs, cx| where_it_runs.hold(false, cx));
+        cx.notify();
+    }
+
     /// Says in `head` the agent it starts with, where it runs and how: as a session's head will.
     #[must_use]
     pub fn head(&self, head: DocumentHead, cx: &App) -> DocumentHead {
@@ -307,8 +322,14 @@ impl SessionStart {
             },
             cx,
         );
+        // While it starts they hold: off, saying why (the composer says what it waits for).
+        let off = state.busy().then(|| text("start.held"));
+        let agent = match &off {
+            Some(reason) => agent.disabled(reason.clone()),
+            None => agent,
+        };
         let start = start.settings_label(text("session.draft.settings")).setting(agent);
-        WhereItRuns::settings(&state.where_it_runs, start, (ids.1, ids.2), cx)
+        WhereItRuns::settings(&state.where_it_runs, start, (ids.1, ids.2), off.as_ref(), cx)
     }
 }
 

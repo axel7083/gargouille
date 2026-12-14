@@ -103,15 +103,17 @@ pub(crate) fn start_column(id: &'static str, leads: Vec<AnyElement>, start: Conv
 
 /// What the composer of a session not started yet says of its start: the repository looked for
 /// (a first message waiting for it), the one cloned, the session starting, or ready.
+/// Each can be stopped from the composer (Stop in Send's place, Escape): it then leaves nothing.
 pub(crate) fn start_status(looking_for: Option<&str>, cloning: Option<&str>, starting: bool) -> ComposerStatus {
+    let stoppable = |said: String| ComposerStatus::stoppable(said, text("session.draft.stop"));
     match (looking_for, cloning) {
         (_, Some(repository)) => {
-            ComposerStatus::progress(rust_i18n::t!("session.draft.cloning", repository = repository).into_owned())
+            stoppable(rust_i18n::t!("session.draft.cloning", repository = repository).into_owned())
         }
         (Some(repository), None) if starting => {
-            ComposerStatus::progress(rust_i18n::t!("session.draft.looking_for", repository = repository).into_owned())
+            stoppable(rust_i18n::t!("session.draft.looking_for", repository = repository).into_owned())
         }
-        (_, None) if starting => ComposerStatus::progress(text("session.draft.starting")),
+        (_, None) if starting => stoppable(text("session.draft.starting").to_string()),
         _ => ComposerStatus::Ready,
     }
 }

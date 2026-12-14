@@ -2172,6 +2172,8 @@ session.draft.tab:
   en: New session
 session.draft.panel:
   en: New session
+session.draft.stop:
+  en: Stop starting
 session.draft.starting:
   en: Starting the session…
 session.draft.looking_for:
@@ -2700,5 +2702,7 @@ workplace.worktree.change:
   en: "At #%{number}"
 workplace.worktree.change.detail:
   en: "A worktree of its own at the pull or merge request's head, on a new branch"
+start.held:
+  en: Can't be changed while the session starts
 start.busy:
   en: "A session about it is starting: send this once it has started."

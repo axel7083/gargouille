@@ -897,6 +897,11 @@ pub struct Conversation {
 }
 
 impl Conversation {
+    /// The space between two of its rows. What its owner draws in line with them (the rows that
+    /// lead a [`ConversationStart`](crate::ConversationStart) before the conversation takes the column) keeps the same
+    /// pitch with it.
+    pub const ROW_GAP: Space = Space::Md;
+
     /// The conversation whose rows `state` counts, each drawn by `row`; `jump` names the button
     /// back to the latest ("Jump to latest", translated).
     pub fn new<E: IntoElement>(
@@ -963,20 +968,25 @@ struct EarlierButton {
 impl RenderOnce for EarlierButton {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let (handler, log) = (self.handler, self.log);
-        div().flex().justify_center().pt(Space::Sm).pb(Space::Md).child(
-            Button::new(self.id, self.label)
-                .leading_icon(IconName::ArrowUp)
-                .variant(ButtonVariant::Outline)
-                .size(ControlSize::Sm)
-                .loading(self.loading)
-                .on_click(move |event, window, cx| {
-                    // The older messages go in above, the reader staying where they were: the
-                    // button scrolls out of sight, and out of the drawn rows. The focus stays in
-                    // the conversation; Home brings the button back.
-                    window.focus(&log, cx);
-                    handler(event, window, cx);
-                }),
-        )
+        div()
+            .flex()
+            .justify_center()
+            .pt(Space::Sm)
+            .pb(Conversation::ROW_GAP)
+            .child(
+                Button::new(self.id, self.label)
+                    .leading_icon(IconName::ArrowUp)
+                    .variant(ButtonVariant::Outline)
+                    .size(ControlSize::Sm)
+                    .loading(self.loading)
+                    .on_click(move |event, window, cx| {
+                        // The older messages go in above, the reader staying where they were: the
+                        // button scrolls out of sight, and out of the drawn rows. The focus stays in
+                        // the conversation; Home brings the button back.
+                        window.focus(&log, cx);
+                        handler(event, window, cx);
+                    }),
+            )
     }
 }
 
@@ -1031,7 +1041,7 @@ impl RenderOnce for Conversation {
                         .child(row(index, window, cx))
                 })
                 // One gap of the spacing scale between rows, instead of the kit's.
-                .with_row_style(StyleRefinement::default().px_0().pt_0().pb(Space::Md))
+                .with_row_style(StyleRefinement::default().px_0().pt_0().pb(Self::ROW_GAP))
                 .with_jump_button_label(self.jump)
                 .with_bottom_fade(background)
                 .size_full(),

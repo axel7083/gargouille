@@ -1,4 +1,5 @@
-//! The parts of an agent's turn fold and unfold on a click, keeping their state.
+//! The parts of an agent's turn fold and unfold on a click, keeping their state; a
+//! conversation's rows (and the button loading earlier ones) are `Conversation::ROW_GAP` apart.
 
 use gargouille_model::agent::{ToolCall, ToolContent, ToolKind, ToolStatus};
 use gargouille_ui::{Trace, TraceLine};
@@ -279,7 +280,7 @@ impl Render for Chat {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div().size_full().child(
             gargouille_ui::Conversation::new("chat", &self.state, "Jump to latest", |index, _, _| {
-                gargouille_ui::Label::new(format!("Message {index}"))
+                gargouille_ui::Label::new(format!("Message {index}")).id(("message", index))
             })
             .earlier(
                 self.label,
@@ -335,6 +336,36 @@ fn shows_earlier(cx: &mut gpui_kit::VisualTestContext) -> bool {
         window.render_frame(cx);
         window.try_find(earlier()).is_some()
     })
+}
+
+#[gpui_kit::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test's text sizes and rounding, not sizes drawn"
+)]
+fn the_conversations_rows_are_its_row_gap_apart(cx: &mut TestAppContext) {
+    let (_, cx) = chat(cx, 3);
+    for size in [12., 14., 18.] {
+        cx.update(|window, cx| {
+            gargouille_ui::theme::set_text_size(gpui_kit::px(size), cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let (first, second) = (window.find(("message", 1_usize)), window.find(("message", 2_usize)));
+            let gap = gargouille_ui::Conversation::ROW_GAP.rems().to_pixels(window.rem_size());
+            let drawn = second.bounds().top() - first.bounds().bottom();
+            // The button loading earlier messages, above the oldest, keeps the same pitch.
+            let above = window.find(("message", 0_usize)).bounds().top() - window.find(earlier()).bounds().bottom();
+            assert!(
+                (above - gap).abs() < gpui_kit::px(1.),
+                "at {size} px, the earlier button is a row gap above the oldest: {above:?}, not {gap:?}"
+            );
+            // Within the rounding of the rows' edges to whole pixels.
+            assert!(
+                (drawn - gap).abs() < gpui_kit::px(1.),
+                "at {size} px, the rows are the gap owners keep apart: {drawn:?}, not {gap:?}"
+            );
+        });
+    }
 }
 
 #[gpui_kit::test]

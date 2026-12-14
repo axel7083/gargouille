@@ -8,18 +8,15 @@
 use std::rc::Rc;
 
 use gargouille_model::ItemKey;
-use gargouille_ui::tokens::Space;
-use gargouille_ui::{Alert, AlertVariant, ChipFoldLabels, Composer, ComposerStatus, ContextChip, ConversationStart};
+use gargouille_ui::{
+    Alert, AlertVariant, ChipFoldLabels, Composer, ComposerStatus, ContextChip, Conversation, ConversationStart,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Div, Stateful, div};
 use gpui_kit::{App, ClickEvent, ElementId, Role, SharedString, TestSupportExt as _, Window};
 
 use crate::state::Bridge;
 use crate::text;
-
-/// The gap between a conversation's rows, as the kit's `Conversation` spaces them (each row's
-/// `pb(Space::Md)`): what leads a start keeps the same pitch.
-const ROW_GAP: Space = Space::Md;
 
 /// What the agent reads where a conversation starts: `items`, each chip `{chips}-{item}`.
 pub(crate) struct Reads<'a> {
@@ -86,10 +83,10 @@ pub(crate) fn start_column(id: &'static str, leads: Vec<AnyElement>, start: Conv
     let lead = (!leads.is_empty()).then(|| {
         div()
             .flex_shrink_0()
-            .pt(ROW_GAP)
+            .pt(Conversation::ROW_GAP)
             .flex()
             .flex_col()
-            .gap(ROW_GAP)
+            .gap(Conversation::ROW_GAP)
             .children(leads)
     });
     div()
@@ -98,7 +95,7 @@ pub(crate) fn start_column(id: &'static str, leads: Vec<AnyElement>, start: Conv
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap(ROW_GAP)
+        .gap(Conversation::ROW_GAP)
         .children(lead)
         .child(start.h_auto().flex_grow(1.).flex_shrink_0())
 }

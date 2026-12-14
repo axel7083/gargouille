@@ -3102,7 +3102,7 @@ fn with_no_conversation_the_brief_keeps_its_distance_from_where_it_starts(cx: &m
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            let gap = gargouille_ui::tokens::Space::Md.rems().to_pixels(window.rem_size());
+            let gap = gargouille_ui::Conversation::ROW_GAP.rems().to_pixels(window.rem_size());
             let brief = window.find("brief").bounds().bottom();
             // Where the conversation starts, whatever it draws first (a context row, the composer).
             let first = window.find("start").bounds().top();

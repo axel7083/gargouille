@@ -197,9 +197,9 @@ pub trait Connector: Send + Sync {
     /// user: a "needs me" pull request's, for the rules (its reviews) and its brief. The engine
     /// asks only about the items that need the user and may still be open
     /// ([`ItemState::may_be_open`](gargouille_model::ItemState::may_be_open)), not known yet
-    /// included, and reads one it says yes for each time its update time changes; never on a timer (#797: what changes without it, its
-    /// checks, is read live while its page is shown, [`Connector::live`]). `false` (the
-    /// default): only when it is opened.
+    /// included, and reads one it says yes for each time its update time changes, and again
+    /// every ten minutes only while its checks run (#797: an open page reads them live,
+    /// [`Connector::live`]). `false` (the default): only when it is opened.
     fn reads_in_background(&self, _item: &Item, _care: Option<Care>) -> bool {
         false
     }

@@ -147,10 +147,11 @@ fn an_unchanged_item_is_not_read_again_however_long() {
     assert_eq!(again, [(key(1), Some("v1".to_owned()))]);
 }
 
-/// A read that failed is tried again a poll interval later (an hour here), or once the item
-/// changes; not on every round.
+/// A read that failed is tried again later and later, as a feed's are (`sync::backoff`: here a
+/// poll interval of an hour, capped at half an hour), or once the item changes; not on every
+/// round.
 #[test]
-fn a_failed_read_is_tried_again_a_poll_interval_later() {
+fn a_failed_read_is_tried_again_later_not_on_every_round() {
     let dir = TempDir::new();
     let (script, engine) = engine(&dir);
     script
@@ -167,13 +168,130 @@ fn a_failed_read_is_tried_again_a_poll_interval_later() {
     let failed_at = Instant::now();
     assert_eq!(read(&script), [1]);
 
-    round(&engine, failed_at + Duration::from_mins(30));
+    round(&engine, failed_at + Duration::from_mins(20));
     assert_eq!(read(&script), Vec::<u64>::new(), "not on every round");
 
-    round(&engine, failed_at + Duration::from_mins(61));
-    assert_eq!(read(&script), [1], "a poll interval later");
+    round(&engine, failed_at + Duration::from_mins(31));
+    assert_eq!(read(&script), [1], "later");
     round(&engine, failed_at + Duration::from_hours(5));
     assert_eq!(read(&script), Vec::<u64>::new(), "read: not again");
+}
+
+/// Checks still running when an item is read are read again every ten minutes until they end
+/// (#797): the rules and its brief say how they ended (checks failed, ready to merge). Once they
+/// have, nothing more.
+#[test]
+fn running_checks_are_read_again_until_they_end() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(100))], "e1")));
+    let checks = |status| {
+        vec![Section::Checks(vec![gargouille_model::Check {
+            name: "test".into(),
+            status,
+            conclusion: (status == gargouille_model::CheckStatus::Completed)
+                .then_some(gargouille_model::CheckConclusion::Success),
+            url: None,
+            run_id: Some("7".into()),
+            job_id: None,
+            started_at: None,
+            completed_at: None,
+            steps: Vec::new(),
+        }])]
+    };
+    script.details.lock().unwrap().extend([
+        Ok(Fetched::Fresh {
+            value: checks(gargouille_model::CheckStatus::InProgress),
+            validator: Some(gargouille_source::Validator("v1".into())),
+        }),
+        // Ten minutes on, unchanged: still running.
+        Ok(Fetched::Unchanged),
+        Ok(Fetched::Fresh {
+            value: checks(gargouille_model::CheckStatus::Completed),
+            validator: Some(gargouille_source::Validator("v2".into())),
+        }),
+    ]);
+    sync(&engine);
+    let read_at = Instant::now();
+    assert_eq!(read(&script), [1]);
+
+    round(&engine, read_at + Duration::from_mins(9));
+    assert_eq!(read(&script), Vec::<u64>::new(), "not yet");
+    round(&engine, read_at + Duration::from_mins(11));
+    assert_eq!(read(&script), [1], "running: ten minutes on");
+    round(&engine, read_at + Duration::from_mins(22));
+    assert_eq!(read(&script), [1], "still running then: again");
+    assert_eq!(
+        stored(&engine, 1),
+        Some(checks(gargouille_model::CheckStatus::Completed))
+    );
+
+    round(&engine, read_at + Duration::from_mins(33));
+    round(&engine, read_at + Duration::from_hours(5));
+    assert_eq!(read(&script), Vec::<u64>::new(), "ended: not again");
+}
+
+/// What the rules say on the row follows checks that end after the item was read, though the
+/// item itself does not change (#797): running, nothing found; read again once they failed, the
+/// rules find it, and the row says so.
+#[test]
+fn the_rules_word_follows_checks_that_end_without_the_item_changing() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    // The user's own change.
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::CiFailed, Timestamp(100))], "e1")));
+    let check = |status, conclusion| {
+        vec![Section::Checks(vec![gargouille_model::Check {
+            name: "lint".into(),
+            status,
+            conclusion,
+            url: None,
+            run_id: Some("7".into()),
+            job_id: None,
+            started_at: None,
+            completed_at: None,
+            steps: Vec::new(),
+        }])]
+    };
+    script.details.lock().unwrap().extend([
+        Ok(Fetched::Fresh {
+            value: check(gargouille_model::CheckStatus::InProgress, None),
+            validator: None,
+        }),
+        Ok(Fetched::Fresh {
+            value: check(
+                gargouille_model::CheckStatus::Completed,
+                Some(gargouille_model::CheckConclusion::Failure),
+            ),
+            validator: None,
+        }),
+    ]);
+    sync(&engine);
+    let read_at = Instant::now();
+    let rule = |engine: &Engine| {
+        block_on(engine.inbox(InboxQuery::default())).unwrap().rows[0]
+            .brief
+            .as_ref()
+            .and_then(|brief| brief.rule)
+    };
+    assert_ne!(rule(&engine), Some(crate::BriefRule::ChecksFailed), "still running");
+
+    round(&engine, read_at + Duration::from_mins(11));
+    block_on(engine.retry_briefs()).unwrap();
+
+    assert_eq!(
+        rule(&engine),
+        Some(crate::BriefRule::ChecksFailed),
+        "the row says it now"
+    );
 }
 
 #[test]

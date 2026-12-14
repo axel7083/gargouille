@@ -2,8 +2,9 @@
 //! event feed's, #418) have their details
 //! (state, changes, mergeability, reviews, checks) read on each sync round they changed, when
 //! their kind asks for it ([`Connector::reads_in_background`]), so that the attention rules and
-//! briefs see them as they are. Never on a timer (#797): an unchanged item is not read again; its
-//! running checks are read live while its page shows them ([`crate::live`]).
+//! briefs see them as they are. An unchanged item is read again only while its checks run, every
+//! [`CHECKS_EVERY`] until they end (#797), and after a failed read, later and later; an open page
+//! reads its running checks live ([`crate::live`]).
 //!
 //! Each read gives the source the stored validator: an unchanged answer costs no quota where the
 //! source has conditional requests, and writes nothing. A round reads at most
@@ -19,10 +20,15 @@ use std::time::{Duration, Instant};
 use gargouille_model::{Care, Item, ItemKey, Timestamp};
 use gargouille_source::{Connector, Error as SourceError, Fetched, Quota, Validator};
 
-use crate::{Error, Result, Shared, inbox};
+use crate::{Error, Result, Shared, inbox, sync};
 
 /// Items of one connection read in a round, at most.
 pub(crate) const MAX_PER_ROUND: usize = 20;
+
+/// How often an item whose checks still ran when it was last read is read again in the
+/// background, until they have ended (#797): the rules and its brief say how they ended (checks
+/// failed, ready to merge). Nothing else is read again without changing.
+pub(crate) const CHECKS_EVERY: Duration = Duration::from_mins(10);
 
 /// How long a connection whose quota is spent waits when the source does not say when it resets.
 const SPENT_WAIT: Duration = Duration::from_mins(15);
@@ -47,32 +53,45 @@ pub(crate) struct Schedule {
 struct Read {
     version: Timestamp,
     at: Instant,
-    /// The read failed: nothing was stored.
-    failed: bool,
+    /// How long after `at` it is read again though it did not change: while its checks run
+    /// ([`CHECKS_EVERY`]), or after a failure (backing off); never otherwise.
+    again_after: Option<Duration>,
+    /// How many reads of this version failed in a row: nothing was stored.
+    failures: u32,
 }
 
 impl Schedule {
-    /// `item` was read at `at` (opened, or in a round).
-    pub(crate) fn read(&self, item: &Item, at: Instant) {
-        self.record(item, at, false);
+    /// `item` was read at `at` (opened, or in a round); `running`: its checks had not all ended.
+    pub(crate) fn read(&self, item: &Item, at: Instant, running: bool) {
+        self.record(item, at, running.then_some(CHECKS_EVERY), 0);
         self.stopped
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&item.connection);
     }
 
-    /// Reading `item` at `at` failed: read again when it changes or its time comes.
-    fn failed(&self, item: &Item, at: Instant) {
-        self.record(item, at, true);
+    /// Reading `item` at `at` failed: read again when it changes, or later and later, as a feed
+    /// is (`poll` its interval, [`sync::doubling`]).
+    fn failed(&self, item: &Item, at: Instant, poll: Duration) {
+        let failures = self
+            .reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&item.key)
+            .filter(|read| read.version == item.updated_at)
+            .map_or(0, |read| read.failures)
+            .saturating_add(1);
+        self.record(item, at, Some(sync::doubling(poll, failures)), failures);
     }
 
-    fn record(&self, item: &Item, at: Instant, failed: bool) {
+    fn record(&self, item: &Item, at: Instant, again_after: Option<Duration>, failures: u32) {
         self.reads.lock().unwrap_or_else(PoisonError::into_inner).insert(
             item.key.clone(),
             Read {
                 version: item.updated_at,
                 at,
-                failed,
+                again_after,
+                failures,
             },
         );
     }
@@ -96,18 +115,21 @@ impl Schedule {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .get(&item.key)
-                .is_some_and(|read| read.failed && read.version == item.updated_at)
+                .is_some_and(|read| read.failures > 0 && read.version == item.updated_at)
     }
 
     /// Whether `item` is to be read at `now`: never read, changed since its last read, or its
-    /// last read failed at least `retry` ago.
-    fn due(&self, item: &Item, retry: Duration, now: Instant) -> bool {
+    /// time to be read again came (its checks ran, or its read failed).
+    fn due(&self, item: &Item, now: Instant) -> bool {
         self.reads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&item.key)
             .is_none_or(|read| {
-                read.version != item.updated_at || (read.failed && now.saturating_duration_since(read.at) >= retry)
+                read.version != item.updated_at
+                    || read
+                        .again_after
+                        .is_some_and(|wait| now.saturating_duration_since(read.at) >= wait)
             })
     }
 
@@ -308,11 +330,7 @@ async fn due(shared: &Shared, now: Instant) -> Result<Vec<(Arc<dyn Connector>, V
             by_connection.len() - 1
         };
         let (_, connector, items) = &mut by_connection[at];
-        // A read that failed is tried again a poll interval later, or once the item changes.
-        if items.len() < MAX_PER_ROUND
-            && in_background(connector.as_ref(), &row)
-            && shared.details.due(item, shared.poll_interval, now)
-        {
+        if items.len() < MAX_PER_ROUND && in_background(connector.as_ref(), &row) && shared.details.due(item, now) {
             items.push(row.item);
         }
     }
@@ -327,7 +345,7 @@ async fn due(shared: &Shared, now: Instant) -> Result<Vec<(Arc<dyn Connector>, V
 async fn read_connection(shared: &Shared, connector: Arc<dyn Connector>, items: Vec<Item>, now: Instant) {
     for item in items {
         match read(shared, connector.as_ref(), &item).await {
-            Ok(()) => shared.details.read(&item, now),
+            Ok(running) => shared.details.read(&item, now, running),
             Err(Error::Source(SourceError::RateLimited { reset_at })) => {
                 tracing::info!(connection = item.connection, "quota spent: background details wait");
                 pause_until_reset(shared, &item.connection, reset_at, now);
@@ -345,9 +363,9 @@ async fn read_connection(shared: &Shared, connector: Arc<dyn Connector>, items: 
                 return;
             }
             Err(error) => {
-                // Read again when it changes, or a poll interval later; not on every round.
+                // Read again when it changes, or later and later; not on every round.
                 tracing::warn!(connection = item.connection, "cannot read an item's details: {error}");
-                shared.details.failed(&item, now);
+                shared.details.failed(&item, now, shared.poll_interval);
             }
         }
     }
@@ -355,12 +373,17 @@ async fn read_connection(shared: &Shared, connector: Arc<dyn Connector>, items: 
 
 /// Reads `item`'s details with the stored validator and stores them when they changed, with the
 /// item's version they were read at (the rules read its reviews for that version only); the
-/// change is published.
-pub(crate) async fn read(shared: &Shared, connector: &dyn Connector, item: &Item) -> Result<()> {
+/// change is published. Says whether its checks, as stored now, still run.
+pub(crate) async fn read(shared: &Shared, connector: &dyn Connector, item: &Item) -> Result<bool> {
     let lookup = item.key.clone();
     let cached = shared.store(move |store| store.read(|r| r.details(&lookup))).await?;
-    let validator = cached.and_then(|cached| cached.validator).map(Validator);
+    let (validator, cached) = cached.map_or((None, None), |cached| (cached.validator, Some(cached.sections)));
+    let validator = validator.map(Validator);
     let fetched = connector.details(&item.key, validator.as_ref()).await?;
+    let running = checks_running(match &fetched {
+        Fetched::Fresh { value, .. } => value,
+        Fetched::Unchanged => cached.as_deref().unwrap_or_default(),
+    });
     let (key, version, now) = (item.key.clone(), item.updated_at, Timestamp::now());
     let ((), commit) = shared
         .store(move |store| {
@@ -373,5 +396,59 @@ pub(crate) async fn read(shared: &Shared, connector: &dyn Connector, item: &Item
         })
         .await?;
     shared.publish(commit);
-    Ok(())
+    Ok(running)
+}
+
+/// Whether some of `sections`' checks have not ended.
+fn checks_running(sections: &[gargouille_model::Section]) -> bool {
+    sections.iter().any(|section| {
+        matches!(section, gargouille_model::Section::Checks(checks)
+            if checks.iter().any(|check| check.status != gargouille_model::CheckStatus::Completed))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(version: i64) -> Item {
+        Item {
+            key: ItemKey::change("fake", "example.com", "acme/widget", 1),
+            connection: "fake".into(),
+            item_type: gargouille_model::ItemType::PullRequest,
+            title: "Change".into(),
+            state: gargouille_model::ItemState::Open,
+            url: "https://example.com/acme/widget/pull/1".into(),
+            author: None,
+            author_is_bot: false,
+            created_at: None,
+            updated_at: Timestamp(version),
+            labels: Vec::new(),
+            ext: None,
+            author_avatar: None,
+        }
+    }
+
+    /// With the app's minute between polls, a read that keeps failing waits 1, 2, 4, 8, 16, then
+    /// 30 minutes between tries, as a feed does (`sync::backoff`), not a minute each time.
+    #[test]
+    fn a_read_that_keeps_failing_waits_longer_each_time() {
+        let schedule = Schedule::default();
+        let poll = Duration::from_mins(1);
+        let item = item(100);
+        let mut at = Instant::now();
+        let mut waits = Vec::new();
+        for _ in 0..7 {
+            schedule.failed(&item, at, poll);
+            let wait = (1..=60)
+                .map(Duration::from_mins)
+                .find(|wait| schedule.due(&item, at + *wait))
+                .expect("tried again within the hour");
+            waits.push(wait.as_secs() / 60);
+            at += wait;
+        }
+        assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30]);
+        // Changed: read at once.
+        assert!(schedule.due(&super::tests::item(200), at));
+    }
 }

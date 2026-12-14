@@ -18,7 +18,7 @@ use crate::{
 };
 
 pub(super) fn stories() -> Vec<Story> {
-    vec![
+    let mut stories = vec![
         Story {
             component: "HoverCard",
             name: "hover-card",
@@ -81,18 +81,6 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             component: "Popover",
-            name: "popover-right-edge",
-            size: size(rems(36.), rems(12.)),
-            render: popover_right_edge,
-        },
-        Story {
-            component: "Popover",
-            name: "popover-bottom-edge",
-            size: size(rems(36.), rems(12.)),
-            render: popover_bottom_edge,
-        },
-        Story {
-            component: "Popover",
             name: "popover-anchored",
             size: size(rems(40.), rems(16.)),
             render: popover_anchored,
@@ -126,6 +114,26 @@ pub(super) fn stories() -> Vec<Story> {
             name: "notifications",
             size: size(rems(30.), rems(26.)),
             render: notifications,
+        },
+    ];
+    stories.extend(edge_stories());
+    stories
+}
+
+/// Popovers opened from a button at the window's edges (#802).
+fn edge_stories() -> Vec<Story> {
+    vec![
+        Story {
+            component: "Popover",
+            name: "popover-right-edge",
+            size: size(rems(36.), rems(12.)),
+            render: popover_right_edge,
+        },
+        Story {
+            component: "Popover",
+            name: "popover-bottom-edge",
+            size: size(rems(36.), rems(12.)),
+            render: popover_bottom_edge,
         },
     ]
 }

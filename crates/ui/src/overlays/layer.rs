@@ -101,7 +101,9 @@ pub struct Popover {
 }
 
 impl Popover {
-    /// `trigger` opens what `content` draws.
+    /// `trigger` opens what `content` draws. As it opens, `content` runs once more to be
+    /// measured (its side is chosen from its size): that copy is never shown, and laid out apart
+    /// from the window's elements.
     pub fn new(
         id: impl Into<ElementId>,
         trigger: Button,
@@ -114,7 +116,8 @@ impl Popover {
     }
 
     /// `trigger` opens what `content` draws, given what closes it: a list whose choice, once
-    /// taken, closes it.
+    /// taken, closes it. As it opens, `content` runs once more to be measured, given a dismiss
+    /// that closes nothing: keep the one given last, as the copy shown runs after it.
     pub fn dismissable(
         id: impl Into<ElementId>,
         trigger: Button,
@@ -270,28 +273,29 @@ impl RenderOnce for Popover {
             .trigger
             .is_some()
             .then(|| placement::opening(&self.id, self.default_open || self.open == Some(true), window, cx));
-        let flipped = match &opening {
+        let placed = match &opening {
             Some(opening) => {
                 if let Some(open) = self.open {
                     placement::set_open(opening, open, cx);
                 }
                 let measured = content.clone();
-                placement::flipped(
+                placement::placed(
                     opening,
                     self.side == PopoverSide::Above,
                     self.within.unwrap_or_else(|| placement::room(window)),
                     move |window, cx| {
                         // What it would draw, closed by nothing: measured, never shown.
                         let dismiss = PopoverDismiss(gpui_kit::WeakEntity::new_invalid());
-                        surface(measured(&dismiss, window, cx), cx)
+                        surface(measured(&dismiss, window, cx), None, cx)
                     },
                     self.within.map(|room| room.size.width),
                     window,
                     cx,
                 )
             }
-            None => false,
+            None => placement::Placed::default(),
         };
+        let (flipped, cap) = (placed.flipped, placed.room);
         let popover = KitPopover::new(self.id)
             .anchor(match (self.side, flipped) {
                 (PopoverSide::Below, false) | (PopoverSide::Above, true) => Anchor::TopLeft,
@@ -337,7 +341,7 @@ impl RenderOnce for Popover {
                         .into_any_element(),
                     None => content,
                 };
-                surface(content, cx)
+                surface(content, cap, cx)
             });
         match (self.trigger, opening) {
             (Some(trigger), Some(opening)) => {
@@ -358,15 +362,23 @@ impl RenderOnce for Popover {
 }
 
 /// A popover's surface around what it holds: drawn here rather than by gpui-kit, so that it is
-/// measured as it opens ([`placement`]), its padding a token.
-fn surface(content: AnyElement, cx: &App) -> AnyElement {
-    div()
+/// measured as it opens ([`placement`]), its padding a token. No taller than `cap`, the room on
+/// its side: what it holds scrolls, inside its padding.
+fn surface(content: AnyElement, cap: Option<Pixels>, cx: &App) -> AnyElement {
+    let surface = div()
+        .id("surface")
+        .test_support()
         .flex()
         .flex_col()
         .popover_style(cx)
-        .p(Space::Md)
-        .child(content)
-        .into_any_element()
+        .p(Space::Md);
+    match cap {
+        Some(cap) => surface
+            .max_h(cap)
+            .child(div().id("scroll").min_h_0().overflow_y_scroll().child(content))
+            .into_any_element(),
+        None => surface.child(content).into_any_element(),
+    }
 }
 
 impl std::fmt::Debug for Popover {

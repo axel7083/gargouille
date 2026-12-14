@@ -208,12 +208,12 @@ impl Button {
         self.size.unwrap_or(default)
     }
 
-    /// Whether it shows an icon alone.
     /// Its element id: what keeps the state of what it opens.
     pub(crate) fn id(&self) -> &ElementId {
         &self.id
     }
 
+    /// Whether it shows an icon alone.
     pub(crate) fn is_icon_only(&self) -> bool {
         matches!(self.icon, Icon::Alone(_))
     }

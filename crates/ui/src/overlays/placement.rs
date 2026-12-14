@@ -1,11 +1,17 @@
 //! Where a popup opened from a trigger goes: on the side its owner prefers when it fits there,
-//! on the other side when it fits only there or has more room there (#802).
+//! on the other side when it fits only there or has more room there, no taller than the room on
+//! the side it goes (#802).
 //!
 //! gpui-kit places a popup by one of its corners at its trigger's, then shifts it into the window:
 //! that keeps it inside, along the trigger's edge (shadcn-svelte's `avoidCollisions` shift), but a
-//! popup too tall for the room under its trigger is pushed up over it. Choosing the corner needs
-//! the popup's size before it is laid out, so the popup is measured as it opens, and its side kept
-//! while it is open: it does not jump as it grows or shrinks.
+//! popup too tall for the room under its trigger is pushed up over it. gpui-base has the rule
+//! (`Positioner::side`: flip, then shift), but gpui-kit's popup host can't be given it
+//! ([#841](https://github.com/axel7083/gargouille/issues/841), which removes this module). So
+//! the corner is chosen here before gpui-kit lays the popup out: the popup is measured as it
+//! opens, and its side kept while it is open, so it doesn't jump as it grows or shrinks.
+//!
+//! What gpui-kit keeps clear around a popup is mirrored here ([`KIT_WINDOW_MARGIN`],
+//! [`kit_gap`]): its values, not design tokens.
 
 use gpui_kit::component::Selectable;
 use gpui_kit::prelude::*;
@@ -14,7 +20,15 @@ use gpui_kit::{
     Window, canvas, div, point, size,
 };
 
-use crate::tokens::Space;
+/// gpui-base's `WINDOW_MARGIN`: what its popup host keeps between a popup and the window's edge.
+#[expect(clippy::disallowed_methods, reason = "gpui-base's own value, mirrored (#841)")]
+const KIT_WINDOW_MARGIN: Pixels = gpui_kit::px(8.);
+
+/// gpui-component's popover offset: the gap it leaves between a popup and its trigger, a quarter
+/// of the rem.
+fn kit_gap(window: &Window) -> Pixels {
+    window.rem_size() * 0.25
+}
 
 /// What a popup opened from a trigger knows of where it opens.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -25,15 +39,25 @@ pub(crate) struct Opening {
     stage: Stage,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 enum Stage {
     /// Closed: its owner's side.
     #[default]
     Closed,
     /// Opening: measured on its next draw, its side chosen then.
     Opening,
-    /// Open on the side chosen as it opened: flipped to the other side or not.
-    Open { flipped: bool },
+    /// Open where it was placed as it opened.
+    Open(Placed),
+}
+
+/// Where a popup was placed as it opened.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct Placed {
+    /// On the side opposite its owner's.
+    pub(crate) flipped: bool,
+    /// The height it has on that side, the gap to its trigger and the window's margin left out:
+    /// it is no taller, and scrolls. `None` until its trigger is drawn.
+    pub(crate) room: Option<Pixels>,
 }
 
 /// The state of the popup `id` of a trigger, kept with it; `open` when it is first drawn open.
@@ -55,10 +79,10 @@ pub(crate) fn set_open(opening: &Entity<Opening>, open: bool, cx: &mut App) {
     });
 }
 
-/// Whether the popup goes on the side opposite its owner's: when it is opening, measured by
-/// `measure` (its size at its natural width, or within `width`), and its trigger was drawn. Kept
-/// while it is open.
-pub(crate) fn flipped(
+/// Where the popup goes: when it is opening and its trigger was drawn, measured by `measure` (its
+/// size at its natural width, or within `width`) and placed; kept while it is open. `above`: its
+/// owner prefers it over its trigger.
+pub(crate) fn placed(
     opening: &Entity<Opening>,
     above: bool,
     room: Bounds<Pixels>,
@@ -66,30 +90,36 @@ pub(crate) fn flipped(
     width: Option<Pixels>,
     window: &mut Window,
     cx: &mut App,
-) -> bool {
+) -> Placed {
     let Opening { trigger, stage } = *opening.read(cx);
     match (stage, trigger) {
-        (Stage::Open { flipped }, _) => flipped,
+        (Stage::Open(placed), _) => placed,
         (Stage::Opening, Some(trigger)) => {
             let space = size(
                 width.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite),
                 AvailableSpace::MaxContent,
             );
             let height = measure(window, cx).layout_as_root(space, window, cx).height;
-            let flipped = flips(above, trigger, height, gap(window), room);
-            opening.update(cx, |opening, _| opening.stage = Stage::Open { flipped });
-            flipped
+            let gap = kit_gap(window);
+            let flipped = flips(above, trigger, height, gap, room);
+            let (below, over) = sides(trigger, gap, room);
+            let placed = Placed {
+                flipped,
+                room: Some(if flipped == above { below } else { over }),
+            };
+            opening.update(cx, |opening, _| opening.stage = Stage::Open(placed));
+            placed
         }
-        _ => false,
+        _ => Placed::default(),
     }
 }
 
 /// The room a popup may take in `window`: the window, less what gpui-kit keeps clear at its edges
-/// (its frame where the app draws it, and a margin).
+/// (its frame where the app draws it, and its margin).
 pub(crate) fn room(window: &Window) -> Bounds<Pixels> {
     let viewport = window.viewport_size();
     let inset = window.client_inset().unwrap_or_default();
-    let margin = Space::Sm.rems().to_pixels(window.rem_size());
+    let margin = KIT_WINDOW_MARGIN;
     let (top, right, bottom, left) = match window.window_decorations() {
         Decorations::Server => (margin, margin, margin, margin),
         Decorations::Client { tiling } => {
@@ -108,22 +138,30 @@ pub(crate) fn room(window: &Window) -> Bounds<Pixels> {
     )
 }
 
-/// The gap gpui-kit leaves between a popup and its trigger.
-fn gap(window: &Window) -> Pixels {
-    Space::Xs.rems().to_pixels(window.rem_size())
+/// The height a popup has under its `trigger` and over it in `room`, `gap` from it.
+fn sides(trigger: Bounds<Pixels>, gap: Pixels, room: Bounds<Pixels>) -> (Pixels, Pixels) {
+    (
+        (room.bottom() - trigger.bottom() - gap).max(Pixels::ZERO),
+        (trigger.top() - room.top() - gap).max(Pixels::ZERO),
+    )
+}
+
+/// The height a popup has on the larger side of a trigger drawn at `trigger` in `window`: what a
+/// popup's content keeps to when it can't know its side yet.
+pub(crate) fn larger_side(trigger: Option<Bounds<Pixels>>, window: &Window) -> Pixels {
+    let room = room(window);
+    trigger.map_or(room.size.height, |trigger| {
+        let (below, over) = sides(trigger, kit_gap(window), room);
+        below.max(over)
+    })
 }
 
 /// Whether a popup `height` tall, preferring to open `above` its `trigger` (or under it), goes on
 /// the other side in `room`: when it doesn't fit on its own side, and fits on the other or has
-/// more room there.
+/// more room there. gpui-base's `resolve_placement`, for the two sides of a trigger.
 pub(crate) fn flips(above: bool, trigger: Bounds<Pixels>, height: Pixels, gap: Pixels, room: Bounds<Pixels>) -> bool {
-    let below_room = room.bottom() - trigger.bottom() - gap;
-    let above_room = trigger.top() - room.top() - gap;
-    let (own, other) = if above {
-        (above_room, below_room)
-    } else {
-        (below_room, above_room)
-    };
+    let (below, over) = sides(trigger, gap, room);
+    let (own, other) = if above { (over, below) } else { (below, over) };
     height > own && (height <= other || other > own)
 }
 

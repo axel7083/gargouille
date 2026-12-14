@@ -393,10 +393,11 @@ impl RenderOnce for DropdownMenu {
         let size = self.trigger.size_or(cx.density().size());
         let menu = self.menu;
         let caret = !self.trigger.is_icon_only();
-        // Under its button, or over it where it doesn't fit under it (#802): measured as it opens.
+        // Under its button, or over it where it doesn't fit under it (#802): measured as it opens,
+        // built once for that as gpui-kit builds its own (an entity, dropped once measured).
         let opening = placement::opening(self.trigger.id(), false, window, cx);
         let measured = menu.clone();
-        let above = placement::flipped(
+        let placed = placement::placed(
             &opening,
             false,
             placement::room(window),
@@ -408,8 +409,19 @@ impl RenderOnce for DropdownMenu {
         let changed = opening.clone();
         placement::Tracked::new(self.trigger.into_kit(size).dropdown_caret(caret), opening)
             .dropdown_menu_with_anchor(
-                if above { Anchor::BottomLeft } else { Anchor::TopLeft },
-                move |popup, window, cx| menu(window, cx).fill(popup, window, cx),
+                if placed.flipped {
+                    Anchor::BottomLeft
+                } else {
+                    Anchor::TopLeft
+                },
+                move |popup, window, cx| {
+                    let popup = menu(window, cx).fill(popup, window, cx);
+                    // No taller than the room on its side: its entries scroll.
+                    match placed.room {
+                        Some(room) => popup.max_h(room).scrollable(true),
+                        None => popup,
+                    }
+                },
             )
             .on_open_change(move |open, _, cx| placement::set_open(&changed, *open, cx))
     }

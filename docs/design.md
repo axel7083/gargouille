@@ -189,7 +189,10 @@ its button: on the side it prefers (under it, or over it for `PopoverSide::Above
 on the other side where it fits only there or has more room there; along the button's edge, it is
 shifted into the window where it would cross it (shadcn-svelte's `avoidCollisions`: flip, then
 shift). Its side is chosen as it opens, from its measured size, and kept while it is open, so it
-doesn't jump as it changes. A `ContextMenu` opens at the pointer and is shifted into the window. A
+doesn't jump as it changes; it is no taller than the room on that side, and what it holds scrolls
+(a window made smaller while it is open shifts it, over its button if it must). gpui-kit's popup
+host can't flip on its own yet: the kit chooses the side for it
+([#841](https://github.com/axel7083/gargouille/issues/841)). A `ContextMenu` opens at the pointer and is shifted into the window. A
 popover its owner anchors (`Popover::anchored`) is placed by its owner, `within` its room.
 
 | Component | For | Follows | Variants and states |

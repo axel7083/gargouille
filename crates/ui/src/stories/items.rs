@@ -1902,9 +1902,12 @@ fn located(mut call: ToolCall, files: &[(&str, Option<u32>)]) -> ToolCall {
 fn trace_long_commands(_: &mut Window, _: &mut App) -> AnyElement {
     const COMMAND: &str = "cd ~/worktrees/widget-0; run=$(gh pr checks 285 --repo acme/widget --json name,link \
         --jq '.[] | select(.name==\"check\").link'); gh run view $run --repo acme/widget --log-failed | head -40";
+    // A command of several lines, as a heredoc: shown as one line too.
+    const MULTI: &str = "cat > notes.txt <<EOF\nfirst line\nsecond line\nEOF";
     let command = |id: &'static str, status| {
-        let mut command = call(id, ToolKind::Execute, status, COMMAND);
-        command.raw_input = Some(format!(r#"{{"command":{COMMAND:?}}}"#));
+        let text = if id == "pending" { MULTI } else { COMMAND };
+        let mut command = call(id, ToolKind::Execute, status, text);
+        command.raw_input = Some(format!(r#"{{"command":{text:?}}}"#));
         command
     };
     Trace::new("long", "Working · 40s")

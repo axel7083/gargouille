@@ -4,6 +4,7 @@
 
 use gargouille_model::agent::{ToolCall, ToolContent, ToolKind, ToolStatus};
 use gargouille_ui::{Trace, TraceLine};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::TestWindowExt as _;
@@ -464,22 +465,40 @@ fn the_button_says_what_it_was_last_given(cx: &mut TestAppContext) {
     });
 }
 
-/// A running turn in a narrow column, a line of it running a command far longer than its row.
-struct LongCommands;
+/// A running turn in a narrow column, its lines running commands far longer than their rows, some
+/// of several lines, with a disclosure and a description at their end, under a long summary.
+struct LongCommands(bool);
 
 const LONG: &str = "cd /home/user/worktrees/widget-0; run=$(gh pr checks 285 --repo acme/widget --json name,link \
     --jq '.[] | select(.name==\"check\").link' | sed -E 's#.*/runs/([0-9]+).*#\\1#'); gh run view $run --log-failed";
+const MULTI: &str = "cat > notes.txt <<EOF\nfirst line\nsecond line\nEOF\ncat notes.txt";
 
 impl Render for LongCommands {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().w(gargouille_ui::tokens::Width::ListPane).child(
-            Trace::new("working", "Working")
-                .running(true)
+        let line = |id: &'static str, title, status| {
+            TraceLine::new(id, title, status)
+                .description("exit 0")
+                .detail(div().child("output"))
+        };
+        use gargouille_ui::LineStatus::{Done, Pending, Running};
+        div()
+            .id("pane")
+            .test_support()
+            .w(gargouille_ui::tokens::Width::ListPane)
+            .child(
+                Trace::new(
+                    "working",
+                    format!("Working on a summary far longer than its header\n{LONG}"),
+                )
+                .running(self.0)
                 .default_open(true)
-                .line(TraceLine::new("done", LONG, gargouille_ui::LineStatus::Done))
-                .line(TraceLine::new("running", LONG, gargouille_ui::LineStatus::Running))
-                .line(TraceLine::new("pending", LONG, gargouille_ui::LineStatus::Pending)),
-        )
+                .line(line("done", LONG, Done))
+                .line(line("running", LONG, Running))
+                .line(line("pending", LONG, Pending))
+                .line(line("multi-done", MULTI, Done))
+                .line(line("multi-running", MULTI, Running))
+                .line(line("multi-pending", MULTI, Pending)),
+            )
     }
 }
 
@@ -489,19 +508,54 @@ fn a_long_title_keeps_to_its_line_running_or_not(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
     });
-    let (_, cx) = cx.add_window_view(|_, _| LongCommands);
-    for motion in [false, true] {
-        cx.update(|window, cx| {
-            cx.set_reduce_motion(!motion);
-            window.render_frame(cx);
-            for line in ["done", "running", "pending"] {
-                let row = window.find((ElementId::from(line), "row")).bounds();
-                let title = window.find((ElementId::from(line), "title-room")).bounds();
+    for turn_running in [true, false] {
+        let (_, cx) = cx.add_window_view(|_, _| LongCommands(turn_running));
+        for motion in [false, true] {
+            cx.update(|window, cx| {
+                cx.set_reduce_motion(!motion);
+                window.render_frame(cx);
+                let pane = window.find(ElementId::from("pane")).bounds();
+                let mut last_bottom = None;
+                for line in [
+                    "done",
+                    "running",
+                    "pending",
+                    "multi-done",
+                    "multi-running",
+                    "multi-pending",
+                ] {
+                    let row = window.find((ElementId::from(line), "row")).bounds();
+                    let title = window.find((ElementId::from(line), "title-room")).bounds();
+                    let one_line = row.size.height;
+                    assert!(
+                        title.top() >= row.top() && title.bottom() <= row.bottom(),
+                        "{line} (motion {motion}): its title {title:?} stays in its row {row:?}"
+                    );
+                    assert!(
+                        title.right() <= row.right() && row.right() <= pane.right(),
+                        "{line} (motion {motion}): its row {row:?} stays in the pane {pane:?}"
+                    );
+                    let description = window.find((ElementId::from(line), "description")).bounds();
+                    assert!(
+                        description.right() <= row.right() && description.left() >= title.right(),
+                        "{line} (motion {motion}): its description {description:?} is after its title"
+                    );
+                    assert_eq!(row.size.height, one_line);
+                    if let Some(bottom) = last_bottom {
+                        assert!(
+                            row.top() >= bottom,
+                            "{line} (motion {motion}): no row over the one before"
+                        );
+                    }
+                    last_bottom = Some(row.bottom());
+                }
+                let header = window.find((ElementId::from("working"), "header")).bounds();
+                let summary = window.find((ElementId::from("working"), "summary-room")).bounds();
                 assert!(
-                    title.top() >= row.top() && title.bottom() <= row.bottom(),
-                    "{line} (motion {motion}): its title {title:?} stays in its row {row:?}"
+                    summary.bottom() <= header.bottom() && summary.right() <= header.right(),
+                    "(running {turn_running}, motion {motion}): the summary {summary:?} stays in its header {header:?}"
                 );
-            }
-        });
+            });
+        }
     }
 }

@@ -115,11 +115,9 @@ const PALETTE_KEYS: [&str; 2] = ["cmd-k", "cmd-shift-p"];
 const PALETTE_KEYS: [&str; 2] = ["ctrl-k", "ctrl-shift-p"];
 /// The key context of the main window, where its shortcuts apply.
 const WORKSPACE: &str = "Workspace";
-/// How long a restart waits, each time, for the old engine to be let go of; and how many times.
-const RESTART_WAIT: Duration = Duration::from_millis(10);
-const RESTART_WAITS: usize = 500;
-/// How many times a restart first only lets the app run, before it waits.
-const RESTART_YIELDS: usize = 8;
+/// How long a restart waits at most for the old engine to be let go of, before it starts the new
+/// one over it (and says so).
+const RESTART_GIVES_UP: Duration = Duration::from_secs(5);
 /// How long the window waits after the side panels stop being resized before it saves their width.
 const SAVE_UI_STATE_AFTER: Duration = Duration::from_millis(500);
 
@@ -476,23 +474,14 @@ impl Workspace {
             if let Some(background) = Background::global(cx) {
                 background.update(cx, Background::stop_engine);
             }
-            // Once what held the old engine (the frame's views, the bridge) is released.
+            // Once what held the old engine (the frame's views, the bridge, a call in flight) let
+            // go of it: told as it drops, not looked at on a clock.
+            let released = Background::global(cx).map(|background| background.read(cx).engine_released());
             let holder = workspace.clone();
             let starting = cx.spawn(async move |cx| {
-                // The views let go as soon as the app runs again; a call in flight shortly after;
-                // not forever.
-                for round in 0..RESTART_WAITS {
-                    let gone = cx.update(|cx| {
-                        Background::global(cx).is_none_or(|background| !background.read(cx).engine_alive())
-                    });
-                    if gone {
-                        break;
-                    }
-                    if round < RESTART_YIELDS {
-                        cx.background_executor().spawn(async {}).await;
-                    } else {
-                        cx.background_executor().timer(RESTART_WAIT).await;
-                    }
+                if let Some(released) = released {
+                    let given_up = cx.background_executor().timer(RESTART_GIVES_UP);
+                    futures::future::select(std::pin::pin!(released), given_up).await;
                 }
                 cx.update(|cx| {
                     if let Some(background) = Background::global(cx) {

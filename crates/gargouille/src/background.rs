@@ -247,10 +247,15 @@ impl Background {
         self.engine.as_ref().ok().map(|running| &running.engine)
     }
 
-    /// Whether the last engine started still runs: something still holds it.
-    #[must_use]
-    pub fn engine_alive(&self) -> bool {
-        self.last_engine.strong_count() > 0
+    /// Resolves once the last engine started is dropped, every holder having let go of it (at
+    /// once when none runs); it holds nothing of the engine.
+    pub fn engine_released(&self) -> impl std::future::Future<Output = ()> + use<> {
+        let released = self.last_engine.upgrade().map(|engine| engine.released());
+        async move {
+            if let Some(released) = released {
+                released.await;
+            }
+        }
     }
 
     /// How many engines started while the one before still ran: none, when restarts let go of

@@ -54,8 +54,12 @@ impl ItemDirectory for AppDirectory {
         self.live.item(key)
     }
 
+    /// A click on the item where it is named: shown in the active tab's margin when it lists it,
+    /// otherwise in its tab ([`Shell::show_item`]).
     fn open(&self, key: &ItemKey, window: &mut Window, cx: &mut App) {
-        open_in(&self.shell, key, window, cx);
+        let _ = self
+            .shell
+            .update(cx, |shell, cx| shell.show_item(key.clone(), window, cx));
     }
 
     fn menu(&self, key: &ItemKey, _window: &mut Window, _cx: &mut App) -> Menu {

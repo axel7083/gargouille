@@ -20462,6 +20462,47 @@ fn user_messages(cx: &mut TestAppContext, workspace: &gpui_kit::Entity<Workspace
     })
 }
 
+/// In a session about several items, an item clicked where it is named (a chip in the
+/// conversation, a link) shows in the session's margin, chosen there, and no tab opens; one the
+/// margin doesn't list opens in its tab, as anywhere (#873).
+#[gpui_kit::test]
+fn an_item_clicked_in_a_session_about_several_shows_in_its_margin(cx: &mut TestAppContext) {
+    let (_dir, window, workspace) = inbox_of_three(cx);
+    draft_with_chosen(cx, window, &workspace, &[3, 1]);
+    send_draft(cx, window, "what do they share?");
+    wait_until(cx, window, |window, cx| {
+        workspace.read(cx).shell().unwrap().read(cx).active_session().is_some()
+            && window.try_find(link_id(&key(3))).is_some()
+    });
+    let before = tabs(cx, window);
+
+    // As a click on its chip does: the directory opens it.
+    cx.update_window(window, |_, window, cx| gargouille_ui::live::open(&key(3), window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(tabs(cx, window), before, "no tab opened");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(link_id(&key(3))).selected(),
+            Some(true),
+            "chosen in the margin, shown under its list"
+        );
+    })
+    .unwrap();
+
+    // Not one of the session's: its tab.
+    cx.update_window(window, |_, window, cx| gargouille_ui::live::open(&key(2), window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(tabs(cx, window).len(), before.len() + 1, "its own tab");
+}
+
+/// The row of `key` in a margin's linked list.
+fn link_id(key: &ItemKey) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::Name(format!("link-{key}").into())
+}
+
 #[gpui_kit::test]
 fn items_chosen_together_open_a_draft_reading_them_and_its_first_message_starts_it(cx: &mut TestAppContext) {
     let (dir, window, workspace) = inbox_of_three(cx);

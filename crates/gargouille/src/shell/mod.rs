@@ -1724,6 +1724,44 @@ impl Shell {
         cx.notify();
     }
 
+    /// Shows `key` where it was clicked (a chip in a conversation, a reference): in the active
+    /// tab's margin when its list holds it (the tab's item, the items it links, those its
+    /// session links), chosen there; otherwise in its own tab. Its menu's "Open" always opens
+    /// its tab.
+    pub fn show_item(&mut self, key: ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+        if self.margin_lists(&key, cx) {
+            self.choose(&key, window, cx);
+        } else {
+            self.open_item(key, window, cx);
+        }
+    }
+
+    /// Whether the active tab's margin lists `key`: its own item, the items that item links, and
+    /// those its session links.
+    fn margin_lists(&self, key: &ItemKey, cx: &App) -> bool {
+        let (own, model, conversation) = match self.tabs.active() {
+            Some(OpenTab::Item(tab)) => (Some(&tab.key), Some(&tab.model), tab.conversation.as_ref()),
+            Some(OpenTab::Session(tab)) => (tab.home.as_ref().map(|(home, _)| home), None, Some(&tab.conversation)),
+            Some(OpenTab::Draft(_) | OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_)) | None => {
+                return false;
+            }
+        };
+        let own_model = own.and_then(|own| self.bridge.read(cx).item_model(own));
+        let linked_by_item = model
+            .or(own_model.as_ref())
+            .and_then(|model| model.read(cx).view())
+            .is_some_and(|view| crate::item::links(view).iter().any(|(linked, _)| linked == key));
+        let linked_by_session = conversation.is_some_and(|conversation| {
+            conversation
+                .model
+                .read(cx)
+                .links()
+                .iter()
+                .any(|link| &link.item == key && link.state == gargouille_model::agent::LinkState::Linked)
+        });
+        own == Some(key) || linked_by_item || linked_by_session
+    }
+
     /// Makes the tab at `index` the active one.
     pub fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.tabs.activate(index) {

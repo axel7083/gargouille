@@ -1626,6 +1626,7 @@ fn pull_request_details() -> Vec<Section> {
                     body: "Can the cache be dropped on each round?".into(),
                     at: Timestamp(1000),
                     avatar: None,
+                    review: None,
                 },
                 Comment {
                     id: "102".into(),
@@ -1634,6 +1635,7 @@ fn pull_request_details() -> Vec<Section> {
                     body: "Coverage: 87%".into(),
                     at: Timestamp(2000),
                     avatar: None,
+                    review: None,
                 },
             ],
             // Only the latest are kept: how many in all is the source's count.
@@ -2043,6 +2045,7 @@ fn details_with_comment(comment: &str) -> Vec<Section> {
                     body: comment.into(),
                     at: Timestamp(3000),
                     avatar: None,
+                    review: None,
                 });
                 discussion.total = discussion.total.map(|total| total + 1);
                 Section::Discussion(discussion)
@@ -4360,6 +4363,7 @@ fn closing_links() -> Vec<Section> {
                 body: "It crashes on start.\nEvery time.".into(),
                 at: Timestamp(1000),
                 avatar: None,
+                review: None,
             }],
             total: Some(1),
         }),
@@ -4732,6 +4736,7 @@ fn a_description_and_its_comments_read_as_safe_markdown(cx: &mut TestAppContext)
                 body: "Can it be **dropped** on each round, as in https://example.com/acme/widget/pull/2?".into(),
                 at: Timestamp(1000),
                 avatar: None,
+                review: None,
             }],
             total: Some(1),
         }),
@@ -18240,6 +18245,7 @@ fn review_changes() -> gargouille_model::Changes {
                 body: "Why `u8`?".into(),
                 at: Timestamp(2_000),
                 avatar: None,
+                review: None,
             }],
         }],
         files_left_out: Some(FilesLeftOut { total: Some(5) }),
@@ -18281,6 +18287,75 @@ fn review_part(id: &'static str, part: &str) -> gpui_kit::ElementId {
 /// Opens pull request 1 and its review, once its changes are shown.
 fn open_review(cx: &mut TestAppContext, dir: &TempDir, fake: &Arc<Fake>) -> AnyWindowHandle {
     open_review_in(cx, dir, fake).0
+}
+
+/// A pull request's reviews that say something are in its Discussion, as their reviewers'
+/// entries: the review's words, or its verdict when it has none, and a way to its comments on
+/// the code, the review.
+#[gpui_kit::test]
+fn a_review_in_the_discussion_says_its_verdict_and_leads_to_its_comments_on_the_code(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let review = |id: &str, author: &str, body: &str, state, on_code, at| gargouille_model::Comment {
+        id: id.into(),
+        author: author.into(),
+        author_is_bot: false,
+        body: body.into(),
+        at: Timestamp(at),
+        avatar: None,
+        review: Some(gargouille_model::CommentReview { state, on_code }),
+    };
+    let details: Vec<Section> = actionable_details()
+        .into_iter()
+        .map(|section| match section {
+            Section::Discussion(mut discussion) => {
+                discussion.comments.push(review(
+                    "review-502",
+                    "benoitf",
+                    "A few things on the parser.",
+                    gargouille_model::ReviewState::Commented,
+                    2,
+                    3000,
+                ));
+                discussion.comments.push(review(
+                    "review-503",
+                    "bob",
+                    "",
+                    gargouille_model::ReviewState::ChangesRequested,
+                    1,
+                    4000,
+                ));
+                Section::Discussion(discussion)
+            }
+            other => other,
+        })
+        .collect();
+    *fake.changes.lock().unwrap() = Some(review_changes());
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(details);
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| window.try_find("comment-3-on-code").is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let text = painted(window);
+        assert!(text.contains("A few things on the parser."), "its words: {text}");
+        assert!(
+            text.contains("requested changes"),
+            "a review with no words says its verdict: {text}"
+        );
+        let on_code = window.find("comment-2-on-code");
+        assert_eq!(on_code.role(), Some(Role::Button));
+        assert_eq!(on_code.label(), Some("2 comments on the code"));
+        assert_eq!(window.find("comment-3-on-code").label(), Some("1 comment on the code"));
+    })
+    .unwrap();
+    // From the keyboard too: the review opens.
+    tab_to(cx, window, &"comment-2-on-code".into());
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("review-changes").is_some());
 }
 
 /// [`open_review`], with the window's workspace.
@@ -19185,6 +19260,7 @@ fn a_viewed_file_opened_from_the_tree_unfolds(cx: &mut TestAppContext) {
             body: "Why?".into(),
             at: Timestamp(2_000),
             avatar: None,
+            review: None,
         }],
     };
     let files = vec![long_file("src/a.rs"), long_file("src/b.rs"), long_file("src/c.rs")];

@@ -656,7 +656,7 @@ fn a_merge_request_has_its_merge_box_reviewers_pipeline_and_comments() {
         (CheckStatus::InProgress, Some("900"))
     );
     let ids: Vec<_> = comments.iter().map(|comment| comment.id.as_str()).collect();
-    assert_eq!(ids, ["38", "40"], "each known by GitLab's note id");
+    assert_eq!(ids, ["38", "40", "42"], "each known by GitLab's note id");
     let avatars: Vec<_> = sections
         .iter()
         .find_map(|section| match section {
@@ -689,8 +689,10 @@ fn a_merge_request_has_its_merge_box_reviewers_pipeline_and_comments() {
         .collect();
     assert_eq!(
         comments,
-        [("carol", ""), ("bob", "Looks good.")],
-        "oldest first, GitLab's own events left out, a null body empty"
+        [("carol", ""), ("bob", "Looks good."), ("dave", "Off by one here.")],
+        "oldest first, GitLab's own events left out, a null body empty, a comment on the code \
+         among them (GitLab's notes hold its reviews' comments: nothing is missing, unlike GitHub's \
+         review bodies)"
     );
     assert!(connector.live(&request(12), &sections).is_some(), "the pipeline runs");
 }

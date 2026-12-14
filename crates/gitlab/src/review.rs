@@ -532,6 +532,7 @@ impl Discussion {
                         .as_deref()
                         .and_then(Timestamp::parse)
                         .unwrap_or(Timestamp(0)),
+                    review: None,
                 })
                 .collect(),
         })

@@ -213,6 +213,7 @@ fn a_reviews_thread_authors_pictures_are_kept_once_its_changes_are_read() {
         body: "Why?".into(),
         at: Timestamp(100),
         avatar: Some(avatar.into()),
+        review: None,
     };
     *script.changes.lock().unwrap() = Some(Changes {
         threads: vec![ReviewThread {

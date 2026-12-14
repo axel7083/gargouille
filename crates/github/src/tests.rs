@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use gargouille_model::{
-    Action, Branch, Care, CheckStatus, Discussion, Happened, ItemKey, ItemState, LineComment, Link, MergeMethod,
-    MergeStatus, Reason, Relation, ReviewState, Section, Side, Verdict,
+    Action, Branch, Care, CheckStatus, CommentReview, Discussion, Happened, ItemKey, ItemState, LineComment, Link,
+    MergeMethod, MergeStatus, Reason, Relation, ReviewState, Section, Side, Verdict,
 };
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
@@ -446,12 +446,20 @@ fn pull_request_routes(read: &Replay) {
 
 /// Pull request 12's routes, `graphql` as GitHub's answer about its merge box.
 fn pull_request_routes_with(read: &Replay, graphql: &str) {
-    pull_request_routes_of(read, fixture!("pull-12.json"), fixture!("reviews-12.json"), graphql);
+    pull_request_routes_of(
+        read,
+        fixture!("pull-12.json"),
+        fixture!("reviews-12.json"),
+        "[]",
+        graphql,
+    );
 }
 
 /// Pull request 12's routes: the pull request `pull`, its `reviews`, `graphql` as GitHub's
 /// answer about its merge box.
-fn pull_request_routes_of(read: &Replay, pull: &str, reviews: &str, graphql: &str) {
+/// The routes of pull request 12: `pull`, its `reviews`, the comments on its code
+/// (`review_comments`), and `graphql`'s answer.
+fn pull_request_routes_of(read: &Replay, pull: &str, reviews: &str, review_comments: &str, graphql: &str) {
     let last = r#"<https://api.github.com/repositories/1/issues/12/comments?page=3>; rel="last""#;
     let prev = r#"<https://api.github.com/repositories/1/issues/12/comments?page=2>; rel="prev""#;
     // 101 comments: the last page holds one, so the page before it is read too.
@@ -478,6 +486,11 @@ fn pull_request_routes_of(read: &Replay, pull: &str, reviews: &str, graphql: &st
         ok(pull, &[("etag", "\"p1\"")]),
     )
     .on(Method::Get, "/repos/acme/widget/pulls/12/reviews", ok(reviews, &[]))
+    .on(
+        Method::Get,
+        "/repos/acme/widget/pulls/12/comments",
+        ok(review_comments, &[]),
+    )
     .on(Method::Get, "/repos/acme/widget", ok(fixture!("repo.json"), &[]))
     .on(
         Method::Get,
@@ -938,6 +951,95 @@ fn a_pull_request_has_facts_merge_box_reviews_checks_and_comments() {
     );
 
     assert!(connector.live(&pull(12), &sections).is_some(), "a check is running");
+}
+
+/// A review that says something (its body) or comments on the code is in the Discussion, as its
+/// reviewer's entry among the comments, by when it was given: its body, its verdict, and how many
+/// comments on the code it holds. A bare approval says nothing more than Reviews does.
+#[test]
+fn a_review_with_a_body_or_comments_on_the_code_is_in_the_discussion() {
+    let (connector, read, _) = connector();
+    let reviews = r#"[
+      {"id": 501, "user": {"login": "alice", "type": "User"}, "state": "APPROVED", "body": "",
+       "submitted_at": "2026-12-01T08:00:00Z", "commit_id": "abc123"},
+      {"id": 502, "user": {"login": "benoitf", "type": "User", "avatar_url": "https://avatars.githubusercontent.com/u/7?v=4"},
+       "state": "COMMENTED", "body": "A few things on the parser.",
+       "submitted_at": "2026-12-01T09:00:00Z", "commit_id": "abc123"},
+      {"id": 503, "user": {"login": "bob", "type": "User"}, "state": "CHANGES_REQUESTED", "body": null,
+       "submitted_at": "2026-12-01T10:00:00Z", "commit_id": "abc123"},
+      {"id": 504, "user": {"login": "carol", "type": "User"}, "state": "PENDING", "body": "draft",
+       "commit_id": "abc123"}
+    ]"#;
+    let on_code = r#"[
+      {"id": 9001, "pull_request_review_id": 502, "user": {"login": "benoitf", "type": "User"},
+       "body": "off by one", "created_at": "2026-12-01T09:00:00Z"},
+      {"id": 9002, "pull_request_review_id": 502, "user": {"login": "benoitf", "type": "User"},
+       "body": "and here", "created_at": "2026-12-01T09:00:00Z"},
+      {"id": 9003, "pull_request_review_id": 503, "user": {"login": "bob", "type": "User"},
+       "body": "needs a test", "created_at": "2026-12-01T10:00:00Z"}
+    ]"#;
+    pull_request_routes_of(
+        &read,
+        fixture!("pull-12.json"),
+        reviews,
+        on_code,
+        fixture!("graphql-pull-12.json"),
+    );
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&pull(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+    let Some(discussion) = sections.iter().find_map(|section| match section {
+        Section::Discussion(discussion) => Some(discussion),
+        _ => None,
+    }) else {
+        panic!("a discussion: {sections:#?}");
+    };
+    let comments = &discussion.comments;
+    assert_eq!(comments.len(), 50, "the latest 50, reviews among them");
+    let last: Vec<_> = comments[48..]
+        .iter()
+        .map(|comment| {
+            (
+                comment.id.as_str(),
+                comment.author.as_str(),
+                comment.body.as_str(),
+                comment.review,
+            )
+        })
+        .collect();
+    assert_eq!(
+        last,
+        [
+            (
+                "review-502",
+                "benoitf",
+                "A few things on the parser.",
+                Some(CommentReview {
+                    state: ReviewState::Commented,
+                    on_code: 2
+                })
+            ),
+            (
+                "review-503",
+                "bob",
+                "",
+                Some(CommentReview {
+                    state: ReviewState::ChangesRequested,
+                    on_code: 1
+                })
+            ),
+        ],
+        "after the comments said before them; alice's bare approval and carol's pending review are not"
+    );
+    assert_eq!(
+        comments[48].avatar.as_deref(),
+        Some("https://avatars.githubusercontent.com/u/7?v=4")
+    );
+    assert!(
+        comments[..48].iter().all(|comment| comment.review.is_none()),
+        "comments are comments"
+    );
 }
 
 /// The events of `sections`, each as (who, by the user, what).
@@ -3224,7 +3326,7 @@ fn merge_box_read(
     for (field, value) in changes {
         answer[field] = value;
     }
-    pull_request_routes_of(read, &answer.to_string(), reviews, graphql);
+    pull_request_routes_of(read, &answer.to_string(), reviews, "[]", graphql);
     let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&pull(12), None)).unwrap() else {
         panic!("details are always read");
     };

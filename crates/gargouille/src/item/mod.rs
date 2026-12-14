@@ -1883,10 +1883,16 @@ impl Render for ItemPanel {
                     .map(|(index, part)| sections::render(index, part, &mut extras, cx))
                     .collect();
                 // Nobody said anything yet: the discussion is its editor.
-                let editor = extras
-                    .editor
-                    .take()
-                    .map(|editor| sections::render_discussion(&[], extras.order, None, Some(editor), None, None, None));
+                let editor = extras.editor.take().map(|editor| {
+                    sections::render_discussion(
+                        &[],
+                        extras.order,
+                        None,
+                        Some(editor),
+                        sections::DiscussionActions::default(),
+                        None,
+                    )
+                });
                 div()
                     .flex()
                     .flex_col()

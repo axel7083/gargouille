@@ -33,6 +33,7 @@ fn comment(author: &str, body: &str) -> Comment {
         body: body.into(),
         at: Timestamp(10),
         avatar: None,
+        review: None,
     }
 }
 

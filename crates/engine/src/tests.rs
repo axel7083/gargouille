@@ -1771,6 +1771,7 @@ fn an_opened_items_people_pictures_are_kept_and_given_to_its_view() {
                 body: "Looks good.".into(),
                 at: Timestamp(100),
                 avatar: Some("https://avatars.example.com/u/1".into()),
+                review: None,
             }],
             total: Some(1),
         }),

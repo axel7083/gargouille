@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 
 use gargouille_model::{
-    Branch, ChangeSize, Check, CheckConclusion, CheckStatus, CheckStep, Comment, Discussion, Fact, Happened, ItemKey,
-    Link, MergeMessage, MergeMethod, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review,
-    ReviewState, RuleState, Section, SourceEvent, Timestamp,
+    Branch, ChangeSize, Check, CheckConclusion, CheckStatus, CheckStep, Comment, CommentReview, Discussion, Fact,
+    Happened, ItemKey, Link, MergeMessage, MergeMethod, MergeRequirement, MergeRule, MergeStatus, Mergeability,
+    Relation, Review, ReviewState, RuleState, Section, SourceEvent, Timestamp,
 };
 use gargouille_source::http::{Method, Request, Transport, last_pages};
 use gargouille_source::{Error, Fetched, Result, Validator};
@@ -94,10 +94,15 @@ pub(crate) async fn pull_request(
     };
     let open = pull.state == "open" && !pull.merged;
     let owner = repository.split('/').next().unwrap_or_default();
-    let (reviews, settings, comments, rules, events) = futures::try_join!(
+    let (reviews, on_code, settings, comments, rules, events) = futures::try_join!(
         pages::<api::Review, Vec<api::Review>>(
             transport,
             Request::get(format!("{base}/pulls/{number}/reviews")).query("per_page", "100"),
+            |page| page,
+        ),
+        pages::<api::CodeComment, Vec<api::CodeComment>>(
+            transport,
+            Request::get(format!("{base}/pulls/{number}/comments")).query("per_page", "100"),
             |page| page,
         ),
         get::<api::RepositorySettings>(transport, Request::get(base.clone())),
@@ -125,6 +130,7 @@ pub(crate) async fn pull_request(
             files: pull.changed_files,
         }),
     ];
+    let comments = with_reviews(comments, &reviews, &on_code);
     let reviews = reviews_of(&pull, reviews, me.as_deref(), owner);
     let checks: Vec<Check> = runs
         .into_iter()
@@ -313,8 +319,58 @@ async fn comments(transport: &dyn Transport, base: &str, number: u64) -> Result<
             avatar: comment.user.and_then(|user| user.avatar_url),
             body: comment.body,
             at: Timestamp::parse(&comment.created_at).unwrap_or(Timestamp(0)),
+            review: None,
         })
         .collect())
+}
+
+/// The conversation of a pull request: its `comments`, and among them, by when they were given,
+/// the `reviews` that say something (a body) or hold comments on the code (`on_code`, counted
+/// per review), as their reviewer's entries; the latest [`COMMENTS`]. A bare approval says no more
+/// than the Reviews section does; a pending review is the reviewer's own draft.
+fn with_reviews(comments: Vec<Comment>, reviews: &[api::Review], on_code: &[api::CodeComment]) -> Vec<Comment> {
+    let mut entries: Vec<Comment> = comments;
+    for review in reviews {
+        let state = match review.state.as_str() {
+            "APPROVED" => ReviewState::Approved,
+            "CHANGES_REQUESTED" => ReviewState::ChangesRequested,
+            "COMMENTED" => ReviewState::Commented,
+            "DISMISSED" => ReviewState::Dismissed,
+            _ => continue,
+        };
+        let held = on_code
+            .iter()
+            .filter(|comment| comment.pull_request_review_id == Some(review.id))
+            .count();
+        let body = review.body.clone().unwrap_or_default();
+        if body.trim().is_empty() && held == 0 {
+            continue;
+        }
+        entries.push(Comment {
+            id: format!("review-{}", review.id),
+            author: review
+                .user
+                .as_ref()
+                .map_or_else(|| "ghost".to_owned(), |user| user.login.clone()),
+            author_is_bot: review.user.as_ref().is_some_and(api::User::is_bot),
+            avatar: review.user.as_ref().and_then(|user| user.avatar_url.clone()),
+            body,
+            at: review
+                .submitted_at
+                .as_deref()
+                .and_then(Timestamp::parse)
+                .unwrap_or(Timestamp(0)),
+            review: Some(CommentReview {
+                state,
+                on_code: u32::try_from(held).unwrap_or(u32::MAX),
+            }),
+        });
+    }
+    // Stable: comments said in the same second keep GitHub's order.
+    entries.sort_by_key(|entry| entry.at);
+    let skip = entries.len().saturating_sub(COMMENTS);
+    entries.drain(..skip);
+    entries
 }
 
 /// The latest events of issue or pull request `number`, oldest first, from its timeline (its end:

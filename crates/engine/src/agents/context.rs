@@ -740,6 +740,7 @@ mod tests {
                 body: "é".repeat(MAX_COMMENT_BYTES),
                 at: Timestamp(n),
                 avatar: None,
+                review: None,
             })
             .collect();
         let sections = [

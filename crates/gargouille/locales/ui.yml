@@ -10,6 +10,8 @@ menu.side_panel:
   en: Hide or Show the Side Panel
 engine.failed:
   en: Gargouille could not start
+engine.restarted_over_busy:
+  en: "The engine before was still busy: Gargouille restarted anyway."
 rail.label:
   en: Places
 place.inbox:

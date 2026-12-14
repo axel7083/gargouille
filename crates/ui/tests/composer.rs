@@ -30,6 +30,8 @@ enum Turn {
     Waiting,
     /// The owner is busy before a message can go.
     Progress,
+    /// The owner is busy, and what it does can be stopped.
+    Stoppable,
     /// The agent can't be written to.
     Unavailable,
 }
@@ -84,7 +86,10 @@ impl Render for Session {
                     Turn::Ready => ComposerStatus::Ready,
                     Turn::Working => ComposerStatus::Working,
                     Turn::Waiting => ComposerStatus::Waiting("Claude waits for your answer above".into()),
-                    Turn::Progress => ComposerStatus::Progress("Starting the session…".into()),
+                    Turn::Progress => ComposerStatus::progress("Starting the session…"),
+                    Turn::Stoppable => {
+                        ComposerStatus::stoppable("Cloning podman-desktop/podman-desktop…", "Stop cloning")
+                    }
                     Turn::Unavailable => ComposerStatus::Unavailable {
                         reason: "Claude isn't signed in".into(),
                         action: None,
@@ -1516,5 +1521,59 @@ fn enter_picks_a_command_and_the_next_enter_sends_it_with_what_follows(cx: &mut 
             })
             .collect();
         assert_eq!(sent, ["/echo hi"], "picked, then sent with what follows");
+    });
+}
+
+#[gpui_kit::test]
+fn a_progress_that_can_be_stopped_offers_stop_and_tells_its_owner(cx: &mut TestAppContext) {
+    let (session, cx) = open(cx);
+    session.update(cx, |session, cx| {
+        session.turn = Turn::Stoppable;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let stop = (ElementId::from("composer"), "stop");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.find((ElementId::from("composer"), "progress-spinner")).visible(),
+            "it says what it does"
+        );
+        assert!(
+            window.try_find((ElementId::from("composer"), "send")).is_none(),
+            "Stop in Send's place"
+        );
+        assert_eq!(
+            window.find(stop.clone()).label(),
+            Some("Stop cloning"),
+            "named by what it stops"
+        );
+    });
+    // Enter in the field sends nothing and stops nothing.
+    key(cx, "enter");
+    cx.read(|cx| assert!(session.read(cx).events.is_empty(), "Enter does nothing"));
+    // The keyboard reaches Stop and presses it: its owner is told.
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(stop.clone()).focused(), Some(true), "Tab reaches Stop");
+    });
+    gargouille_ui::test_support::press(cx, "enter");
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(session.read(cx).events, [ComposerEvent::Stop], "its owner told"));
+    // Escape in the field stops it too, as a turn.
+    cx.update(|window, cx| {
+        let input = session.read(cx).composer.read(cx).input().clone();
+        input.update(cx, |input, cx| input.focus(window, cx));
+    });
+    cx.run_until_parked();
+    key(cx, "escape");
+    cx.read(|cx| {
+        assert_eq!(
+            session.read(cx).events,
+            [ComposerEvent::Stop, ComposerEvent::Stop],
+            "Escape tells it too"
+        );
     });
 }

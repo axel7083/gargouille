@@ -99,6 +99,14 @@ const POINTERS: &[(&str, Pointer)] = &[
         },
     ),
     (
+        "composer-progress-stop",
+        Pointer {
+            id: "composer-progress-stop",
+            part: Some("stop"),
+            rest: Rest::PastTooltipDelay,
+        },
+    ),
+    (
         "list-box-scrollbar-hover",
         Pointer {
             id: "scrollbar-probe",

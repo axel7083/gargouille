@@ -984,7 +984,7 @@ fn conversation_start_settings_disabled(window: &mut Window, cx: &mut App) -> An
         "start-disabled",
         "Start a new session",
         Composer::new("start-disabled-composer", &state, "Message to Claude", "Send", "Stop")
-            .status(ComposerStatus::Progress("Starting the session…".into())),
+            .status(ComposerStatus::progress("Starting the session…")),
     )
     .settings_label("Session settings")
     .setting(agent_setting().disabled(STARTING))
@@ -1136,6 +1136,20 @@ fn composer_attachments_only(window: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// Its owner clones the repository the session runs in, which can be stopped: Stop, named so,
+/// in Send's place (the pointer on it, its name in its tooltip).
+fn composer_progress_stop(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = window.use_keyed_state("composer-progress-stop-state", cx, |window, cx| {
+        ComposerState::new("Ask Claude anything, or @ an item", window, cx)
+    });
+    Composer::new("composer-progress-stop", &state, "Message to Claude", "Send", "Stop")
+        .status(ComposerStatus::stoppable(
+            "Cloning podman-desktop/podman-desktop…",
+            "Stop cloning",
+        ))
+        .into_any_element()
+}
+
 /// The first message written while its session starts: it waits in the field, said quietly
 /// with a spinner, nothing to stop.
 fn composer_progress(window: &mut Window, cx: &mut App) -> AnyElement {
@@ -1146,7 +1160,7 @@ fn composer_progress(window: &mut Window, cx: &mut App) -> AnyElement {
         cx,
     );
     Composer::new("composer-progress", &state, "Message to Claude", "Send", "Stop")
-        .status(ComposerStatus::Progress("Starting the session…".into()))
+        .status(ComposerStatus::progress("Starting the session…"))
         .agent(agent_menu())
         .into_any_element()
 }
@@ -1670,6 +1684,12 @@ fn composer_sending_stories() -> Vec<Story> {
             name: "conversation-start-settings-disabled",
             size: size(rems(48.), rems(14.)),
             render: conversation_start_settings_disabled,
+        },
+        Story {
+            component: "Composer",
+            name: "composer-progress-stop",
+            size: size(rems(48.), rems(9.)),
+            render: composer_progress_stop,
         },
         Story {
             component: "Composer",

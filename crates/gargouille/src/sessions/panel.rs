@@ -1301,12 +1301,12 @@ impl SessionPanel {
                 });
                 ComposerStatus::Unavailable { reason, action }
             }
-            Some(Blocked::Preparing) => ComposerStatus::Progress(text("session.preparing")),
+            Some(Blocked::Preparing) => ComposerStatus::progress(text("session.preparing")),
             Some(Blocked::Waiting) => {
                 ComposerStatus::Waiting(rust_i18n::t!("session.waiting", agent = self.agent).into_owned().into())
             }
             Some(Blocked::Working) => ComposerStatus::Working,
-            None if self.queued.is_some() => ComposerStatus::Progress(text("session.queued")),
+            None if self.queued.is_some() => ComposerStatus::progress(text("session.queued")),
             None => ComposerStatus::Ready,
         }
     }

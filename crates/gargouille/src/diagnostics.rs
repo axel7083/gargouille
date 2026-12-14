@@ -50,16 +50,15 @@ pub struct RollingFile {
 }
 
 impl RollingFile {
-    /// `dir/name`, created with `dir` when missing, appended to when it is there.
+    /// `dir/name`, created with `dir` when missing, appended to when it is there; on Unix, only
+    /// its owner reads them (the log names repositories).
     ///
     /// # Errors
     ///
     /// When `dir` or the file cannot be created or opened.
     pub fn open(dir: &Path, name: &str, max_bytes: u64, keep: usize) -> io::Result<Self> {
-        std::fs::create_dir_all(dir)?;
-        let path = dir.join(name);
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
-        let written = file.metadata()?.len();
+        create_private_dir(dir)?;
+        let (file, written) = open_append(&dir.join(name))?;
         Ok(Self {
             dir: dir.to_owned(),
             name: name.to_owned(),
@@ -80,32 +79,68 @@ impl RollingFile {
         self.dir.join(format!("{}.{n}", self.name))
     }
 
-    /// Sets the file aside and starts a new one.
-    fn roll(&mut self) -> io::Result<()> {
-        self.file.flush()?;
+    /// Sets the file aside and starts a new one. The file is moved first: when it cannot be (it
+    /// was deleted, another program holds it), nothing set aside before is touched. Whatever
+    /// fails, writing goes on: in a new file when one opens, else in the one held.
+    fn roll(&mut self) {
+        let _ = self.file.flush();
+        let live = self.path();
         if self.keep == 0 {
-            let _ = std::fs::remove_file(self.path());
+            let _ = std::fs::remove_file(&live);
         } else {
-            let _ = std::fs::remove_file(self.aside(self.keep));
-            for n in (1..self.keep).rev() {
-                let from = self.aside(n);
-                if from.exists() {
-                    std::fs::rename(&from, self.aside(n + 1))?;
+            let rolling = self.dir.join(format!("{}.rolling", self.name));
+            if std::fs::rename(&live, &rolling).is_ok() {
+                let _ = std::fs::remove_file(self.aside(self.keep));
+                for n in (1..self.keep).rev() {
+                    let from = self.aside(n);
+                    if from.exists() {
+                        let _ = std::fs::rename(&from, self.aside(n + 1));
+                    }
                 }
+                let _ = std::fs::rename(&rolling, self.aside(1));
             }
-            std::fs::rename(self.path(), self.aside(1))?;
         }
-        self.file = OpenOptions::new().create(true).append(true).open(self.path())?;
+        if let Ok((file, _)) = open_append(&live) {
+            self.file = file;
+        }
+        // Counted from here: a file that could not be set aside grows by one more size at most
+        // before it is tried again.
         self.written = 0;
-        Ok(())
     }
+}
+
+/// `dir`, created when missing: its owner's only, on Unix.
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+    }
+}
+
+/// `path`, opened to append to (created when missing, its owner's only on Unix), and its size.
+fn open_append(path: &Path) -> io::Result<(File, u64)> {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    let written = file.metadata()?.len();
+    Ok((file, written))
 }
 
 impl Write for RollingFile {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let len = u64::try_from(buf.len()).unwrap_or(u64::MAX);
         if self.written > 0 && self.written.saturating_add(len) > self.max_bytes {
-            self.roll()?;
+            self.roll();
         }
         self.file.write_all(buf)?;
         self.written = self.written.saturating_add(len);
@@ -238,13 +273,17 @@ where
             FEED_SPAN => {
                 let counts = span.extensions_mut().remove::<Counts>().unwrap_or_default();
                 drop(span);
-                tracing::debug!(
-                    target: "gargouille::sync",
-                    feed = counts.feed,
-                    requests = counts.requests,
-                    not_modified = counts.not_modified,
-                    "feed requests"
-                );
+                // No request seen: their spans are filtered out (`gargouille_source=debug` shows
+                // them), and a count would say none were made.
+                if counts.requests > 0 {
+                    tracing::debug!(
+                        target: "gargouille_engine::sync",
+                        feed = counts.feed,
+                        requests = counts.requests,
+                        not_modified = counts.not_modified,
+                        "feed requests"
+                    );
+                }
             }
             _ => {}
         }
@@ -409,6 +448,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The file taken away while it is written (cleared by hand, held on Windows): nothing set
+    /// aside before is lost, and writing goes on in a new file.
+    #[test]
+    fn a_log_file_taken_away_loses_nothing_set_aside_and_writing_goes_on() {
+        let dir = temp_dir("taken");
+        let mut file = RollingFile::open(&dir, "test.log", 20, 2).unwrap();
+        std::fs::write(dir.join("test.log.1"), "kept one\n").unwrap();
+        std::fs::write(dir.join("test.log.2"), "kept two\n").unwrap();
+        file.write_all(b"first line\n").unwrap();
+        std::fs::remove_file(file.path()).unwrap();
+        // Past the size: it would be set aside, but it is gone.
+        for line in ["past the size\n", "on\n"] {
+            file.write_all(line.as_bytes()).unwrap();
+        }
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+        assert_eq!(read("test.log.1"), "kept one\n", "nothing set aside is lost");
+        assert_eq!(read("test.log.2"), "kept two\n");
+        assert_eq!(read("test.log"), "past the size\non\n", "writing goes on");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only its owner reads the log (it names repositories).
+    #[cfg(unix)]
+    #[test]
+    fn the_log_file_is_its_owners_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = temp_dir("mode");
+        let file = RollingFile::open(&dir, "test.log", 20, 2).unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file.path()), 0o600);
+        assert_eq!(mode(&dir), 0o700);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_feed_round_counts_its_requests_and_304s_and_says_how_long_it_took() {
         let said = logged(filter(Some("debug")).0, || {
@@ -433,5 +507,19 @@ mod tests {
             said.contains("sync.feed") && said.contains("close time.busy="),
             "{said}"
         );
+        assert!(
+            said.contains("gargouille_engine::sync"),
+            "filtered with the engine: {said}"
+        );
+
+        // The requests' spans filtered out: no count that would say none were made.
+        let said = logged(filter(Some("info,gargouille_engine=debug")).0, || {
+            let feed = tracing::debug_span!(target: "gargouille_engine::sync", "sync.feed", feed = "inbox");
+            let entered = feed.enter();
+            let _request = tracing::debug_span!(target: "gargouille_source::http", "http.request", status = 200_u64);
+            drop(entered);
+        });
+        assert!(said.contains("sync.feed"), "{said}");
+        assert!(!said.contains("feed requests"), "{said}");
     }
 }

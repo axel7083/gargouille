@@ -543,8 +543,14 @@ impl Http {
             url = log_url(&url),
             status = tracing::field::Empty,
             remaining = tracing::field::Empty,
+            error = tracing::field::Empty,
         );
-        self.send_to(url, method, request).instrument(span).await
+        let sent = self.send_to(url, method, request).instrument(span.clone()).await;
+        if let Err(error) = &sent {
+            // In a word: an error's text may quote the answer.
+            span.record("error", error_kind(error));
+        }
+        sent
     }
 
     async fn send_to(&self, url: reqwest::Url, method: reqwest::Method, request: Request) -> Result<Response> {
@@ -635,6 +641,18 @@ async fn read_body(mut response: reqwest::Response, max_body: Option<usize>) -> 
 impl Transport for Http {
     fn send(&self, request: Request) -> BoxFuture<'_, Result<Response>> {
         Box::pin(self.send_request(request))
+    }
+}
+
+/// What kind of error `error` is, in a word, as a request's span logs it.
+fn error_kind(error: &Error) -> &'static str {
+    match error {
+        Error::Unreachable(_) => "unreachable",
+        Error::RateLimited { .. } => "rate_limited",
+        Error::Unauthorized(_) => "unauthorized",
+        Error::NotFound => "not_found",
+        Error::Unsupported => "unsupported",
+        Error::Other(_) => "other",
     }
 }
 
@@ -1147,6 +1165,23 @@ mod tests {
                 assert!(!said.contains(secret), "never logged");
             }
         }
+    }
+
+    /// A request that gets no answer says why in a word, never the error's text.
+    #[test]
+    fn a_request_without_an_answer_is_logged_with_its_error_kind() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        drop(listener);
+        let http = Http::build(reqwest::Url::parse(&origin).unwrap(), None).unwrap();
+        let said = logged_at_debug(|| {
+            let _ = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(http.send(Request::get("/notifications")));
+        });
+        assert!(said.contains("error=\"unreachable\""), "{said}");
     }
 
     #[test]

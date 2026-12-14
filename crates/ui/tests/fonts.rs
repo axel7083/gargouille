@@ -1,7 +1,7 @@
 //! Every bundled font loads on this platform's own text system (Core Text, DirectWrite,
 //! cosmic-text; never a stand-in that lists nothing), and the emoji family draws a reaction (on
-//! macOS, through Core Text's cascade to Apple Color Emoji). The code font: only installed monospace families are offered, and a
-//! family the machine lacks is never used.
+//! macOS, through Core Text's cascade to Apple Color Emoji). The code font: only installed
+//! monospace families are offered, and a family the machine lacks is never used.
 //!
 //! Its own `main`, not libtest's: macOS builds its platform only on the main thread, where libtest
 //! runs no test. It answers a runner's listing (`--list`, as nextest asks) with its tests.

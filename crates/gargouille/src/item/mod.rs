@@ -128,6 +128,25 @@ fn discussion_order(cx: &gpui_kit::App) -> DiscussionOrder {
     SharedSettings::global(cx).map_or_default(|shared| shared.read(cx).settings().discussion_order)
 }
 
+/// How long `@` waits for the user to pause before it asks the item's source for people.
+const PEOPLE_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// `person`, as the comment editor offers them: by their handle when people read it, else by
+/// their name; inserted as their source mentions them.
+fn mentionable(person: gargouille_source::Person) -> Person {
+    let gargouille_source::Person {
+        handle,
+        shown,
+        mention,
+        name,
+        ..
+    } = person;
+    match shown {
+        Some(shown) => Person::new(shown.clone(), name.unwrap_or(shown)).mention(mention),
+        None => Person::named(name.unwrap_or(handle), mention),
+    }
+}
+
 /// What a dialog asking first draws below its question.
 type Drawn = std::rc::Rc<dyn Fn(&gpui_kit::App) -> AnyElement>;
 /// What the user wrote in a dialog asking first.
@@ -235,7 +254,9 @@ pub struct ItemPanel {
     /// What it created on the web (the comment it posted).
     notice_link: Option<SharedString>,
     /// Whom the editor's `@` offers: the item's participants, as last given to it.
-    people: Vec<String>,
+    people: Vec<Participant>,
+    /// Looking for the people to mention after an `@`, once the user pauses.
+    looking: Option<Task<()>>,
     /// When the newest comment the user saw was said: the ones said after it came while the item
     /// was read, and wait behind a button so what is read does not move. `None` (all drawn)
     /// until its details were read from its source: on opening, every comment shows.
@@ -293,7 +314,7 @@ struct Shown {
     /// Where it stands in its workflow, as its facts say: the "Move to" menu's first entry.
     status: Option<SharedString>,
     /// Who took part: its author, who commented, who reviews; no bot, no team.
-    participants: Vec<String>,
+    participants: Vec<Participant>,
     parts: Vec<Part>,
     /// What its source lets a click do.
     actions: Vec<ActionShown>,
@@ -450,7 +471,14 @@ impl Shown {
             actions,
             can_be_done: view.actions.contains(&Action::MarkDone),
             status: status.clone(),
-            participants: participants(item.author.as_deref().filter(|_| !item.author_is_bot), sections),
+            participants: participants(
+                item.author
+                    .as_deref()
+                    .filter(|_| !item.author_is_bot)
+                    .map(|author| (author, item.author_avatar.as_deref())),
+                sections,
+                &view.avatars,
+            ),
             reference: reference.into(),
             title: item.title.clone().into(),
             // Where it stands in its workflow when its facts say it ("In Progress"): its colour
@@ -509,15 +537,23 @@ fn menus(parts: &mut [Part], offered: &[Action], sections: &[Section], reference
 
 /// Who took part in an item `author` opened, as `sections` tell: its author, who commented, who
 /// reviews, each once, in that order; no bot, no team.
-fn participants(author: Option<&str>, sections: &[Section]) -> Vec<String> {
-    let mut people: Vec<String> = Vec::new();
-    let mut add = |who: &str| {
-        if !who.is_empty() && !who.starts_with('@') && !who.contains(' ') && !people.iter().any(|known| known == who) {
-            people.push(who.to_owned());
+fn participants(
+    author: Option<(&str, Option<&str>)>,
+    sections: &[Section],
+    avatars: &sections::Avatars,
+) -> Vec<Participant> {
+    let mut people: Vec<Participant> = Vec::new();
+    let mut add = |who: &str, picture: Option<&str>| {
+        if !who.is_empty()
+            && !who.starts_with('@')
+            && !who.contains(' ')
+            && !people.iter().any(|(known, _)| known == who)
+        {
+            people.push((who.to_owned(), sections::avatar(picture, avatars)));
         }
     };
-    if let Some(author) = author {
-        add(author);
+    if let Some((author, picture)) = author {
+        add(author, picture);
     }
     for section in sections {
         match section {
@@ -525,13 +561,19 @@ fn participants(author: Option<&str>, sections: &[Section]) -> Vec<String> {
                 .comments
                 .iter()
                 .filter(|comment| !comment.author_is_bot)
-                .for_each(|comment| add(&comment.author)),
-            Section::Reviews(reviews) => reviews.reviewers.iter().for_each(|review| add(&review.reviewer)),
+                .for_each(|comment| add(&comment.author, comment.avatar.as_deref())),
+            Section::Reviews(reviews) => reviews
+                .reviewers
+                .iter()
+                .for_each(|review| add(&review.reviewer, review.avatar.as_deref())),
             _ => {}
         }
     }
     people
 }
+
+/// Someone in an item's discussion: their login, their picture where it is kept.
+type Participant = (String, Option<std::sync::Arc<std::path::Path>>);
 
 /// "ada wants to merge cache into main" when the facts name the branches, "opened by ada"
 /// otherwise; nothing without an author.
@@ -620,9 +662,9 @@ impl ItemPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let observe = cx.observe_in(&model, window, |panel, _, window, cx| {
+        let observe = cx.observe(&model, |panel, _, cx| {
             panel.reshow(cx);
-            panel.offer_people(window, cx);
+            panel.offer_people(cx);
             cx.notify();
         });
         let home = model.read(cx).key().clone();
@@ -679,6 +721,7 @@ impl ItemPanel {
             ticking: None,
             notice_link: None,
             people: Vec::new(),
+            looking: None,
             comments_seen: None,
             briefing,
             briefs_off,
@@ -693,64 +736,93 @@ impl ItemPanel {
             _settings: settings,
         };
         panel.reshow(cx);
-        panel.offer_people(window, cx);
+        panel.offer_people(cx);
         panel
     }
 
     /// A comment editor on the item `home`, whose `@` offers `people`, its comments posted
-    /// through the panel.
+    /// through the panel; what follows an `@` is looked for at the item's source.
     fn new_editor(
         home: gargouille_model::ItemKey,
-        people: Vec<String>,
+        people: Vec<Person>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Entity<CommentEditorState>, Subscription) {
-        let people = people
-            .into_iter()
-            .map(|login| Person::new(login.clone(), login))
-            .collect();
         let editor = cx.new(|cx| {
             CommentEditorState::new(text("action.comment_placeholder"), window, cx)
                 .home(home)
                 .people(people)
         });
-        let submitted = cx.subscribe_in(&editor, window, |panel, _, event: &CommentEditorEvent, window, cx| {
-            // Looking for people as `@` is typed is #804.
-            let CommentEditorEvent::Submit(body) = event else {
-                return;
-            };
-            let comment = Action::Comment { body: body.clone() };
-            panel.perform(
-                vec![comment],
-                text("action.done.comment"),
-                Some(body.clone()),
-                None,
-                window,
-                cx,
-            );
-        });
+        let submitted = cx.subscribe_in(
+            &editor,
+            window,
+            |panel, _, event: &CommentEditorEvent, window, cx| match event {
+                CommentEditorEvent::Mention(query) => panel.look_for_people(query.clone(), cx),
+                CommentEditorEvent::Submit(body) => {
+                    let comment = Action::Comment { body: body.clone() };
+                    panel.perform(
+                        vec![comment],
+                        text("action.done.comment"),
+                        Some(body.clone()),
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+            },
+        );
         (editor, submitted)
     }
 
-    /// Gives the editor's `@` the item's participants, when they changed: the editor is made
-    /// again while nothing is written in it, so nothing written is lost.
-    fn offer_people(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// What follows an `@` changed to `query` (`None`: no `@` to look for anymore): the search
+    /// for the last text stops, and the item's source is searched for this one once the user
+    /// pauses ([`PEOPLE_PAUSE`]), the editor saying it searches meanwhile, under the people
+    /// already seen.
+    fn look_for_people(&mut self, query: Option<String>, cx: &mut Context<Self>) {
+        // Dropped: its engine call stops with it.
+        self.looking = None;
+        let Some(query) = query.filter(|query| !query.trim().is_empty()) else {
+            return;
+        };
+        let said = rust_i18n::t!("item.people.searching", forge = self.source.name).into_owned();
+        self.editor.update(cx, |editor, cx| editor.searching(&query, said, cx));
+        let key = self.model.read(cx).key().clone();
+        let engine = std::sync::Arc::clone(self.bridge.read(cx).engine());
+        let editor = self.editor.downgrade();
+        self.looking = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(PEOPLE_PAUSE).await;
+            let found = engine.people(key, query.clone()).await.unwrap_or_else(|error| {
+                tracing::debug!("cannot look for people to mention: {error}");
+                Vec::new()
+            });
+            let people = found.into_iter().map(mentionable).collect();
+            let _ = editor.update(cx, |editor, cx| editor.found(&query, people, cx));
+        }));
+    }
+
+    /// Gives the editor's `@` the item's participants, as its source mentions them and with their
+    /// pictures, when they changed: in place, so what is written, the focus and an `@` being
+    /// typed stay.
+    fn offer_people(&mut self, cx: &mut Context<Self>) {
         let Some(people) = self.shown.as_ref().map(|shown| shown.participants.clone()) else {
             return;
         };
-        if people == self.people || !self.editor.read(cx).is_empty(cx) {
+        if people == self.people {
             return;
         }
         let home = self.model.read(cx).key().clone();
-        let (editor, submitted) = Self::new_editor(home, people.clone(), window, cx);
-        self.editor = editor;
-        #[expect(
-            clippy::used_underscore_binding,
-            reason = "the subscription is only kept, never read"
-        )]
-        {
-            self._editor = submitted;
-        }
+        let known = {
+            let engine = self.bridge.read(cx).engine();
+            people
+                .iter()
+                .filter_map(|(login, picture)| {
+                    let mut person = mentionable(engine.known_person(&home, login)?);
+                    person.avatar.clone_from(picture);
+                    Some(person)
+                })
+                .collect()
+        };
+        self.editor.update(cx, |editor, cx| editor.set_people(known, cx));
         self.people = people;
     }
 

@@ -62,12 +62,14 @@ pub(crate) async fn people(connector: &JiraConnector, item: &ItemKey, text: &str
             continue;
         }
         let avatar = user.avatar();
-        let mention = match connector.api {
-            Api::Cloud => format!("[~accountid:{handle}]"),
-            Api::Server => format!("[~{handle}]"),
+        let (mention, shown) = match connector.api {
+            // An account id nobody reads: shown by name.
+            Api::Cloud => (format!("[~accountid:{handle}]"), None),
+            Api::Server => (format!("[~{handle}]"), Some(handle.clone())),
         };
         people.push(Person {
             handle,
+            shown,
             mention,
             name: Some(user.display_name).filter(|name| !name.trim().is_empty()),
             avatar,

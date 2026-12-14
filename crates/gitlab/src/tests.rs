@@ -3417,6 +3417,7 @@ fn people_to_mention_are_the_projects_members_first_then_the_instances() {
         "blocked accounts and bots left out"
     );
     assert_eq!(found[0].mention, "@grace");
+    assert_eq!(found[0].shown.as_deref(), Some("grace"));
     let asked: Vec<_> = read
         .sent()
         .iter()
@@ -3503,4 +3504,21 @@ fn people_to_mention_when_the_users_answer_fails_fails() {
         "gr",
     ));
     assert!(outcome.is_err());
+}
+
+/// Someone named in an item's discussion is mentioned as `@login`, as the people found are.
+#[test]
+fn a_login_in_a_discussion_is_mentioned_as_at_login() {
+    let person = gargouille_source::SourceKind::person(&crate::GitLab, "grace").expect("a login is mentionable");
+    assert_eq!(
+        (person.handle.as_str(), person.shown.as_deref(), person.mention.as_str()),
+        ("grace", Some("grace"), "@grace")
+    );
+    for blank in ["", "  ", "two words"] {
+        assert_eq!(
+            gargouille_source::SourceKind::person(&crate::GitLab, blank),
+            None,
+            "no mention"
+        );
+    }
 }

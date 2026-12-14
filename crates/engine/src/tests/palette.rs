@@ -489,6 +489,7 @@ fn the_items_opened_lately_are_a_short_list() {
 fn person(handle: &str) -> gargouille_source::Person {
     gargouille_source::Person {
         handle: handle.into(),
+        shown: Some(handle.into()),
         mention: format!("@{handle}"),
         name: None,
         avatar: None,
@@ -615,4 +616,16 @@ fn a_people_search_given_up_stops_and_never_holds_up_an_item() {
         .map(|(_, text)| text.clone())
         .collect();
     assert_eq!(asked, ["gr", "grac"], "the one given up in its turn never asked");
+}
+
+/// Someone the discussion names is mentioned as their item's kind says; an item of no known kind
+/// has no one to mention.
+#[test]
+fn a_login_of_a_discussion_is_mentioned_as_its_kind_says() {
+    let dir = TempDir::new();
+    let engine = start_idle(&dir, &Arc::new(Script::default()));
+    let person = engine.known_person(&key(1), "grace");
+    assert_eq!(person.map(|person| person.mention), Some("@grace".to_owned()));
+    let elsewhere = ItemKey::change("nowhere", "example.com", "acme/widget", 1);
+    assert_eq!(engine.known_person(&elsewhere, "grace"), None);
 }

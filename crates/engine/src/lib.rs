@@ -961,6 +961,18 @@ impl Engine {
         handle
     }
 
+    /// Someone item `key`'s source names `login` in its discussion, as a comment mentions them
+    /// ([`SourceKind::person`]); `None` when its kind cannot mention a login there. Never reads
+    /// a source.
+    #[must_use]
+    pub fn known_person(&self, key: &ItemKey, login: &str) -> Option<gargouille_source::Person> {
+        self.shared
+            .kinds
+            .iter()
+            .find(|kind| kind.id() == key.kind())?
+            .person(login)
+    }
+
     /// The stored items among `keys`, in their order, feeds' or fetched; never reads a source.
     pub fn stored_items(&self, keys: Vec<ItemKey>) -> Handle<Vec<Item>> {
         self.spawn(move |shared| Box::pin(async move { round::stored_items(&shared, keys).await }))

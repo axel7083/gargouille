@@ -246,7 +246,6 @@ impl RenderOnce for BackgroundTasks {
                     .flex()
                     .flex_col()
                     .px(Space::Sm)
-                    .pb(Space::Xs)
                     .children(self.tasks),
             );
         let strip = match self.on_toggle {
@@ -256,7 +255,9 @@ impl RenderOnce for BackgroundTasks {
         (div()
             .id(self.id)
             .test_support()
-            .px(Space::Xs)
+            // As far from every edge: the header's hover band sits in the card, inset as evenly
+            // as the kit's other collapsible headers in their list.
+            .p(Space::Xs)
             .rounded(radius)
             .border_1()
             .border_color(border)

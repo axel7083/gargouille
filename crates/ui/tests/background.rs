@@ -189,3 +189,25 @@ fn a_stop_in_flight_is_a_disabled_button_named_by_the_owner(cx: &mut TestAppCont
     let stopped = cx.read_entity(&session, |session, _| session.stopped.clone());
     assert!(stopped.is_empty(), "a click on it stops nothing twice");
 }
+
+#[gpui_kit::test]
+fn the_headers_hover_band_sits_in_the_card_as_far_from_each_edge(cx: &mut TestAppContext) {
+    let (_, cx) = session(cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let card = window.find("background").bounds();
+        let band = window
+            .find((
+                gpui_kit::ElementId::from((gpui_kit::ElementId::from("background"), "strip")),
+                "band",
+            ))
+            .bounds();
+        let (left, right, top) = (
+            band.left() - card.left(),
+            card.right() - band.right(),
+            band.top() - card.top(),
+        );
+        assert_eq!(left, right, "as far from both sides");
+        assert_eq!(top, left, "and from the top: {band:?} in {card:?}");
+    });
+}

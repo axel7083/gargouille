@@ -853,6 +853,28 @@ fn background_tasks_folded(window: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// Open, the pointer on its header (`background-probe`, a mark over the header that takes no
+/// pointer): its hover band inset in the card as far from each edge.
+fn background_tasks_hover(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(
+            div().relative().child(background(true, None)).child(
+                div()
+                    .id("background-probe")
+                    .map(gpui_kit::TestSupportExt::test_support)
+                    .absolute()
+                    .top(Space::Md)
+                    .left(Width::RowBrief)
+                    .size(Space::Xxs),
+            ),
+        )
+        .into_any_element()
+}
+
 /// Open, a stop in flight: the first task's Stop spins, reads "Stopping…" and is disabled.
 fn background_tasks_stopping(_: &mut Window, _: &mut App) -> AnyElement {
     div()
@@ -1685,6 +1707,12 @@ fn linked_items_long_tip(_: &mut Window, _: &mut App) -> AnyElement {
 /// What a composer's owner says about sending: Send blocked, a message waiting for its session.
 fn composer_sending_stories() -> Vec<Story> {
     vec![
+        Story {
+            component: "BackgroundTasks",
+            name: "background-tasks-hover",
+            size: size(rems(48.), rems(16.)),
+            render: background_tasks_hover,
+        },
         Story {
             component: "SessionSetting",
             name: "conversation-start-settings-disabled",

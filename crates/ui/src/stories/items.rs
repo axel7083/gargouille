@@ -973,8 +973,8 @@ fn conversation_start_settings(window: &mut Window, cx: &mut App) -> AnyElement 
     start_settings("start-settings", Some("podman-desktop/podman-desktop"), window, cx).into_any_element()
 }
 
-/// While the session starts: its settings off, said why in their tooltip (the pointer on the
-/// worktree's).
+/// While the session starts, said in the composer: its settings off, their tooltip their value
+/// and why (the pointer on the worktree's).
 fn conversation_start_settings_disabled(window: &mut Window, cx: &mut App) -> AnyElement {
     const STARTING: &str = "Can't be changed while the session starts";
     let state = window.use_keyed_state("start-disabled-state", cx, |window, cx| {
@@ -983,7 +983,8 @@ fn conversation_start_settings_disabled(window: &mut Window, cx: &mut App) -> An
     crate::ConversationStart::new(
         "start-disabled",
         "Start a new session",
-        Composer::new("start-disabled-composer", &state, "Message to Claude", "Send", "Stop"),
+        Composer::new("start-disabled-composer", &state, "Message to Claude", "Send", "Stop")
+            .status(ComposerStatus::Progress("Starting the session…".into())),
     )
     .settings_label("Session settings")
     .setting(agent_setting().disabled(STARTING))

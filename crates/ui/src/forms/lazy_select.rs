@@ -9,11 +9,11 @@ use gpui_kit::component::searchable_list::{SearchableListChange, SearchableListD
 use gpui_kit::component::select::SelectState;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable as _, FontWeight, Role,
-    SharedString, Subscription, Task, TestSupportExt as _, Window, div,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable as _, FontWeight, SharedString,
+    Subscription, Task, TestSupportExt as _, Window, div,
 };
 
-use super::search_list::{heading_row, waiting_note};
+use super::search_list::{heading_row, waiting_status};
 use crate::tokens::{Space, Typography, TypographyExt as _};
 use crate::{Icon, IconName, IconSize};
 
@@ -168,12 +168,7 @@ impl<D: SearchableListDelegate> SearchableListDelegate for LazyOptions<D> {
 /// The loading row: `text`, muted, after a spinner (still with reduced motion), a status said
 /// to assistive technology as it shows.
 fn loading_row(text: &SharedString) -> impl IntoElement {
-    let id = ElementId::from("loading");
-    waiting_note(&id, text)
-        .id(id)
-        .test_support()
-        .role(Role::Status)
-        .aria_label(text.clone())
+    waiting_status("loading".into(), text)
 }
 
 /// What a lazy select's list shows with no option: the loading row while options come, else

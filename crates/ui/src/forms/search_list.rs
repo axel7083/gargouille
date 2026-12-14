@@ -897,6 +897,16 @@ pub(crate) fn heading_row(id: ElementId, cx: &App) -> Stateful<Div> {
         .pb(Space::Xxs)
 }
 
+/// [`waiting_note`] as a row of its own, `id`, said to assistive technology as it shows: a status
+/// named by `text`.
+pub(crate) fn waiting_status(id: ElementId, text: &SharedString) -> impl IntoElement + Styled + use<> {
+    waiting_note(&id, text)
+        .id(id)
+        .test_support()
+        .role(Role::Status)
+        .aria_label(text.clone())
+}
+
 /// What is waited for, `text` with a spinner before it, muted: its parts' names start with `id`.
 pub(crate) fn waiting_note(id: &ElementId, text: &SharedString) -> Div {
     div()

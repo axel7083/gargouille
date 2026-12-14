@@ -83,6 +83,13 @@ impl Typeahead {
         self
     }
 
+    /// Selects choice `index` among those offered, the last when there are fewer.
+    #[must_use]
+    pub fn selecting(mut self, index: usize) -> Self {
+        self.selected = index.min(self.count.saturating_sub(1));
+        self
+    }
+
     /// How many choices it offers.
     #[must_use]
     pub fn count(&self) -> usize {
@@ -145,6 +152,8 @@ mod tests {
         assert_eq!(typeahead.selected(), Some(2));
         assert!(typeahead.select(1));
         assert_eq!(typeahead.selected(), Some(0));
+        assert_eq!(typeahead.clone().selecting(1).selected(), Some(1));
+        assert_eq!(typeahead.clone().selecting(7).selected(), Some(2), "at most the last");
         let mut none = typeahead.offering(0);
         assert!(!none.select(1));
         assert_eq!(none.selected(), None);

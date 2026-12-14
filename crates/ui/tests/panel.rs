@@ -1,6 +1,8 @@
 //! An item's panel in a window: a group of items is one tab stop the arrows move in, its sections
 //! fold by click and by keyboard, the merged or closed linked items start folded, and the comment
-//! editor mentions people, posts, and takes new people while a comment is typed.
+//! editor mentions people, posts, and takes new people while a comment is typed: it tells its
+//! owner what follows `@`, takes the people found later under a searching row without moving
+//! its selection, and inserts a person's mention.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -12,8 +14,8 @@ use gargouille_ui::{
 };
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
-use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{Context, ElementId, Entity, TestAppContext, Window, div};
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{Context, ElementId, Entity, TestAppContext, VisualTestContext, Window, div};
 
 fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -186,6 +188,8 @@ fn merged_or_closed_linked_items_start_folded(cx: &mut TestAppContext) {
 struct Discussion {
     editor: Entity<CommentEditorState>,
     posted: Vec<String>,
+    /// What the editor told was typed after `@`, in order: `None` once it stopped.
+    asked: Vec<Option<String>>,
 }
 
 impl Render for Discussion {
@@ -212,14 +216,16 @@ fn the_comment_editor_mentions_people_and_posts(cx: &mut TestAppContext) {
         cx.subscribe(
             &editor,
             |discussion: &mut Discussion, _, event: &CommentEditorEvent, _| {
-                let CommentEditorEvent::Submit(text) = event;
-                discussion.posted.push(text.clone());
+                if let CommentEditorEvent::Submit(text) = event {
+                    discussion.posted.push(text.clone());
+                }
             },
         )
         .detach();
         Discussion {
             editor,
             posted: Vec::new(),
+            asked: Vec::new(),
         }
     });
     cx.update(|window, cx| {
@@ -262,6 +268,7 @@ fn the_people_offered_change_while_text_is_typed(cx: &mut TestAppContext) {
             CommentEditorState::new("Leave a comment", window, cx).people(vec![Person::new("grace", "Grace Hopper")])
         }),
         posted: Vec::new(),
+        asked: Vec::new(),
     });
     cx.update(|window, cx| {
         let input = discussion.read(cx).editor.read(cx).input().clone();
@@ -346,6 +353,388 @@ fn the_people_offered_change_while_text_is_typed(cx: &mut TestAppContext) {
     cx.simulate_input("n");
     cx.run_until_parked();
     cx.read(|cx| assert!(discussion.read(cx).editor.read(cx).is_choosing(), "typing offers again"));
+}
+
+/// A discussion whose editor offers `people`, every event it sends kept, its field focused.
+fn discussion(cx: &mut TestAppContext, people: Vec<Person>) -> (Entity<Discussion>, &mut VisualTestContext) {
+    init(cx);
+    let (discussion, cx) = cx.add_window_view(|window, cx| {
+        let editor = cx.new(|cx| CommentEditorState::new("Leave a comment", window, cx).people(people));
+        cx.subscribe(
+            &editor,
+            |discussion: &mut Discussion, _, event: &CommentEditorEvent, _| match event {
+                CommentEditorEvent::Submit(text) => discussion.posted.push(text.clone()),
+                CommentEditorEvent::Mention(query) => discussion.asked.push(query.clone()),
+            },
+        )
+        .detach();
+        Discussion {
+            editor,
+            posted: Vec::new(),
+            asked: Vec::new(),
+        }
+    });
+    cx.update(|window, cx| {
+        let input = discussion.read(cx).editor.read(cx).input().clone();
+        input.update(cx, |input, cx| input.focus(window, cx));
+    });
+    cx.run_until_parked();
+    (discussion, cx)
+}
+
+/// The editor's state, to change as its owner does.
+fn editor_of(discussion: &Entity<Discussion>, cx: &mut VisualTestContext) -> Entity<CommentEditorState> {
+    cx.read(|cx| discussion.read(cx).editor.clone())
+}
+
+/// The choices the list shows, by their accessible names, and the one selected.
+fn offered(cx: &mut VisualTestContext) -> (Vec<String>, Option<String>) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let options = window.find_all_by_role(gpui_kit::Role::ListBoxOption);
+        let names = options
+            .iter()
+            .map(|option| option.label().unwrap_or_default().to_owned())
+            .collect();
+        let selected = options
+            .iter()
+            .find(|option| option.selected() == Some(true))
+            .map(|option| option.label().unwrap_or_default().to_owned());
+        (names, selected)
+    })
+}
+
+/// Whether a status saying `label` is in sight.
+fn status_says(label: &str, cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .find_all_by_role(gpui_kit::Role::Status)
+            .iter()
+            .any(|status| status.label() == Some(label) && status.visible())
+    })
+}
+
+fn value(discussion: &Entity<Discussion>, cx: &mut VisualTestContext) -> String {
+    cx.read(|cx| discussion.read(cx).editor.read(cx).input().read(cx).value().to_string())
+}
+
+#[gpui_kit::test]
+fn the_comment_editor_tells_its_owner_what_follows_at(cx: &mut TestAppContext) {
+    let (discussion, cx) = discussion(cx, vec![Person::new("grace", "Grace Hopper")]);
+    let asked = |cx: &mut VisualTestContext| cx.read(|cx| discussion.read(cx).asked.clone());
+    let some = |text: &str| Some(text.to_owned());
+
+    cx.simulate_input("Hi @gr");
+    cx.run_until_parked();
+    assert_eq!(
+        asked(cx),
+        [some(""), some("g"), some("gr")],
+        "each change of what follows @, once, from the @ alone"
+    );
+
+    // New people offered tell nothing: the text after @ did not change.
+    let editor = editor_of(&discussion, cx);
+    cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_people(vec![Person::new("gregory", "Gregory")], cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(asked(cx).len(), 3);
+
+    gargouille_ui::test_support::press(cx, "escape");
+    cx.run_until_parked();
+    assert_eq!(
+        asked(cx).last(),
+        Some(&None),
+        "Escape closes the list: the owner can stop"
+    );
+    cx.simulate_input("e");
+    cx.run_until_parked();
+    assert_eq!(asked(cx).last(), Some(&some("gre")), "typing again asks again");
+    cx.simulate_input(" and");
+    cx.run_until_parked();
+    assert_eq!(asked(cx)[4..], [some("gre"), None], "a space ends the @, told once");
+    cx.simulate_input(" @");
+    cx.run_until_parked();
+    gargouille_ui::test_support::press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(value(&discussion, cx), "Hi @gre and @gregory ");
+    assert_eq!(asked(cx)[6..], [some(""), None], "picking a person ends the @");
+}
+
+#[gpui_kit::test]
+fn people_found_later_join_the_known_ones_under_a_searching_row(cx: &mut TestAppContext) {
+    let (discussion, cx) = discussion(
+        cx,
+        vec![
+            Person::new("grace", "Grace Hopper"),
+            Person::new("grant", "Grant Imahara"),
+        ],
+    );
+    let editor = editor_of(&discussion, cx);
+    cx.simulate_input("cc @gr");
+    cx.run_until_parked();
+    assert_eq!(offered(cx).0, ["@grace", "@grant"], "the known people at once");
+    assert!(!status_says("Searching…", cx));
+
+    cx.update(|_, cx| editor.update(cx, |editor, cx| editor.searching("gr", "Searching…", cx)));
+    cx.run_until_parked();
+    assert!(status_says("Searching…", cx), "a searching row, said as a status");
+    assert_eq!(offered(cx).0, ["@grace", "@grant"], "the known people stay");
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    assert_eq!(offered(cx).1.as_deref(), Some("@grant"));
+
+    // Results of an earlier text come too late: they are not this @'s.
+    cx.update(|_, cx| editor.update(cx, |editor, cx| editor.found("g", vec![Person::new("gus", "Gus")], cx)));
+    cx.run_until_parked();
+    assert_eq!(offered(cx).0, ["@grace", "@grant"]);
+    assert!(status_says("Searching…", cx), "still searching");
+
+    cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.found(
+                "gr",
+                vec![
+                    Person::new("grant", "Grant Imahara"),
+                    Person::new("gregory", "Gregory House"),
+                ],
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    let (names, selected) = offered(cx);
+    assert_eq!(
+        names,
+        ["@grace", "@grant", "@gregory"],
+        "under the known people, once each"
+    );
+    assert_eq!(selected.as_deref(), Some("@grant"), "the selection stays where it was");
+    assert!(!status_says("Searching…", cx), "the searching row goes");
+
+    // The known people change: the selection follows its person, not its place.
+    cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_people(
+                vec![
+                    Person::new("grant", "Grant Imahara"),
+                    Person::new("grace", "Grace Hopper"),
+                ],
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    let (names, selected) = offered(cx);
+    assert_eq!(names, ["@grant", "@grace", "@gregory"]);
+    assert_eq!(selected.as_deref(), Some("@grant"));
+    cx.simulate_keystrokes("down down");
+    cx.run_until_parked();
+    gargouille_ui::test_support::press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(value(&discussion, cx), "cc @gregory ", "a person found can be picked");
+
+    // A new text forgets what was found for the last one.
+    cx.simulate_input("@gr");
+    cx.run_until_parked();
+    assert_eq!(offered(cx).0, ["@grant", "@grace"]);
+}
+
+#[gpui_kit::test]
+fn a_person_is_inserted_as_their_mention_and_shown_by_name(cx: &mut TestAppContext) {
+    let (discussion, cx) = discussion(cx, Vec::new());
+    let editor = editor_of(&discussion, cx);
+    cx.simulate_input("@ada");
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| editor.read(cx).is_choosing()), "no one known");
+
+    cx.update(|_, cx| editor.update(cx, |editor, cx| editor.searching("ada", "Searching Jira…", cx)));
+    cx.run_until_parked();
+    assert!(
+        cx.read(|cx| editor.read(cx).is_choosing()),
+        "the searching row alone opens the list"
+    );
+    assert!(status_says("Searching Jira…", cx));
+    gargouille_ui::test_support::press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(
+        value(&discussion, cx),
+        "@ada",
+        "Enter with nothing to pick starts no line"
+    );
+    assert!(cx.read(|cx| editor.read(cx).is_choosing()), "and keeps the list");
+
+    // Jira Cloud: no handle anyone reads, a mention by account id.
+    cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.found(
+                "ada",
+                vec![
+                    Person::named("Ada Lovelace", "[~accountid:5b10ac8d82e05b22cc7d4ef5]"),
+                    Person::new("adam", "Adam Smith").mention("[~adam]"),
+                ],
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    let (names, selected) = offered(cx);
+    assert_eq!(
+        names,
+        ["Ada Lovelace", "@adam"],
+        "a name, or a handle, never an account id"
+    );
+    assert_eq!(selected.as_deref(), Some("Ada Lovelace"));
+    gargouille_ui::test_support::press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(
+        value(&discussion, cx),
+        "[~accountid:5b10ac8d82e05b22cc7d4ef5] ",
+        "the person's mention, as the source reads it"
+    );
+    cx.read(|cx| {
+        let input = editor.read(cx).input().read(cx);
+        let shown: Vec<_> = input
+            .tokens()
+            .iter()
+            .map(|span| span.token().label().to_string())
+            .collect();
+        assert_eq!(shown, ["@Ada Lovelace"], "the field shows the person by name");
+    });
+    cx.simulate_input("and @ad");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.found("ad", vec![Person::new("adam", "Adam Smith").mention("[~adam]")], cx);
+        });
+    });
+    cx.run_until_parked();
+    gargouille_ui::test_support::press(cx, "enter");
+    cx.simulate_keystrokes("secondary-enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| discussion.read(cx).posted.clone()),
+        ["[~accountid:5b10ac8d82e05b22cc7d4ef5] and [~adam] "],
+        "posted with the mentions"
+    );
+}
+
+#[gpui_kit::test]
+fn people_found_stay_while_the_text_after_at_grows(cx: &mut TestAppContext) {
+    let (discussion, cx) = discussion(cx, vec![Person::new("grace", "Grace Hopper")]);
+    let editor = editor_of(&discussion, cx);
+    cx.simulate_input("@gr");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.found(
+                "gr",
+                vec![
+                    Person::new("gregory", "Gregory House"),
+                    Person::new("grant", "Grant Imahara"),
+                ],
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    assert_eq!(offered(cx).1.as_deref(), Some("@gregory"));
+
+    // The owner's search for "gre" is on its way: those found for "gr" that still match stay.
+    cx.simulate_input("e");
+    cx.run_until_parked();
+    let (names, selected) = offered(cx);
+    assert_eq!(names, ["@gregory"], "still matching, until the new answer");
+    assert_eq!(selected.as_deref(), Some("@gregory"));
+    cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.found("gre", vec![Person::new("greta", "Greta Garbo")], cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(offered(cx).0, ["@greta"], "the new answer replaces them");
+
+    // A shorter text is another search: nothing kept.
+    cx.simulate_keystrokes("backspace");
+    cx.run_until_parked();
+    assert_eq!(offered(cx).0, ["@grace"]);
+}
+
+#[gpui_kit::test]
+fn the_searching_row_is_outside_the_list_and_its_scroll(cx: &mut TestAppContext) {
+    let many: Vec<Person> = (0..12)
+        .map(|index| Person::new(format!("ada{index}"), format!("Ada {index}")))
+        .collect();
+    let (discussion, cx) = discussion(cx, many.clone());
+    let editor = editor_of(&discussion, cx);
+    cx.simulate_input("@ada");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.found("ada", many[6..].to_vec(), cx);
+            editor.searching("ada", "Searching…", cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(offered(cx).0.len(), 12, "more than the list shows at once");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let lists = window.find_all_by_role(gpui_kit::Role::ListBox);
+        assert_eq!(lists.len(), 1);
+        let list = lists[0].clone();
+        let status = window
+            .find_all_by_role(gpui_kit::Role::Status)
+            .into_iter()
+            .find(|status| status.label() == Some("Searching…"))
+            .expect("the searching row");
+        let list_id = list.path().last().expect("the list's id").clone();
+        assert!(
+            !status.path().contains(&list_id),
+            "a status is no option of the list box"
+        );
+        assert!(
+            status.bounds().top() >= list.bounds().bottom(),
+            "under the choices, in sight however they scroll: {:?} under {:?}",
+            status.bounds(),
+            list.bounds()
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn leaving_the_at_by_the_caret_or_the_field_ends_it(cx: &mut TestAppContext) {
+    let (discussion, cx) = discussion(cx, vec![Person::new("grace", "Grace Hopper")]);
+    // Focus events are told only in the active window.
+    cx.update(|window, _| window.activate_window());
+    let editor = editor_of(&discussion, cx);
+    let asked = |cx: &mut VisualTestContext| cx.read(|cx| discussion.read(cx).asked.clone());
+    cx.simulate_input("cc @gr");
+    cx.run_until_parked();
+    assert!(cx.read(|cx| editor.read(cx).is_choosing()));
+
+    cx.simulate_keystrokes("left left left left");
+    cx.run_until_parked();
+    assert_eq!(asked(cx).last(), Some(&None), "the caret left the @");
+    assert!(!cx.read(|cx| editor.read(cx).is_choosing()), "and its list closed");
+    cx.simulate_keystrokes("end");
+    cx.run_until_parked();
+    assert_eq!(
+        asked(cx).last(),
+        Some(&Some("gr".to_owned())),
+        "back at its end, the @ is looked for again"
+    );
+    assert!(cx.read(|cx| editor.read(cx).is_choosing()));
+
+    // The focus moves on, to the Comment button.
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.run_until_parked();
+    assert_eq!(asked(cx).last(), Some(&None), "leaving the field ends it");
+    assert!(!cx.read(|cx| editor.read(cx).is_choosing()));
 }
 
 struct Row;

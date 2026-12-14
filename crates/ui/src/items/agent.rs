@@ -897,6 +897,11 @@ pub struct Conversation {
 }
 
 impl Conversation {
+    /// The space between two of its rows. What its owner draws in line with them (the rows that
+    /// lead a [`ConversationStart`](crate::ConversationStart) before the conversation takes the column) keeps the same
+    /// pitch with it.
+    pub const ROW_GAP: Space = Space::Md;
+
     /// The conversation whose rows `state` counts, each drawn by `row`; `jump` names the button
     /// back to the latest ("Jump to latest", translated).
     pub fn new<E: IntoElement>(
@@ -1031,7 +1036,7 @@ impl RenderOnce for Conversation {
                         .child(row(index, window, cx))
                 })
                 // One gap of the spacing scale between rows, instead of the kit's.
-                .with_row_style(StyleRefinement::default().px_0().pt_0().pb(Space::Md))
+                .with_row_style(StyleRefinement::default().px_0().pt_0().pb(Self::ROW_GAP))
                 .with_jump_button_label(self.jump)
                 .with_bottom_fade(background)
                 .size_full(),

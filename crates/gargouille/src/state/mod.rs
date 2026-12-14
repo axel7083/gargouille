@@ -488,19 +488,20 @@ impl Bridge {
         })
         .detach();
         self.open_views.insert(id.clone(), model.downgrade());
-        let engine = Arc::clone(&self.engine);
+        // Asked now: the task holds the answer, never the engine (a restart waits for no read).
+        let read = self.engine.round(RoundQuery {
+            view_rows: vec![id],
+            ..RoundQuery::default()
+        });
+        let engine = Arc::downgrade(&self.engine);
         let weak = model.downgrade();
         // One-shot: it ends with its answer, and does nothing once the model is gone.
         #[allow(clippy::disallowed_methods, reason = "one-shot read; the model holds no task")]
         cx.spawn(async move |_, cx| {
-            let asked = RoundQuery {
-                view_rows: vec![id],
-                ..RoundQuery::default()
-            };
-            let read = engine.round(asked).await;
+            let read = read.await;
             let _ = weak.update(cx, |model, cx| match read {
                 Ok(round) => {
-                    if let Some((_, rows)) = round.view_rows.into_iter().next() {
+                    if let (Some(engine), Some((_, rows))) = (engine.upgrade(), round.view_rows.into_iter().next()) {
                         apply_view(&engine, model, round.revision, rows, cx);
                     }
                 }
@@ -531,25 +532,24 @@ impl Bridge {
         });
         self.searches.retain(|search| search.upgrade().is_some());
         self.searches.push(model.downgrade());
-        let engine = Arc::clone(&self.engine);
+        // Asked now: the task holds the answer, never the engine (a restart waits for no read).
+        let read = self.engine.round(RoundQuery {
+            searches: vec![query],
+            ..RoundQuery::default()
+        });
+        let engine = Arc::downgrade(&self.engine);
         let weak = model.downgrade();
         // One-shot: it ends with its answer, and does nothing once the search is gone.
         #[allow(clippy::disallowed_methods, reason = "one-shot read; the search holds no task")]
-        cx.spawn(async move |_, cx| {
-            let asked = RoundQuery {
-                searches: vec![query],
-                ..RoundQuery::default()
-            };
-            match engine.round(asked).await {
-                Ok(round) => {
-                    if let Some(list) = round.searches.into_iter().next() {
-                        let _ = weak.update(cx, |search, cx| {
-                            apply_search(&engine, search, round.revision, &list, cx);
-                        });
-                    }
+        cx.spawn(async move |_, cx| match read.await {
+            Ok(round) => {
+                if let (Some(engine), Some(list)) = (engine.upgrade(), round.searches.into_iter().next()) {
+                    let _ = weak.update(cx, |search, cx| {
+                        apply_search(&engine, search, round.revision, &list, cx);
+                    });
                 }
-                Err(error) => tracing::warn!("cannot search the inbox: {error}"),
             }
+            Err(error) => tracing::warn!("cannot search the inbox: {error}"),
         })
         .detach();
         model
@@ -708,16 +708,19 @@ impl Bridge {
         .detach();
         self.items.insert(key.clone(), model.downgrade());
 
-        let engine = Arc::clone(&self.engine);
+        // Both asked now: the task holds their answers, never the engine, so a restart waits for
+        // no source read (#847). The round reads what is stored; the details read from the source
+        // come back as a change, applied in their own round.
+        let read = self.engine.round(RoundQuery {
+            items: vec![key.clone()],
+            ..RoundQuery::default()
+        });
+        let refreshed = self.engine.refresh_details(key);
         let weak = model.downgrade();
         // One-shot: it ends with its answers, and does nothing once the model is gone.
         #[allow(clippy::disallowed_methods, reason = "one-shot read; the model holds no task")]
         cx.spawn(async move |bridge, cx| {
-            let asked = RoundQuery {
-                items: vec![key.clone()],
-                ..RoundQuery::default()
-            };
-            let read = engine.round(asked).await;
+            let read = read.await;
             let _ = weak.update(cx, |model, cx| match read {
                 Ok(round) => {
                     if let Some((_, view)) = round.items.into_iter().next() {
@@ -727,8 +730,7 @@ impl Bridge {
                 Err(error) => model.set_error(Some(error.to_string().into()), cx),
             });
             // The fresh details arrive as a change, through the bridge: fresh once it is applied.
-            let refreshed = engine.refresh_details(key).await;
-            drop(engine);
+            let refreshed = refreshed.await;
             if let Ok(settled) = bridge.update(cx, |bridge, _| bridge.settled()) {
                 let _ = settled.await;
             }

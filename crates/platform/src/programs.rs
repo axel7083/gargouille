@@ -143,15 +143,14 @@ impl std::fmt::Debug for Programs {
 
 impl Programs {
     /// The user's login shell's (`$SHELL`), resolved on a thread of its own from now on: until it
-    /// is in, this process's `PATH`. Without a shell (Windows), this process's for good.
+    /// is in, this process's `PATH`. Without a `$SHELL`, this process's for good.
     #[cfg(unix)]
     #[must_use]
     pub fn login_shell() -> Self {
         Self::asking_login_shell().unwrap_or_else(|| Self::fixed(ProgramPath::from_env()))
     }
 
-    /// The user's login shell's (`$SHELL`), resolved on a thread of its own from now on: until it
-    /// is in, this process's `PATH`. Without a shell (Windows), this process's for good.
+    /// This process's `PATH` (and `PATHEXT`), for good: there is no login shell to ask.
     #[cfg(not(unix))]
     #[must_use]
     pub fn login_shell() -> Self {
@@ -185,7 +184,8 @@ impl Programs {
         }
     }
 
-    /// Always `path`, which [`Programs::refresh`] keeps: tests give theirs, never the user's.
+    /// Always `path`, which [`Programs::refresh`] keeps: tests give theirs, never the user's; on
+    /// Windows, the process's ([`Programs::login_shell`]).
     #[must_use]
     pub fn fixed(path: ProgramPath) -> Self {
         Self {

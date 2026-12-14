@@ -502,39 +502,87 @@ pub(crate) fn checkout_setting(
     let (icon, value) = checkout_shown(checkout, change);
     let choose = Rc::new(choose);
     SessionSetting::new(id, text("workplace.worktree"), icon, value).menu(move |_, _| {
-        let item = |chosen: Checkout| {
-            let choose = Rc::clone(&choose);
-            move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| choose(chosen, window, cx)
-        };
-        let new = if worktree_possible {
-            MenuItem::new(text("workplace.worktree.new")).description(text("workplace.worktree.new.detail"))
-        } else {
-            // The arrows skip it, and its description isn't heard (#706): the reason is in its
-            // name too.
-            MenuItem::new(text("workplace.worktree.new.impossible"))
-                .description(text("workplace.worktree.new.impossible.detail"))
-                .disabled(true)
-        };
-        let menu = match change {
-            Some(number) => Menu::new().item(
-                MenuItem::new(checkout_shown(Checkout::ChangeHead, Some(number)).1)
-                    .description(text("workplace.worktree.change.detail"))
-                    .checked(checkout == Checkout::ChangeHead)
-                    .on_click(item(Checkout::ChangeHead)),
-            ),
-            None => Menu::new(),
-        };
-        menu.item(
-            new.checked(checkout == Checkout::NewWorktree)
-                .on_click(item(Checkout::NewWorktree)),
-        )
-        .item(
-            MenuItem::new(text("workplace.worktree.local"))
-                .description(text("workplace.worktree.local.detail"))
-                .checked(checkout == Checkout::Local)
-                .on_click(item(Checkout::Local)),
-        )
+        checkout_options(checkout, worktree_possible, change)
+            .into_iter()
+            .fold(Menu::new(), |menu, option| {
+                let choose = Rc::clone(&choose);
+                let chosen = option.checkout;
+                menu.item(
+                    MenuItem::new(option.label)
+                        .description(option.description)
+                        .icon(option.icon)
+                        .checked(option.checked)
+                        .disabled(option.disabled)
+                        .on_click(move |_, window, cx| choose(chosen, window, cx)),
+                )
+            })
     })
+}
+
+/// One option of the worktree setting's menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CheckoutOption {
+    /// What choosing it sets.
+    pub(crate) checkout: Checkout,
+    /// Its name: the reason in it too when it can't be chosen (#706: its description isn't heard
+    /// and the arrows skip it).
+    pub(crate) label: SharedString,
+    /// What it does, on a second line.
+    pub(crate) description: SharedString,
+    /// Its icon: the one its setting shows when it is chosen ([`checkout_shown`]).
+    pub(crate) icon: IconName,
+    /// The one chosen.
+    pub(crate) checked: bool,
+    /// Not to be chosen: a new worktree of a clone of no connection's repository.
+    pub(crate) disabled: bool,
+}
+
+/// The worktree setting's options, `checkout` the one chosen: at the head of the item's
+/// `change` (in its repository), a new worktree (`worktree_possible` false: offered, not to be
+/// chosen), or the clone itself.
+pub(crate) fn checkout_options(
+    checkout: Checkout,
+    worktree_possible: bool,
+    change: Option<u64>,
+) -> Vec<CheckoutOption> {
+    let option = |chosen: Checkout, label: SharedString, description: &str, disabled: bool| CheckoutOption {
+        checkout: chosen,
+        label,
+        description: text(description),
+        icon: checkout_shown(chosen, change).0,
+        checked: checkout == chosen,
+        disabled,
+    };
+    let at_change = change.map(|number| {
+        option(
+            Checkout::ChangeHead,
+            checkout_shown(Checkout::ChangeHead, Some(number)).1,
+            "workplace.worktree.change.detail",
+            false,
+        )
+    });
+    let new = if worktree_possible {
+        option(
+            Checkout::NewWorktree,
+            text("workplace.worktree.new"),
+            "workplace.worktree.new.detail",
+            false,
+        )
+    } else {
+        option(
+            Checkout::NewWorktree,
+            text("workplace.worktree.new.impossible"),
+            "workplace.worktree.new.impossible.detail",
+            true,
+        )
+    };
+    let local = option(
+        Checkout::Local,
+        text("workplace.worktree.local"),
+        "workplace.worktree.local.detail",
+        false,
+    );
+    at_change.into_iter().chain([new, local]).collect()
 }
 
 /// How `checkout` shows (on its setting, in a head): its icon and its words, "At #N" at the
@@ -1328,5 +1376,42 @@ mod tests {
         ));
         let ticket = ItemKey::ticket("jira", "issues.example.com", "KEY-1");
         assert_eq!(item_about(&ticket, Some("jira"), |_| true), ItemAbout::Nothing);
+    }
+
+    #[test]
+    fn each_worktree_option_has_the_icon_its_setting_shows() {
+        let options = checkout_options(Checkout::ChangeHead, true, Some(7));
+        let shown: Vec<_> = options
+            .iter()
+            .map(|option| (option.checkout, option.icon, option.checked, option.disabled))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (Checkout::ChangeHead, IconName::GitPullRequest, true, false),
+                (Checkout::NewWorktree, IconName::GitBranchPlus, false, false),
+                (Checkout::Local, IconName::GitBranch, false, false),
+            ]
+        );
+        for option in &options {
+            assert_eq!(
+                option.icon,
+                checkout_shown(option.checkout, Some(7)).0,
+                "as its setting shows it"
+            );
+        }
+        // No change, no worktree possible: no "At #N", a new worktree offered but not chosen.
+        let options = checkout_options(Checkout::Local, false, None);
+        let shown: Vec<_> = options
+            .iter()
+            .map(|option| (option.checkout, option.icon, option.checked, option.disabled))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (Checkout::NewWorktree, IconName::GitBranchPlus, false, true),
+                (Checkout::Local, IconName::GitBranch, true, false),
+            ]
+        );
     }
 }

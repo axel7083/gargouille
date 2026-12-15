@@ -15,6 +15,7 @@ mod tests;
 
 mod references;
 mod review;
+mod uploads;
 mod writes;
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -228,6 +229,8 @@ impl SourceKind for GitLab {
 pub struct GitLabConnector {
     connection: String,
     host: String,
+    /// The path GitLab is served under on its host (`/gitlab`), or none.
+    root: String,
     read: Arc<dyn Transport>,
     write: Arc<dyn Transport>,
     /// It reads with a token (not public data only, `auth = "none"`).
@@ -295,6 +298,7 @@ impl GitLabConnector {
         Self {
             connection: connection.to_owned(),
             host: host.to_owned(),
+            root: String::new(),
             read,
             write,
             signed_in: true,
@@ -313,6 +317,15 @@ impl GitLabConnector {
         }
     }
 
+    /// The same, GitLab served under `root` on its host (`/gitlab`; its web pages, its uploads).
+    #[must_use]
+    pub fn served_under(self, root: &str) -> Self {
+        Self {
+            root: root.trim_end_matches('/').to_owned(),
+            ..self
+        }
+    }
+
     /// The same, reading public data only (`auth = "none"`): there is no account to ask about.
     #[must_use]
     pub fn without_account(self) -> Self {
@@ -320,6 +333,11 @@ impl GitLabConnector {
             signed_in: false,
             ..self
         }
+    }
+
+    /// Its web site: `https://`, its host, and the path GitLab is served under.
+    fn site(&self) -> String {
+        format!("https://{}{}", self.host, self.root)
     }
 
     async fn username(&self) -> Result<String> {
@@ -335,6 +353,16 @@ impl GitLabConnector {
 impl Connector for GitLabConnector {
     fn picture<'a>(&'a self, url: &'a str, etag: Option<&'a str>) -> Option<BoxFuture<'a, Result<Response>>> {
         gargouille_source::http::picture(self.read.as_ref(), &self.host, url, etag)
+    }
+
+    fn attachment<'a>(&'a self, url: &'a str, max_body: usize) -> Option<BoxFuture<'a, Result<Response>>> {
+        if !gargouille_source::http::on_host(url, &self.host) {
+            return None;
+        }
+        // Through the API, with the token: the web route takes none. Object storage may answer
+        // with a redirect, handed back to be read without it.
+        let path = uploads::api_path(url, &self.site())?;
+        Some(self.read.send(Request::get(path).max_body(max_body).redirect_back()))
     }
 
     fn account(&self) -> BoxFuture<'_, Result<Account>> {
@@ -484,6 +512,21 @@ impl Connector for GitLabConnector {
                 }
                 ItemRef::Ticket(_) => return Err(Error::Unsupported),
             };
+            // Its uploads, written relative to the project, absolute: shown and read as images.
+            let (site, project) = (self.site(), key.path());
+            let sections = sections
+                .into_iter()
+                .map(|section| match section {
+                    Section::Description(text) => Section::Description(uploads::absolute(&text, &site, project)),
+                    Section::Discussion(mut discussion) => {
+                        for comment in &mut discussion.comments {
+                            comment.body = uploads::absolute(&comment.body, &site, project);
+                        }
+                        Section::Discussion(discussion)
+                    }
+                    section => section,
+                })
+                .collect();
             Ok(Fetched::Fresh {
                 value: sections,
                 validator,
@@ -635,8 +678,15 @@ fn connector(connection: &ConnectionConfig, secrets: &dyn Secrets) -> Result<Git
     let apart = read_token != write_token;
     let read = Http::new(&base, read_token)?;
     let write = Http::new(&base, write_token)?;
-    let host = site.split('/').next().unwrap_or(&site).to_owned();
-    let connector = GitLabConnector::new(&connection.id, &host, Arc::new(read), Arc::new(write));
+    let (host, root) = site
+        .split_once('/')
+        .map_or((site.as_str(), ""), |(host, root)| (host, root));
+    let connector =
+        GitLabConnector::new(&connection.id, host, Arc::new(read), Arc::new(write)).served_under(&if root.is_empty() {
+            String::new()
+        } else {
+            format!("/{root}")
+        });
     let connector = if apart {
         connector.write_token_apart()
     } else {

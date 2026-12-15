@@ -670,6 +670,7 @@ fn start_with_programs(
         poll_interval: Duration::from_secs(3600),
         git: crate::GitOptions::new(dir.0.join("data")),
         avatars: dir.0.join("avatars"),
+        images: dir.0.join("images"),
         pictures: Arc::new(Pictures(Arc::clone(&script.pictures))),
         programs,
     })

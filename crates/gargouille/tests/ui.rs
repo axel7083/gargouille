@@ -955,6 +955,7 @@ fn setup_full(
         vault: Arc::new(FakeVault::default()),
         llm: Arc::new(FakeLlm::default()),
         avatars: dir.0.join("avatars"),
+        images: dir.0.join("images"),
         pictures: Arc::new(FakePictures(Arc::clone(fake))),
         poll_interval: Duration::from_secs(3600),
         git_environment,
@@ -19336,6 +19337,67 @@ fn an_items_head_shows_its_authors_picture_once_kept(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| {
         !paints_initials(window, child_of("item-header", "author-avatar"))
     });
+}
+
+/// The images in an item's description and comments draw once the engine read them, their alt
+/// text until then; one that can't be had stays its alt text (#936).
+#[gpui_kit::test]
+fn an_items_description_and_comments_draw_their_images_once_read(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(vec![
+        Section::Description("It overflows:\n\n![The overflowing button](https://images.example.com/shot.png)".into()),
+        Section::Discussion(Discussion {
+            comments: vec![gargouille_model::Comment {
+                id: "201".into(),
+                author: "grace".into(),
+                author_is_bot: false,
+                body: "Same here: ![Grace's screenshot](https://images.example.com/mine.png)\n\n\
+                       ![A missing one](https://images.example.com/gone.png)"
+                    .into(),
+                at: Timestamp(1000),
+                avatar: None,
+                review: None,
+            }],
+            total: Some(1),
+        }),
+    ]);
+    {
+        let mut pictures = fake.pictures.lock().unwrap();
+        pictures.insert("https://images.example.com/shot.png".into(), PICTURE.to_vec());
+        pictures.insert("https://images.example.com/mine.png".into(), PICTURE.to_vec());
+    }
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    // An image drawn is its link, named by its alt text, the words no longer painted.
+    let drawn = |window: &mut gpui_kit::Window, name: &str| {
+        let painted = painted_texts(window);
+        window
+            .find_all_by_role(Role::Link)
+            .iter()
+            .any(|link| link.label() == Some(name))
+            && !painted.iter().any(|text| text == name)
+    };
+    wait_until(cx, window, move |window, _| {
+        drawn(window, "The overflowing button") && drawn(window, "Grace's screenshot")
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            painted_texts(window).iter().any(|text| text == "A missing one"),
+            "an image that can't be had is its alt text"
+        );
+    })
+    .unwrap();
+}
+
+/// The texts painted in `window`.
+fn painted_texts(window: &gpui_kit::Window) -> Vec<String> {
+    gpui_kit::base::test_support::texts(window)
+        .iter()
+        .map(|text| text.text().to_owned())
+        .collect()
 }
 
 /// An item's row in the inbox and in a view shows its author's picture once kept, read after

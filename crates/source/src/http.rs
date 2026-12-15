@@ -32,6 +32,10 @@ pub struct Request {
     /// What its body may weigh, at most (bytes): a larger one is an error, and is not read
     /// further than that. Unbounded when `None`.
     pub max_body: Option<usize>,
+    /// A redirect the client does not follow (to another origin, where the credentials never
+    /// go) is answered as is, its `Location` made absolute ([`Response::redirect`]), in place of
+    /// an error: for a caller that follows it without credentials.
+    pub redirect_back: bool,
 }
 
 /// An HTTP method.
@@ -68,6 +72,7 @@ impl Request {
             headers: Vec::new(),
             timeout: None,
             max_body: None,
+            redirect_back: false,
         }
     }
 
@@ -106,6 +111,14 @@ impl Request {
         self
     }
 
+    /// Answers a redirect the client does not follow (another origin) as is, in place of an
+    /// error ([`Request::redirect_back`]).
+    #[must_use]
+    pub fn redirect_back(mut self) -> Self {
+        self.redirect_back = true;
+        self
+    }
+
     /// Sets a JSON body.
     #[must_use]
     pub fn json(mut self, body: serde_json::Value) -> Self {
@@ -114,7 +127,8 @@ impl Request {
     }
 }
 
-/// A successful (2xx or 304) response, with what the engine and kinds need from its headers.
+/// A successful (2xx or 304) response, or a redirect handed back ([`Request::redirect_back`]),
+/// with what the engine and kinds need from its headers.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Response {
     /// The status code.
@@ -130,6 +144,15 @@ impl Response {
     #[must_use]
     pub fn not_modified(&self) -> bool {
         self.status == 304
+    }
+
+    /// Where it redirects to, as an absolute URL: a redirect handed back
+    /// ([`Request::redirect_back`]), to follow without credentials. `None` for any other answer.
+    #[must_use]
+    pub fn redirect(&self) -> Option<&str> {
+        ((300..400).contains(&self.status) && self.status != 304)
+            .then(|| self.header("location"))
+            .flatten()
     }
 
     /// The value of header `name` (lower case).
@@ -585,6 +608,21 @@ impl Http {
             .await
             .map_err(|error| Error::Unreachable(error.without_url().to_string()))?;
         let status = response.status().as_u16();
+        if response.status().is_redirection() && status != 304 && request.redirect_back {
+            // Where it points, made absolute against the URL that answered: the caller follows
+            // it, without the credentials.
+            return response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|location| location.to_str().ok())
+                .and_then(|location| response.url().join(location).ok())
+                .map(|location| Response {
+                    status,
+                    headers: vec![("location".to_owned(), location.to_string())],
+                    body: Vec::new(),
+                })
+                .ok_or_else(|| Error::Other(format!("HTTP {status}: a redirect without a valid Location")));
+        }
         if response.status().is_redirection() && status != 304 {
             // The redirect policy stopped: another origin, or too many hops. Where it pointed is
             // left out of the message.
@@ -1294,6 +1332,49 @@ mod tests {
                 elsewhere.heads()
             );
         }
+    }
+
+    #[test]
+    fn a_redirect_to_another_host_is_handed_back_when_asked_unfollowed() {
+        for (authorization, _) in credentials() {
+            let elsewhere = Server::start("127.0.0.1", |_| reply("200 OK", &[], "stolen"));
+            let target = format!("{}/signed?jwt=x", elsewhere.origin);
+            let api = Server::start("127.0.0.1", move |_| {
+                reply("302 Found", &[("location", target.as_str())], "")
+            });
+            let http = client(&api, authorization);
+
+            let answer = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(http.send(Request::get("/file").redirect_back()))
+                .unwrap();
+            assert_eq!(answer.status, 302);
+            assert_eq!(
+                answer.redirect(),
+                Some(format!("{}/signed?jwt=x", elsewhere.origin).as_str())
+            );
+            assert!(elsewhere.heads().is_empty(), "the client never goes there itself");
+        }
+    }
+
+    #[test]
+    fn a_relative_redirect_handed_back_is_made_absolute() {
+        let api = Server::start("127.0.0.1", |path| match path {
+            // Followed: within the origin.
+            "/a" => reply("302 Found", &[("location", "/b")], ""),
+            _ => reply("200 OK", &[], "here"),
+        });
+        let http = client(&api, Authorization::Bearer("s3cret".into()));
+        let answer = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(http.send(Request::get("/a").redirect_back()))
+            .unwrap();
+        assert_eq!(answer.body, b"here", "a redirect within the origin is followed as ever");
+        assert_eq!(answer.redirect(), None);
     }
 
     #[test]

@@ -1998,6 +1998,7 @@ impl Render for ItemPanel {
                         Some(editor),
                         sections::DiscussionActions::default(),
                         None,
+                        None,
                     )
                 });
                 div()

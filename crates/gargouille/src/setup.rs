@@ -111,6 +111,8 @@ pub struct Setup {
     pub llm: Arc<dyn Connect>,
     /// Where people's pictures are kept: the cache directory's `avatars`.
     pub avatars: PathBuf,
+    /// Where the images in the text shown are kept: the cache directory's `images`.
+    pub images: PathBuf,
     /// How people's pictures off every connection's host are read (without credentials): HTTP
     /// for the user, a fake in tests.
     pub pictures: Arc<dyn Fetch>,
@@ -170,6 +172,7 @@ impl Setup {
             vault: Arc::new(Keychain::new(&app)),
             llm: Arc::new(HttpConnect),
             avatars: paths.cache().join("avatars"),
+            images: paths.cache().join("images"),
             pictures: Arc::new(HttpFetch::default()),
             poll_interval: Duration::from_secs(60),
             git_environment: Vec::new(),
@@ -207,6 +210,7 @@ impl Setup {
                 ..GitOptions::new(data)
             },
             avatars: self.avatars.clone(),
+            images: self.images.clone(),
             pictures: Arc::clone(&self.pictures),
             programs: self.programs.clone(),
         })?;

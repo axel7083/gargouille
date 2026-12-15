@@ -30,6 +30,13 @@ fn at_base(pixels: f32) -> Rems {
     rems(pixels / BASE)
 }
 
+/// A size the content gives in CSS pixels, not the design (an image's own, an `<img>`'s
+/// `width`), in rems: it scales with the interface as a browser's zoom scales a page.
+#[must_use]
+pub fn content_pixels(pixels: f32) -> Rems {
+    at_base(pixels)
+}
+
 /// Space between and around things: padding, gaps, margins. gpui-kit's spacing scale, in pixels
 /// at the base: 2, 4, 8, 12, 16, 24, 32.
 ///

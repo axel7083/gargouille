@@ -103,6 +103,18 @@ pub(super) fn stories() -> Vec<Story> {
             render: markdown_table_margin,
         },
         Story {
+            component: "Markdown",
+            name: "markdown-images",
+            size: size(rems(56.), rems(40.)),
+            render: markdown_images,
+        },
+        Story {
+            component: "Markdown",
+            name: "markdown-images-margin",
+            size: size(rems(30.), rems(26.)),
+            render: markdown_images_margin,
+        },
+        Story {
             component: "Label",
             name: "labels",
             size: size(rems(24.), rems(9.)),
@@ -638,6 +650,77 @@ fn markdown_table_margin(_: &mut Window, cx: &mut App) -> AnyElement {
         .gap(Space::Lg)
         .child(Markdown::new("wide-table", WIDE_TABLE))
         .child(Markdown::new("margin-table", GITLAB_PIPELINE_TASKS))
+        .into_any_element()
+}
+
+/// The images of the stories: the sample screenshot (192 × 128), decoded once; an address
+/// ending in `loading` loads for ever, one ending in `missing` fails. Nothing is fetched.
+#[derive(Default)]
+struct SampleImages {
+    shot: std::sync::Mutex<Option<std::sync::Arc<gpui_kit::RenderImage>>>,
+}
+
+impl crate::ImageLoader for SampleImages {
+    fn image(&self, url: &gpui_kit::SharedUri, _: &mut Window, cx: &mut App) -> crate::ImageLoad {
+        if url.ends_with("loading") {
+            return crate::ImageLoad::Loading;
+        }
+        if url.ends_with("missing") {
+            return crate::ImageLoad::Failed;
+        }
+        let mut shot = self.shot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let image = shot.get_or_insert_with(|| {
+            gpui_kit::Image::from_bytes(
+                gpui_kit::ImageFormat::Png,
+                include_bytes!("../../assets/samples/screenshot.png").to_vec(),
+            )
+            .to_image_data(cx.svg_renderer())
+            .expect("the sample screenshot")
+        });
+        crate::ImageLoad::Loaded(image.clone())
+    }
+
+    fn open(&self, _: &gpui_kit::SharedUri, _: &mut Window, _: &mut App) {}
+}
+
+/// Images as a forge's text holds them: an attachment written in HTML with its width, one in
+/// Markdown alone on its line, a badge among words, one still loading in the room its author
+/// gave, one still loading without, and one that can't be had.
+const IMAGES: &str = r#"The search field's clear button overflows the panel at 125% scaling:
+
+<img width="288" alt="The clear button past the panel's edge" src="https://github.com/user-attachments/assets/clear-button" />
+
+The same panel at 100%, where it fits, and the build ![build passing](https://ci.example.com/badge.svg) as a badge among the words:
+![The panel at 100%](https://github.com/user-attachments/assets/panel-100)
+
+<img width="240" height="96" alt="The panel at 150%, loading" src="https://github.com/user-attachments/assets/loading" />
+
+![A recording of the overflow, loading](https://github.com/user-attachments/assets/recording-loading) and ![A recording that can't be had](https://github.com/user-attachments/assets/missing)
+"#;
+
+/// A text's images in their states, in a reading column.
+fn markdown_images(_: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    div()
+        .w(Width::Reading)
+        .child(Markdown::new("images", IMAGES).images(std::sync::Arc::new(SampleImages::default())))
+        .into_any_element()
+}
+
+/// An attachment as GitHub writes it, far wider than the margin (#908's own): it fits the
+/// margin, its aspect kept.
+const WIDE_IMAGE: &str = r#"Today an HTML image shows as raw text:
+
+<img width="1263" height="544" alt="An image tag shown as its text" src="https://github.com/user-attachments/assets/70356783-b055-466b-9ba7-3d0d759e6758" />
+
+And a Markdown image as its alt link."#;
+
+/// A wide image in a margin.
+fn markdown_images_margin(_: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    div()
+        .w(Width::Margin)
+        .child(Markdown::new("images-margin", WIDE_IMAGE).images(std::sync::Arc::new(SampleImages::default())))
         .into_any_element()
 }
 

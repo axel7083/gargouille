@@ -175,6 +175,11 @@ required-features = ["test-support"]
 name = "display"
 required-features = ["test-support"]
 
+# A Markdown's images, through a fake loader, in a window.
+[[test]]
+name = "markdown_images"
+required-features = ["test-support"]
+
 [[test]]
 name = "forms"
 required-features = ["test-support"]

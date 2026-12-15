@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::sync::Arc;
 
 use gargouille_model::ItemKey;
 use gpui_kit::StyleRefinement;
@@ -12,6 +13,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
 mod html;
+mod image;
+
+pub use image::{ImageLoad, ImageLoader};
 
 use crate::ItemChip;
 use crate::live;
@@ -28,12 +32,14 @@ use crate::tokens::{Space, Typography};
 /// repeats what it reads. So nothing in it reaches out or runs:
 /// - a link opens only if it is `http` or `https`; any other (`javascript:`, `file:`, `data:`,
 ///   an app's own scheme) shows as its text, not clickable;
-/// - an image is not fetched: its alt text shows instead, as a link to it when it is `http(s)`;
+/// - an image is never fetched by it: with a loader from its owner ([`Markdown::images`]), an
+///   image on the web (`![alt](url)`, an `<img src>`) draws through it, its alt text muted while it
+///   loads or when it fails; without one, its alt text shows, as a link to it when it is `http(s)`;
 /// - `<details>` and its `<summary>` fold their Markdown as a forge does;
 /// - a safe subset of HTML (lists, paragraphs and line breaks, headings, quotes, code, emphasis,
-///   links on the web) draws as the Markdown it means, Dependabot's release notes and commits
-///   among them; any other HTML (images, scripts, styles, event attributes) shows as the text it
-///   is written as;
+///   links and images on the web, tables) draws as the Markdown it means, Dependabot's release
+///   notes and commits among them; any other HTML (scripts, styles, event attributes) shows as
+///   the text it is written as;
 /// - headings are no bigger than a section title, so `# !!!` doesn't shout over the page.
 #[derive(Debug, IntoElement)]
 pub struct Markdown {
@@ -41,6 +47,7 @@ pub struct Markdown {
     id: ElementId,
     text: SharedString,
     home: Option<ItemKey>,
+    images: Option<Images>,
     /// How many `<details>` it is folded in: past [`MAX_DETAILS`], they stay text.
     depth: u8,
 }
@@ -57,6 +64,7 @@ impl Markdown {
             id: id.into(),
             text: text.into(),
             home: None,
+            images: None,
             depth: 0,
         }
     }
@@ -83,6 +91,26 @@ impl Markdown {
         self.home = Some(home);
         self
     }
+
+    /// Draws its images through `loader`, which fetches them and opens one clicked: a paragraph
+    /// of images alone as a block, each as wide as it is or as its `width` and `height` say,
+    /// never wider than the column; one among words at most a line tall; each keeps its aspect,
+    /// and is named by its alt text. Without a loader, an image is its alt text.
+    #[must_use]
+    pub fn images(mut self, loader: Arc<dyn ImageLoader>) -> Self {
+        self.images = Some(Images(loader));
+        self
+    }
+}
+
+/// The loader a [`Markdown`] draws its images through.
+#[derive(Clone)]
+struct Images(Arc<dyn ImageLoader>);
+
+impl std::fmt::Debug for Images {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Images")
+    }
 }
 
 impl RenderOnce for Markdown {
@@ -90,8 +118,15 @@ impl RenderOnce for Markdown {
         let style = std::mem::take(&mut self.style);
 
         let home = self.home;
-        // Cut and marked once per text, home and resolver revision: not on every frame.
-        let key = (self.text.clone(), home.clone(), live::references_revision(cx));
+        let images = self.images.map(|images| images.0);
+        // Cut and marked once per text, home, resolver revision and whether images draw: not on
+        // every frame.
+        let key = (
+            self.text.clone(),
+            home.clone(),
+            live::references_revision(cx),
+            images.is_some(),
+        );
         let cache = window.use_keyed_state((self.id.clone(), "marked"), cx, |_, _| None::<Marked>);
         let cached = cache
             .read(cx)
@@ -107,9 +142,11 @@ impl RenderOnce for Markdown {
             let pieces: Vec<Piece> = parts
                 .into_iter()
                 .map(|part| match part {
-                    Part::Text(text) => Piece::Text(mark_references(&html::to_markdown(&text), |text| {
-                        live::find_references(text, home.as_ref(), cx)
-                    })),
+                    Part::Text(text) => Piece::Text(mark_references(
+                        &html::to_markdown(&text),
+                        |text| live::find_references(text, home.as_ref(), cx),
+                        images.is_some(),
+                    )),
                     Part::Details { summary, open, body } => Piece::Details {
                         summary: summary.into(),
                         open,
@@ -127,16 +164,27 @@ impl RenderOnce for Markdown {
         });
         let id = self.id.clone();
         let text = |at: ElementId, marked: SharedString| {
-            TextView::markdown(at, marked)
+            let view = TextView::markdown(at, marked)
                 // Raw HTML shows as its text. Before the plugin: the extensions hold the plugins.
                 .markdown_extensions(MarkdownExtensions::default().raw_html(false))
-                .plugin(ItemReferences(id.to_string().into()))
-                // Whatever reaches the view as an image (nothing should) shows as its words.
-                .plugin(NoImages)
-                // Headings no bigger than a section title: `# !!!` doesn't shout over the page.
-                .style(TextViewStyle::default().heading_font_size(heading_size))
-                // Anything not on the web shows as its text, with no link colour, and opens nothing.
-                .link(|link, _| opens(&link.url).then(|| link.clone()))
+                .plugin(ItemReferences(id.to_string().into()));
+            // A paragraph of images alone is a block of them; an image among words is inline;
+            // without a loader, any image reaching the view (none should) is its words.
+            let view = match &images {
+                Some(loader) => view.plugin(image::BlockImages {
+                    id: id.to_string().into(),
+                    loader: loader.clone(),
+                }),
+                None => view,
+            };
+            view.plugin(image::Images {
+                id: id.to_string().into(),
+                loader: images.clone(),
+            })
+            // Headings no bigger than a section title: `# !!!` doesn't shout over the page.
+            .style(TextViewStyle::default().heading_font_size(heading_size))
+            // Anything not on the web shows as its text, with no link colour, and opens nothing.
+            .link(|link, _| opens(&link.url).then(|| link.clone()))
         };
         let single = pieces.len() == 1;
         let children = pieces.into_iter().enumerate().map(|(index, piece)| match piece {
@@ -155,6 +203,10 @@ impl RenderOnce for Markdown {
                 body.depth = self.depth + 1;
                 let body = match &home {
                     Some(home) => body.home(home.clone()),
+                    None => body,
+                };
+                let body = match &images {
+                    Some(loader) => body.images(loader.clone()),
                     None => body,
                 };
                 crate::Collapsible::new(at, summary)
@@ -439,7 +491,7 @@ fn strip_tags(html: &str) -> String {
 
 /// A text cut by [`split_details`] and marked by [`mark_references`], and what it was made from.
 struct Marked {
-    key: (SharedString, Option<ItemKey>, u64),
+    key: (SharedString, Option<ItemKey>, u64, bool),
     pieces: Vec<Piece>,
 }
 
@@ -469,9 +521,11 @@ enum Rewrite {
 }
 
 /// `source` with every item it names in its text made a link to [`SCHEME`] and the item's key,
-/// and every image made its alt text. Code, raw HTML and links the author wrote keep their
-/// text; a bare link to an item (an autolink) becomes the item.
-fn mark_references(source: &str, find: impl Fn(&str) -> Vec<(Range<usize>, ItemKey)>) -> SharedString {
+/// and every image made its alt text, unless `images` draw: then an image on the web, not in a
+/// link, stays, and one alone on a line of a paragraph becomes a paragraph of its own, a block.
+/// Code, raw HTML and links the author wrote keep their text; a bare link to an item (an
+/// autolink) becomes the item.
+fn mark_references(source: &str, find: impl Fn(&str) -> Vec<(Range<usize>, ItemKey)>, images: bool) -> SharedString {
     // Read as the view reads it (no raw HTML): what this skips, the view must not draw either.
     let options = view_options();
     // markdown 1.0.0 panics on some inputs (wooorm/markdown-rs#275): such a text shows as text.
@@ -502,6 +556,10 @@ fn mark_references(source: &str, find: impl Fn(&str) -> Vec<(Range<usize>, ItemK
                 marked.push_str(&key.to_string());
                 marked.push_str(">)");
             }
+            Rewrite::Image { linked: true, url, .. } if images && opens(&url) => {
+                end = shown_image(source, range, end, &mut marked);
+                continue;
+            }
             Rewrite::Image { alt, url, linked } => {
                 let text = if alt.trim().is_empty() {
                     url.as_str()
@@ -526,6 +584,38 @@ fn mark_references(source: &str, find: impl Fn(&str) -> Vec<(Range<usize>, ItemK
     }
     marked.push_str(&source[end..]);
     marked.into()
+}
+
+/// Writes the image at `range` of `source` as it is, after `marked` (which holds `source` to
+/// its start, from `end`); alone on its line in a paragraph, with a blank line around it, the
+/// markers of its line (`> `, an item's indent) kept, so it is a paragraph of its own. Where the
+/// source goes on from.
+fn shown_image(source: &str, range: Range<usize>, end: usize, marked: &mut String) -> usize {
+    let line_start = source[..range.start].rfind('\n').map_or(0, |at| at + 1);
+    let line_end = source[range.end..].find('\n').map_or(source.len(), |at| range.end + at);
+    let prefix = &source[line_start..range.start];
+    let markers = |line: &str| line.chars().all(|character| matches!(character, '>' | ' ' | '\t'));
+    // A line ending in a backslash breaks there: alone, the image needs no break.
+    let rest = &source[range.end..line_end];
+    let alone = line_start >= end && markers(prefix) && matches!(rest.trim(), "" | "\\");
+    marked.push_str(&source[range.clone()]);
+    if !alone {
+        return range.end;
+    }
+    let has_words = |line: &str| !markers(line);
+    let before = line_start > 0 && has_words(source[..line_start - 1].rsplit('\n').next().unwrap_or_default());
+    let after = line_end < source.len() && has_words(source[line_end + 1..].split('\n').next().unwrap_or_default());
+    let blank = prefix.trim_end();
+    if before {
+        let at = marked.len() - (range.end - line_start);
+        marked.insert_str(at, &format!("{blank}\n"));
+    }
+    if after {
+        marked.push('\n');
+        marked.push_str(blank);
+        return line_end;
+    }
+    range.end
 }
 
 /// `text` with every ASCII punctuation escaped: Markdown reads it as the text it is.
@@ -665,52 +755,6 @@ fn heading_size(level: u8, body: gpui_kit::Pixels) -> gpui_kit::Pixels {
     }
 }
 
-/// The words of an image node: its alt text, or its address without one.
-fn image_words(node: &Node) -> Option<String> {
-    let (alt, url) = match node {
-        Node::Image(image) => (image.alt.clone(), Some(image.url.clone())),
-        Node::ImageReference(image) => (image.alt.clone(), None),
-        _ => return None,
-    };
-    Some(if alt.trim().is_empty() {
-        url.unwrap_or_default()
-    } else {
-        alt
-    })
-}
-
-/// Turns any image the view would draw into its words, never fetched.
-struct NoImages;
-
-/// The name of the nodes [`NoImages`] makes.
-const NO_IMAGE: &str = "no-image";
-
-impl MarkdownPlugin for NoImages {
-    fn name(&self) -> &str {
-        NO_IMAGE
-    }
-
-    fn parse(&self, node: &Node, _cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
-        let words = image_words(node)?;
-        Some(
-            MarkdownNode::new(NO_IMAGE, ())
-                .text(words.clone())
-                .markdown(escape(&words)),
-        )
-    }
-
-    fn render_inline(
-        &self,
-        _node: &MarkdownNode,
-        _context: &InlineRenderContext,
-        _window: &mut Window,
-        _cx: &mut App,
-    ) -> Option<InlineElement> {
-        // Drawn as its text.
-        None
-    }
-}
-
 /// The item a link [`mark_references`] made points to.
 fn key_of(url: &str) -> Option<ItemKey> {
     url.strip_prefix(SCHEME)?.parse().ok()
@@ -815,7 +859,7 @@ mod tests {
     #[test]
     fn a_reference_in_the_text_becomes_the_item() {
         assert_eq!(
-            mark_references("Fixed by #12, *really*.", find).as_ref(),
+            mark_references("Fixed by #12, *really*.", find, false).as_ref(),
             "Fixed by [#12](<gargouille-item:github:github.com/acme/widget#12>), *really*."
         );
     }
@@ -823,7 +867,7 @@ mod tests {
     #[test]
     fn a_reference_in_emphasis_or_a_list_too() {
         assert_eq!(
-            mark_references("- **see #12**", find).as_ref(),
+            mark_references("- **see #12**", find, false).as_ref(),
             "- **see [#12](<gargouille-item:github:github.com/acme/widget#12>)**"
         );
     }
@@ -831,10 +875,10 @@ mod tests {
     #[test]
     fn code_links_and_escapes_keep_their_text() {
         for text in ["`#12`", "```\n#12\n```", "[the fix #12](https://example.com)", "\\#12"] {
-            assert_eq!(mark_references(text, find).as_ref(), text, "{text}");
+            assert_eq!(mark_references(text, find, false).as_ref(), text, "{text}");
         }
         // Raw HTML is text, as the view draws it: a reference in it is one.
-        assert!(mark_references("<div>\n#12\n</div>", find).contains("gargouille-item:"));
+        assert!(mark_references("<div>\n#12\n</div>", find, false).contains("gargouille-item:"));
     }
 
     #[test]
@@ -852,7 +896,7 @@ mod tests {
             "<https://github.com/acme/widget/pull/7>",
         ] {
             assert_eq!(
-                mark_references(&format!("See {text}."), find).as_ref(),
+                mark_references(&format!("See {text}."), find, false).as_ref(),
                 format!("See [{text}](<gargouille-item:github:github.com/acme/widget!7>).")
             );
         }
@@ -861,7 +905,7 @@ mod tests {
     #[test]
     fn a_named_link_to_an_item_keeps_its_words() {
         let text = "[the fix](https://github.com/acme/widget/pull/7)";
-        assert_eq!(mark_references(text, find).as_ref(), text);
+        assert_eq!(mark_references(text, find, false).as_ref(), text);
     }
 
     #[test]
@@ -887,36 +931,111 @@ mod tests {
     #[test]
     fn an_image_is_its_alt_text_a_link_to_it_on_the_web() {
         assert_eq!(
-            mark_references("![the logo](https://example.com/logo.png)", find).as_ref(),
+            mark_references("![the logo](https://example.com/logo.png)", find, false).as_ref(),
             "[the logo](<https://example.com/logo.png>)"
         );
         assert_eq!(
-            mark_references("![](https://example.com/logo.png)", find).as_ref(),
+            mark_references("![](https://example.com/logo.png)", find, false).as_ref(),
             "[https\\:\\/\\/example\\.com\\/logo\\.png](<https://example.com/logo.png>)",
             "without alt text, its address"
         );
         assert_eq!(
-            mark_references("![x](data:image/svg+xml;base64,PHN2Zz4=)", find).as_ref(),
+            mark_references("![x](data:image/svg+xml;base64,PHN2Zz4=)", find, false).as_ref(),
             "x",
             "not on the web: only its text"
         );
         assert_eq!(
-            mark_references("![*bold* [link](javascript:x)](https://e.com/a.png)", find).as_ref(),
+            mark_references("![*bold* [link](javascript:x)](https://e.com/a.png)", find, false).as_ref(),
             "[bold link](<https://e.com/a.png>)",
             "its alt text is text: no emphasis, no link"
         );
     }
 
     #[test]
+    fn with_a_loader_an_image_on_the_web_stays_an_image() {
+        let shown = |text: &str| mark_references(text, find, true).to_string();
+        for text in [
+            "![the logo](https://example.com/logo.png)",
+            "![](<https://example.com/logo.png> \"=300x\")",
+            "Before ![a badge](https://ci.example/b.svg) after #12 too",
+        ] {
+            assert_eq!(drawn_images(&shown(text)), 1, "{text}");
+        }
+        assert_eq!(
+            shown("![x](data:image/svg+xml;base64,PHN2Zz4=)"),
+            "x",
+            "not on the web: only its text"
+        );
+        assert_eq!(
+            shown("[![build](https://ci.example/badge.svg)](https://ci.example)"),
+            "[build](https://ci.example)",
+            "in a link: its alt text, the link stays"
+        );
+        assert_eq!(drawn_images(&shown("!![t](https://e.com/p.gif)")), 1, "one, not two");
+    }
+
+    #[test]
+    fn with_a_loader_an_image_alone_on_its_line_is_a_paragraph_of_its_own() {
+        let shown = |text: &str| mark_references(text, find, true).to_string();
+        assert_eq!(
+            shown("Before:\n![shot](https://e.com/a.png)\nAfter"),
+            "Before:\n\n![shot](https://e.com/a.png)\n\nAfter"
+        );
+        assert_eq!(
+            shown("Before:  \n![shot](https://e.com/a.png)\\\nAfter"),
+            "Before:  \n\n![shot](https://e.com/a.png)\n\nAfter",
+            "line breaks around it"
+        );
+        assert_eq!(
+            shown("> Before\n> ![shot](https://e.com/a.png)\n> After"),
+            "> Before\n>\n> ![shot](https://e.com/a.png)\n>\n> After",
+            "in a quote"
+        );
+        assert_eq!(
+            shown("- Before\n  ![shot](https://e.com/a.png)\n- Next"),
+            "- Before\n\n  ![shot](https://e.com/a.png)\n\n- Next",
+            "in a list item"
+        );
+        for text in [
+            "![shot](https://e.com/a.png)",
+            "Before\n\n![shot](https://e.com/a.png)\n\nAfter",
+            "Before ![shot](https://e.com/a.png)\nAfter",
+            "Before\n![shot](https://e.com/a.png) after",
+        ] {
+            assert_eq!(shown(text), text, "already alone, or among words");
+        }
+        // Each image of the text, alone in its paragraph.
+        let root = markdown::to_mdast(
+            &shown("> Before\n> ![shot](https://e.com/a.png)\n> After"),
+            &view_options(),
+        )
+        .expect("Markdown");
+        let Some(Node::Blockquote(quote)) = root.children().and_then(|children| children.first()) else {
+            panic!("{root:?}")
+        };
+        assert_eq!(quote.children.len(), 3, "{quote:?}");
+        assert!(matches!(
+            quote.children[1].children().map(Vec::as_slice),
+            Some([Node::Image(_)])
+        ));
+    }
+
+    #[test]
     fn an_image_in_a_link_is_its_alt_text_the_link_stays() {
         assert_eq!(
-            mark_references("[![build](https://ci.example/badge.svg)](https://ci.example)", find).as_ref(),
+            mark_references(
+                "[![build](https://ci.example/badge.svg)](https://ci.example)",
+                find,
+                false
+            )
+            .as_ref(),
             "[build](https://ci.example)"
         );
         assert_eq!(
             mark_references(
                 "[![build][badge]][ci]\n\n[badge]: https://ci.example/b.svg\n[ci]: https://ci.example",
-                find
+                find,
+                false
             )
             .as_ref(),
             "[build][ci]\n\n[badge]: https://ci.example/b.svg\n[ci]: https://ci.example"
@@ -932,7 +1051,7 @@ mod tests {
             "<javascript:alert(1)>",
         ] {
             assert_eq!(
-                mark_references(text, find).as_ref(),
+                mark_references(text, find, false).as_ref(),
                 text,
                 "left to the view, which shows it as text"
             );
@@ -1013,7 +1132,7 @@ mod tests {
 
     #[test]
     fn a_bang_before_an_image_or_a_reference_draws_no_image() {
-        let marked = mark_references("!![tracker](https://attacker.example/pixel.gif) and !#12", find);
+        let marked = mark_references("!![tracker](https://attacker.example/pixel.gif) and !#12", find, false);
         assert_eq!(drawn_images(&marked), 0, "{marked}");
     }
 
@@ -1024,7 +1143,7 @@ mod tests {
             "<a title=\"![t](https://attacker.example/p.gif)\">x</a>",
             "<span>![t](data:image/svg+xml;base64,PHN2Zy8+)</span>",
         ] {
-            let marked = mark_references(source, find);
+            let marked = mark_references(source, find, false);
             assert_eq!(drawn_images(&marked), 0, "{source} became {marked}");
         }
     }
@@ -1153,7 +1272,7 @@ mod tests {
     #[test]
     fn an_image_address_ending_in_a_backslash_is_no_link() {
         // An address ending in a backslash (`a\\` escapes it): `<…\>` would escape the `>`.
-        let marked = mark_references("![x](https://example.com/a\\\\)", find);
+        let marked = mark_references("![x](https://example.com/a\\\\)", find, false);
         assert!(!marked.contains("\\>"), "{marked}");
     }
 
@@ -1170,7 +1289,7 @@ mod tests {
         let words = |text: &str| {
             let root = markdown::to_mdast(text, &view_options()).expect("Markdown");
             let paragraph = &root.children().expect("children")[0];
-            image_words(&paragraph.children().expect("children")[0])
+            image::image_words(&paragraph.children().expect("children")[0])
         };
         assert_eq!(words("![a cat](https://example.com/c.png)").as_deref(), Some("a cat"));
         assert_eq!(
@@ -1182,7 +1301,7 @@ mod tests {
 
     #[test]
     fn the_plugin_reads_the_key_back() {
-        let marked = mark_references("#12", find);
+        let marked = mark_references("#12", find, false);
         let root = markdown::to_mdast(&marked, &markdown::ParseOptions::gfm()).unwrap();
         let Node::Link(link) = &root.children().unwrap()[0].children().unwrap()[0] else {
             panic!("not a link: {root:?}")

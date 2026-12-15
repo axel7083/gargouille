@@ -395,6 +395,125 @@ fn an_image_off_the_web_is_never_asked_for(cx: &mut TestAppContext) {
     assert!(fake.asked.lock().expect("asked").is_empty());
 }
 
+/// The right edge of everything painted, and of the column, after `text` with every image
+/// failed in a column `width` wide.
+fn failed_edges(text: &str, width: Width, cx: &mut TestAppContext) -> (Pixels, Pixels) {
+    let fake = Arc::new(Fake::default());
+    fake.set(URL, ImageLoad::Failed);
+    let (_, cx) = open(text, width, Some(fake), cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let painted = gpui_kit::base::test_support::texts(window);
+        assert!(!painted.is_empty());
+        let right = painted
+            .iter()
+            .map(|text| text.bounds().right())
+            .fold(Pixels::ZERO, Pixels::max);
+        (right, window.find("text").bounds().right())
+    })
+}
+
+#[gpui_kit::test]
+fn a_long_alt_among_words_wraps_in_its_column(cx: &mut TestAppContext) {
+    let (right, column) = failed_edges(
+        &format!("See ![the clear button overflowing the panel of the search field at 125%]({URL}) here"),
+        Width::RowBrief,
+        cx,
+    );
+    assert!(right <= column, "{right:?} past {column:?}");
+}
+
+#[gpui_kit::test]
+fn an_image_without_alt_never_shows_its_address_past_the_column(cx: &mut TestAppContext) {
+    let long = "https://github.com/user-attachments/assets/70356783-b055-466b-9ba7-3d0d759e6758";
+    let (right, column) = failed_edges(&format!("See <img src=\"{long}\"> here"), Width::RowBrief, cx);
+    assert!(right <= column, "among words: {right:?} past {column:?}");
+}
+
+#[gpui_kit::test]
+fn a_block_without_alt_wraps_its_address_in_its_column(cx: &mut TestAppContext) {
+    let long = "https://github.com/user-attachments/assets/70356783-b055-466b-9ba7-3d0d759e6758";
+    let (right, column) = failed_edges(&format!("<img src=\"{long}\">"), Width::RowBrief, cx);
+    assert!(right <= column, "{right:?} past {column:?}");
+}
+
+#[gpui_kit::test]
+fn a_box_that_is_no_picture_keeps_no_room(cx: &mut TestAppContext) {
+    for hints in [
+        "width=\"1\" height=\"99999\"",
+        "width=\"10\" height=\"9000\"",
+        "height=\"3e38\"",
+    ] {
+        let fake = Arc::new(Fake::default());
+        fake.set(URL, ImageLoad::Failed);
+        let (_, cx) = open(
+            &format!("<img {hints} alt=\"a\" src=\"{URL}\">"),
+            Width::Reading,
+            Some(fake),
+            &mut *cx,
+        );
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let link = window.find_all_by_role(Role::Link)[0].bounds();
+            assert!(link.size.height < gpui_kit::Pixels::from(40.), "{hints}: {link:?}");
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn an_image_among_words_shows_once_it_has_come(cx: &mut TestAppContext) {
+    let fake = Arc::new(Fake::default());
+    let (view, cx) = open(
+        &format!("Before ![a badge]({URL}) after"),
+        Width::Reading,
+        Some(fake.clone()),
+        cx,
+    );
+    assert_eq!(images(cx), [], "its alt link meanwhile");
+    cx.update(|window, _| assert!(painted(window).iter().any(|text| text.contains("a badge"))));
+    arrives(&fake, &view, cx);
+    let shown: Vec<_> = images(cx)
+        .into_iter()
+        .map(|(name, bounds)| (name, size(bounds)))
+        .collect();
+    assert_eq!(shown, [("a badge".to_owned(), (34.5, 23.))]);
+}
+
+#[gpui_kit::test]
+fn a_reference_image_draws(cx: &mut TestAppContext) {
+    let shown = loaded(&format!("![Screenshot][1]\n\n[1]: {URL}"), Width::Reading, cx);
+    assert_eq!(shown, [("Screenshot".to_owned(), (192., 128.))]);
+}
+
+#[gpui_kit::test]
+fn an_image_on_a_lazy_line_of_a_quote_is_a_block(cx: &mut TestAppContext) {
+    let shown = loaded(&format!("> The panel:\n![a]({URL})\nSee?"), Width::Reading, cx);
+    assert_eq!(shown, [("a".to_owned(), (192., 128.))]);
+}
+
+#[gpui_kit::test]
+fn images_in_two_pieces_of_text_are_two_tab_stops(cx: &mut TestAppContext) {
+    let fake = Arc::new(Fake::default());
+    // The same offset in both pieces, a fold between them.
+    let (view, cx) = open(
+        &format!("\n\n![a]({URL})\n\n<details open><summary>More</summary>\n\n</details>\n\n![b]({URL})"),
+        Width::Reading,
+        Some(fake.clone()),
+        cx,
+    );
+    arrives(&fake, &view, cx);
+    let ids: Vec<_> = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .find_all_by_role(Role::Link)
+            .iter()
+            .map(|link| link.path().last().cloned())
+            .collect()
+    });
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+}
+
 /// A key down and up: a link acts as the key comes up.
 fn press(cx: &mut VisualTestContext, key: &'static str) {
     let keystroke = gpui_kit::Keystroke::parse(key).expect("a keystroke");

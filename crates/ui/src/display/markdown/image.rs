@@ -22,7 +22,7 @@ use gpui_kit::{
 
 use super::{escape, opens};
 use crate::keyboard;
-use crate::tokens::{Radius, Space, content_pixels};
+use crate::tokens::{Radius, Space, Width, content_pixels};
 
 /// What an image is now, as its loader has it.
 #[derive(Debug, Clone)]
@@ -50,6 +50,18 @@ pub trait ImageLoader: Send + Sync + 'static {
     fn open(&self, url: &SharedUri, window: &mut Window, cx: &mut App);
 }
 
+/// Whether the image at `url` has come, as `loader` has it now.
+pub(super) fn has_come(loader: &dyn ImageLoader, url: &str, window: &mut Window, cx: &mut App) -> bool {
+    matches!(
+        loader.image(&SharedUri::from(url.to_owned()), window, cx),
+        ImageLoad::Loaded(_)
+    )
+}
+
+/// The largest size hint taken, in CSS pixels: the largest side a GPU commonly draws, beyond any
+/// screen; a larger one is no hint, so no size reaches the layout near `f32::MAX`.
+const MAX_HINT: f32 = 16_384.;
+
 /// A size an image's author asked for: in CSS pixels, or a share of the column.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Hint {
@@ -68,7 +80,7 @@ impl Hint {
             return (percent > 0. && percent <= 100.).then_some(Self::Percent(percent));
         }
         let pixels: f32 = value.strip_suffix("px").unwrap_or(value).trim().parse().ok()?;
-        (pixels.is_finite() && pixels > 0.).then_some(Self::Pixels(pixels))
+        (pixels > 0. && pixels <= MAX_HINT).then_some(Self::Pixels(pixels))
     }
 
     fn write(self) -> String {
@@ -190,7 +202,7 @@ const INLINE: &str = "image";
 /// Draws the images among words: through the loader when there is one and the image is on the
 /// web; as their words otherwise, never fetched.
 pub(super) struct Images {
-    /// The [`Markdown`](super::Markdown)'s id: its images' ids start with it.
+    /// The id of the piece of text it draws in: its images' ids start with it.
     pub(super) id: SharedString,
     pub(super) loader: Option<Arc<dyn ImageLoader>>,
 }
@@ -217,31 +229,24 @@ impl MarkdownPlugin for Images {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<InlineElement> {
-        // Without a loader or off the web: drawn as its words.
+        // Without a loader or off the web: drawn as its words. An image among words reaches
+        // the view once it has come (until then it is its alt link, which wraps); one that
+        // went since is its words until the text is marked again.
         let picture = node.data::<Option<Picture>>()?.clone()?;
         let loader = self.loader.clone()?;
-        let id = ElementId::Name(format!("{}/image@{:?}", self.id, node.source_range()).into());
-        let (font_size, line_height) = (context.font_size(), context.line_height());
-        // Its words sit on the line's baseline, as text does.
-        let space = window
-            .text_system()
-            .shape_line(" ".into(), font_size, &[context.text_style().to_run(1)], None);
-        let baseline = (line_height - space.ascent - space.descent) / 2. + space.ascent;
         let load = loader.image(&picture.url, window, cx);
-        // The image itself fills the line's height; its words sit on the baseline.
-        let words = !matches!(load, ImageLoad::Loaded(_));
-        let element = InlineElement::new(Shown {
+        if !matches!(load, ImageLoad::Loaded(_)) {
+            return None;
+        }
+        let id = ElementId::Name(format!("{}/image@{:?}", self.id, node.source_range()).into());
+        // The image fills the line's height.
+        Some(InlineElement::new(Shown {
             id,
             picture,
             load,
             loader,
-            inline: Some((font_size, line_height)),
-        });
-        Some(if words {
-            element.with_baseline(baseline)
-        } else {
-            element
-        })
+            inline: Some(context.line_height()),
+        }))
     }
 }
 
@@ -251,7 +256,7 @@ const BLOCK: &str = "images";
 /// Draws a paragraph of images alone (spaces and line breaks between them) as a block: each
 /// fits the column.
 pub(super) struct BlockImages {
-    /// The [`Markdown`](super::Markdown)'s id: its images' ids start with it.
+    /// The id of the piece of text it draws in: its images' ids start with it.
     pub(super) id: SharedString,
     pub(super) loader: Arc<dyn ImageLoader>,
 }
@@ -318,8 +323,8 @@ struct Shown {
     /// What its loader has of it, asked once a frame.
     load: ImageLoad,
     loader: Arc<dyn ImageLoader>,
-    /// Among words: the line's font size and height. A block otherwise.
-    inline: Option<(Pixels, Pixels)>,
+    /// Among words: the line's height. A block otherwise.
+    inline: Option<Pixels>,
 }
 
 impl RenderOnce for Shown {
@@ -358,16 +363,12 @@ impl RenderOnce for Shown {
             ImageLoad::Loading | ImageLoad::Failed => None,
         };
         let Some((image, natural)) = natural else {
-            return words(link, &picture, inline, cx);
+            return words(link, &picture, cx);
         };
         let ratio = natural.0 / natural.1;
-        let image = img(ImageSource::Render(image))
-            .id((id, "image"))
-            .test_support()
-            .role(Role::Image)
-            .aria_label(picture.words)
-            .size_full();
-        if let Some((_, line_height)) = inline {
+        // Named once, by the link around it, as a browser names a link from its image.
+        let image = img(ImageSource::Render(image)).id((id, "image")).size_full();
+        if let Some(line_height) = inline {
             // The line's height in CSS pixels, as the image's size is.
             let tall = f32::from(line_height) / f32::from(content_pixels(1.).to_pixels(window.rem_size()));
             let (width, height) = inline_size(natural, picture.hints, tall);
@@ -398,42 +399,48 @@ fn side(pixels: gpui_kit::DevicePixels) -> f32 {
     i32::from(pixels) as f32
 }
 
-/// What stands for an image while it loads or when it can't be had: its words, muted. A block
-/// whose size its author gave keeps that room, so nothing moves when it comes.
-fn words<E: ParentElement + Styled + IntoElement>(
-    link: E,
-    picture: &Picture,
-    inline: Option<(Pixels, Pixels)>,
-    cx: &App,
-) -> AnyElement {
+/// What stands for an image while it loads or when it can't be had: its words, muted, wrapping
+/// in the column. A block whose author gave a reasonable box ([`reserved`]) keeps that room, so
+/// the text after it barely moves when it comes (the image fits its own aspect in that box).
+fn words<E: ParentElement + Styled + IntoElement>(link: E, picture: &Picture, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let link = link
         .text_color(muted)
+        .flex_none()
+        .max_w(relative(1.))
         .child(div().child(picture.words.clone()).test_text(picture.words.clone()));
-    match (inline, picture.hints) {
-        (Some((font_size, line_height)), _) => link
-            .text_size(font_size)
-            .line_height(line_height)
-            .whitespace_nowrap()
-            .into_any_element(),
-        (
-            None,
-            Hints {
-                width: Some(Hint::Pixels(width)),
-                height: Some(Hint::Pixels(height)),
-            },
-        ) => link
-            .flex_none()
+    match reserved(picture.hints) {
+        Some((width, height)) => link
             .w(content_pixels(width))
-            .max_w(relative(1.))
             .aspect_ratio(width / height)
+            // No taller than a reading column is wide, however narrow the column.
+            .max_h(Width::Reading)
             .overflow_hidden()
             .p(Space::Sm)
             .rounded(Radius::Md.get(cx))
             .bg(cx.theme().muted)
             .into_any_element(),
-        (None, _) => link.flex_none().max_w(relative(1.)).into_any_element(),
+        None => link.into_any_element(),
     }
+}
+
+/// How much longer than wide, or wider than tall, the box an author gave may be for its room to
+/// be kept: a panorama or a phone's screenshot is within it; past it (a 1 × 99 999 bar) the box
+/// is no picture, and only the words show.
+const MAX_ASPECT: f32 = 8.;
+
+/// The room a block keeps while its image loads or when it can't be had: the box its author gave
+/// in pixels, both sides, its aspect within [`MAX_ASPECT`]; none otherwise.
+fn reserved(hints: Hints) -> Option<(f32, f32)> {
+    let Hints {
+        width: Some(Hint::Pixels(width)),
+        height: Some(Hint::Pixels(height)),
+    } = hints
+    else {
+        return None;
+    };
+    let aspect = width / height;
+    (aspect.is_finite() && (1. / MAX_ASPECT..=MAX_ASPECT).contains(&aspect)).then_some((width, height))
 }
 
 #[cfg(test)]
@@ -525,6 +532,27 @@ mod tests {
             ),
             BlockWidth::Share(0.5)
         );
+    }
+
+    #[test]
+    fn only_a_reasonable_box_keeps_room() {
+        let pixels = |width, height| Hints {
+            width: Some(Hint::Pixels(width)),
+            height: Some(Hint::Pixels(height)),
+        };
+        assert_eq!(reserved(pixels(1263., 544.)), Some((1263., 544.)));
+        assert_eq!(reserved(pixels(1., 99_999.)), None, "a bar: past the largest hint");
+        assert_eq!(reserved(pixels(10., 9_000.)), None, "a bar");
+        assert_eq!(reserved(pixels(9_000., 10.)), None, "a line");
+        assert_eq!(
+            reserved(Hints {
+                width: Some(Hint::Pixels(300.)),
+                height: None
+            }),
+            None
+        );
+        assert_eq!(Hint::parse("3e38"), None, "past the largest hint");
+        assert_eq!(Hint::parse("16384"), Some(Hint::Pixels(16_384.)));
     }
 
     #[test]

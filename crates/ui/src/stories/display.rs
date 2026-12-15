@@ -685,7 +685,7 @@ impl crate::ImageLoader for SampleImages {
 
 /// Images as a forge's text holds them: an attachment written in HTML with its width, one in
 /// Markdown alone on its line, a badge among words, one still loading in the room its author
-/// gave, one still loading without, and one that can't be had.
+/// gave, and, among words, one still loading and one that can't be had: their alt links.
 const IMAGES: &str = r#"The search field's clear button overflows the panel at 125% scaling:
 
 <img width="288" alt="The clear button past the panel's edge" src="https://github.com/user-attachments/assets/clear-button" />

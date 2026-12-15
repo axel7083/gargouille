@@ -28,7 +28,7 @@
 
 </td></tr>
 <tr>
-<td>❌ Failed</td>
+<td>Failed</td>
 <td>21 seconds</td><td>
 
 [sast-snyk-check](https://ci.example.com/ns/widget-tenant/pipelinerun/widget-on-pull-request-x7k2p/logs/sast-snyk-check)

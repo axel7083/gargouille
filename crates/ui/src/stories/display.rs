@@ -602,7 +602,9 @@ fn markdown_html_comment(_: &mut Window, cx: &mut App) -> AnyElement {
 }
 
 /// A GitLab bot's comment on a merge request (a pipeline's task statuses): a rule and a table
-/// written in HTML, each task's link written in Markdown inside its cell.
+/// written in HTML, each task's link written in Markdown inside its cell. The failed task's ❌ is
+/// left out: the bundled emoji font has no glyph for it, and a fallback differs between machines
+/// (#922).
 const GITLAB_PIPELINE_TASKS: &str = include_str!("data/gitlab-pipeline-tasks.md");
 
 /// The pipeline's task statuses, a rule and a table, in a reading column.

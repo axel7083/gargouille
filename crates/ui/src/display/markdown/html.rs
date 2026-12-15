@@ -1285,7 +1285,7 @@ mod tests {
                     &format!("[build-container]({logs}/build-container)")
                 ],
                 &[
-                    "❌ Failed",
+                    "Failed",
                     "21 seconds",
                     &format!("[sast-snyk-check]({logs}/sast-snyk-check)")
                 ],

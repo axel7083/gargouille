@@ -12,6 +12,8 @@ use crate::{KIND, api, project_id};
 
 /// The latest comments kept: the rows count them from the source's total.
 const COMMENTS: usize = gargouille_model::LATEST_COMMENTS;
+/// Pages of a pipeline's jobs read at most: 1 000 jobs.
+const JOB_PAGES: usize = 10;
 /// A page of resource events: the most GitLab gives.
 const EVENTS_PAGE: usize = 100;
 
@@ -29,7 +31,7 @@ pub(crate) async fn merge_request(
 ) -> Result<Vec<Section>> {
     let project = format!("/projects/{}", project_id(project));
     let base = format!("{project}/merge_requests/{iid}");
-    let (request, reviewers, rules, settings, notes, resource) = futures::try_join!(
+    let (mut request, reviewers, rules, settings, notes, resource) = futures::try_join!(
         get::<api::MergeRequest>(transport, Request::get(base.clone())),
         get::<Vec<api::Reviewer>>(transport, Request::get(format!("{base}/reviewers"))),
         approval_rules(transport, &base),
@@ -53,31 +55,33 @@ pub(crate) async fn merge_request(
         .as_ref()
         .is_some_and(|author| me.is_some_and(|me| me.eq_ignore_ascii_case(&author.username)));
     let shown_reviews = reviews(reviewers, rules, &notes, me, by_me);
-    if request.state == "opened" {
-        let (approvals, in_train, can_push) = futures::try_join!(
-            approvals(transport, &base, &request),
-            in_train(transport, &project, iid, &settings),
-            async { Ok(can_push(transport, write, &project, &settings, &request).await) },
-        )?;
-        let merge = mergeability(
-            &request,
-            &settings,
-            approvals.as_ref(),
-            in_train,
-            &shown_reviews.reviewers,
-            can_push,
-        );
+    let mut checks: Vec<Check> = request.head_pipeline.take().into_iter().map(pipeline).collect();
+    // The merge box and the running pipeline's steps (#907), together.
+    let (merge, ()) = futures::try_join!(
+        async {
+            if request.state != "opened" {
+                return Ok(None);
+            }
+            let (approvals, in_train, can_push) = futures::try_join!(
+                approvals(transport, &base, &request),
+                in_train(transport, &project, iid, &settings),
+                async { Ok(can_push(transport, write, &project, &settings, &request).await) },
+            )?;
+            Ok(Some(mergeability(
+                &request,
+                &settings,
+                approvals.as_ref(),
+                in_train,
+                &shown_reviews.reviewers,
+                can_push,
+            )))
+        },
+        running_steps(transport, &project, &mut checks),
+    )?;
+    if let Some(merge) = merge {
         sections.push(Section::Merge(merge));
     }
     sections.push(Section::Reviews(shown_reviews));
-    let mut checks: Vec<Check> = request.head_pipeline.into_iter().map(pipeline).collect();
-    for check in checks.iter_mut().filter(|check| check.status != CheckStatus::Completed) {
-        // The steps the live read gives (#907); none when the jobs may not be read (a guest).
-        match pipeline_jobs(transport, &project, check).await {
-            Ok(_) | Err(Error::Unauthorized(_) | Error::NotFound) => {}
-            Err(error) => return Err(error),
-        }
-    }
     sections.push(Section::Checks(checks));
     sections.push(Section::Discussion(Discussion {
         comments: comments(notes),
@@ -736,6 +740,22 @@ fn review(reviewer: api::Reviewer) -> Option<Review> {
     })
 }
 
+/// The running pipelines among `checks`, of the project at `project`, given their jobs as their
+/// steps ([`pipeline_jobs`]), as the live read gives them: a whole read never drops what it
+/// showed (#907). The steps are not worth the details: a pipeline whose jobs cannot be read (a
+/// guest, an answer that fails) keeps its state without steps, logged; only a spent quota fails
+/// the read (the background reads pause for it).
+async fn running_steps(transport: &dyn Transport, project: &str, checks: &mut [Check]) -> Result<()> {
+    for check in checks.iter_mut().filter(|check| check.status != CheckStatus::Completed) {
+        match pipeline_jobs(transport, project, check).await {
+            Ok(_) => {}
+            Err(error @ Error::RateLimited { .. }) => return Err(error),
+            Err(error) => tracing::warn!("cannot read a pipeline's jobs, its check without steps: {error}"),
+        }
+    }
+    Ok(())
+}
+
 /// The running pipelines among `checks` of `project`, their jobs read again as their steps
 /// ([`pipeline_jobs`]). The other checks as they were; nothing running is
 /// [`Fetched::Unchanged`], nothing read.
@@ -764,16 +784,17 @@ pub(crate) async fn live_checks(
 }
 
 /// Pipeline `check`'s jobs, of the project at `project`, read as its steps (in the order they
-/// run); a pipeline whose jobs all ended ends with them (failed when one did). Whether it was
-/// read: a check that is no pipeline is not. The details and the live read both give the steps
+/// run, every page up to [`JOB_PAGES`]); a pipeline whose jobs all ended ends with them (failed
+/// when one did). Whether it was read: a check that is no pipeline is not. The details and the live read both give the steps
 /// this way, so neither drops what the other showed (#907).
 async fn pipeline_jobs(transport: &dyn Transport, project: &str, check: &mut Check) -> Result<bool> {
     let Some(id) = check.run_id.as_deref().filter(|id| gargouille_source::is_number(id)) else {
         return Ok(false);
     };
-    let mut jobs: Vec<api::Job> = get(
+    let (mut jobs, _) = crate::review::pages::<api::Job>(
         transport,
         Request::get(format!("{project}/pipelines/{id}/jobs")).query("per_page", "100"),
+        JOB_PAGES,
     )
     .await?;
     jobs.sort_by_key(|job| job.id);

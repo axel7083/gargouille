@@ -133,7 +133,7 @@ pub(crate) async fn pull_request(
         .map(check)
         .chain(statuses.statuses.into_iter().map(status_check))
         .collect();
-    running_steps(transport, &base, &mut checks).await?;
+    running_jobs(transport, &base, &mut checks).await?;
     if open {
         let merge = mergeability(&pull, &settings, rules.as_ref(), &reviews, &checks);
         sections.push(Section::Merge(merge));
@@ -952,13 +952,16 @@ fn status_check(status: api::Status) -> Check {
     }
 }
 
-/// The steps of `checks` that are Actions jobs of a run still running (one of its jobs is not
-/// completed), from the repository at `base`: each such run's jobs read once (`actions/runs/{id}/jobs`,
-/// every page), each job of it given its steps. The live read gives the same steps
-/// ([`live_checks`]): a whole read never drops what it showed (#907). A run whose jobs the token
-/// may not read (a fine-grained token without the Actions permission) leaves its checks without
-/// steps, as the live read has none for them either.
-async fn running_steps(transport: &dyn Transport, base: &str, checks: &mut [Check]) -> Result<()> {
+/// `checks` that are Actions jobs of a run still running (one of its jobs is not completed),
+/// from the repository at `base`, as their jobs are: each such run's jobs read once
+/// (`actions/runs/{id}/jobs`, every page), each job of it taking the job's whole state
+/// ([`take_job`]: where it stands, when, its steps), as the live read takes it ([`live_checks`]):
+/// a whole read never drops the steps it showed (#907), nor brings back a check run's state
+/// lagging behind its job. The steps are not worth the details: a run whose jobs cannot be read
+/// (a fine-grained token without the Actions permission, an Actions API answering 502) leaves
+/// its checks as the check runs say, without steps, logged; only a spent quota fails the read
+/// (the background reads pause for it).
+async fn running_jobs(transport: &dyn Transport, base: &str, checks: &mut [Check]) -> Result<()> {
     let mut running: Vec<&str> = checks
         .iter()
         .filter(|check| check.status != CheckStatus::Completed && check.job_id.is_some())
@@ -975,85 +978,110 @@ async fn running_steps(transport: &dyn Transport, base: &str, checks: &mut [Chec
         )
     }))
     .await;
-    let mut steps: HashMap<String, Vec<CheckStep>> = HashMap::new();
-    for read in reads {
-        let jobs = match read {
-            Ok(jobs) => jobs,
-            Err(Error::Unauthorized(_) | Error::NotFound) => continue,
-            Err(error) => return Err(error),
-        };
-        steps.extend(jobs.into_iter().map(|job| (job.id.to_string(), job_steps(job.steps))));
+    let mut jobs: HashMap<String, api::Job> = HashMap::new();
+    for (run, read) in running.iter().zip(reads) {
+        match read {
+            Ok(read) => jobs.extend(read.into_iter().map(|job| (job.id.to_string(), job))),
+            Err(error @ Error::RateLimited { .. }) => return Err(error),
+            Err(error) => tracing::warn!(run, "cannot read a run's jobs, its checks without steps: {error}"),
+        }
     }
     for check in checks {
-        if let Some(read) = check.job_id.as_ref().and_then(|job| steps.remove(job)) {
-            check.steps = read;
+        if let Some(job) = check.job_id.as_ref().and_then(|job| jobs.remove(job)) {
+            take_job(check, job);
         }
     }
     Ok(())
 }
 
-/// A job's steps, in order.
-fn job_steps(steps: Vec<api::JobStep>) -> Vec<CheckStep> {
-    steps
+/// `check` as its Actions job `job` is: where it stands, when it started and ended, its steps.
+fn take_job(check: &mut Check, job: api::Job) {
+    check.status = check_status(&job.status);
+    check.conclusion = job.conclusion.as_deref().map(conclusion_of);
+    check.started_at = job
+        .started_at
+        .as_deref()
+        .and_then(Timestamp::parse)
+        .or(check.started_at);
+    check.completed_at = job.completed_at.as_deref().and_then(Timestamp::parse);
+    check.steps = job
+        .steps
         .into_iter()
         .map(|step| CheckStep {
             name: step.name,
             status: check_status(&step.status),
             conclusion: step.conclusion.as_deref().map(conclusion_of),
         })
-        .collect()
+        .collect();
+}
+
+/// What `check` is, in short: a job's `ETag` stands for the check it was read as, and a 304 keeps
+/// the check given only when it is that one. Kept in memory with the validator, never stored.
+fn stamp(check: &Check) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    serde_json::to_string(check).unwrap_or_default().hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The running Actions jobs among `checks` of `repository` read again, each conditionally on
-/// its `ETag` in `cached` (`<job> <etag>` lines): where each stands and its steps; the other
-/// checks as they were. All unchanged (304s, which cost no quota) is [`Fetched::Unchanged`].
+/// its `ETag` in `cached` (`<job> <etag> <stamp>` lines), only while the check given is the one
+/// that `ETag` was answered for (its [`stamp`]): another read may have stored it otherwise since
+/// (the whole details), and a 304 then would keep that. Where each stands and its steps
+/// ([`take_job`]); the other checks as they were. All unchanged (304s, which cost no quota) is
+/// [`Fetched::Unchanged`].
 pub(crate) async fn live_checks(
     transport: &dyn Transport,
     repository: &str,
     checks: &[Check],
     cached: Option<&Validator>,
 ) -> Result<Fetched<Vec<Check>>> {
-    let etags: HashMap<&str, &str> = cached.map_or_else(HashMap::new, |cached| {
-        cached.0.lines().filter_map(|line| line.split_once(' ')).collect()
+    let etags: HashMap<&str, (&str, &str)> = cached.map_or_else(HashMap::new, |cached| {
+        cached
+            .0
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.splitn(3, ' ');
+                Some((fields.next()?, (fields.next()?, fields.next()?)))
+            })
+            .collect()
     });
-    let running: Vec<(usize, &str)> = checks
+    let running: Vec<(usize, &str, String)> = checks
         .iter()
         .enumerate()
         .filter(|(_, check)| check.status != CheckStatus::Completed)
-        .filter_map(|(at, check)| check.job_id.as_deref().map(|job| (at, job)))
-        .filter(|(_, job)| gargouille_source::is_number(job))
+        .filter_map(|(at, check)| check.job_id.as_deref().map(|job| (at, job, stamp(check).to_string())))
+        .filter(|(_, job, _)| gargouille_source::is_number(job))
         .collect();
-    let answers = futures::future::try_join_all(running.iter().map(|(_, job)| {
-        let request = Request::get(format!("/repos/{repository}/actions/jobs/{job}"))
-            .etag(etags.get(job).map(|etag| (*etag).to_owned()));
+    // The ETag of each job whose check is the one it was answered for.
+    let valid = |job: &str, stamp: &str| {
+        etags
+            .get(job)
+            .filter(|(_, stamped)| *stamped == stamp)
+            .map(|(etag, _)| (*etag).to_owned())
+    };
+    let answers = futures::future::try_join_all(running.iter().map(|(_, job, stamp)| {
+        let request = Request::get(format!("/repos/{repository}/actions/jobs/{job}")).etag(valid(job, stamp));
         transport.send(request)
     }))
     .await?;
     let mut checks = checks.to_vec();
     let mut validator = Vec::new();
     let mut changed = false;
-    for ((at, job), response) in running.into_iter().zip(answers) {
-        let etag = response
-            .etag()
-            .map(str::to_owned)
-            .or_else(|| etags.get(job).map(|etag| (*etag).to_owned()));
-        if let Some(etag) = etag {
-            validator.push(format!("{job} {etag}"));
-        }
+    for ((at, job, stamped), response) in running.into_iter().zip(answers) {
         if response.not_modified() {
+            if let Some(etag) = valid(job, &stamped) {
+                validator.push(format!("{job} {etag} {stamped}"));
+            }
             continue;
         }
+        let etag = response.etag().map(str::to_owned);
         let read: api::Job = response.json()?;
         let check = &mut checks[at];
-        check.status = check_status(&read.status);
-        check.conclusion = read.conclusion.as_deref().map(conclusion_of);
-        check.started_at = read
-            .started_at
-            .as_deref()
-            .and_then(Timestamp::parse)
-            .or(check.started_at);
-        check.completed_at = read.completed_at.as_deref().and_then(Timestamp::parse);
-        check.steps = job_steps(read.steps);
+        take_job(check, read);
+        if let Some(etag) = etag {
+            validator.push(format!("{job} {etag} {}", stamp(check)));
+        }
         changed = true;
     }
     if !changed {

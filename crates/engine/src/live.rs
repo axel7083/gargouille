@@ -289,8 +289,9 @@ async fn read(shared: &Shared, key: &ItemKey, generation: u64, now: Instant) -> 
         .set_validator(key, generation, stored.then_some(validator).flatten());
     if ended {
         // Stored ended first: a whole read the source answers unchanged keeps it so. The whole
-        // read gives the running checks' steps too (`Connector::details`), so the next live read
-        // stays conditional: a job it answers 304 for keeps the steps stored (#907).
+        // read gives the running checks as the live read does (`Connector::details`), so the
+        // next live read stays conditional, the connector asking so only for a check stored as
+        // its answer was (#907).
         return whole(shared, connector.as_ref(), &item, now, spec.every).await;
     }
     Next::After(spec.every)

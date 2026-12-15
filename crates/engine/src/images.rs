@@ -1,27 +1,33 @@
 //! The images in the text the app shows (a description's, a comment's, an agent's message), read
 //! in the background for the app's Markdown (#908), never on the UI thread.
 //!
-//! **Whose credentials.** A file a user attached on a forge (an image dropped in a GitHub issue,
-//! a GitLab upload) is read through the connection whose attachment it is, with its token: each
-//! source kind knows its attachments' URLs ([`Connector::attachment`]) and sends its token to its
-//! own host only. Any other image is read through the shared client ([`Fetch`]) without
-//! credentials, cookies or a referrer. A redirect away from a host (a signed URL on a storage
-//! host) is followed without credentials too, [`MAX_REDIRECTS`] at most. HTTPS only.
+//! **Which are read unasked** ([`reads_unasked`], the one policy). A file a user attached on a
+//! forge (an image dropped in a GitHub issue, a GitLab upload) is read as soon as it is shown,
+//! through the connection whose attachment it is ([`Connector::attachment`]). An image on any
+//! other host is read only once the user asks for it (activates it): text anyone or an agent
+//! writes would otherwise make the app send a request where its author chooses, as soon as it is
+//! drawn, a tracking pixel or, in an agent's text, a channel out for what it read (#942). One
+//! asked for once is shown from the cache after.
+//!
+//! **Whose credentials.** An attachment goes with its connection's token, which each source kind
+//! sends to its own host only. Anything else goes through the shared client ([`Fetch`]) without
+//! credentials, cookies or a referrer, never to this machine or a private network. A redirect
+//! away from a host (a signed URL on a storage host) is followed without credentials too,
+//! [`MAX_REDIRECTS`] at most. HTTPS only.
 //!
 //! **What is taken.** [`MAX_IMAGE`] at most (refused while it is read), an answer whose
 //! `Content-Type` says an image (or says nothing more than bytes), and whose content is a PNG,
 //! JPEG, GIF or WebP: the format comes from the bytes, never from the header. SVG is refused,
 //! whatever it is served as: it is a document (scripts, external references, fonts, unbounded
-//! drawing work), not pixels, and a badge drawn as SVG shows as its alt text.
+//! drawing work), not pixels, and a badge drawn as SVG shows as its alt text. How large it is
+//! decoded is the app's to bound, as it decodes it off its UI thread.
 //!
 //! **What is kept.** In memory, [`MEMORY_BYTES`] at most (the least recently asked go first), and
-//! on disk in the cache directory, [`MAX_BYTES`] at most (the least recently used go first), one
-//! file per URL: an image at a URL is taken as unchanging. What failed is not asked again for
-//! [`IMAGE_RETRY`]. Decoding is the app's, off its UI thread.
-//!
-//! **Privacy.** Every image in the text shown is read when shown, as a browser does: its host
-//! learns the address and the time. Nothing identifies the user beyond that: no cookie, no
-//! referrer, no token off the connection's own host.
+//! on disk in the cache directory, [`MAX_BYTES`] at most (the least recently used go first). An
+//! attachment is kept under its connection (one removed takes its attachments with it at the next
+//! start, [`Images::tidy`]) for as long as there is room; any other image for
+//! [`OTHER_FRESH_FOR`], then read again when asked. What failed is not asked again for
+//! [`IMAGE_RETRY`].
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -46,6 +52,10 @@ pub(crate) const MEMORY_BYTES: usize = 64 * 1024 * 1024;
 /// loader waits as long before asking again.
 pub const IMAGE_RETRY: Duration = Duration::from_mins(5);
 
+/// How long an image no connection claims is shown from the cache before it is read again
+/// (once asked): a badge, a chart change; an attachment does not.
+pub(crate) const OTHER_FRESH_FOR: i64 = 24 * 60 * 60 * 1000;
+
 /// [`IMAGE_RETRY`], in milliseconds.
 pub(crate) fn retry_after() -> i64 {
     i64::try_from(IMAGE_RETRY.as_millis()).unwrap_or(i64::MAX)
@@ -60,8 +70,25 @@ pub(crate) const MAX_REDIRECTS: usize = 5;
 /// How many images are read at the same time, at most.
 const AT_ONCE: usize = 4;
 
-/// An image file's extension, after the hex SHA-256 of its URL.
+/// An image file's extension.
 const EXTENSION: &str = ".image";
+
+/// A file being written: its name, then this.
+const PARTIAL: &str = ".partial";
+
+/// How long a file being written may stay: one older was left by a write that never ended.
+const PARTIAL_LEFT_AFTER: Duration = Duration::from_mins(1);
+
+/// What an image file starts with: its format's version, then when it was read (milliseconds,
+/// little-endian), then the image.
+const HEADER: &[u8; 8] = b"GIMAGE1\n";
+
+/// Whether an image is read without the user asking for it: when a connection claims it as its
+/// attachment, and only then (#942). The one place this is decided; a setting would be read
+/// here.
+pub(crate) fn reads_unasked(claimed: bool) -> bool {
+    claimed
+}
 
 /// What an image is, by its bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +139,16 @@ impl std::fmt::Debug for Image {
     }
 }
 
+/// What asking for an image gives ([`Engine::image`](crate::Engine::image)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImageOutcome {
+    /// Here.
+    Image(Image),
+    /// Not read: no connection claims it, and the user did not ask for it (the one policy).
+    /// Its alt text shows until they do.
+    AskFirst,
+}
+
 /// Why an image can't be had, in words that name neither its URL nor a credential.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Refused(pub(crate) String);
@@ -123,7 +160,23 @@ impl Refused {
 }
 
 /// Who waits for an image another read reads.
-type Waiter = futures::channel::oneshot::Sender<Result<Image, Refused>>;
+type Waiter = futures::channel::oneshot::Sender<Result<ImageOutcome, Refused>>;
+
+/// An image kept: its bytes, when it was read, and whether it is an attachment.
+#[derive(Debug, Clone)]
+struct Kept {
+    image: Image,
+    read_at: Timestamp,
+    attachment: bool,
+}
+
+impl Kept {
+    /// Whether it may be shown at `now`: an attachment always, any other image for
+    /// [`OTHER_FRESH_FOR`].
+    fn fresh(&self, now: Timestamp) -> bool {
+        self.attachment || now.0.saturating_sub(self.read_at.0) < OTHER_FRESH_FOR
+    }
+}
 
 /// The images kept, in memory and on disk, and what is being read.
 pub(crate) struct Images {
@@ -133,9 +186,9 @@ pub(crate) struct Images {
     max_bytes: u64,
     memory_bytes: usize,
     memory: Mutex<Memory>,
-    /// When each image that could not be had failed.
+    /// When each image that could not be had failed, by its key ([`key`]).
     failed: Mutex<HashMap<String, Timestamp>>,
-    /// The images being read, with who waits for each besides its reader.
+    /// The images being read, by key, with who waits for each besides its reader.
     reading: Mutex<HashMap<String, Vec<Waiter>>>,
     permits: tokio::sync::Semaphore,
 }
@@ -146,45 +199,51 @@ impl std::fmt::Debug for Images {
     }
 }
 
-/// The images kept in memory, each with when it was last asked for.
+/// The images kept in memory, by key, each with when it was last asked for.
 #[derive(Debug, Default)]
 struct Memory {
-    images: HashMap<String, (Image, u64)>,
+    images: HashMap<String, (Kept, u64)>,
     weight: usize,
     clock: u64,
 }
 
 impl Memory {
-    fn get(&mut self, url: &str) -> Option<Image> {
+    fn get(&mut self, key: &str) -> Option<Kept> {
         self.clock += 1;
         let clock = self.clock;
-        self.images.get_mut(url).map(|(image, used)| {
+        self.images.get_mut(key).map(|(kept, used)| {
             *used = clock;
-            image.clone()
+            kept.clone()
         })
     }
 
-    /// Keeps `image`, then forgets the least recently asked for until all fit `bound`.
-    fn put(&mut self, url: &str, image: Image, bound: usize) {
+    /// Keeps `kept`, then forgets the least recently asked for until all fit `bound`.
+    fn put(&mut self, key: &str, kept: Kept, bound: usize) {
         self.clock += 1;
-        self.weight += image.bytes.len();
-        if let Some((previous, _)) = self.images.insert(url.to_owned(), (image, self.clock)) {
-            self.weight -= previous.bytes.len();
+        self.weight += kept.image.bytes.len();
+        if let Some((previous, _)) = self.images.insert(key.to_owned(), (kept, self.clock)) {
+            self.weight -= previous.image.bytes.len();
         }
         while self.weight > bound {
             let Some(oldest) = self
                 .images
                 .iter()
                 .min_by_key(|(_, (_, used))| *used)
-                .map(|(url, _)| url.clone())
+                .map(|(key, _)| key.clone())
             else {
                 break;
             };
-            if let Some((image, _)) = self.images.remove(&oldest) {
-                self.weight -= image.bytes.len();
+            if let Some((kept, _)) = self.images.remove(&oldest) {
+                self.weight -= kept.image.bytes.len();
             }
         }
     }
+}
+
+/// The key of the image at `url`: the connection's whose attachment it is, if any, and the URL.
+/// An attachment read with a token is never shown for the same URL out of its connection.
+fn key(connection: Option<&str>, url: &str) -> String {
+    format!("{}\n{url}", connection.unwrap_or_default())
 }
 
 impl Images {
@@ -210,64 +269,109 @@ impl Images {
         self
     }
 
-    /// The image at `url`, at `now`: kept, or read (through the first of `connectors` whose
-    /// attachment it is, with its credentials; else without any), checked and kept. Read once
-    /// however many ask for it meanwhile; not asked again for [`IMAGE_RETRY`] once it failed.
+    /// Clears the directory of what is not to stay: the attachments of a connection no longer
+    /// among `connections`, files no write finished, files of another format. Run once as the
+    /// engine starts.
+    pub(crate) async fn tidy(&self, connections: Vec<String>) {
+        let dir = self.dir.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let known: Vec<String> = connections
+                .iter()
+                .map(|connection| connection_part(connection))
+                .collect();
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                return;
+            };
+            for entry in entries.filter_map(Result::ok) {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let stays = match parse_name(&name) {
+                    Some(Kind::Attachment(connection)) => known.contains(&connection),
+                    Some(Kind::Other) => true,
+                    // A write that may still be going on stays; one left long ago goes.
+                    None if name.ends_with(PARTIAL) => entry
+                        .metadata()
+                        .and_then(|metadata| metadata.modified())
+                        .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age <= PARTIAL_LEFT_AFTER)),
+                    None => false,
+                };
+                if !stays {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        })
+        .await;
+    }
+
+    /// The image at `url`, at `now`, `asked` for by the user or not. Through the first of
+    /// `connectors` (by connection) whose attachment it is: kept, or read with its credentials.
+    /// Any other: kept and fresh, or read without credentials when asked
+    /// ([`reads_unasked`]), else [`ImageOutcome::AskFirst`]. Read once however many ask for it
+    /// meanwhile; not asked again for [`IMAGE_RETRY`] once it failed.
     pub(crate) async fn get(
         &self,
         url: &str,
-        connectors: &[Arc<dyn Connector>],
+        connectors: &[(String, Arc<dyn Connector>)],
+        asked: bool,
         now: Timestamp,
-    ) -> Result<Image, Refused> {
+    ) -> Result<ImageOutcome, Refused> {
         if !is_https(url) {
             return Err(Refused::new("not an https:// image"));
         }
-        if let Some(image) = self.memory.lock().unwrap_or_else(PoisonError::into_inner).get(url) {
-            return Ok(image);
+        // Who claims it, without reading it yet.
+        let claimed = connectors
+            .iter()
+            .find_map(|(connection, connector)| Some((connection.as_str(), connector.attachment(url, MAX_IMAGE)?)));
+        let connection = claimed.as_ref().map(|(connection, _)| *connection);
+        let key = key(connection, url);
+        let kept = self.memory.lock().unwrap_or_else(PoisonError::into_inner).get(&key);
+        if let Some(kept) = kept.filter(|kept| kept.fresh(now)) {
+            return Ok(ImageOutcome::Image(kept.image));
         }
         {
             let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
             failed.retain(|_, at| now.0.saturating_sub(at.0) < retry_after());
-            if failed.contains_key(url) {
+            if failed.contains_key(&key) {
                 return Err(Refused::new("failed a moment ago"));
             }
         }
         let waiting = {
             let mut reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(waiters) = reading.get_mut(url) {
+            if let Some(waiters) = reading.get_mut(&key) {
                 let (sender, receiver) = futures::channel::oneshot::channel();
                 waiters.push(sender);
                 Some(receiver)
             } else {
-                reading.insert(url.to_owned(), Vec::new());
+                reading.insert(key.clone(), Vec::new());
                 None
             }
         };
         if let Some(waiting) = waiting {
             return waiting.await.unwrap_or_else(|_| Err(Refused::new("its read stopped")));
         }
-        let outcome = self.load(url, connectors).await;
+        let outcome = self.load(url, &key, claimed, asked, now).await;
         match &outcome {
-            Ok(image) => {
+            Ok(Some(kept)) => {
                 self.memory
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .put(url, image.clone(), self.memory_bytes);
+                    .put(&key, kept.clone(), self.memory_bytes);
             }
+            Ok(None) => {}
             Err(why) => {
                 // The URL may name its owner: it is left out.
                 tracing::debug!("an image could not be had: {}", why.0);
                 self.failed
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .insert(url.to_owned(), now);
+                    .insert(key.clone(), now);
             }
         }
+        let outcome = outcome.map(|kept| kept.map_or(ImageOutcome::AskFirst, |kept| ImageOutcome::Image(kept.image)));
         let waiters = self
             .reading
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(url)
+            .remove(&key)
             .unwrap_or_default();
         for waiter in waiters {
             let _ = waiter.send(outcome.clone());
@@ -275,23 +379,46 @@ impl Images {
         outcome
     }
 
-    /// The image at `url`: from the disk when kept there, else read and kept.
-    async fn load(&self, url: &str, connectors: &[Arc<dyn Connector>]) -> Result<Image, Refused> {
-        let file = self.dir.join(file_name(url));
-        if let Some(image) = kept(file.clone()).await {
-            return Ok(image);
+    /// The image of `key` at `url`: from the disk when kept there and fresh, else read (through
+    /// `claimed`, the connection whose attachment it is and its read) and kept; `None` when it
+    /// may not be read unasked.
+    async fn load(
+        &self,
+        url: &str,
+        key: &str,
+        claimed: Option<(
+            &str,
+            futures::future::BoxFuture<'_, gargouille_source::Result<Response>>,
+        )>,
+        asked: bool,
+        now: Timestamp,
+    ) -> Result<Option<Kept>, Refused> {
+        let connection = claimed.as_ref().map(|(connection, _)| connection.to_string());
+        let file = self.dir.join(file_name(connection.as_deref(), key));
+        if let Some(kept) = kept(file.clone(), connection.is_some())
+            .await
+            .filter(|kept| kept.fresh(now))
+        {
+            return Ok(Some(kept));
+        }
+        if !reads_unasked(claimed.is_some()) && !asked {
+            return Ok(None);
         }
         let permit = self.permits.acquire().await.map_err(|_| Refused::new("stopping"))?;
-        let response = self.read(url, connectors).await?;
+        let response = self.read(url, claimed.map(|(_, read)| read)).await?;
         drop(permit);
         let format = checked(&response)?;
-        let image = Image {
-            format,
-            bytes: response.body.into(),
+        let kept = Kept {
+            image: Image {
+                format,
+                bytes: response.body.into(),
+            },
+            read_at: now,
+            attachment: connection.is_some(),
         };
-        let (dir, bytes, max_bytes) = (self.dir.clone(), Arc::clone(&image.bytes), self.max_bytes);
+        let (dir, bytes, max_bytes) = (self.dir.clone(), Arc::clone(&kept.image.bytes), self.max_bytes);
         let written = tokio::task::spawn_blocking(move || {
-            write_atomically(&dir, &file, &bytes)?;
+            write_atomically(&dir, &file, now, &bytes)?;
             evict(&dir, max_bytes);
             std::io::Result::Ok(())
         })
@@ -299,15 +426,16 @@ impl Images {
         if let Ok(Err(error)) = written {
             tracing::warn!("cannot keep an image: {error}");
         }
-        Ok(image)
+        Ok(Some(kept))
     }
 
-    /// Reads `url`: through the first of `connectors` whose attachment it is, else without
-    /// credentials; a redirect handed back followed without credentials.
-    async fn read(&self, url: &str, connectors: &[Arc<dyn Connector>]) -> Result<Response, Refused> {
-        let attachment = connectors
-            .iter()
-            .find_map(|connector| connector.attachment(url, MAX_IMAGE));
+    /// Reads `url`: through `attachment`, its connection's read, else without credentials; a
+    /// redirect handed back followed without credentials.
+    async fn read(
+        &self,
+        url: &str,
+        attachment: Option<futures::future::BoxFuture<'_, gargouille_source::Result<Response>>>,
+    ) -> Result<Response, Refused> {
         let mut response = match attachment {
             Some(read) => tokio::time::timeout(TIMEOUT, read)
                 .await
@@ -361,11 +489,17 @@ pub(crate) fn checked(response: &Response) -> Result<ImageFormat, Refused> {
     ImageFormat::of(&response.body).ok_or_else(|| Refused::new("not an image the app draws"))
 }
 
-/// The image kept in `file`, used now; `None` when there is none, or it is no image.
-async fn kept(file: PathBuf) -> Option<Image> {
+/// The image kept in `file` (an `attachment`'s or not), used now; `None` when there is none, or
+/// it is not one ([`HEADER`]).
+async fn kept(file: PathBuf, attachment: bool) -> Option<Kept> {
     tokio::task::spawn_blocking(move || {
         let bytes = std::fs::read(&file).ok()?;
-        let Some(format) = ImageFormat::of(&bytes) else {
+        let read = bytes
+            .strip_prefix(HEADER.as_slice())
+            .and_then(|rest| Some((rest.get(..8)?, rest.get(8..)?)))
+            .and_then(|(at, image)| Some((i64::from_le_bytes(at.try_into().ok()?), image)))
+            .and_then(|(at, image)| Some((at, ImageFormat::of(image)?, image)));
+        let Some((read_at, format, image)) = read else {
             let _ = std::fs::remove_file(&file);
             return None;
         };
@@ -373,9 +507,13 @@ async fn kept(file: PathBuf) -> Option<Image> {
         if let Ok(opened) = std::fs::File::options().write(true).open(&file) {
             let _ = opened.set_modified(SystemTime::now());
         }
-        Some(Image {
-            format,
-            bytes: bytes.into(),
+        Some(Kept {
+            image: Image {
+                format,
+                bytes: image.into(),
+            },
+            read_at: Timestamp(read_at),
+            attachment,
         })
     })
     .await
@@ -383,39 +521,86 @@ async fn kept(file: PathBuf) -> Option<Image> {
     .flatten()
 }
 
-/// The file the image at `url` is kept in: the hex SHA-256 of its URL, and [`EXTENSION`].
-fn file_name(url: &str) -> String {
+/// The hex SHA-256 of `text`.
+fn hex_digest(text: &str) -> String {
     use std::fmt::Write as _;
-    let mut name = String::with_capacity(64 + EXTENSION.len());
-    for byte in Sha256::digest(url.as_bytes()) {
-        let _ = write!(name, "{byte:02x}");
+    let mut hex = String::with_capacity(64);
+    for byte in Sha256::digest(text.as_bytes()) {
+        let _ = write!(hex, "{byte:02x}");
     }
-    name.push_str(EXTENSION);
-    name
+    hex
 }
 
-/// Writes `bytes` to `file` in `dir` (made when missing) through a temporary file renamed: a
-/// reader never sees half of it.
-fn write_atomically(dir: &Path, file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// What names `connection` in its attachments' files: the first 16 hex digits of its id's
+/// SHA-256 (never the id itself).
+fn connection_part(connection: &str) -> String {
+    hex_digest(connection)[..16].to_owned()
+}
+
+/// The file the image of `key` is kept in: `a-<connection>-<key>` for an attachment of
+/// `connection`, `o-<key>` for any other, each the hex of a SHA-256, then [`EXTENSION`].
+fn file_name(connection: Option<&str>, key: &str) -> String {
+    match connection {
+        Some(connection) => format!("a-{}-{}{EXTENSION}", connection_part(connection), hex_digest(key)),
+        None => format!("o-{}{EXTENSION}", hex_digest(key)),
+    }
+}
+
+/// Whose an image file is, by its name ([`file_name`]).
+enum Kind {
+    /// An attachment of the connection whose id's hash part this is.
+    Attachment(String),
+    /// Another host's image.
+    Other,
+}
+
+/// What a name [`file_name`] gives says; `None` for any other name.
+fn parse_name(name: &str) -> Option<Kind> {
+    let hex = |part: &str, len: usize| {
+        part.len() == len && part.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    let stem = name.strip_suffix(EXTENSION)?;
+    if let Some(rest) = stem.strip_prefix("a-") {
+        let (connection, key) = rest.split_once('-')?;
+        return (hex(connection, 16) && hex(key, 64)).then(|| Kind::Attachment(connection.to_owned()));
+    }
+    stem.strip_prefix("o-").filter(|key| hex(key, 64)).map(|_| Kind::Other)
+}
+
+/// Writes the image `bytes`, read at `read_at`, to `file` in `dir` (made when missing) through a
+/// temporary file renamed: a reader never sees half of it.
+fn write_atomically(dir: &Path, file: &Path, read_at: Timestamp, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let partial = file.with_extension("partial");
-    std::fs::write(&partial, bytes)?;
+    let mut partial = file.as_os_str().to_owned();
+    partial.push(PARTIAL);
+    let partial = PathBuf::from(partial);
+    let mut written = Vec::with_capacity(HEADER.len() + 8 + bytes.len());
+    written.extend_from_slice(HEADER);
+    written.extend_from_slice(&read_at.0.to_le_bytes());
+    written.extend_from_slice(bytes);
+    std::fs::write(&partial, written)?;
     std::fs::rename(&partial, file)
 }
 
-/// Removes the least recently used images of `dir` until those left weigh `max_bytes` at most.
+/// Removes the least recently used images of `dir` until those left weigh `max_bytes` at most,
+/// and the files a write left unfinished ([`PARTIAL_LEFT_AFTER`]).
 fn evict(dir: &Path, max_bytes: u64) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let mut files: Vec<(SystemTime, u64, PathBuf)> = entries
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().to_string_lossy().ends_with(EXTENSION))
-        .filter_map(|entry| {
-            let metadata = entry.metadata().ok()?;
-            Some((metadata.modified().ok()?, metadata.len(), entry.path()))
-        })
-        .collect();
+    let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        let Ok(metadata) = entry.metadata() else { continue };
+        let Ok(modified) = metadata.modified() else { continue };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(PARTIAL) {
+            if modified.elapsed().is_ok_and(|age| age > PARTIAL_LEFT_AFTER) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        } else if name.ends_with(EXTENSION) {
+            files.push((modified, metadata.len(), entry.path()));
+        }
+    }
     let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
     files.sort();
     for (_, size, path) in files {

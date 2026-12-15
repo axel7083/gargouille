@@ -105,6 +105,8 @@ struct Fake {
     held_write: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
     /// People's pictures, by URL, as their hosts answer them; any other is not found.
     pictures: Mutex<HashMap<String, Vec<u8>>>,
+    /// The files users attached, by URL: the connection's attachments, read through it.
+    attachments: Mutex<HashMap<String, Vec<u8>>>,
     /// Whom a people search finds (what follows an `@`).
     people: Mutex<Vec<gargouille_source::Person>>,
     /// The people searches asked, in order: their text.
@@ -214,6 +216,21 @@ impl SourceKind for FakeKind {
 }
 
 impl Connector for FakeConnector {
+    fn attachment<'a>(
+        &'a self,
+        url: &'a str,
+        _max_body: usize,
+    ) -> Option<BoxFuture<'a, gargouille_source::Result<Response>>> {
+        let body = self.0.attachments.lock().unwrap().get(url).cloned()?;
+        Some(Box::pin(async move {
+            Ok(Response {
+                status: 200,
+                headers: Vec::new(),
+                body,
+            })
+        }))
+    }
+
     fn people<'a>(
         &'a self,
         _item: &'a ItemKey,
@@ -19339,21 +19356,24 @@ fn an_items_head_shows_its_authors_picture_once_kept(cx: &mut TestAppContext) {
     });
 }
 
-/// The images in an item's description and comments draw once the engine read them, their alt
-/// text until then; one that can't be had stays its alt text (#936).
+/// The images in an item's description and comments (#936): an attachment of the connection
+/// draws once read, its alt text until then; one on another host stays its alt text until it is
+/// activated, then draws in place; one that can't be had stays its alt text (#942).
 #[gpui_kit::test]
-fn an_items_description_and_comments_draw_their_images_once_read(cx: &mut TestAppContext) {
+fn an_items_description_and_comments_draw_their_images(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
     *fake.details.lock().unwrap() = Some(vec![
-        Section::Description("It overflows:\n\n![The overflowing button](https://images.example.com/shot.png)".into()),
+        Section::Description(
+            "It overflows:\n\n![The overflowing button](https://example.com/attachments/shot.png)".into(),
+        ),
         Section::Discussion(Discussion {
             comments: vec![gargouille_model::Comment {
                 id: "201".into(),
                 author: "grace".into(),
                 author_is_bot: false,
-                body: "Same here: ![Grace's screenshot](https://images.example.com/mine.png)\n\n\
-                       ![A missing one](https://images.example.com/gone.png)"
+                body: "Same here:\n\n![Grace's screenshot](https://images.example.com/mine.png)\n\n\
+                       ![A missing one](https://example.com/attachments/gone.png)"
                     .into(),
                 at: Timestamp(1000),
                 avatar: None,
@@ -19362,11 +19382,14 @@ fn an_items_description_and_comments_draw_their_images_once_read(cx: &mut TestAp
             total: Some(1),
         }),
     ]);
-    {
-        let mut pictures = fake.pictures.lock().unwrap();
-        pictures.insert("https://images.example.com/shot.png".into(), PICTURE.to_vec());
-        pictures.insert("https://images.example.com/mine.png".into(), PICTURE.to_vec());
-    }
+    fake.attachments
+        .lock()
+        .unwrap()
+        .insert("https://example.com/attachments/shot.png".into(), PICTURE.to_vec());
+    fake.pictures
+        .lock()
+        .unwrap()
+        .insert("https://images.example.com/mine.png".into(), PICTURE.to_vec());
     let window = open(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
     click(cx, window, row_id(1));
@@ -19379,17 +19402,31 @@ fn an_items_description_and_comments_draw_their_images_once_read(cx: &mut TestAp
             .any(|link| link.label() == Some(name))
             && !painted.iter().any(|text| text == name)
     };
-    wait_until(cx, window, move |window, _| {
-        drawn(window, "The overflowing button") && drawn(window, "Grace's screenshot")
-    });
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(
-            painted_texts(window).iter().any(|text| text == "A missing one"),
-            "an image that can't be had is its alt text"
-        );
-    })
-    .unwrap();
+    wait_until(cx, window, move |window, _| drawn(window, "The overflowing button"));
+    // Another host's: its words, never asked for while unasked.
+    for _ in 0..20 {
+        cx.run_until_parked();
+    }
+    let link = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let painted = painted_texts(window);
+            assert!(painted.iter().any(|text| text == "Grace's screenshot"), "its alt text");
+            assert!(
+                painted.iter().any(|text| text == "A missing one"),
+                "can't be had: its alt text"
+            );
+            window
+                .find_all_by_role(Role::Link)
+                .iter()
+                .find(|link| link.label() == Some("Grace's screenshot"))
+                .and_then(|link| link.path().last().cloned())
+                .expect("a link to it")
+        })
+        .unwrap();
+    // Activated: read, and drawn in place.
+    click(cx, window, link);
+    wait_until(cx, window, move |window, _| drawn(window, "Grace's screenshot"));
 }
 
 /// The texts painted in `window`.

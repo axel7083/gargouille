@@ -107,7 +107,7 @@ pub use gargouille_store::{
 pub use git::clones::{CLONE_DEPTH, CLONE_FOLDERS, CLONES_FRESH, default_clone_roots};
 pub use git::{GitOptions, REPOSITORIES_FRESH};
 pub use handle::Handle;
-pub use images::{IMAGE_RETRY, Image, ImageFormat, MAX_IMAGE};
+pub use images::{IMAGE_RETRY, Image, ImageFormat, ImageOutcome, MAX_IMAGE};
 pub use inbox::{InboxList, InboxQuery, InboxRow, ItemView};
 pub use live::DetailsWatch;
 pub use login_cli::{FoundLoginCli, LoginCliError, LoginClis};
@@ -605,7 +605,7 @@ impl Shared {
 
     /// The connections connected, those of `home`'s kind and host first, in `sources.toml`'s
     /// order: the first whose attachment an image is reads it ([`Engine::image`]).
-    fn attachment_connectors(&self, home: Option<&ItemKey>) -> Vec<Arc<dyn Connector>> {
+    fn attachment_connectors(&self, home: Option<&ItemKey>) -> Vec<(String, Arc<dyn Connector>)> {
         let connectors = self.connectors.read().unwrap_or_else(PoisonError::into_inner);
         let of_home = |connection: &&gargouille_source::ConnectionConfig| {
             home.is_some_and(|home| {
@@ -616,7 +616,7 @@ impl Shared {
         first
             .into_iter()
             .chain(rest)
-            .filter_map(|connection| connectors.get(&connection.id).cloned())
+            .filter_map(|connection| Some((connection.id.clone(), connectors.get(&connection.id).cloned()?)))
             .collect()
     }
 
@@ -807,6 +807,17 @@ impl Engine {
         runtime.spawn(agents::delete_left_starting(Arc::clone(&shared)));
         runtime.spawn(sync::start(Arc::clone(&shared), options.kinds, options.tokens));
         runtime.spawn(avatars::run_lists(Arc::clone(&shared)));
+        // The images of a connection removed go with it.
+        let tidied = Arc::clone(&shared);
+        runtime.spawn(async move {
+            let connections = tidied
+                .sources
+                .connections
+                .iter()
+                .map(|connection| connection.id.clone())
+                .collect();
+            tidied.images.tidy(connections).await;
+        });
         Ok(Self {
             shared,
             runtime: Some(runtime),
@@ -1284,19 +1295,21 @@ impl Engine {
     }
 
     /// The image at `url`, named in a text the app shows (a description, a comment, an agent's
-    /// message), for its Markdown: read in the background (kept in memory and on disk), through
-    /// the connection whose attachment it is, with its token on its own host only (the
-    /// connections of `home`'s kind and host asked first, `home` the item the text is about);
-    /// any other without credentials. HTTPS only, [`MAX_IMAGE`] at most, a PNG, JPEG, GIF or
-    /// WebP (never SVG); undecoded. An error, which names neither the URL nor a credential, when
-    /// it can't be had; not asked again for a while then.
-    pub fn image(&self, url: String, home: Option<ItemKey>) -> Handle<Image> {
+    /// message), for its Markdown, `asked` for by the user (they activated it) or not: read in
+    /// the background (kept in memory and on disk). One a connection claims as its attachment is
+    /// read through it, with its token on its own host only (the connections of `home`'s kind
+    /// and host asked first, `home` the item the text is about), asked or not; any other only
+    /// once asked, without credentials, never on this machine or a private network
+    /// ([`ImageOutcome::AskFirst`] until then). HTTPS only, [`MAX_IMAGE`] at most, a PNG, JPEG,
+    /// GIF or WebP (never SVG); undecoded. An error, which names neither the URL nor a
+    /// credential, when it can't be had; not asked again for a while then.
+    pub fn image(&self, url: String, home: Option<ItemKey>, asked: bool) -> Handle<ImageOutcome> {
         self.spawn(move |shared| {
             Box::pin(async move {
                 let connectors = shared.attachment_connectors(home.as_ref());
                 shared
                     .images
-                    .get(&url, &connectors, Timestamp::now())
+                    .get(&url, &connectors, asked, Timestamp::now())
                     .await
                     .map_err(|why| Error::Source(gargouille_source::Error::Other(why.0)))
             })

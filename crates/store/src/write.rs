@@ -225,6 +225,37 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// Stores `item` as read on its own from its source (a conditional read of that one item),
+    /// with the validator it was read with (`None` forgets the previous one) and when (`now`).
+    /// Unchanged fields move only `validator` and `read_at`: nothing touched, nothing indexed, as
+    /// [`put_details`](Self::put_details) does.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails or `ext` cannot be serialized.
+    pub fn put_item_read(&mut self, item: &Item, validator: Option<&str>, now: Timestamp) -> Result<()> {
+        self.put_item(item)?;
+        self.transaction.execute(
+            "UPDATE items SET validator = ?2, read_at = ?3 WHERE key = ?1",
+            params![item.key.to_string(), validator, now.0],
+        )?;
+        Ok(())
+    }
+
+    /// A conditional read of `key` answered "unchanged" at `now`: only its `read_at` moves;
+    /// nothing touched.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn item_confirmed(&mut self, key: &ItemKey, now: Timestamp) -> Result<()> {
+        self.transaction.execute(
+            "UPDATE items SET read_at = ?2 WHERE key = ?1",
+            params![key.to_string(), now.0],
+        )?;
+        Ok(())
+    }
+
     fn has_item(&self, key: &ItemKey) -> Result<bool> {
         Ok(self
             .transaction

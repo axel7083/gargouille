@@ -642,6 +642,75 @@ fn details_are_stored_and_touch_only_when_they_change() {
     );
 }
 
+fn read_at(store: &Store, number: u64) -> Option<i64> {
+    store
+        .read(|r| {
+            Ok(r.connection.query_row(
+                "SELECT read_at FROM items WHERE key = ?1",
+                [key(number).to_string()],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap()
+}
+
+#[test]
+fn an_item_read_again_keeps_its_validator_and_touches_only_when_it_changed() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let ((), first) = store
+        .write(|w| w.put_item_read(&item(1, 100), Some("W/\"e1\""), Timestamp(5)))
+        .unwrap();
+    assert!(first.changes.iter().any(|change| change.entity == Entity::Item));
+    assert_eq!(
+        store.read(|r| r.item_validator(&key(1))).unwrap().as_deref(),
+        Some("W/\"e1\"")
+    );
+
+    let ((), same) = store
+        .write(|w| w.put_item_read(&item(1, 100), Some("W/\"e2\""), Timestamp(6)))
+        .unwrap();
+    assert!(same.changes.is_empty(), "the same fields change nothing visible");
+    assert_eq!(
+        store.read(|r| r.item_validator(&key(1))).unwrap().as_deref(),
+        Some("W/\"e2\""),
+        "the validator still moves"
+    );
+    assert_eq!(read_at(&store, 1), Some(6));
+
+    let ((), moved) = store
+        .write(|w| w.put_item_read(&item(1, 200), None, Timestamp(7)))
+        .unwrap();
+    assert!(moved.changes.iter().any(|change| change.entity == Entity::Item));
+    assert_eq!(store.read(|r| r.item_validator(&key(1))).unwrap(), None);
+}
+
+#[test]
+fn a_feed_leaves_an_items_validator_and_a_confirmation_moves_only_its_read_time() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| w.put_item_read(&item(1, 100), Some("\"e1\""), Timestamp(5)))
+        .unwrap();
+    store
+        .write(|w| w.put_feed("notifications", "github", &[entry(item(1, 150), Reason::Mention)], true))
+        .unwrap();
+    assert_eq!(
+        store.read(|r| r.item_validator(&key(1))).unwrap().as_deref(),
+        Some("\"e1\""),
+        "an outdated ETag only costs a 200"
+    );
+
+    let ((), confirmed) = store.write(|w| w.item_confirmed(&key(1), Timestamp(9))).unwrap();
+    assert!(confirmed.changes.is_empty(), "nothing to publish");
+    assert_eq!(read_at(&store, 1), Some(9));
+    assert_eq!(
+        store.read(|r| r.item(&key(1))).unwrap().map(|item| item.updated_at),
+        Some(Timestamp(150))
+    );
+    assert_eq!(store.read(|r| r.item_validator(&key(2))).unwrap(), None, "not stored");
+}
+
 #[test]
 fn an_items_events_are_read_back_as_its_source_told_them() {
     use gargouille_model::{Happened, ReviewState, Section, SourceEvent};

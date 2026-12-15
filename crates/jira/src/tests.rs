@@ -718,6 +718,33 @@ fn a_ticket_is_read_by_its_key() {
     assert_eq!(missing, Vec::new());
 }
 
+/// Jira has no conditional request: a ticket read again is read in full, as a lookup does.
+#[test]
+fn a_ticket_read_again_is_read_as_its_lookup_with_no_validator() {
+    let (connector, read) = connector(Api::Cloud, true);
+    read.on(
+        Method::Get,
+        "/issue/OCPBUGS-7",
+        ok(fixture!("ticket-7.json"), &[("etag", "\"t1\"")]),
+    );
+    let cached = gargouille_source::Validator("\"t0\"".to_owned());
+
+    let fetched = block_on(connector.item(&ticket("OCPBUGS-7"), Some(&cached))).unwrap();
+
+    let Fetched::Fresh { value, validator } = fetched else {
+        panic!("always a fresh ticket");
+    };
+    assert_eq!((value.key, value.state), (ticket("OCPBUGS-7"), ItemState::Done));
+    assert_eq!(validator, None);
+    assert_eq!(read.sent()[0].etag, None, "nothing conditional");
+
+    read.on(Method::Get, "/issue/OCPBUGS-8", status(404));
+    assert!(matches!(
+        block_on(connector.item(&ticket("OCPBUGS-8"), None)),
+        Err(Error::NotFound)
+    ));
+}
+
 /// A ticket key from untrusted text that is not one reaches no endpoint.
 #[test]
 fn a_ticket_that_is_no_key_is_not_looked_up() {

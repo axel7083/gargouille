@@ -22,6 +22,8 @@ CREATE TABLE items (
   created_at     INTEGER,
   updated_at     INTEGER NOT NULL,              -- source's update time: re-briefs, "comes back after done"
   ext            TEXT CHECK (ext IS NULL OR json_valid(ext)),  -- what only this kind reads; small
+  validator      TEXT,                          -- what identifies it as last read on its own (an ETag): a conditional read; feeds leave it
+  read_at        INTEGER,                       -- when it was last read on its own, changed or not
   rev            INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX items_updated   ON items (updated_at DESC);

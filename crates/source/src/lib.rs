@@ -226,6 +226,19 @@ pub trait Connector: Send + Sync {
         unsupported()
     }
 
+    /// Item `key` read again from its source, conditionally on `cached` (the validator its
+    /// previous read gave) when the source can: [`Fetched::Unchanged`] then costs what a
+    /// conditional request costs there. `Err(NotFound)` when it is not there, or not of this
+    /// connection. The default reads it as [`Lookup::Reference`] does, always
+    /// `Fresh { validator: None }`: for a source without conditional requests (Jira).
+    fn item<'a>(&'a self, key: &'a ItemKey, _cached: Option<&'a Validator>) -> BoxFuture<'a, Result<Fetched<Item>>> {
+        Box::pin(async move {
+            let found = self.lookup(&Lookup::Reference(key.clone())).await?;
+            let value = found.into_iter().next().ok_or(Error::NotFound)?;
+            Ok(Fetched::Fresh { value, validator: None })
+        })
+    }
+
     /// People who can be mentioned in a comment on `item` (what follows an `@`) whose handle or
     /// name matches `text`: those of the item's repository, project or site first, then the
     /// source's other users; one page each, in the source's order, each person once. Asked as the

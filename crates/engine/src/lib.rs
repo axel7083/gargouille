@@ -44,6 +44,7 @@ mod fetch;
 mod git;
 mod handle;
 mod inbox;
+mod items;
 mod live;
 mod login_cli;
 mod models;
@@ -1028,6 +1029,19 @@ impl Engine {
                 // What the details say may change its brief: briefed next, from them, in the
                 // background (by the round running, when one runs).
                 briefs::opened(&shared, key);
+                Ok(())
+            })
+        })
+    }
+
+    /// Reads `keys` again from their sources, conditionally on what each one's previous read
+    /// gave ([`Connector::item`]): the stored ones only, each once, the newest first, a few at
+    /// most; connections whose quota is spent or low are left alone. What changed is stored and
+    /// published. A session's linked items are read so when its turn ends.
+    pub fn refresh_items(&self, keys: Vec<ItemKey>) -> Handle<()> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                items::refresh(&shared, keys).await;
                 Ok(())
             })
         })

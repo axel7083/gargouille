@@ -217,6 +217,22 @@ impl<'a> Reader<'a> {
         item.map(|item| self.with_labels(item?)).transpose()
     }
 
+    /// What identifies `key` as last read on its own from its source (an `ETag`), for a
+    /// conditional read; `None` when it is not stored or was never read so.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
+    pub fn item_validator(&self, key: &ItemKey) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row("SELECT validator FROM items WHERE key = ?1", [key.to_string()], |row| {
+                row.get::<_, Option<String>>(0)
+            })
+            .optional()?
+            .flatten())
+    }
+
     /// `key`'s details, if they were read.
     ///
     /// # Errors

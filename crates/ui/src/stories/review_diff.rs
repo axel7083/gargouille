@@ -173,6 +173,13 @@ pub(super) fn stories() -> Vec<Story> {
         story("ReviewThread", "review-thread", 44., 44., review_threads),
         story(
             "ReviewThread",
+            "review-thread-long-author",
+            24.,
+            5.,
+            review_thread_long_author,
+        ),
+        story(
+            "ReviewThread",
             "review-thread-collapsed",
             44.,
             14.,
@@ -630,6 +637,28 @@ fn review_threads(_: &mut Window, _: &mut App) -> AnyElement {
 }
 
 /// Folded threads: one line each, who started it, how it starts, its replies.
+/// A folded thread started by a bot named as GitLab names a project's bot, resolved, with a reply,
+/// as narrow as a side panel: the name gives way, cut at its end, and its tag and count keep their
+/// room.
+fn review_thread_long_author(_: &mut Window, _: &mut App) -> AnyElement {
+    const BODY: &str = "Integration test for pr group passed.";
+    div()
+        .w(crate::tokens::Width::Side)
+        .child(
+            ReviewThread::new("thread-bot", "Thread on harness.rs line 87", review_thread_labels())
+                .comment(
+                    Comment::new("thread-bot-0", "group_191354_bot_7efa53e22c1fdd8684781a8522a1658d")
+                        .body(crate::Label::new(BODY)),
+                )
+                .comment(Comment::new("thread-bot-1", "Darksonn").body(crate::Label::new("Thanks.")))
+                .excerpt(BODY)
+                .resolved(true)
+                .collapsed(true)
+                .on_toggle(|_, _, _| {}),
+        )
+        .into_any_element()
+}
+
 fn review_threads_collapsed(_: &mut Window, _: &mut App) -> AnyElement {
     div()
         .flex()

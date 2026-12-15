@@ -324,6 +324,31 @@ impl ReviewThread {
         }
     }
 
+    /// Folded, the name of who started it in its head: it gives way to the tags and count after
+    /// it, kept whole (#883); whole in its tooltip while cut, to the keyboard on the head too.
+    fn head_author(
+        &self,
+        author: SharedString,
+        keyboard: bool,
+        escape: crate::overlays::Escape,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui_kit::AnyElement {
+        let label = |id: ElementId| {
+            Label::new(author.clone())
+                .id(id)
+                .typography(Typography::Sm)
+                .font_weight(FontWeight::SEMIBOLD)
+        };
+        let (shown, natural) = (
+            label(child(&self.id, "head-author")),
+            label(child(&self.id, "head-author-natural")),
+        );
+        crate::display::CutText::new(child(&self.id, "head-author"), author)
+            .keyboard(keyboard, escape)
+            .wrap(shown, move |_, _| natural.into_any_element(), window, cx)
+    }
+
     /// Its head: a chevron, then folded who and what and how many replies, open how many
     /// comments; Resolved when it is.
     fn head(&self, window: &mut Window, cx: &mut App) -> gpui_kit::AnyElement {
@@ -336,9 +361,23 @@ impl ReviewThread {
         } else {
             self.label.clone()
         };
+        // A tab stop with a handler: a click, Enter or Space (gpui's click) folds or opens it.
+        let stop = self.on_toggle.as_ref().map(|_| keyboard::tab_stop(&id, window, cx));
+        let ring = stop.as_ref().is_some_and(|(_, ring)| *ring);
+        // The head holds the keys: its Escape hides the cut name's tooltip.
+        let escape = window
+            .use_keyed_state((id.clone(), "escape"), cx, |_, _| crate::overlays::Escape::default())
+            .read(cx)
+            .clone();
+        escape.frame();
+        let keys = escape.clone();
+        let author = author
+            .filter(|_| collapsed)
+            .map(|author| self.head_author(author, ring, escape, window, cx));
         let head = div()
             .id(id.clone())
             .test_support()
+            .on_key_down(move |event, window, cx| keys.on_key(event, window, cx))
             .role(Role::Button)
             .aria_label(said)
             .aria_expanded(!collapsed)
@@ -357,14 +396,7 @@ impl ReviewThread {
                 .tone(IconTone::Muted),
             )
             .when(collapsed, |head| {
-                head.children(author.map(|author| {
-                    Label::new(author)
-                        .id(child(&self.id, "head-author"))
-                        .typography(Typography::Sm)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .flex_shrink_0()
-                }))
-                .children(self.excerpt.clone().map(|excerpt| {
+                head.children(author).children(self.excerpt.clone().map(|excerpt| {
                     Label::secondary(excerpt)
                         .id(child(&self.id, "head-excerpt"))
                         .typography(Typography::Sm)
@@ -379,14 +411,16 @@ impl ReviewThread {
                 head.child(
                     Tag::new(child(&self.id, "head-pending"), self.labels.pending.clone())
                         .variant(TagVariant::Warning)
-                        .size(ControlSize::Sm),
+                        .size(ControlSize::Sm)
+                        .flex_shrink_0(),
                 )
             })
             .when(self.is_resolved(), |head| {
                 head.child(
                     Tag::new(child(&self.id, "head-resolved"), self.labels.resolved.clone())
                         .variant(TagVariant::Success)
-                        .size(ControlSize::Sm),
+                        .size(ControlSize::Sm)
+                        .flex_shrink_0(),
                 )
             })
             .when(replies > 0 || !collapsed, |head| {
@@ -402,11 +436,9 @@ impl ReviewThread {
                         .flex_shrink_0(),
                 )
             });
-        match self.on_toggle.clone() {
-            Some(handler) => {
+        match self.on_toggle.clone().zip(stop) {
+            Some((handler, (focus, ring))) => {
                 let hover = cx.theme().list_hover;
-                // A tab stop: a click, Enter or Space (gpui's click) folds or opens it.
-                let (focus, ring) = keyboard::tab_stop(&id, window, cx);
                 head.track_focus(&focus)
                     .cursor_pointer()
                     .hover(move |head| head.bg(hover))

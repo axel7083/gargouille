@@ -16,7 +16,8 @@ use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    Context, ElementId, Entity, SharedString, Subscription, TestAppContext, VisualTestContext, Window, div,
+    Context, ElementId, Entity, SharedString, Subscription, TestAppContext, TestSupportExt as _, VisualTestContext,
+    Window, div,
 };
 
 fn init(cx: &mut TestAppContext) {
@@ -1979,4 +1980,48 @@ fn the_same_diff_wraps_then_cuts_its_lines_as_the_option_changes(cx: &mut TestAp
     rows(cx).assert_wrapped();
     set(cx, false);
     rows(cx).assert_cut();
+}
+
+/// A folded thread as narrow as a side panel, started by a bot with a long name, resolved and
+/// with a reply: its tag and count after the name.
+struct LongThreadAuthor;
+
+impl Render for LongThreadAuthor {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("column")
+            .test_support()
+            .w(gargouille_ui::tokens::Width::Side)
+            .child(
+                ReviewThread::new("thread", "Thread on harness.rs line 87", thread_labels())
+                    .comment(
+                        Comment::new("t-0", "group_191354_bot_7efa53e22c1fdd8684781a8522a1658d")
+                            .body(Label::new("Integration test for pr group passed")),
+                    )
+                    .comment(Comment::new("t-1", "Darksonn").body(Label::new("Thanks.")))
+                    .excerpt("Integration test for pr group passed")
+                    .resolved(true)
+                    .collapsed(true)
+                    .on_toggle(|_, _, _| {}),
+            )
+    }
+}
+
+#[gpui_kit::test]
+fn a_folded_threads_long_author_gives_way_to_its_tag_and_count(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| LongThreadAuthor);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let column = window.find("column").bounds();
+        let author = window.find(part("thread", "head-author")).bounds();
+        for name in ["head-resolved", "head-count"] {
+            let bounds = window.find(part("thread", name)).bounds();
+            assert!(
+                bounds.left() >= column.left() && bounds.right() <= column.right(),
+                "{name} stays inside: {bounds:?} in {column:?}"
+            );
+            assert!(author.right() <= bounds.left(), "the name ends before {name}");
+        }
+    });
 }

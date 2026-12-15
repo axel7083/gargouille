@@ -49,6 +49,7 @@
 //!   (`config_option_update`): one option removed, one added;
 //! - `commands`: offers `/echo` (with an input hint) and `/review`, then only `/echo`;
 //! - `/echo <text>`: says `text`; `/review`: says `reviewed`;
+//! - `/plan <text>`: a Markdown plan `plan-md` of `text`, when the client advertised `plan`;
 //! - `usage`: tells its usage with a cost, then without;
 //! - `notice`: one notice of each severity, and one of its own (`_fake`), when the client
 //!   advertised notices; `no notice` otherwise;
@@ -1229,7 +1230,7 @@ async fn scripted_turn(
             say(message(&said, "msg-1"))?;
             return Ok(Some(stop));
         }
-        "plans" | "commands" | "usage" | "info" | "notice" | "compaction" => {
+        told_now if TOLD.contains(&told_now) || told_now.starts_with("/plan ") => {
             for update in told(&prompt, client) {
                 say(update)?;
             }
@@ -1408,8 +1409,12 @@ fn completed(id: &str) -> SessionUpdate {
     ))
 }
 
-/// What prompt `plans`, `commands`, `usage`, `info`, `notice`, `compaction` or `tools-wait` (before
-/// the cancel) tells; a notice or a compaction only when `client` advertised them.
+/// The prompts [`told`] answers, besides `/plan <text>`.
+const TOLD: [&str; 6] = ["plans", "commands", "usage", "info", "notice", "compaction"];
+
+/// What prompt `plans`, `/plan <text>`, `commands`, `usage`, `info`, `notice`, `compaction` or
+/// `tools-wait` (before the cancel) tells; a notice, a compaction or a `/plan` only when `client`
+/// advertised them.
 fn told(prompt: &str, client: Option<&InitializeRequest>) -> Vec<SessionUpdate> {
     let plan = |content| SessionUpdate::PlanUpdate(PlanUpdate::new(content));
     let compaction = SessionUpdate::CompactionUpdate;
@@ -1501,6 +1506,12 @@ fn told(prompt: &str, client: Option<&InitializeRequest>) -> Vec<SessionUpdate> 
             ),
             chunk("cmp-3", "Orphan"),
         ],
+        written
+            if written.starts_with("/plan ")
+                && client.is_some_and(|client| client.client_capabilities.plan.is_some()) =>
+        {
+            vec![plan(PlanUpdateContent::markdown("plan-md", &written["/plan ".len()..]))]
+        }
         _ => Vec::new(),
     }
 }

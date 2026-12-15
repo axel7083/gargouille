@@ -1,6 +1,7 @@
-//! GitLab's references in a text: its links, `group/project!34` and `group/project#12`, and
-//! `!34` and `#12` in the home project. Unlike GitHub, the marker tells a merge request (`!`) from
-//! an issue (`#`).
+//! GitLab's references in a text: its links, `group/project!34` and `group/project#12`, `!34`
+//! and `#12` in the home project, and `project !34`, a known project's name then a merge request
+//! (as people and agents write it). Unlike GitHub, the marker tells a merge request (`!`) from an
+//! issue (`#`).
 
 use std::sync::LazyLock;
 
@@ -14,6 +15,10 @@ static QUALIFIED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"([A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)+)([!#])([0-9]+)\b")
         .expect("a valid pattern")
 });
+/// A project's name, a space, a merge request: `podman-desktop-mirror !1501`. Not an issue's
+/// `#`: "step #2" is prose far more often than a project named `step`.
+static NAMED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"([A-Za-z0-9][A-Za-z0-9_.-]*) !([0-9]+)\b").expect("a valid pattern"));
 static BARE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([!#])([0-9]+)\b").expect("a valid pattern"));
 
 /// The item `marker` (`!` or `#`) and `number` name in `path` on `host`.
@@ -49,6 +54,33 @@ pub(crate) fn find(kind: &dyn SourceKind, text: &str, context: &ReferenceContext
             range: whole.range(),
             candidates,
         });
+    }
+    for capture in NAMED.captures_iter(text) {
+        let whole = capture.get(0).expect("the whole match");
+        if !starts_reference(text, whole.start()) {
+            continue;
+        }
+        let Ok(number) = capture[2].parse() else { continue };
+        // The projects known by that name, on any host: the one Gargouille has is the likeliest.
+        let candidates: Vec<ItemKey> = context
+            .containers
+            .iter()
+            .filter(|container| {
+                container.kind == KIND
+                    && container
+                        .path
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(&capture[1]))
+            })
+            .map(|container| ItemKey::change(KIND, &container.host, &container.path, number))
+            .collect();
+        if !candidates.is_empty() {
+            found.push(Found {
+                range: whole.range(),
+                candidates,
+            });
+        }
     }
     if let Some(home) = context.home_of(KIND) {
         for capture in BARE.captures_iter(text) {
@@ -118,6 +150,70 @@ mod tests {
         let found = spans("needs !103, fixes #7", &context());
         assert_eq!(found[0].1, ["gitlab:gitlab.acme.com/group/app!103"]);
         assert_eq!(found[1].1, ["gitlab:gitlab.acme.com/group/app#7"]);
+    }
+
+    /// The projects `group/podman-desktop-mirror` and `other/podman-desktop-mirror` known on
+    /// `gitlab.acme.com`, `group/app` on `gitlab.example.com`.
+    fn known() -> ReferenceContext {
+        let container = |host: &str, path: &str| Container {
+            kind: KIND.into(),
+            host: host.into(),
+            path: path.into(),
+        };
+        ReferenceContext {
+            containers: vec![
+                container("gitlab.acme.com", "group/podman-desktop-mirror"),
+                container("gitlab.acme.com", "other/podman-desktop-mirror"),
+                container("gitlab.example.com", "group/app"),
+                Container {
+                    kind: "github".into(),
+                    ..container("github.com", "acme/widget")
+                },
+            ],
+            ..ReferenceContext::default()
+        }
+    }
+
+    #[test]
+    fn a_known_projects_name_then_a_merge_request_is_that_merge_request() {
+        let found = spans("needs podman-desktop-mirror !1501 and App !7.", &known());
+        assert_eq!(
+            found,
+            [
+                (
+                    "podman-desktop-mirror !1501".to_owned(),
+                    vec![
+                        "gitlab:gitlab.acme.com/group/podman-desktop-mirror!1501".to_owned(),
+                        "gitlab:gitlab.acme.com/other/podman-desktop-mirror!1501".to_owned(),
+                    ]
+                ),
+                (
+                    "App !7".to_owned(),
+                    vec!["gitlab:gitlab.example.com/group/app!7".to_owned()]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_no_gitlab_project_has_is_not_a_reference() {
+        assert_eq!(spans("see widget !3, or prose !4", &known()), []);
+        assert_eq!(
+            spans("podman-desktop-mirror !1501", &ReferenceContext::default()),
+            [],
+            "no project known"
+        );
+    }
+
+    #[test]
+    fn a_name_then_an_issue_number_is_not_read_as_the_projects_issue() {
+        // "step #2", "app #3": too common in prose for a name to make a number an issue.
+        assert_eq!(spans("app #3", &known()), []);
+    }
+
+    #[test]
+    fn a_name_inside_a_path_is_not_a_projects_name() {
+        assert_eq!(spans("acme/app !7", &known()), []);
     }
 
     #[test]

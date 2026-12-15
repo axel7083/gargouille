@@ -83,7 +83,10 @@ mod tests {
 
     #[test]
     fn an_unknown_prefix_is_not_a_ticket() {
-        assert_eq!(spans("encoded as UTF-8, hashed with SHA-256", &context()), []);
+        assert_eq!(
+            spans("encoded as UTF-8, hashed with SHA-256, fixes CVE-2026-1234", &context()),
+            []
+        );
     }
 
     #[test]

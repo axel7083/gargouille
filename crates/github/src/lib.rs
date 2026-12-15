@@ -437,6 +437,11 @@ impl Connector for GitHubConnector {
         Box::pin(people::people(self, item, text))
     }
 
+    /// `If-None-Match` on `/pulls/{n}` for a change, `/issues/{n}` for an issue: a 304 is free.
+    fn item<'a>(&'a self, key: &'a ItemKey, cached: Option<&'a Validator>) -> BoxFuture<'a, Result<Fetched<Item>>> {
+        Box::pin(async move { self.read_item_if(key, cached).await?.ok_or(Error::NotFound) })
+    }
+
     fn lookup<'a>(&'a self, query: &'a Lookup) -> BoxFuture<'a, Result<Vec<Item>>> {
         Box::pin(async move {
             let (repository, branch) = match query {
@@ -522,43 +527,60 @@ impl GitHubConnector {
     /// Item `key`, read from its own endpoint: an issue's number may be a pull request's, read
     /// as one then. Nothing when it is not there, or not of this connection's host.
     async fn read_item(&self, key: &ItemKey) -> Result<Vec<Item>> {
+        Ok(match self.read_item_if(key, None).await? {
+            Some(Fetched::Fresh { value, .. }) => vec![value],
+            Some(Fetched::Unchanged) | None => Vec::new(),
+        })
+    }
+
+    /// The same, conditionally on `cached` (the `ETag` of its endpoint's previous answer): a 304
+    /// is [`Fetched::Unchanged`]. `None` when it is not there, or not of this connection's host.
+    async fn read_item_if(&self, key: &ItemKey, cached: Option<&Validator>) -> Result<Option<Fetched<Item>>> {
         let (ItemRef::Change(number) | ItemRef::Issue(number)) = *key.item() else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         // The key may come from untrusted text: `owner/repo`, nothing that leaves it.
         if key.kind() != KIND || key.host() != self.host || !gargouille_source::is_safe_path(key.path(), 2..=2) {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         let repository = key.path();
+        let mut etag = cached.map(|cached| cached.0.clone());
         if matches!(key.item(), ItemRef::Issue(_)) {
-            let Some(issue) = self
-                .read_subject(format!("/repos/{repository}/issues/{number}"))
+            let Some(response) = self
+                .read_subject(format!("/repos/{repository}/issues/{number}"), etag.take())
                 .await?
             else {
-                return Ok(Vec::new());
+                return Ok(None);
             };
+            if response.not_modified() {
+                return Ok(Some(Fetched::Unchanged));
+            }
+            let issue: api::Issue = response.json()?;
             if issue.pull_request.is_none() {
                 let item = notifications::subject_item(self, key.clone(), ItemType::Issue, &issue, Timestamp(0));
-                return Ok(vec![item]);
+                return Ok(Some(fresh(item, &response)));
             }
+            // A pull request: read as one, unconditionally (the ETag was the issue endpoint's).
         }
-        let Some(pull) = self.read_subject(format!("/repos/{repository}/pulls/{number}")).await? else {
-            return Ok(Vec::new());
+        let Some(response) = self
+            .read_subject(format!("/repos/{repository}/pulls/{number}"), etag)
+            .await?
+        else {
+            return Ok(None);
         };
+        if response.not_modified() {
+            return Ok(Some(Fetched::Unchanged));
+        }
+        let pull: api::Issue = response.json()?;
         let key = ItemKey::change(KIND, &self.host, repository, number);
-        Ok(vec![notifications::subject_item(
-            self,
-            key,
-            ItemType::PullRequest,
-            &pull,
-            Timestamp(0),
-        )])
+        let item = notifications::subject_item(self, key, ItemType::PullRequest, &pull, Timestamp(0));
+        Ok(Some(fresh(item, &response)))
     }
 
-    /// The issue or pull request at `path`; `None` when it is not there.
-    async fn read_subject(&self, path: String) -> Result<Option<api::Issue>> {
-        match self.read.send(Request::get(path)).await {
-            Ok(response) => Ok(Some(response.json()?)),
+    /// The answer at `path`, conditionally on `etag`; `None` when it is not there.
+    async fn read_subject(&self, path: String, etag: Option<String>) -> Result<Option<Response>> {
+        match self.read.send(Request::get(path).etag(etag)).await {
+            Ok(response) => Ok(Some(response)),
             Err(Error::NotFound) => Ok(None),
             Err(error) => Err(error),
         }
@@ -597,6 +619,14 @@ impl GitHubConnector {
                 .collect(),
             ext: None,
         }
+    }
+}
+
+/// `item`, read in `response`, with the `ETag` it came with.
+fn fresh(item: Item, response: &Response) -> Fetched<Item> {
+    Fetched::Fresh {
+        value: item,
+        validator: response.etag().map(|etag| Validator(etag.to_owned())),
     }
 }
 

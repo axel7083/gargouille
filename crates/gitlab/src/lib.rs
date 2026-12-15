@@ -251,23 +251,41 @@ impl GitLabConnector {
     /// Item `key` (a merge request or an issue), read from its own endpoint. Nothing when it is
     /// not there, or not of this connection's host.
     async fn read_item(&self, key: &ItemKey) -> Result<Vec<Item>> {
+        Ok(match self.read_item_if(key, None).await? {
+            Some(Fetched::Fresh { value, .. }) => vec![value],
+            Some(Fetched::Unchanged) | None => Vec::new(),
+        })
+    }
+
+    /// The same, conditionally on `cached` (its endpoint's previous `ETag`, weak, sent back as
+    /// received): a 304 is [`Fetched::Unchanged`]. `None` when it is not there, or not of this
+    /// connection's host.
+    async fn read_item_if(&self, key: &ItemKey, cached: Option<&Validator>) -> Result<Option<Fetched<Item>>> {
         let (segment, item_type, iid) = match *key.item() {
             ItemRef::Change(iid) => ("merge_requests", gargouille_model::ItemType::MergeRequest, iid),
             ItemRef::Issue(iid) => ("issues", gargouille_model::ItemType::Issue, iid),
-            ItemRef::Ticket(_) => return Ok(Vec::new()),
+            ItemRef::Ticket(_) => return Ok(None),
         };
         // The key may come from untrusted text: a project's path (groups nest), no dot segment.
         if key.kind() != KIND || key.host() != self.host || !gargouille_source::is_safe_path(key.path(), 2..=MAX_DEPTH)
         {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         let path = format!("/projects/{}/{segment}/{iid}", project_id(key.path()));
-        let target: api::Target = match self.read.send(Request::get(path)).await {
-            Ok(response) => response.json()?,
-            Err(Error::NotFound) => return Ok(Vec::new()),
+        let request = Request::get(path).etag(cached.map(|cached| cached.0.clone()));
+        let response = match self.read.send(request).await {
+            Ok(response) => response,
+            Err(Error::NotFound) => return Ok(None),
             Err(error) => return Err(error),
         };
-        Ok(vec![feeds::item(self, item_type, key.path(), target)])
+        if response.not_modified() {
+            return Ok(Some(Fetched::Unchanged));
+        }
+        let target: api::Target = response.json()?;
+        Ok(Some(Fetched::Fresh {
+            value: feeds::item(self, item_type, key.path(), target),
+            validator: response.etag().map(|etag| Validator(etag.to_owned())),
+        }))
     }
 
     /// A connector for `connection` on `host` (`gitlab.com`), reading through `read` and writing
@@ -478,6 +496,12 @@ impl Connector for GitLabConnector {
 
     fn people<'a>(&'a self, item: &'a ItemKey, text: &'a str) -> BoxFuture<'a, Result<Vec<gargouille_source::Person>>> {
         Box::pin(people::people(self, item, text))
+    }
+
+    /// `If-None-Match` on `/merge_requests|issues/{iid}`, the weak `ETag` sent back as received
+    /// (any other form gets a 200). A 304 still counts against the quota.
+    fn item<'a>(&'a self, key: &'a ItemKey, cached: Option<&'a Validator>) -> BoxFuture<'a, Result<Fetched<Item>>> {
+        Box::pin(async move { self.read_item_if(key, cached).await?.ok_or(Error::NotFound) })
     }
 
     fn lookup<'a>(&'a self, query: &'a Lookup) -> BoxFuture<'a, Result<Vec<Item>>> {

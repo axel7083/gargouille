@@ -281,6 +281,42 @@ fn a_done_item_comes_back_when_its_source_changes_it() {
     assert!(!store.read(|r| r.user_state(&key(1))).unwrap().is_done(Timestamp(100)));
 }
 
+/// A read of the item alone may give an older update time than its feed did (a GitHub
+/// notification newer than its subject): the stored version never goes back, so its details stay
+/// current and a done item stays done (#930).
+#[test]
+fn an_items_stored_version_never_goes_back() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| w.put_feed("notifications", "github", &[entry(item(1, 200), Reason::Mention)], true))
+        .unwrap();
+
+    let ((), same) = store
+        .write(|w| w.put_item_read(&item(1, 150), Some("\"e1\""), Timestamp(5)))
+        .unwrap();
+    assert!(same.changes.is_empty(), "only an older update time: nothing changed");
+    let stored = store.read(|r| r.item(&key(1))).unwrap().unwrap();
+    assert_eq!(stored.updated_at, Timestamp(200));
+
+    let mut merged = item(1, 150);
+    merged.state = ItemState::Merged;
+    let ((), moved) = store.write(|w| w.put_item(&merged)).unwrap();
+    assert!(moved.changes.iter().any(|change| change.entity == Entity::Item));
+    let stored = store.read(|r| r.item(&key(1))).unwrap().unwrap();
+    assert_eq!(
+        (stored.state, stored.updated_at),
+        (ItemState::Merged, Timestamp(200)),
+        "its fields move, its version stays"
+    );
+
+    store.write(|w| w.mark_done(&key(1), Timestamp(300))).unwrap();
+    store
+        .write(|w| w.put_feed("notifications", "github", &[entry(item(1, 200), Reason::Mention)], true))
+        .unwrap();
+    assert!(store.read(|r| r.user_state(&key(1))).unwrap().is_done(Timestamp(200)));
+}
+
 #[test]
 fn the_users_verdict_is_kept_and_can_be_cleared() {
     let dir = TempDir::new();
@@ -640,6 +676,75 @@ fn details_are_stored_and_touch_only_when_they_change() {
         (details.sections, details.validator.as_deref(), details.fetched_at),
         (sections, Some("e2"), Timestamp(6))
     );
+}
+
+fn read_at(store: &Store, number: u64) -> Option<i64> {
+    store
+        .read(|r| {
+            Ok(r.connection.query_row(
+                "SELECT read_at FROM items WHERE key = ?1",
+                [key(number).to_string()],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap()
+}
+
+#[test]
+fn an_item_read_again_keeps_its_validator_and_touches_only_when_it_changed() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let ((), first) = store
+        .write(|w| w.put_item_read(&item(1, 100), Some("W/\"e1\""), Timestamp(5)))
+        .unwrap();
+    assert!(first.changes.iter().any(|change| change.entity == Entity::Item));
+    assert_eq!(
+        store.read(|r| r.item_validator(&key(1))).unwrap().as_deref(),
+        Some("W/\"e1\"")
+    );
+
+    let ((), same) = store
+        .write(|w| w.put_item_read(&item(1, 100), Some("W/\"e2\""), Timestamp(6)))
+        .unwrap();
+    assert!(same.changes.is_empty(), "the same fields change nothing visible");
+    assert_eq!(
+        store.read(|r| r.item_validator(&key(1))).unwrap().as_deref(),
+        Some("W/\"e2\""),
+        "the validator still moves"
+    );
+    assert_eq!(read_at(&store, 1), Some(6));
+
+    let ((), moved) = store
+        .write(|w| w.put_item_read(&item(1, 200), None, Timestamp(7)))
+        .unwrap();
+    assert!(moved.changes.iter().any(|change| change.entity == Entity::Item));
+    assert_eq!(store.read(|r| r.item_validator(&key(1))).unwrap(), None);
+}
+
+#[test]
+fn a_feed_leaves_an_items_validator_and_a_confirmation_moves_only_its_read_time() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| w.put_item_read(&item(1, 100), Some("\"e1\""), Timestamp(5)))
+        .unwrap();
+    store
+        .write(|w| w.put_feed("notifications", "github", &[entry(item(1, 150), Reason::Mention)], true))
+        .unwrap();
+    assert_eq!(
+        store.read(|r| r.item_validator(&key(1))).unwrap().as_deref(),
+        Some("\"e1\""),
+        "an outdated ETag only costs a 200"
+    );
+
+    let ((), confirmed) = store.write(|w| w.item_confirmed(&key(1), Timestamp(9))).unwrap();
+    assert!(confirmed.changes.is_empty(), "nothing to publish");
+    assert_eq!(read_at(&store, 1), Some(9));
+    assert_eq!(
+        store.read(|r| r.item(&key(1))).unwrap().map(|item| item.updated_at),
+        Some(Timestamp(150))
+    );
+    assert_eq!(store.read(|r| r.item_validator(&key(2))).unwrap(), None, "not stored");
 }
 
 #[test]

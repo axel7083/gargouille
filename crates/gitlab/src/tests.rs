@@ -11,7 +11,7 @@ use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
 use gargouille_source::{
     Account, Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Scopes, Secrets,
-    SourceKind as _, Target, TokenUse, Unreported,
+    SourceKind as _, Target, TokenUse, Unreported, Validator,
 };
 
 use crate::{GitLab, GitLabConnector, site};
@@ -1714,6 +1714,83 @@ fn an_item_not_found_is_nothing() {
         status(404),
     );
     assert_eq!(look_up(&connector, request(99)), Vec::new());
+}
+
+// ----- one item read again, conditionally -----
+
+/// GitLab's `ETag`s are weak: one sent back in any other form gets a 200.
+#[test]
+fn a_merge_request_read_again_sends_its_weak_etag_as_received_and_is_unchanged_on_a_304() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, MR_12, status(304));
+    let etag = "W/\"5d4f\"";
+
+    let fetched = block_on(connector.item(&request(12), Some(&Validator(etag.to_owned())))).unwrap();
+
+    assert_eq!(fetched, Fetched::Unchanged);
+    let sent: Vec<_> = read
+        .sent()
+        .into_iter()
+        .map(|request| (request.path, request.etag))
+        .collect();
+    assert_eq!(sent, [(MR_12.to_owned(), Some(etag.to_owned()))]);
+}
+
+#[test]
+fn a_merge_request_read_again_gives_its_item_and_etag_when_changed() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        MR_12,
+        ok(fixture!("merge-request-12-item.json"), &[("etag", "W/\"6e50\"")]),
+    );
+
+    let Fetched::Fresh { value, validator } =
+        block_on(connector.item(&request(12), Some(&Validator("W/\"5d4f\"".to_owned())))).unwrap()
+    else {
+        panic!("a 200 is a fresh item");
+    };
+
+    assert_eq!((value.key, value.state), (request(12), ItemState::Open));
+    assert_eq!(validator, Some(Validator("W/\"6e50\"".to_owned())));
+}
+
+#[test]
+fn an_issue_read_again_is_asked_of_the_issues_endpoint() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/projects/acme%2Ftools%2Fcli/issues/5",
+        ok(fixture!("issue-5.json"), &[]),
+    );
+    let key = ItemKey::issue("gitlab", "gitlab.example.com", "acme/tools/cli", 5);
+
+    let Fetched::Fresh { value, validator } = block_on(connector.item(&key, None)).unwrap() else {
+        panic!("a 200 is a fresh item");
+    };
+
+    assert_eq!((value.key, value.state), (key, ItemState::Closed));
+    assert_eq!(validator, None, "no ETag answered, none kept");
+}
+
+#[test]
+fn an_item_read_again_that_is_gone_is_not_found() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/projects/acme%2Ftools%2Fcli/merge_requests/99",
+        status(404),
+    );
+    assert!(matches!(
+        block_on(connector.item(&request(99), None)),
+        Err(Error::NotFound)
+    ));
+    let elsewhere = ItemKey::change("gitlab", "gitlab.other.com", "acme/tools/cli", 12);
+    assert!(matches!(
+        block_on(connector.item(&elsewhere, None)),
+        Err(Error::NotFound)
+    ));
+    assert_eq!(read.sent().len(), 1, "nothing asked of a host it does not read");
 }
 
 /// A project's path from untrusted text with a dot segment reaches no endpoint.

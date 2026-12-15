@@ -64,6 +64,12 @@ struct Script {
     looked_up_by: Mutex<Vec<String>>,
     /// What the next lookup fails with.
     lookup_error: Mutex<Option<SourceError>>,
+    /// The next answers to an item read again (`Connector::item`), in order; then unchanged.
+    items: Mutex<VecDeque<Result<Fetched<Item>, SourceError>>>,
+    /// Each item read again: the item, the validator it was given.
+    items_read: Mutex<Vec<(ItemKey, Option<String>)>>,
+    /// Held by the next item read again until it is sent to (or dropped).
+    items_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
     /// What a search at the source finds (`Lookup::Search`).
     search_found: Mutex<Vec<Item>>,
     /// The searches asked of the source, in order.
@@ -365,6 +371,26 @@ impl Connector for FakeConnector {
             .cloned()
             .collect();
         Box::pin(async move { Ok(found) })
+    }
+
+    fn item<'a>(
+        &'a self,
+        key: &'a ItemKey,
+        cached: Option<&'a gargouille_source::Validator>,
+    ) -> BoxFuture<'a, gargouille_source::Result<Fetched<Item>>> {
+        self.0
+            .items_read
+            .lock()
+            .unwrap()
+            .push((key.clone(), cached.map(|validator| validator.0.clone())));
+        let next = self.0.items.lock().unwrap().pop_front();
+        let gate = self.0.items_gate.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
+            next.unwrap_or(Ok(Fetched::Unchanged))
+        })
     }
 
     fn details<'a>(
@@ -3040,6 +3066,7 @@ mod details;
 mod feeds;
 mod git;
 mod item_events;
+mod items;
 mod live;
 mod models;
 mod palette;

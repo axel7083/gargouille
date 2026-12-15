@@ -2556,6 +2556,128 @@ fn an_item_not_found_or_of_another_host_is_nothing() {
     assert_eq!(read.sent().len(), 1, "nothing asked of a host it does not read");
 }
 
+// ----- one item read again, conditionally -----
+
+#[test]
+fn a_pull_request_read_again_with_its_etag_is_unchanged_on_a_304() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, "/repos/acme/widget/pulls/12", status(304));
+
+    let fetched = block_on(connector.item(&pull(12), Some(&Validator("\"p1\"".to_owned())))).unwrap();
+
+    assert_eq!(fetched, Fetched::Unchanged);
+    let sent: Vec<_> = read
+        .sent()
+        .into_iter()
+        .map(|request| (request.path, request.etag))
+        .collect();
+    assert_eq!(
+        sent,
+        [("/repos/acme/widget/pulls/12".to_owned(), Some("\"p1\"".to_owned()))],
+        "one request, conditional on the ETag stored"
+    );
+}
+
+#[test]
+fn a_pull_request_read_again_gives_its_item_and_etag_when_changed() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/pulls/12",
+        ok(fixture!("pull-12.json"), &[("etag", "\"p2\"")]),
+    );
+
+    let Fetched::Fresh { value, validator } =
+        block_on(connector.item(&pull(12), Some(&Validator("\"p1\"".to_owned())))).unwrap()
+    else {
+        panic!("a 200 is a fresh item");
+    };
+
+    assert_eq!(value.key, pull(12));
+    assert_eq!(value.title, "Add a cache");
+    assert_eq!(validator, Some(Validator("\"p2\"".to_owned())));
+}
+
+#[test]
+fn an_issue_read_again_is_asked_of_the_issues_endpoint_with_its_etag() {
+    let (connector, read, _) = connector();
+    let key = ItemKey::issue("github", "github.com", "acme/widget", 7);
+    read.on(Method::Get, "/repos/acme/widget/issues/7", status(304));
+
+    let fetched = block_on(connector.item(&key, Some(&Validator("W/\"i1\"".to_owned())))).unwrap();
+
+    assert_eq!(fetched, Fetched::Unchanged);
+    assert_eq!(read.sent()[0].etag.as_deref(), Some("W/\"i1\""));
+
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/issues/7",
+        ok(fixture!("issue-7.json"), &[("etag", "W/\"i2\"")]),
+    );
+    let Fetched::Fresh { value, validator } =
+        block_on(connector.item(&key, Some(&Validator("W/\"i1\"".to_owned())))).unwrap()
+    else {
+        panic!("a 200 is a fresh item");
+    };
+    assert_eq!((value.key, value.state), (key, ItemState::Closed));
+    assert_eq!(validator, Some(Validator("W/\"i2\"".to_owned())));
+}
+
+/// The issue endpoint's `ETag` says nothing of the pull request's: an issue number that is a pull
+/// request's is read from `/pulls` unconditionally, and the item is the pull request.
+#[test]
+fn an_issue_number_read_again_that_is_a_pull_request_reads_the_pull_unconditionally() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/issues/12",
+        ok(fixture!("issue-12-is-a-pull.json"), &[("etag", "\"i12\"")]),
+    )
+    .on(
+        Method::Get,
+        "/repos/acme/widget/pulls/12",
+        ok(fixture!("pull-12.json"), &[("etag", "\"p12\"")]),
+    );
+    let key = ItemKey::issue("github", "github.com", "acme/widget", 12);
+
+    let Fetched::Fresh { value, validator } =
+        block_on(connector.item(&key, Some(&Validator("\"i0\"".to_owned())))).unwrap()
+    else {
+        panic!("a 200 is a fresh item");
+    };
+
+    assert_eq!(value.key, pull(12));
+    assert_eq!(validator, Some(Validator("\"p12\"".to_owned())));
+    let sent: Vec<_> = read
+        .sent()
+        .into_iter()
+        .map(|request| (request.path, request.etag))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            ("/repos/acme/widget/issues/12".to_owned(), Some("\"i0\"".to_owned())),
+            ("/repos/acme/widget/pulls/12".to_owned(), None),
+        ]
+    );
+}
+
+#[test]
+fn an_item_read_again_that_is_gone_is_not_found() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, "/repos/acme/widget/pulls/3", status(404));
+
+    assert!(matches!(
+        block_on(connector.item(&pull(3), Some(&Validator("\"p1\"".to_owned())))),
+        Err(Error::NotFound)
+    ));
+    assert!(matches!(
+        block_on(connector.item(&ItemKey::change("github", "ghe.acme.com", "acme/widget", 3), None)),
+        Err(Error::NotFound)
+    ));
+    assert_eq!(read.sent().len(), 1, "nothing asked of a host it does not read");
+}
+
 /// Paths come from untrusted text (a reference, a pasted link): one that is not `owner/repo`
 /// reaches no endpoint.
 #[test]

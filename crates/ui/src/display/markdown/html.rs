@@ -4,16 +4,19 @@
 //!
 //! Lists (`ul`, `ol`, `li`), paragraphs (`p`, `br`), headings (`h1`–`h6`), quotes
 //! (`blockquote`), rules (`hr`), code (`code`, `pre`), emphasis (`b`, `strong`, `i`, `em`), links
-//! (`a href`, on the web only) and tables (`table`, `thead`, `tbody`, `tfoot`, `tr`, `th`, `td`)
-//! become their Markdown; comments are dropped, as a forge hides them. A table becomes a pipe
-//! table, its first row the head, each cell one line of inline Markdown; one Markdown cannot draw
-//! (a cell spanning others, a table in a table, a caption, text outside the cells) stays text. Any
-//! other tag (`img`, `script`, `style`, a `div`, an event attribute with it) stays the text it is
-//! written as, and nothing is fetched or run.
+//! (`a href`, on the web only), images (`img src`, on the web only, its `alt`, its `width` and
+//! `height` as hints in its title; a `picture` is its `img`, its `source`s left out) and tables
+//! (`table`, `thead`, `tbody`, `tfoot`, `tr`, `th`, `td`) become their Markdown; comments are
+//! dropped, as a forge hides them. A table becomes a pipe table, its first row the head, each cell
+//! one line of inline Markdown; one Markdown cannot draw (a cell spanning others, a table in a
+//! table, a caption, text outside the cells) stays text. Any other tag (`script`, `style`, a
+//! `div`, an image off the web, an event attribute with it) stays the text it is written as, and
+//! nothing is fetched or run here.
 
 use markdown::mdast::Node;
 
-use super::opens;
+use super::image::{Hint, Hints};
+use super::{escape, opens};
 
 /// How deep quotes and lists nest before deeper ones show as text: each level indents every
 /// line under it, so an untrusted text nesting thousands would grow with each line it has.
@@ -843,6 +846,12 @@ impl Writer {
             }
             ("code", false) => self.code = Some(String::new()),
             ("code", true) => self.close_code(),
+            ("img", false) => match image(tag.attributes) {
+                Some(image) => self.span(&image),
+                None => self.text(tag.raw, true),
+            },
+            // A picture is its `img`: the sources it offers for other screens are left out.
+            ("picture" | "source", _) => {}
             // Anything else shows as it is written.
             _ => self.text(tag.raw, true),
         }
@@ -924,6 +933,23 @@ impl Writer {
         self.close_table();
         (!self.too_big).then_some(self.out)
     }
+}
+
+/// The Markdown image an `<img>` with `attributes` means, its size hints in its title
+/// ([`Hints::title`]); `None` when its source is not on the web, or cannot be written in angle
+/// brackets.
+fn image(attributes: &str) -> Option<String> {
+    let src = decode(attribute(attributes, "src")?.trim());
+    if !opens(&src) || src.contains(['<', '>', '\\', '\n', '\r']) {
+        return None;
+    }
+    let alt = attribute(attributes, "alt").map_or_else(String::new, decode);
+    let alt = alt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let hints = Hints {
+        width: attribute(attributes, "width").and_then(Hint::parse),
+        height: attribute(attributes, "height").and_then(Hint::parse),
+    };
+    Some(format!("![{}](<{src}>{})", escape(&alt), hints.title()))
 }
 
 /// The longest run of `character` in `text`.
@@ -1476,6 +1502,94 @@ mod tests {
         assert!(writer.too_big, "the table is too big");
         assert!(writer.out.len() <= writer.limit, "{} bytes written", writer.out.len());
         assert_eq!(to_markdown(&source), source);
+    }
+
+    #[test]
+    fn an_image_on_the_web_is_a_markdown_image() {
+        // As GitHub writes an attachment.
+        assert_eq!(
+            to_markdown(
+                "<img width=\"1263\" height=\"544\" alt=\"Image\" src=\"https://github.com/user-attachments/assets/70356783-b055\" />"
+            ),
+            "![Image](<https://github.com/user-attachments/assets/70356783-b055> \"=1263x544\")"
+        );
+        assert_eq!(
+            to_markdown("<p align=\"center\"><img src='https://e.com/a.png'></p>"),
+            "![](<https://e.com/a.png>)\n\n",
+            "no alt, no size"
+        );
+    }
+
+    #[test]
+    fn an_images_size_is_a_hint_in_pixels_or_a_share_of_the_column() {
+        for (attributes, title) in [
+            ("width=300", " \"=300x\""),
+            ("height=\"40px\"", " \"=x40\""),
+            ("width=\"50%\"", " \"=50%x\""),
+            ("width=\"12.5\" height=\" 7 \"", " \"=12.5x7\""),
+            // Not a size: left out.
+            ("width=auto height=-3", ""),
+            ("width=0 height=NaN", ""),
+            ("width=1e999", ""),
+            ("width=\"150%\"", ""),
+        ] {
+            assert_eq!(
+                to_markdown(&format!("<img {attributes} src=\"https://e.com/a.png\">")),
+                format!("![](<https://e.com/a.png>{title})"),
+                "{attributes}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_images_alt_is_text_and_its_address_is_read() {
+        assert_eq!(
+            to_markdown("<img alt=\"a *b* &amp; [c](javascript:x)\" src=\"https://e.com/a?x=1&amp;y=2\">"),
+            "![a \\*b\\* \\& \\[c\\]\\(javascript\\:x\\)](<https://e.com/a?x=1&y=2>)"
+        );
+    }
+
+    #[test]
+    fn a_picture_is_its_image() {
+        // A bot's button (podman-desktop#20504): a picture of a source per colour scheme.
+        assert_eq!(
+            to_markdown(
+                "<a href=\"https://e.com/explain\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://e.com/dark.svg\"><img src=\"https://e.com/light.svg\" alt=\"Explain Change →\" height=\"32\"></picture></a>"
+            ),
+            "[![Explain Change →](<https://e.com/light.svg> \"=x32\")](<https://e.com/explain>)"
+        );
+    }
+
+    #[test]
+    fn an_image_off_the_web_stays_text() {
+        for html in [
+            "<img src=x onerror=alert(1)>",
+            "<img src=\"javascript:alert(1)\">",
+            "<img src=\"data:image/svg+xml;base64,PHN2Zz4=\">",
+            "<img src=\"file:///etc/passwd\">",
+            "<img src=\"https://e.com/a b.png\">",
+            "<img src=\"https://e.com/a>b.png\">",
+            "<img alt=\"no source\">",
+        ] {
+            let markdown = to_markdown(html);
+            assert!(markdown.starts_with("\\<img"), "{html} became {markdown}");
+        }
+    }
+
+    #[test]
+    fn an_image_among_words_in_a_cell_or_a_link() {
+        assert_eq!(
+            to_markdown("Before <img alt=\"shot\" src=\"https://e.com/a.png\"> after"),
+            "Before ![shot](<https://e.com/a.png>) after"
+        );
+        let markdown =
+            to_markdown("<table><tr><th>Before</th></tr><tr><td><img src=\"https://e.com/a.png\"></td></tr></table>");
+        assert_eq!(drawn(&markdown).0, [rows(&[&["Before"], &[""]])], "{markdown}");
+        assert!(markdown.contains("| ![](<https://e.com/a.png>) |"), "{markdown}");
+        assert_eq!(
+            to_markdown("<a href=\"https://ci.example\"><img alt=\"build\" src=\"https://ci.example/b.svg\"></a>"),
+            "[![build](<https://ci.example/b.svg>)](<https://ci.example>)"
+        );
     }
 
     #[test]

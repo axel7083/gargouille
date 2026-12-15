@@ -536,6 +536,9 @@ pub fn set_mode(mode: ThemeMode, cx: &mut App) {
         c.scrollbar_thumb = pick_alpha(0xFF_FF_FF_29, 0x00_00_00_29);
         c.scrollbar_thumb_hover = pick_alpha(0xFF_FF_FF_47, 0x00_00_00_47);
         c.skeleton = surfaces.inline;
+        // A Markdown table's head: the inline surface, as a code block, its words muted.
+        c.table_head = surfaces.inline;
+        c.table_head_foreground = c.muted_foreground;
     });
 }
 

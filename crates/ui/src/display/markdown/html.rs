@@ -76,7 +76,7 @@ pub(super) fn to_markdown(source: &str) -> String {
             Mode::Block => writer.end_block(),
             Mode::Line { .. } => line_end = Some(region.block_end),
         }
-        if writer.out.len() > limit {
+        if writer.out.len() > limit || writer.too_big {
             return source.to_owned();
         }
     }
@@ -86,8 +86,10 @@ pub(super) fn to_markdown(source: &str) -> String {
         writer.end_block();
     }
     writer.markdown(&source[end..]);
-    let out = writer.finish();
-    if out.len() > limit { source.to_owned() } else { out }
+    match writer.finish() {
+        Some(out) if out.len() <= limit => out,
+        _ => source.to_owned(),
+    }
 }
 
 /// Whether `text` draws nothing: only whitespace, comments and line breaks.
@@ -312,12 +314,17 @@ struct Writer {
     opened: Option<usize>,
     /// Quotes and lists past [`MAX_NESTING`], open and shown as text.
     too_deep: usize,
+    /// Where the text of the list item just opened starts in `out`, while nothing follows its
+    /// marker: a block starts there, on the marker's line.
+    item_text: Option<usize>,
     /// Where the tables that draw start in the source ([`drawn_tables`]).
     tables: Vec<usize>,
     /// The table being written.
     table: Option<Table>,
-    /// How long `out` may grow: a table stops being written past it.
+    /// How long `out` may grow: a table that would grow it past is not written.
     limit: usize,
+    /// A table was too big to write within `limit`: the source is kept as it is.
+    too_big: bool,
 }
 
 /// A table being read: its rows, written when it closes.
@@ -493,6 +500,7 @@ impl Writer {
     fn newline(&mut self) {
         self.opened = None;
         self.out.push('\n');
+        self.item_text = None;
         // A cell's lines are joined into one: no markers.
         if !self.in_cell() {
             self.out.push_str(&self.prefix());
@@ -513,7 +521,7 @@ impl Writer {
     /// Starts a block: after a blank line, unless it is the first thing written or follows a list
     /// item's marker (a blank line there would end the item).
     fn block(&mut self) {
-        if self.out.is_empty() || (self.line_start && self.breaks == 0) {
+        if self.out.is_empty() || self.item_text == Some(self.out.len()) {
             return;
         }
         self.end_line();
@@ -640,6 +648,7 @@ impl Writer {
         self.containers.push(Container::Item(marker.len()));
         self.line_start = true;
         self.line_text = self.out.len();
+        self.item_text = Some(self.out.len());
         self.breaks = 0;
     }
 
@@ -747,7 +756,8 @@ impl Writer {
     }
 
     /// Ends the table: written as a pipe table, its first row the head, every row as wide as the
-    /// widest. A table with no cell writes nothing.
+    /// widest. A table with no cell writes nothing; one that would grow the text past `limit`
+    /// writes nothing either, and keeps the source as it is (`too_big`).
     fn close_table(&mut self) {
         self.close_row();
         let Some(table) = self.table.take() else { return };
@@ -762,10 +772,21 @@ impl Writer {
         if columns == 0 {
             return;
         }
+        // Each row: its cells' text, `| ` before each and ` |` at the end, its markers; and the
+        // head's line under the first.
+        let prefix = self.prefix().len();
+        let size = table
+            .rows
+            .iter()
+            .map(|row| row.iter().map(String::len).sum::<usize>() + columns * 3 + 1 + prefix + 1)
+            .sum::<usize>()
+            + columns * 4
+            + 2;
+        if self.out.len().saturating_add(size) > self.limit {
+            self.too_big = true;
+            return;
+        }
         for (index, row) in table.rows.iter().enumerate() {
-            if self.out.len() > self.limit {
-                return;
-            }
             if index > 0 {
                 self.newline();
             }
@@ -851,6 +872,7 @@ impl Writer {
             && let Some(Container::Item(_)) = self.containers.last()
         {
             self.containers.pop();
+            self.item_text = None;
             self.repaint();
         }
     }
@@ -896,10 +918,11 @@ impl Writer {
         }
     }
 
-    fn finish(mut self) -> String {
+    /// What was written, or `None` when a table was too big to write.
+    fn finish(mut self) -> Option<String> {
         self.end_block();
         self.close_table();
-        self.out
+        (!self.too_big).then_some(self.out)
     }
 }
 
@@ -1262,7 +1285,7 @@ mod tests {
                     &format!("[build-container]({logs}/build-container)")
                 ],
                 &[
-                    "✅ Succeeded",
+                    "❌ Failed",
                     "21 seconds",
                     &format!("[sast-snyk-check]({logs}/sast-snyk-check)")
                 ],
@@ -1377,6 +1400,12 @@ mod tests {
     }
 
     #[test]
+    fn a_block_after_an_empty_heading_is_not_in_it() {
+        assert_eq!(to_markdown("<h2></h2><p>Body</p>"), "## \n\nBody\n\n");
+        assert_eq!(to_markdown("<h2><!-- x --></h2><hr>"), "## \n\n***\n\n");
+    }
+
+    #[test]
     fn a_table_html_cannot_draw_stays_text() {
         for html in [
             // Cells spanning others.
@@ -1436,12 +1465,17 @@ mod tests {
             "<td>a</td>".repeat(5000),
             "<tr><td>b</td></tr>".repeat(5000)
         );
-        let markdown = to_markdown(&source);
-        assert!(
-            markdown.len() <= source.len() * MAX_GROWTH + 1024,
-            "{} bytes",
-            markdown.len()
-        );
+        // Too big to write: the writer writes none of it, and the source is kept.
+        let mut writer = Writer {
+            line_start: true,
+            tables: vec![0],
+            limit: source.len() * MAX_GROWTH + 1024,
+            ..Writer::default()
+        };
+        writer.html(&source, Mode::Block, 0);
+        assert!(writer.too_big, "the table is too big");
+        assert!(writer.out.len() <= writer.limit, "{} bytes written", writer.out.len());
+        assert_eq!(to_markdown(&source), source);
     }
 
     #[test]

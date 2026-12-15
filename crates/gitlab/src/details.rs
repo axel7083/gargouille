@@ -32,22 +32,29 @@ impl ItemVersion {
         Validator(format!("{}\n{}", self.item, self.notes))
     }
 
+    /// Exactly two `ETag`s, one per line: anything else is no version of this shape.
     fn parse(validator: &Validator) -> Option<Self> {
         let (item, notes) = validator.0.split_once('\n')?;
-        (!item.is_empty() && !notes.is_empty()).then(|| Self {
+        (is_etag(item) && is_etag(notes)).then(|| Self {
             item: item.to_owned(),
             notes: notes.to_owned(),
         })
     }
 
-    /// The version `item` and `notes` answered; `None` when either has no `ETag`.
+    /// The version `item` and `notes` answered; `None` when either has no `ETag` to send back.
     fn of(item: &Response, notes: &Response) -> Option<Validator> {
         let version = Self {
-            item: item.etag()?.to_owned(),
-            notes: notes.etag()?.to_owned(),
+            item: item.etag().filter(|etag| is_etag(etag))?.to_owned(),
+            notes: notes.etag().filter(|etag| is_etag(etag))?.to_owned(),
         };
         Some(version.validator())
     }
+}
+
+/// Whether `etag` may be sent back in an `If-None-Match` header: not empty, no line break (a
+/// header holding one fails the request, which would keep failing on the stored validator).
+fn is_etag(etag: &str) -> bool {
+    !etag.is_empty() && !etag.contains(['\r', '\n'])
 }
 
 /// What a conditional start of a read of the item at `base` already got: the item's body, or

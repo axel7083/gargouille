@@ -1870,6 +1870,20 @@ fn merge_request_details_read_for_the_first_time_keep_both_etags() {
 }
 
 #[test]
+fn merge_request_details_with_an_empty_etag_keep_no_validator() {
+    for (item, notes) in [("", "W/\"n1\""), ("W/\"m1\"", "")] {
+        let (connector, read, _) = connector();
+        merge_request_routes_with_etags(&read, item, notes);
+
+        let Fetched::Fresh { validator, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
+            panic!("details are always read without a validator");
+        };
+
+        assert_eq!(validator, None, "{item:?} {notes:?}");
+    }
+}
+
+#[test]
 fn merge_request_details_without_an_etag_keep_no_validator() {
     let (connector, read, _) = connector();
     read.on(
@@ -1949,7 +1963,17 @@ fn merge_request_details_with_new_notes_are_read_whole_reusing_the_notes() {
 
 #[test]
 fn merge_request_details_with_a_validator_not_theirs_are_read_unconditionally() {
-    for cached in ["W/\"m0\"", "W/\"m0\"\n", "\nW/\"n0\"", ""] {
+    // An `ETag` holds no line break: one in an `If-None-Match` header fails the request.
+    for cached in [
+        "W/\"m0\"",
+        "W/\"m0\"\n",
+        "\nW/\"n0\"",
+        "",
+        "W/\"m0\"\nW/\"n0\"\nW/\"x0\"",
+        "W/\"m0\"\nW/\"n0\"\n",
+        "W/\"m0\"\r\nW/\"n0\"",
+        "W/\"m0\"\nW/\"n0\"\r",
+    ] {
         let (connector, read, _) = connector();
         merge_request_routes_with_etags(&read, "W/\"m1\"", "W/\"n1\"");
 

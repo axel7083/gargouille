@@ -35,6 +35,7 @@ fn a_part_that_does_not_read_fails_alone() {
                 status: SessionStatus::Open,
                 created_at: Timestamp(1),
                 updated_at: Timestamp(1),
+                starting: false,
             })
         })
         .unwrap();

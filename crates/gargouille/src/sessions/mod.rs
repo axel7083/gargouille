@@ -18,6 +18,7 @@ mod draft;
 mod links;
 mod panel;
 mod push;
+mod session_start;
 mod start;
 mod workplace;
 
@@ -39,12 +40,12 @@ use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, SharedString, Su
 pub use self::background::SessionBackground;
 pub use self::changes::SessionChanges;
 pub use self::details::SessionDetails;
-pub(crate) use self::draft::agent_to_start;
 pub use self::draft::{DraftEvent, DraftPanel};
 pub use self::links::{Linked, Listed, Margin, OpenHandler, listed_in};
 pub use self::panel::{SessionPanel, SessionView};
-pub(crate) use self::start::{Reads, conversation_start, start_column, start_problem, start_status};
-pub(crate) use self::workplace::{Chose, ItemAbout, WhereItRuns, WorkIn, item_about, workplace_of};
+pub(crate) use self::session_start::{SessionStart, StartEvent};
+pub(crate) use self::start::{Reads, conversation_start, start_column, start_problem};
+pub(crate) use self::workplace::{ItemAbout, item_about};
 use crate::state::{Bridge, SessionList, SessionModel, SessionRow};
 use crate::text;
 

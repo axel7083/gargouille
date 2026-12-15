@@ -846,6 +846,7 @@ mod sessions {
                     status: SessionStatus::Open,
                     created_at: Timestamp(1),
                     updated_at: Timestamp(1),
+                    starting: false,
                 })
             })
             .unwrap()
@@ -1657,6 +1658,7 @@ mod sessions {
                     status: SessionStatus::Open,
                     created_at: Timestamp(1),
                     updated_at: Timestamp(1),
+                    starting: false,
                 })
             })
             .unwrap()
@@ -1677,6 +1679,7 @@ mod sessions {
                     status: SessionStatus::Detached,
                     created_at: Timestamp(1),
                     updated_at: Timestamp(1),
+                    starting: false,
                 })
             })
             .unwrap()
@@ -2304,6 +2307,7 @@ mod sessions {
                     status: SessionStatus::Open,
                     created_at: Timestamp(1),
                     updated_at: Timestamp(1),
+                    starting: false,
                 })
             })
             .unwrap()

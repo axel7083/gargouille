@@ -844,20 +844,6 @@ impl SessionPanel {
         )
     }
 
-    /// Sends `text`, the session's first message, once `context` (what it gives the agent about
-    /// its items) is read: until then the composer waits, and what is written in it stays there.
-    /// When `context` fails, the text goes alone. A first message already waiting is kept, and
-    /// this one dropped (there is one first message).
-    pub fn send_first<E: std::fmt::Display + 'static>(
-        &mut self,
-        text: String,
-        context: impl std::future::Future<Output = Result<Vec<PromptContent>, E>> + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.prepare(Outgoing::given(text), without_failing(context), window, cx);
-    }
-
     /// Sends the prompt `prompt` makes (a message given from outside the composer: review
     /// comments, a first message), as the composer would: once made, and once a prompt may go (a
     /// detached or closed session reattached first, a turn or a question waited for). Until then

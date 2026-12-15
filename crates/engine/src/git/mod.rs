@@ -799,7 +799,14 @@ async fn discard_partial(shared: &Shared, connection: &str, repository: &str) {
     let Ok(path) = clones::destination(shared, connection, repository) else {
         return;
     };
-    let _ = tokio::fs::remove_dir_all(partial_path(&path)).await;
+    // As a clone does: one waiting to clone there clears it first, then clones under the lock.
+    let _cloning = shared.git.cloning.lock().await;
+    let partial = partial_path(&path);
+    if let Err(error) = tokio::fs::remove_dir_all(&partial).await
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %partial.display(), "cannot remove a clone given up: {error}");
+    }
     let root = shared
         .git
         .clones

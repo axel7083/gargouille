@@ -13256,14 +13256,15 @@ fn the_drafts_settings_hold_while_its_session_starts(cx: &mut TestAppContext) {
     send_draft(cx, window, "hello");
     cx.run_until_parked();
 
-    // The scratch folder picked meanwhile: above the clone, current.
-    find_workplace(cx, window, "", 2);
-    cx.update_window(window, |_, window, cx| window.press("up", cx))
-        .unwrap();
+    // Its place can't be picked meanwhile: off, a click opens nothing.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("draft-place").disabled(), Some(true));
+        window.click("draft-place", cx);
+    })
+    .unwrap();
     cx.run_until_parked();
-    cx.update_window(window, |_, window, cx| window.press("enter", cx))
-        .unwrap();
-    cx.run_until_parked();
+    assert!(workplace_choices(cx, window).is_empty(), "nothing opens");
     assert_eq!(
         setting_label(cx, window, "draft-place").as_deref(),
         Some("Where it runs: acme/widget"),
@@ -13511,6 +13512,13 @@ fn a_draft_closed_while_its_session_starts_leaves_nothing(cx: &mut TestAppContex
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(10));
     }
+    // Its settings are off while it starts (#889).
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("draft-agent").disabled(), Some(true));
+        assert_eq!(window.find("draft-place").disabled(), Some(true));
+    })
+    .unwrap();
     cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
     assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
 
@@ -13527,6 +13535,245 @@ fn a_draft_closed_while_its_session_starts_leaves_nothing(cx: &mut TestAppContex
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new(), "nothing opened");
+}
+
+/// An item's tab closed while its session starts, as a draft: the start stops and leaves nothing
+/// (no session listed, no folder, its agent stopped), whatever the agent was doing (#843).
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_items_tab_closed_while_its_session_starts_leaves_nothing(cx: &mut TestAppContext) {
+    let (dir, window, workspace) = open_items_with(&[1], |dir| {
+        let pids = dir.0.join("agent-pids");
+        write_named_agents(dir, &[("slow", "Slow", &slow_agent(dir, &pids, "0.5"))], "slow");
+    })(cx);
+    let pids = dir.0.join("agent-pids");
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        window.try_find("start-place").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    send_from_start(cx, window, "hello");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::fs::read_to_string(&pids).unwrap_or_default().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the agent never started");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+
+    agents_ended(&pids);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        let sessions = futures::executor::block_on(engine(cx, &workspace).sessions()).unwrap();
+        let made = std::fs::read_dir(dir.0.join("sessions")).map_or(0, Iterator::count);
+        if sessions.is_empty() && made == 0 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "a session or its folder stays");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new(), "nothing opened");
+}
+
+/// Review comments sent to an item whose session is starting are refused there, said why: one
+/// first message. The session started, the refusal no longer shows, even once it is deleted
+/// and the tab shows its start again.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn review_comments_while_an_items_session_starts_are_refused_and_the_refusal_goes_with_the_start(
+    cx: &mut TestAppContext,
+) {
+    let (dir, window, workspace) = open_items_with(&[1], |dir| {
+        let pids = dir.0.join("agent-pids");
+        write_named_agents(
+            dir,
+            &[
+                ("slow", "Slow", &slow_agent(dir, &pids, "1")),
+                ("fake", "Fake", &fake_agent().display().to_string()),
+            ],
+            "slow",
+        );
+    })(cx);
+    let _ = &dir;
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        window.try_find("start-place").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    send_from_start(cx, window, "hello");
+    cx.update_window(window, |_, window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().clone();
+        shell.update(cx, |shell, cx| {
+            shell.send_to_agent(
+                gargouille::review::SendToAgent {
+                    item: self::key(1),
+                    comments: Vec::new(),
+                    files: Vec::new(),
+                },
+                window,
+                cx,
+            );
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let problem = window.find(gpui_kit::ElementId::from("start-problem"));
+        assert!(
+            problem.label().is_some_and(|said| said.contains("is starting")),
+            "{:?}",
+            problem.label()
+        );
+    })
+    .unwrap();
+    // Its settings hold while it starts, and show it: off, saying why (#889).
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        for id in ["start-agent", "start-place"] {
+            let setting = window.find(id);
+            assert_eq!(setting.disabled(), Some(true), "{id} off while it starts");
+            assert!(
+                setting
+                    .description()
+                    .is_some_and(|said| said.contains("while the session starts")),
+                "{id}: {:?}",
+                setting.description()
+            );
+        }
+    })
+    .unwrap();
+    assert_eq!(setting_label(cx, window, "start-agent").as_deref(), Some("Agent: Slow"));
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    let key = cx
+        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .expect("its tab shows its session");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let sessions = futures::executor::block_on(engine(cx, &workspace).sessions()).unwrap();
+        if sessions.len() == 1 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "one session: {}", sessions.len());
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Deleted, the tab shows its start again: no refusal from before.
+    futures::executor::block_on(engine(cx, &workspace).delete_session(key)).unwrap();
+    wait_until(cx, window, |window, _| window.try_find("start-composer").is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(gpui_kit::ElementId::from("start-problem")).is_none());
+    })
+    .unwrap();
+}
+
+/// Stopped from its composer while its session starts (Escape, or Stop in Send's place), a
+/// draft stays as it was, its message in its field, and nothing is left: no session, no folder,
+/// no agent running (#895). An item's start stops the same way.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_starting_session_stopped_from_its_composer_leaves_nothing_and_keeps_the_message(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    let pids = dir.0.join("agent-pids");
+    write_named_agents(&dir, &[("slow", "Slow", &slow_agent(&dir, &pids, "1"))], "slow");
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    open_draft(cx, window, &workspace);
+
+    send_draft(cx, window, "hello");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::fs::read_to_string(&pids).unwrap_or_default().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the agent never started");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let stop = window
+            .find_all_by_role(Role::Button)
+            .into_iter()
+            .find(|button| button.label() == Some("Stop starting"));
+        assert!(stop.is_some(), "Stop in Send's place");
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            !painted(window).contains("Starting the session"),
+            "stopped: {}",
+            painted(window)
+        );
+    })
+    .unwrap();
+    agents_ended(&pids);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        let sessions = futures::executor::block_on(engine(cx, &workspace).sessions()).unwrap();
+        let made = std::fs::read_dir(dir.0.join("sessions")).map_or(0, Iterator::count);
+        if sessions.is_empty() && made == 0 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "a session or its folder stays");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(draft_text(cx, &workspace), "hello", "the message stays");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("draft-panel").is_some(), "still the draft");
+        assert_eq!(window.find("draft-agent").disabled(), None, "its settings back");
+    })
+    .unwrap();
+}
+
+/// An item's start stopped from its composer while its session starts leaves nothing either,
+/// what was written staying in its field (#895).
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_items_starting_session_stopped_from_its_composer_leaves_nothing(cx: &mut TestAppContext) {
+    let (dir, window, workspace) = open_items_with(&[1], |dir| {
+        let pids = dir.0.join("agent-pids");
+        write_named_agents(dir, &[("slow", "Slow", &slow_agent(dir, &pids, "1"))], "slow");
+    })(cx);
+    let pids = dir.0.join("agent-pids");
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        window.try_find("start-place").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    send_from_start(cx, window, "keep this");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::fs::read_to_string(&pids).unwrap_or_default().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the agent never started");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    cx.run_until_parked();
+    agents_ended(&pids);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        let sessions = futures::executor::block_on(engine(cx, &workspace).sessions()).unwrap();
+        let made = std::fs::read_dir(dir.0.join("sessions")).map_or(0, Iterator::count);
+        if sessions.is_empty() && made == 0 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "a session or its folder stays");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let written = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            field_value(window, "start-composer")
+        })
+        .unwrap();
+    assert_eq!(written, "keep this", "what was written stays");
 }
 
 /// A first turn the agent refuses comes after the start: the session is a real one, its tab
@@ -16770,7 +17017,8 @@ fn a_written_first_message_goes_to_the_session_it_started(cx: &mut TestAppContex
         window.press("enter", cx);
     })
     .unwrap();
-    // Meanwhile another session about the item starts: the item's tab shows it.
+    // Meanwhile another session about the item starts elsewhere: listed, the item's tab shows
+    // it (its own start's session, not kept yet, is not listed).
     let engine = engine(cx, &workspace);
     let options = gargouille_model::agent::StartOptions {
         about: Some(gargouille_model::agent::SessionAbout::Item(key(1))),
@@ -16781,7 +17029,7 @@ fn a_written_first_message_goes_to_the_session_it_started(cx: &mut TestAppContex
         let shell = workspace.read(cx).shell().unwrap().read(cx);
         shell.session_panel(other).is_some()
     });
-    // The message goes to the session its start started, in its own tab; not to the other.
+    // The message goes to the session its start started, in a tab of its own; not to the other.
     let mut started = None;
     wait_until(cx, window, |_, cx| {
         let shell = workspace.read(cx).shell().unwrap().read(cx);
@@ -16803,7 +17051,11 @@ fn a_written_first_message_goes_to_the_session_it_started(cx: &mut TestAppContex
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(sent.contains("what does it fix?"), "{sent}");
-    assert!(!said(cx, other).contains("what does it fix?"), "not the other session");
+    assert_ne!(started, other, "its own session");
+    let others = futures::executor::block_on(engine.session_window(other, gargouille_model::agent::Window::Last(50)))
+        .unwrap()
+        .map_or_default(|transcript| format!("{:?}", transcript.entries));
+    assert!(!others.contains("what does it fix?"), "not the other session");
 }
 
 /// The label of the agent picker where a conversation starts, once the agents are read.
@@ -18142,62 +18394,6 @@ fn a_rows_menu_opens_its_item_in_its_tab(cx: &mut TestAppContext) {
     })
     .unwrap();
     assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#2".to_owned(), true)));
-}
-
-#[gpui_kit::test]
-fn nothing_else_is_sent_while_the_first_message_waits_for_its_items(cx: &mut TestAppContext) {
-    use gargouille_model::agent::{Entry, MessageRole, PromptContent};
-
-    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    write_agents(&dir, &[]);
-    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
-    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let key = start_in_folder(cx, window, &workspace, &dir.0);
-    let (model, panel) = (session_model(cx, &workspace, key), session_panel(cx, &workspace, key));
-    let users = |cx: &mut TestAppContext| {
-        cx.update(|cx| {
-            model
-                .read(cx)
-                .entries()
-                .iter()
-                .filter_map(|entry| match &entry.entry {
-                    Entry::Message {
-                        role: MessageRole::User,
-                        text,
-                        ..
-                    } => Some(text.clone()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        })
-    };
-    // What the first message gives about its items is still being read.
-    let (items, read) = futures::channel::oneshot::channel::<Vec<PromptContent>>();
-    cx.update_window(window, |_, window, cx| {
-        panel.update(cx, |panel, cx| {
-            panel.send_first(
-                "first".into(),
-                async move { Ok::<_, gargouille_engine::Error>(read.await.unwrap_or_default()) },
-                window,
-                cx,
-            );
-        });
-    })
-    .unwrap();
-
-    send(cx, window, &workspace, key, "second");
-    cx.run_until_parked();
-    let field = cx.update(|cx| panel.read(cx).composer().read(cx).input().read(cx).value().to_string());
-    assert_eq!(field, "second", "kept in the field");
-    assert!(users(cx).is_empty(), "nothing sent before the first message");
-
-    items.send(Vec::new()).unwrap();
-    wait_until(cx, window, |_, cx| {
-        model.read(cx).entries().iter().any(
-            |entry| matches!(&entry.entry, Entry::Message { role: MessageRole::User, text, .. } if text == "first"),
-        )
-    });
-    assert_eq!(users(cx), ["first"]);
 }
 
 /// The entry of view `id` of the user's in the Views place's list.

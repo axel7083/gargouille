@@ -100,6 +100,9 @@ pub struct NewSession<'a> {
     pub created_at: Timestamp,
     /// When it was last active (`created_at` for a new one).
     pub updated_at: Timestamp,
+    /// Started by its first message, not kept yet by its starter: not listed until
+    /// [`Writer::kept`].
+    pub starting: bool,
 }
 
 /// What lists show of a session (not its system prompt, nor its latest config options).
@@ -123,11 +126,11 @@ macro_rules! entry_columns {
 /// The queries sessions run most, named so that tests check their plans: each searches an index,
 /// none sorts.
 pub(crate) mod sql {
-    /// Every session without a parent, most recently changed first.
+    /// Every session without a parent, most recently changed first; not one still starting.
     pub(crate) const SESSIONS: &str = concat!(
         "SELECT ",
         summary_columns!(),
-        " FROM sessions WHERE parent IS NULL ORDER BY updated_at DESC, id DESC"
+        " FROM sessions WHERE parent IS NULL AND starting = 0 ORDER BY updated_at DESC, id DESC"
     );
     /// A session's children, in the order they were announced.
     pub(crate) const SUBAGENTS: &str = concat!(
@@ -477,8 +480,8 @@ impl Writer<'_> {
         let system_prompt = session.system_prompt.filter(|prompt| !prompt.trim().is_empty());
         self.transaction.execute(
             "INSERT INTO sessions (agent, agent_session, folder, additional_directories, about_kind, about, agent_title,
-                                   created_at, updated_at, system_prompt, system_prompt_sent, status, rev)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                                   created_at, updated_at, system_prompt, system_prompt_sent, status, rev, starting)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 session.agent,
                 session.agent_session.0,
@@ -493,6 +496,7 @@ impl Writer<'_> {
                 system_prompt.and(session.system_prompt_sent).map(SystemPromptSent::as_str),
                 session.status.as_str(),
                 self.revision.0,
+                session.starting,
             ],
         )?;
         let key = SessionKey(self.transaction.last_insert_rowid());
@@ -937,6 +941,33 @@ impl Writer<'_> {
             }
         }
         Ok(deleted)
+    }
+
+    /// Session `key`, started by its first message, is its starter's: listed from now on.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn kept(&mut self, key: SessionKey) -> Result<()> {
+        self.transaction.execute(
+            "UPDATE sessions SET starting = 0 WHERE id = ?1 AND starting = 1",
+            params![key.0],
+        )?;
+        self.touch(Entity::Session, key.0.to_string());
+        Ok(())
+    }
+
+    /// The sessions left starting, never kept (the app quit while they started): to delete.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn left_starting(&mut self) -> Result<Vec<SessionKey>> {
+        let mut statement = self.transaction.prepare("SELECT id FROM sessions WHERE starting = 1")?;
+        let keys = statement
+            .query_map([], |row| row.get(0).map(SessionKey))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(keys)
     }
 
     /// Every open session becomes detached (no agent runs: Gargouille just started), its

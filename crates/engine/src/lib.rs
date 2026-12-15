@@ -323,10 +323,10 @@ impl Started {
     }
 
     /// Keeps it: its key, and its first turn, which resolves when it ends, as [`Engine::prompt`]
-    /// does.
+    /// does. It is listed from now on (its row's `starting` cleared, the change published).
     pub fn keep(self) -> (SessionKey, Handle<StopReason>) {
         let Self { key, turn, mut claim } = self;
-        claim.disarm();
+        claim.keep();
         (key, turn)
     }
 }
@@ -344,9 +344,17 @@ impl Claim {
         }
     }
 
-    /// Kept: nothing happens on drop.
-    fn disarm(&mut self) {
-        self.armed = None;
+    /// Kept: listed from now on; nothing happens on drop.
+    fn keep(&mut self) {
+        let Some((shared, runtime, key)) = self.armed.take() else {
+            return;
+        };
+        let Some(shared) = shared.upgrade() else { return };
+        runtime.spawn(async move {
+            if let Err(error) = agents::written(&shared, move |w| w.kept(key)).await {
+                tracing::warn!(%key, "cannot list a session kept: {error}");
+            }
+        });
     }
 }
 
@@ -763,6 +771,9 @@ impl Engine {
             config_warnings,
             kinds: options.kinds.clone(),
         });
+        // The sessions left starting (the app quit while they started) go, with what was made
+        // for them.
+        runtime.spawn(agents::delete_left_starting(Arc::clone(&shared)));
         runtime.spawn(sync::start(Arc::clone(&shared), options.kinds, options.tokens));
         runtime.spawn(avatars::run_lists(Arc::clone(&shared)));
         Ok(Self {
@@ -1504,6 +1515,10 @@ impl Engine {
     /// ([`Engine::worktree`]). A failure is explained: [`Error::Agent`] with
     /// [`AgentFailure::NotInstalled`], [`AgentFailure::SignInRequired`]…, [`Error::Git`];
     /// nothing is stored then, and a worktree created for it is removed.
+    ///
+    /// The app starts a session by its first message ([`Engine::start_with_message`]), which
+    /// leaves nothing when its starter goes: this one, listed at once and kept whatever happens
+    /// to its caller, is for what starts a session without one (an import, tests).
     pub fn start_session(
         &self,
         agent: String,
@@ -1511,7 +1526,7 @@ impl Engine {
         options: StartOptions,
     ) -> Handle<SessionKey> {
         let workplace = workplace.into();
-        self.spawn(move |shared| Box::pin(agents::start(shared, agent, workplace, options)))
+        self.spawn(move |shared| Box::pin(agents::start(shared, agent, workplace, options, false)))
     }
 
     /// Starts `draft` with its first message, `message`: a draft costs nothing until then (no
@@ -1721,7 +1736,8 @@ impl Engine {
     /// [`DETAILS_WAIT`] at most (what is stored goes otherwise). All the
     /// items' text together holds [`MAX_CONTEXT_BYTES`] at most; the items whose text does not
     /// fit go as their link alone, named in a last text.
-    /// [`Error::NotRunning`] for a session without an agent.
+    /// [`Error::NotRunning`] for a session without an agent. A first message gives its items
+    /// itself ([`FirstMessage::items`](gargouille_model::agent::FirstMessage::items)).
     pub fn item_context(&self, session: SessionKey, items: Vec<ItemKey>) -> Handle<Vec<PromptContent>> {
         self.spawn(move |shared| Box::pin(async move { agents::item_context(&shared, session, items).await }))
     }

@@ -1,35 +1,24 @@
 //! A new session's tab before its first message: a draft (#693). It costs nothing: no agent
 //! runs, no folder is made, nothing is stored; closing it leaves nothing. Its first message starts
-//! the session ([`Engine::start_with_message`]) with the agent chosen (the default one until the
-//! user chooses) in a new scratch folder under the root Settings names, linked to the items it
-//! was opened with; then its tab shows the session ([`DraftEvent::Started`]). When the session
-//! cannot start, why is said and the message stays in the composer as it was written (its
-//! mentions items still); while it starts, nothing more is sent, and what is written meanwhile
-//! follows into the session's composer. Closed while its session
-//! starts, the start stops and leaves nothing: the draft's wait on it goes with the draft, and a
-//! session that started meanwhile is not kept ([`Started`]).
-//!
-//! Where it works is chosen under its composer, with its agent ([`super::workplace`]): a scratch
-//! folder until the user picks one of their clones or a repository to clone, and then a new
-//! worktree or the clone itself. Nothing is made before the first message: a repository not
-//! cloned is cloned then.
+//! the session ([`SessionStart`], as an item's tab does: the agent and where it runs chosen under
+//! its composer), linked to the items it was opened with; then its tab shows the session
+//! ([`DraftEvent::Started`]). When the session cannot start, why is said and the message stays in
+//! the composer as it was written (its mentions items still); while it starts, nothing more is
+//! sent, and what is written meanwhile follows into the session's composer. Closed while its
+//! session starts, the start stops and leaves nothing.
 
-use std::sync::Arc;
-
-use gargouille_engine::{Engine, Started};
 use gargouille_model::ItemKey;
-use gargouille_model::agent::{Attachment, ConfiguredAgent, FirstMessage, SessionDraft, StartOptions};
-use gargouille_ui::tokens::{Space, Width};
-use gargouille_ui::{Composer, ComposerEvent, ComposerState, DocumentHead, IconName, Prompt};
+use gargouille_model::agent::{Attachment, FirstMessage, StartOptions};
+use gargouille_ui::{Composer, ComposerEvent, ComposerState, DocumentHead, Prompt};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Context, Entity, EventEmitter, Role, SharedString, Subscription, Task, TestSupportExt as _,
-    Window, div,
+    App, ClickEvent, Context, Entity, EventEmitter, Role, SharedString, Subscription, TestSupportExt as _, Window, div,
 };
 
 use super::attachments::{Attachments, AttachmentsChanged};
-use super::workplace::{self, Chose, ItemAbout, Place, WhereItRuns, WorkIn};
-use super::{Reads, conversation_start, explain, start_picker_label};
+use super::session_start::{SessionStart, SessionStarted, StartEvent};
+use super::workplace::ItemAbout;
+use super::{Reads, conversation_start};
 use crate::settings::Settings;
 use crate::state::Bridge;
 use crate::text;
@@ -39,43 +28,24 @@ use crate::text;
 pub enum DraftEvent {
     /// Its first message started the session: [`DraftPanel::take_started`] gives it.
     Started,
-    /// The user asked for Settings › Agents, from its agent picker.
+    /// The user asked for Settings › Agents, from its agent setting.
     AgentsSettings,
-}
-
-/// A session started from a draft, for its tab to show.
-#[derive(Debug)]
-pub struct DraftStarted {
-    /// The session, and its first turn going on: deleted unless its tab keeps it
-    /// ([`Started::keep`]).
-    pub started: Started,
-    /// Its agent's name.
-    pub agent: SharedString,
 }
 
 /// A new session's tab before its first message.
 pub struct DraftPanel {
     bridge: Entity<Bridge>,
-    engine: Arc<Engine>,
     composer: Entity<ComposerState>,
     /// What the user attached to the first message: kept until the session started.
     attachments: Entity<Attachments>,
-    /// The agent the user chose in its picker; the default one until they do.
-    agent: Option<String>,
     /// The items its agent reads with the first message, linked to the session; each removable.
     items: Vec<ItemKey>,
-    /// The settings: where its scratch folder is made, read when it is.
-    settings: Entity<Settings>,
-    /// Where it runs, chosen under its composer: a scratch folder until the user picks another.
-    where_it_runs: Entity<WhereItRuns>,
-    /// The start its first message asked for, until it answers.
-    starting: Option<Task<()>>,
-    /// The repository being cloned for it, while it is.
-    cloning: Option<String>,
+    /// Its start: the agent, where it runs, the first message's start.
+    start: Entity<SessionStart>,
+    /// The first message sent, and what was attached to it, until the session started.
+    sending: Option<(Prompt, Vec<Attachment>)>,
     /// The session started, until its tab takes it.
-    started: Option<DraftStarted>,
-    /// Why the session did not start.
-    error: Option<SharedString>,
+    started: Option<SessionStarted>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -84,9 +54,8 @@ impl EventEmitter<DraftEvent> for DraftPanel {}
 impl std::fmt::Debug for DraftPanel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DraftPanel")
-            .field("agent", &self.agent)
             .field("items", &self.items)
-            .field("starting", &self.starting.is_some())
+            .field("sending", &self.sending.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -101,17 +70,16 @@ impl DraftPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let engine = Arc::clone(bridge.read(cx).engine());
         let composer = cx.new(|cx| ComposerState::new(placeholder(None, bridge, cx), window, cx));
         let list = bridge.read(cx).sessions().clone();
         let attachments = cx.new(|_| Attachments::default());
-        let where_it_runs = cx.new(|cx| WhereItRuns::new(bridge, settings.clone(), ItemAbout::Nothing, window, cx));
+        let start = cx.new(|cx| SessionStart::new(bridge, settings, ItemAbout::Nothing, window, cx));
         let subscriptions = vec![
-            cx.observe(&where_it_runs, |_, _, cx| cx.notify()),
-            // Why the last one could not start is no longer what holds.
-            cx.subscribe(&where_it_runs, |draft, _, Chose, cx| {
-                draft.error = None;
-                cx.notify();
+            cx.observe(&start, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&start, window, |draft, _, event: &StartEvent, window, cx| match event {
+                StartEvent::Started => draft.started(window, cx),
+                StartEvent::Agent => draft.refresh_placeholder(window, cx),
+                StartEvent::AgentsSettings => cx.emit(DraftEvent::AgentsSettings),
             }),
             cx.subscribe_in(
                 &composer,
@@ -124,7 +92,11 @@ impl DraftPanel {
                             .attachments
                             .update(cx, |attachments, cx| attachments.attach(attached, cx));
                     }
-                    ComposerEvent::Stop => {}
+                    // Its start stopped: the message stays in the composer, nothing is left.
+                    ComposerEvent::Stop => {
+                        draft.sending = None;
+                        draft.start.update(cx, |start, cx| start.stop(cx));
+                    }
                 },
             ),
             cx.subscribe(&attachments, |_, _, AttachmentsChanged, cx| cx.notify()),
@@ -135,25 +107,22 @@ impl DraftPanel {
         ];
         Self {
             bridge: bridge.clone(),
-            engine,
             composer,
             attachments,
-            agent: None,
             items,
-            settings,
-            where_it_runs,
-            starting: None,
-            cloning: None,
+            start,
+            sending: None,
             started: None,
-            error: None,
             _subscriptions: subscriptions,
         }
     }
 
     /// What went wrong, said under it: the start, else the file chooser.
     fn problem(&self, cx: &App) -> Option<SharedString> {
-        self.error
-            .clone()
+        self.start
+            .read(cx)
+            .error()
+            .cloned()
             .or_else(|| self.attachments.read(cx).error().cloned())
     }
 
@@ -163,39 +132,26 @@ impl DraftPanel {
         &self.composer
     }
 
-    /// Nothing done in it yet: no item to read, nothing written, no start asked.
+    /// Nothing done in it yet: no item to read, nothing written, nothing chosen, no start asked.
     #[must_use]
     pub fn untouched(&self, cx: &App) -> bool {
         self.items.is_empty()
-            && *self.where_it_runs.read(cx).place() == Place::Scratch
-            && self.starting.is_none()
+            && self.start.read(cx).untouched(cx)
             && self.composer.read(cx).is_empty(cx)
             && self.attachments.read(cx).pending().is_empty()
     }
 
     /// The session its first message started, for its tab to show; once.
-    pub fn take_started(&mut self) -> Option<DraftStarted> {
+    pub fn take_started(&mut self) -> Option<SessionStarted> {
         self.started.take()
     }
 
     /// Names in the placeholder the agent it starts with, as known now.
     fn refresh_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = placeholder(self.agent.as_deref(), &self.bridge, cx);
+        let placeholder = placeholder(self.start.read(cx).agent(), &self.bridge, cx);
         let input = self.composer.read(cx).input().clone();
         input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
         cx.notify();
-    }
-
-    /// The agent it starts with: `id`, chosen in its picker.
-    fn choose_agent(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        // While its session starts, its agent is decided.
-        if self.starting.is_some() {
-            return;
-        }
-        self.agent = Some(id);
-        // Why the last one could not start is no longer what holds.
-        self.error = None;
-        self.refresh_placeholder(window, cx);
     }
 
     /// Leaves `item` out of what its agent reads: nothing exists yet, nothing else changes.
@@ -209,42 +165,21 @@ impl DraftPanel {
     /// composer says so and sends nothing more. Refused, it stays as it was written.
     fn send(&mut self, prompt: &Prompt, window: &mut Window, cx: &mut Context<Self>) {
         // The composer sends nothing while the session starts: this is a refusal all the same.
-        if self.starting.is_some() {
+        if self.start.read(cx).busy() {
             return;
         }
         // What keeps an attachment from going is known before any agent starts (Send is
         // blocked then: should a message reach here, it is refused, said why).
         if let Some(refusal) = self.attachments.read(cx).refusal(None, prompt.text.len()) {
-            self.error = Some(refusal);
-            cx.notify();
+            self.start.update(cx, |start, cx| start.refuse(refusal, cx));
             return;
         }
-        let agent = {
-            let list = self.bridge.read(cx).sessions().read(cx);
-            agent_to_start(list.agents(), self.agent.as_deref()).cloned()
-        };
-        let agent = match agent {
-            Ok(agent) => agent,
-            Err(said) => {
-                self.error = Some(said);
-                cx.notify();
-                return;
-            }
-        };
         let mut items = self.items.clone();
         for item in &prompt.items {
             if !items.contains(item) {
                 items.push(item.clone());
             }
         }
-        let work = self
-            .where_it_runs
-            .read(cx)
-            .work_in(self.settings.read(cx).sessions_root(cx));
-        let options = StartOptions {
-            links: self.items.clone(),
-            ..StartOptions::default()
-        };
         let sent: Vec<Attachment> = self
             .attachments
             .read(cx)
@@ -256,80 +191,42 @@ impl DraftPanel {
             text: prompt.text.clone(),
             attachments: sent.clone(),
             items,
+            review: None,
         };
-        let engine = Arc::clone(&self.engine);
-        let (id, name) = (agent.id, SharedString::from(agent.name));
-        let prompt = prompt.clone();
-        self.error = None;
-        self.cloning = match &work {
-            WorkIn::AfterCloning { repository, .. } => Some(repository.clone()),
-            WorkIn::Now(_) => None,
+        let options = StartOptions {
+            links: self.items.clone(),
+            ..StartOptions::default()
         };
-        self.where_it_runs
-            .update(cx, |where_it_runs, cx| where_it_runs.hold(true, cx));
-        self.starting = Some(cx.spawn_in(window, async move |draft, cx| {
-            // A repository not cloned yet is cloned first, where the user keeps their clones:
-            // closed meanwhile, the draft starts nothing (the clone stays, among their clones).
-            let workplace = workplace::workplace_of(&engine, work).await;
-            let outcome = match workplace {
-                Ok(workplace) => {
-                    let _ = draft.update(cx, |draft, cx| {
-                        draft.cloning = None;
-                        cx.notify();
-                    });
-                    let start = engine.start_with_message(
-                        SessionDraft {
-                            agent: id,
-                            workplace,
-                            options,
-                        },
-                        message,
-                    );
-                    start.await.map_err(|error| explain(&error))
-                }
-                Err(why) => Err(why),
-            };
-            let _ = draft.update_in(cx, |draft, window, cx| {
-                draft.starting = None;
-                draft.cloning = None;
-                draft
-                    .where_it_runs
-                    .update(cx, |where_it_runs, cx| where_it_runs.hold(false, cx));
-                match outcome {
-                    Ok(started) => draft.started(DraftStarted { started, agent: name }, &prompt, &sent, window, cx),
-                    // Refused: the message stays in the composer as it was written.
-                    Err(why) => draft.error = Some(why),
-                }
-                cx.notify();
-            });
-        }));
-        cx.notify();
+        self.sending = Some((prompt.clone(), sent));
+        self.start
+            .update(cx, |start, cx| start.start(message, options, window, cx));
     }
-}
 
-impl DraftPanel {
-    /// Its session `started` with `prompt` and the attachments `sent`: the message leaves the
-    /// composer (what was written or attached meanwhile stays), and its tab is told.
-    fn started(
-        &mut self,
-        started: DraftStarted,
-        prompt: &Prompt,
-        sent: &[Attachment],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.composer
-            .update(cx, |composer, cx| composer.accept(prompt, window, cx));
-        self.attachments.update(cx, |attachments, cx| {
-            let rest: Vec<_> = attachments
-                .take(cx)
-                .into_iter()
-                .filter(|pending| !sent.contains(pending.attachment()))
-                .collect();
-            attachments.put_back(rest, cx);
-        });
+    /// Its session started: the message leaves the composer (what was written or attached
+    /// meanwhile stays), and its tab is told.
+    fn started(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(started) = self.start.update(cx, |start, _| start.take_started()) else {
+            return;
+        };
+        if let Some((prompt, sent)) = self.sending.take() {
+            self.composer
+                .update(cx, |composer, cx| composer.accept(&prompt, window, cx));
+            self.attachments.update(cx, |attachments, cx| {
+                let rest: Vec<_> = attachments
+                    .take(cx)
+                    .into_iter()
+                    .filter(|pending| !sent.contains(pending.attachment()))
+                    .collect();
+                attachments.put_back(rest, cx);
+            });
+        }
         self.started = Some(started);
         cx.emit(DraftEvent::Started);
+    }
+
+    /// Its tab's head, as a session's says its agent and where it works.
+    pub fn head(&self, head: DocumentHead, cx: &App) -> DocumentHead {
+        self.start.read(cx).head(head, cx)
     }
 }
 
@@ -345,35 +242,6 @@ fn placeholder(chosen: Option<&str>, bridge: &Entity<Bridge>, cx: &App) -> Share
     }
 }
 
-/// The agent a draft starts with, among `agents`: `chosen`, else the default one; why not when
-/// the agents are not read yet, none is configured, or it is not installed.
-pub(crate) fn agent_to_start<'a>(
-    agents: &'a [ConfiguredAgent],
-    chosen: Option<&str>,
-) -> Result<&'a ConfiguredAgent, SharedString> {
-    // Gargouille's own agents are always configured: none is that they are not read yet.
-    if agents.is_empty() {
-        return Err(text("start.agent.loading"));
-    }
-    match crate::state::agent_for(agents, chosen) {
-        Some(agent) if agent.installed => Ok(agent),
-        Some(agent) => Err(rust_i18n::t!("session.error.not_installed", command = agent.command)
-            .into_owned()
-            .into()),
-        None => Err(text("session.new.no_agent")),
-    }
-}
-
-impl DraftPanel {
-    /// Its tab's head, as a session's says its agent and where it works: the agent it starts
-    /// with, then where it will run and, in a repository, how.
-    pub fn head(&self, head: DocumentHead, cx: &App) -> DocumentHead {
-        let agent = start_picker_label(self.bridge.read(cx).sessions().read(cx).agents(), self.agent.as_deref());
-        let head = head.part(IconName::Bot, agent);
-        self.where_it_runs.read(cx).head(head)
-    }
-}
-
 impl Render for DraftPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let agent = self
@@ -381,7 +249,7 @@ impl Render for DraftPanel {
             .read(cx)
             .sessions()
             .read(cx)
-            .agent_for(self.agent.as_deref())
+            .agent_for(self.start.read(cx).agent())
             .map(|agent| SharedString::from(agent.name.clone()));
         let composer_label: SharedString = match &agent {
             Some(agent) => rust_i18n::t!("session.composer.label", agent = agent)
@@ -389,21 +257,6 @@ impl Render for DraftPanel {
                 .into(),
             None => text("start.composer"),
         };
-        let status = super::start::start_status(None, self.cloning.as_deref(), self.starting.is_some());
-        let list = self.bridge.read(cx).sessions().clone();
-        let (choosing, to_settings) = (cx.entity().downgrade(), cx.entity().downgrade());
-        let agent_setting = super::agent_setting(
-            "draft-agent",
-            list,
-            self.agent.clone(),
-            move |id, window, cx| {
-                let _ = choosing.update(cx, |draft, cx| draft.choose_agent(id, window, cx));
-            },
-            move |_, cx| {
-                let _ = to_settings.update(cx, |_, cx| cx.emit(DraftEvent::AgentsSettings));
-            },
-            cx,
-        );
         let composer = Composer::new(
             "draft-composer",
             &self.composer,
@@ -412,7 +265,7 @@ impl Render for DraftPanel {
             text("session.composer.stop"),
         )
         .hint(text("session.composer.hint"))
-        .status(status);
+        .status(self.start.read(cx).status(cx));
         let written = self.composer.read(cx).input().read(cx).value().len();
         // What the user attached comes first, before the items the agent reads.
         let composer = super::attachments::attach_to(composer, &self.attachments, None, written, "draft-attach", cx);
@@ -428,10 +281,8 @@ impl Render for DraftPanel {
             bridge,
             |key| cx.listener(move |draft, _: &ClickEvent, _, cx| draft.leave_out(&key, cx)),
             cx,
-        )
-        .settings_label(text("session.draft.settings"))
-        .setting(agent_setting);
-        let start = WhereItRuns::settings(&self.where_it_runs, start, ("draft-place", "draft-worktree"), cx);
+        );
+        let start = SessionStart::settings(&self.start, start, ("draft-agent", "draft-place", "draft-worktree"), cx);
         div()
             .id("draft-panel")
             .test_support()
@@ -446,56 +297,9 @@ impl Render for DraftPanel {
                     .min_h_0()
                     .child(super::start::start_column("draft-start-column", Vec::new(), start)),
             )
-            .child(
-                div()
-                    .w_full()
-                    .max_w(Width::Reading)
-                    .mx_auto()
-                    .px(Space::Xl)
-                    .pb(Space::Md)
-                    // Found by its id and named by its words: the design system's alert is neither.
-                    .children(
-                        self.problem(cx)
-                            .map(|problem| super::start::start_problem("draft-problem", problem)),
-                    ),
+            .children(
+                self.problem(cx)
+                    .map(|problem| super::start::start_problem("draft-problem", problem)),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn agent(id: &str, installed: bool, is_default: bool) -> ConfiguredAgent {
-        ConfiguredAgent {
-            id: id.into(),
-            name: id.into(),
-            command: format!("{id}-acp"),
-            installed,
-            is_default,
-            built_in: false,
-            provider: None,
-            outdated_sessions: 0,
-        }
-    }
-
-    #[test]
-    fn a_draft_starts_with_the_agent_chosen_else_the_default_or_says_why_not() {
-        let agents = [agent("one", true, false), agent("two", true, true)];
-        assert_eq!(agent_to_start(&agents, None).map(|agent| agent.id.as_str()), Ok("two"));
-        let missing = [agent("one", true, false), agent("two", false, true)];
-        assert_eq!(
-            agent_to_start(&missing, None).map(|agent| agent.id.as_str()),
-            Err(SharedString::from("two-acp is not installed."))
-        );
-        assert_eq!(
-            agent_to_start(&[], None).map(|agent| agent.id.as_str()),
-            Err(text("start.agent.loading")),
-            "not read yet: not \"choose an agent\""
-        );
-        assert_eq!(
-            agent_to_start(&agents, Some("one")).map(|agent| agent.id.as_str()),
-            Ok("one")
-        );
     }
 }

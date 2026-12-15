@@ -451,38 +451,50 @@ impl Connector for GitLabConnector {
         })
     }
 
+    /// `If-None-Match` on the merge request or issue, then on its notes' first page: two 304s
+    /// are [`Fetched::Unchanged`], else the whole is read (see `details::start`).
     fn details<'a>(
         &'a self,
         key: &'a ItemKey,
-        _cached: Option<&'a Validator>,
+        cached: Option<&'a Validator>,
     ) -> BoxFuture<'a, Result<Fetched<Vec<Section>>>> {
         Box::pin(async move {
+            let base = match key.item() {
+                ItemRef::Change(iid) => details::merge_request_path(key.path(), *iid),
+                ItemRef::Issue(iid) => details::issue_path(key.path(), *iid),
+                ItemRef::Ticket(_) => return Err(Error::Unsupported),
+            };
+            let Some(start) = details::start(self.read.as_ref(), &base, cached).await? else {
+                return Ok(Fetched::Unchanged);
+            };
             // Which reviews and events are the user's; without an account (public data), none.
-            let me = if self.signed_in && !matches!(key.item(), ItemRef::Ticket(_)) {
+            let me = if self.signed_in {
                 Some(self.username().await?)
             } else {
                 None
             };
-            let sections = match key.item() {
+            let (sections, validator) = match key.item() {
                 ItemRef::Change(iid) => {
                     let write = (self.write_apart && self.signed_in).then_some(self.write.as_ref());
-                    details::merge_request(self.read.as_ref(), write, key.path(), *iid, me.as_deref()).await?
+                    let me = me.as_deref();
+                    details::merge_request(self.read.as_ref(), write, key.path(), *iid, me, start).await?
                 }
                 ItemRef::Issue(iid) => {
-                    details::issue(self.read.as_ref(), &self.host, key.path(), *iid, me.as_deref()).await?
+                    details::issue(self.read.as_ref(), &self.host, key.path(), *iid, me.as_deref(), start).await?
                 }
                 ItemRef::Ticket(_) => return Err(Error::Unsupported),
             };
             Ok(Fetched::Fresh {
                 value: sections,
-                validator: None,
+                validator,
             })
         })
     }
 
     fn reads_in_background(&self, item: &Item, care: Option<Care>) -> bool {
-        // GitLab's REST API has no conditional requests: each read costs its requests, so only
-        // a merge request, whose approvals the rules read, is read in the background.
+        // Even unchanged, a read costs two requests (the item's and its notes' 304s count against
+        // GitLab's rate limit), and a changed one all of its own: only a merge request, whose
+        // approvals the rules read, is read in the background.
         let open = matches!(item.state, ItemState::Open | ItemState::Draft);
         item.item_type == ItemType::MergeRequest && open && care == Some(Care::NeedsMe)
     }

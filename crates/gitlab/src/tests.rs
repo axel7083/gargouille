@@ -1793,6 +1793,252 @@ fn an_item_read_again_that_is_gone_is_not_found() {
     assert_eq!(read.sent().len(), 1, "nothing asked of a host it does not read");
 }
 
+// ----- details read again, conditionally -----
+
+const MR_12_NOTES: &str = "/projects/acme%2Ftools%2Fcli/merge_requests/12/notes";
+const ISSUE_4: &str = "/projects/acme%2Ftools%2Fcli/issues/4";
+const ISSUE_4_JSON: &str = r#"{"iid": 4, "title": "Crash", "state": "opened", "web_url": "https://gitlab.example.com/acme/tools/cli/-/issues/4",
+  "updated_at": "2026-11-02T08:00:00Z", "description": "It crashes.", "user_notes_count": 0}"#;
+
+/// The details' validator: the item's `ETag`, then its notes'.
+fn details_validator(item: &str, notes: &str) -> Validator {
+    Validator(format!("{item}\n{notes}"))
+}
+
+/// Each request sent: its path and the `ETag` it was conditional on.
+fn sent_etags(read: &Replay) -> Vec<(String, Option<String>)> {
+    read.sent()
+        .into_iter()
+        .map(|request| (request.path, request.etag))
+        .collect()
+}
+
+/// Whether `sections` hold a discussion: a full read.
+fn has_discussion(sections: &[Section]) -> bool {
+    sections.iter().any(|section| matches!(section, Section::Discussion(_)))
+}
+
+/// Merge request 12's routes, its endpoint and its notes answering first with `ETag`s.
+fn merge_request_routes_with_etags(read: &Replay, item: &str, notes: &str) {
+    read.on(
+        Method::Get,
+        MR_12,
+        ok(fixture!("merge-request-12.json"), &[("etag", item)]),
+    )
+    .on(
+        Method::Get,
+        MR_12_NOTES,
+        ok(fixture!("notes-12.json"), &[("etag", notes)]),
+    );
+    merge_request_routes(read, Ok(fixture!("approval-state-12.json")));
+}
+
+#[test]
+fn merge_request_details_changed_are_read_whole_with_both_etags_as_their_validator() {
+    let (connector, read, _) = connector();
+    merge_request_routes_with_etags(&read, "W/\"m1\"", "W/\"n1\"");
+    let cached = details_validator("W/\"m0\"", "W/\"n0\"");
+
+    let Fetched::Fresh { value, validator } = block_on(connector.details(&request(12), Some(&cached))).unwrap() else {
+        panic!("a 200 on the merge request is a full read");
+    };
+
+    assert!(has_discussion(&value));
+    assert_eq!(validator, Some(details_validator("W/\"m1\"", "W/\"n1\"")));
+    let sent = sent_etags(&read);
+    assert_eq!(sent[0], (MR_12.to_owned(), Some("W/\"m0\"".to_owned())));
+    let notes: Vec<_> = sent.iter().filter(|(path, _)| path == MR_12_NOTES).collect();
+    assert_eq!(notes, [&(MR_12_NOTES.to_owned(), None)], "the notes read once, whole");
+    assert_eq!(
+        sent.iter().filter(|(path, _)| path == MR_12).count(),
+        1,
+        "the merge request's body is reused"
+    );
+}
+
+#[test]
+fn merge_request_details_read_for_the_first_time_keep_both_etags() {
+    let (connector, read, _) = connector();
+    merge_request_routes_with_etags(&read, "W/\"m1\"", "W/\"n1\"");
+
+    let Fetched::Fresh { validator, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
+        panic!("details are always read without a validator");
+    };
+
+    assert_eq!(validator, Some(details_validator("W/\"m1\"", "W/\"n1\"")));
+    assert!(sent_etags(&read).iter().all(|(_, etag)| etag.is_none()));
+}
+
+#[test]
+fn merge_request_details_without_an_etag_keep_no_validator() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        MR_12,
+        ok(fixture!("merge-request-12.json"), &[("etag", "W/\"m1\"")]),
+    );
+    // The notes answer without one.
+    merge_request_routes(&read, Ok(fixture!("approval-state-12.json")));
+
+    let Fetched::Fresh { validator, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
+        panic!("details are always read without a validator");
+    };
+
+    assert_eq!(validator, None);
+}
+
+/// Unchanged costs two requests, each sent back the stored weak `ETag` as received.
+#[test]
+fn merge_request_details_unchanged_are_two_not_modified() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, MR_12, status(304))
+        .on(Method::Get, MR_12_NOTES, status(304));
+    let cached = details_validator("W/\"m0\"", "W/\"n0\"");
+
+    let fetched = block_on(connector.details(&request(12), Some(&cached))).unwrap();
+
+    assert_eq!(fetched, Fetched::Unchanged);
+    assert_eq!(
+        sent_etags(&read),
+        [
+            (MR_12.to_owned(), Some("W/\"m0\"".to_owned())),
+            (MR_12_NOTES.to_owned(), Some("W/\"n0\"".to_owned())),
+        ]
+    );
+    let query = &read.sent()[1].query;
+    for (name, value) in [("sort", "desc"), ("order_by", "created_at"), ("per_page", "100")] {
+        assert!(
+            query.contains(&(name.to_owned(), value.to_owned())),
+            "the notes' first page as a full read asks it: {name}"
+        );
+    }
+}
+
+/// A new note (a comment, an approval: GitLab writes a system note for it) leaves the merge
+/// request's `ETag` as it was.
+#[test]
+fn merge_request_details_with_new_notes_are_read_whole_reusing_the_notes() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, MR_12, status(304));
+    merge_request_routes_with_etags(&read, "W/\"m0\"", "W/\"n1\"");
+    let cached = details_validator("W/\"m0\"", "W/\"n0\"");
+
+    let Fetched::Fresh { value, validator } = block_on(connector.details(&request(12), Some(&cached))).unwrap() else {
+        panic!("new notes are a full read");
+    };
+
+    assert!(has_discussion(&value));
+    assert_eq!(validator, Some(details_validator("W/\"m0\"", "W/\"n1\"")));
+    let sent = sent_etags(&read);
+    let notes: Vec<_> = sent.iter().filter(|(path, _)| path == MR_12_NOTES).collect();
+    assert_eq!(
+        notes,
+        [&(MR_12_NOTES.to_owned(), Some("W/\"n0\"".to_owned()))],
+        "the notes' 200 is reused"
+    );
+    let item: Vec<_> = sent.iter().filter(|(path, _)| path == MR_12).collect();
+    assert_eq!(
+        item,
+        [
+            &(MR_12.to_owned(), Some("W/\"m0\"".to_owned())),
+            &(MR_12.to_owned(), None)
+        ],
+        "the merge request read again, whole"
+    );
+}
+
+#[test]
+fn merge_request_details_with_a_validator_not_theirs_are_read_unconditionally() {
+    for cached in ["W/\"m0\"", "W/\"m0\"\n", "\nW/\"n0\"", ""] {
+        let (connector, read, _) = connector();
+        merge_request_routes_with_etags(&read, "W/\"m1\"", "W/\"n1\"");
+
+        let Fetched::Fresh { validator, .. } =
+            block_on(connector.details(&request(12), Some(&Validator(cached.to_owned())))).unwrap()
+        else {
+            panic!("{cached:?}: a full read");
+        };
+
+        assert_eq!(validator, Some(details_validator("W/\"m1\"", "W/\"n1\"")), "{cached:?}");
+        assert!(
+            sent_etags(&read).iter().all(|(_, etag)| etag.is_none()),
+            "{cached:?}: nothing conditional"
+        );
+    }
+}
+
+/// Issue 4's routes but the issue and its notes, which `read` answers first.
+fn issue_routes(read: &Replay) {
+    read.on(Method::Get, "/user", ok(r#"{"username": "me"}"#, &[])).on(
+        Method::Get,
+        &format!("{ISSUE_4}/closed_by"),
+        ok("[]", &[]),
+    );
+    no_resource_events(read, ISSUE_4);
+}
+
+#[test]
+fn issue_details_are_read_conditionally_on_the_issue_and_its_notes() {
+    let notes = format!("{ISSUE_4}/notes");
+    let cached = details_validator("W/\"i0\"", "W/\"n0\"");
+
+    // Changed: read whole, both ETags kept.
+    let (gitlab, read, _) = connector();
+    read.on(Method::Get, ISSUE_4, ok(ISSUE_4_JSON, &[("etag", "W/\"i1\"")]))
+        .on(Method::Get, &notes, ok("[]", &[("etag", "W/\"n1\"")]));
+    issue_routes(&read);
+    let Fetched::Fresh { value, validator } = block_on(gitlab.details(&issue(4), Some(&cached))).unwrap() else {
+        panic!("a 200 on the issue is a full read");
+    };
+    assert!(has_discussion(&value));
+    assert_eq!(validator, Some(details_validator("W/\"i1\"", "W/\"n1\"")));
+    let sent = sent_etags(&read);
+    assert_eq!(sent[0], (ISSUE_4.to_owned(), Some("W/\"i0\"".to_owned())));
+    assert_eq!(sent.iter().filter(|(path, _)| *path == notes).count(), 1);
+
+    // Unchanged: two 304s.
+    let (gitlab, read, _) = connector();
+    read.on(Method::Get, ISSUE_4, status(304))
+        .on(Method::Get, &notes, status(304));
+    assert_eq!(
+        block_on(gitlab.details(&issue(4), Some(&cached))).unwrap(),
+        Fetched::Unchanged
+    );
+    assert_eq!(
+        sent_etags(&read),
+        [
+            (ISSUE_4.to_owned(), Some("W/\"i0\"".to_owned())),
+            (notes.clone(), Some("W/\"n0\"".to_owned())),
+        ]
+    );
+
+    // New notes: read whole, the notes reused.
+    let (gitlab, read, _) = connector();
+    read.on(Method::Get, ISSUE_4, status(304))
+        .on(Method::Get, ISSUE_4, ok(ISSUE_4_JSON, &[("etag", "W/\"i0\"")]))
+        .on(Method::Get, &notes, ok("[]", &[("etag", "W/\"n1\"")]));
+    issue_routes(&read);
+    let Fetched::Fresh { value, validator } = block_on(gitlab.details(&issue(4), Some(&cached))).unwrap() else {
+        panic!("new notes are a full read");
+    };
+    assert!(has_discussion(&value));
+    assert_eq!(validator, Some(details_validator("W/\"i0\"", "W/\"n1\"")));
+    assert_eq!(sent_etags(&read).iter().filter(|(path, _)| *path == notes).count(), 1);
+
+    // A validator not theirs: unconditional.
+    let (gitlab, read, _) = connector();
+    read.on(Method::Get, ISSUE_4, ok(ISSUE_4_JSON, &[("etag", "W/\"i1\"")]))
+        .on(Method::Get, &notes, ok("[]", &[("etag", "W/\"n1\"")]));
+    issue_routes(&read);
+    let Fetched::Fresh { validator, .. } =
+        block_on(gitlab.details(&issue(4), Some(&Validator("W/\"i0\"".to_owned())))).unwrap()
+    else {
+        panic!("a full read");
+    };
+    assert_eq!(validator, Some(details_validator("W/\"i1\"", "W/\"n1\"")));
+    assert!(sent_etags(&read).iter().all(|(_, etag)| etag.is_none()));
+}
+
 /// A project's path from untrusted text with a dot segment reaches no endpoint.
 #[test]
 fn a_path_with_dot_segments_is_not_looked_up() {

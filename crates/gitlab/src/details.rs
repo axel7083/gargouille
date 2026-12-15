@@ -5,8 +5,8 @@ use gargouille_model::{
     Happened, ItemKey, Link, MergeMethod, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review,
     ReviewState, Reviews, RuleState, Section, SourceEvent, Timestamp,
 };
-use gargouille_source::http::{Request, Transport, last_pages};
-use gargouille_source::{Error, Fetched, Result};
+use gargouille_source::http::{Request, Response, Transport, last_pages};
+use gargouille_source::{Error, Fetched, Result, Validator};
 
 use crate::{KIND, api, project_id};
 
@@ -17,28 +17,122 @@ const JOB_PAGES: usize = 10;
 /// A page of resource events: the most GitLab gives.
 const EVENTS_PAGE: usize = 100;
 
+/// What identifies a version of a merge request's or an issue's details: the `ETag`s of the item
+/// and of the first page of its notes, weak, kept as received. A change to the item (its title, its
+/// state, its head pipeline) changes the first; a comment, a push, a review asked, an approval
+/// (GitLab writes "approved this merge request" as a system note) change the second.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ItemVersion {
+    item: String,
+    notes: String,
+}
+
+impl ItemVersion {
+    fn validator(&self) -> Validator {
+        Validator(format!("{}\n{}", self.item, self.notes))
+    }
+
+    fn parse(validator: &Validator) -> Option<Self> {
+        let (item, notes) = validator.0.split_once('\n')?;
+        (!item.is_empty() && !notes.is_empty()).then(|| Self {
+            item: item.to_owned(),
+            notes: notes.to_owned(),
+        })
+    }
+
+    /// The version `item` and `notes` answered; `None` when either has no `ETag`.
+    fn of(item: &Response, notes: &Response) -> Option<Validator> {
+        let version = Self {
+            item: item.etag()?.to_owned(),
+            notes: notes.etag()?.to_owned(),
+        };
+        Some(version.validator())
+    }
+}
+
+/// What a conditional start of a read of the item at `base` already got: the item's body, or
+/// its notes', to reuse; what it did not get is read with the rest.
+pub(crate) struct Start {
+    item: Option<Response>,
+    notes: Option<Response>,
+}
+
+/// Asks for the merge request or issue at `base` conditionally on `cached` (see
+/// [`ItemVersion`]): `If-None-Match` on the item, and on a 304 on its notes' first page; two 304s
+/// are `None`, unchanged. A 304 costs quota as a 200 does. Without a validator of this shape,
+/// nothing is asked: the whole is read.
+pub(crate) async fn start(transport: &dyn Transport, base: &str, cached: Option<&Validator>) -> Result<Option<Start>> {
+    let Some(cached) = cached.and_then(ItemVersion::parse) else {
+        return Ok(Some(Start {
+            item: None,
+            notes: None,
+        }));
+    };
+    let item = transport
+        .send(Request::get(base.to_owned()).etag(Some(cached.item)))
+        .await?;
+    if !item.not_modified() {
+        return Ok(Some(Start {
+            item: Some(item),
+            notes: None,
+        }));
+    }
+    let notes = transport.send(notes_request(base).etag(Some(cached.notes))).await?;
+    if notes.not_modified() {
+        return Ok(None);
+    }
+    // The item is read again, whole: its 304 has no body.
+    Ok(Some(Start {
+        item: None,
+        notes: Some(notes),
+    }))
+}
+
+/// `already`, or `request` sent when there is none.
+async fn reuse(transport: &dyn Transport, already: Option<Response>, request: Request) -> Result<Response> {
+    match already {
+        Some(response) => Ok(response),
+        None => transport.send(request).await,
+    }
+}
+
+/// The path of merge request `iid` in `project`.
+pub(crate) fn merge_request_path(project: &str, iid: u64) -> String {
+    format!("/projects/{}/merge_requests/{iid}", project_id(project))
+}
+
+/// The path of issue `iid` in `project`.
+pub(crate) fn issue_path(project: &str, iid: u64) -> String {
+    format!("/projects/{}/issues/{iid}", project_id(project))
+}
+
 /// Description, facts, merge box (while open), reviewers and the approval rules needing approvals,
-/// the head pipeline and the latest comments of merge request `iid` in `project`. With `me` (the
-/// user's username), the user's reviews are marked: theirs, or asked of them as a reviewer or an
-/// approver. With `write` (a write token apart from the read one), whether the user may run its
-/// pipelines is that token's account's, read with it.
+/// the head pipeline and the latest comments of merge request `iid` in `project`, with their
+/// version ([`ItemVersion`]), reusing what `start` already read. With `me` (the user's username),
+/// the user's reviews are marked: theirs, or asked of them as a reviewer or an approver. With
+/// `write` (a write token apart from the read one), whether the user may run its pipelines is that
+/// token's account's, read with it.
 pub(crate) async fn merge_request(
     transport: &dyn Transport,
     write: Option<&dyn Transport>,
     project: &str,
     iid: u64,
     me: Option<&str>,
-) -> Result<Vec<Section>> {
+    start: Start,
+) -> Result<(Vec<Section>, Option<Validator>)> {
+    let base = merge_request_path(project, iid);
     let project = format!("/projects/{}", project_id(project));
-    let base = format!("{project}/merge_requests/{iid}");
-    let (mut request, reviewers, rules, settings, notes, resource) = futures::try_join!(
-        get::<api::MergeRequest>(transport, Request::get(base.clone())),
+    let (request, reviewers, rules, settings, notes, resource) = futures::try_join!(
+        reuse(transport, start.item, Request::get(base.clone())),
         get::<Vec<api::Reviewer>>(transport, Request::get(format!("{base}/reviewers"))),
         approval_rules(transport, &base),
         get::<api::ProjectSettings>(transport, Request::get(project.clone())),
-        notes(transport, &base),
+        reuse(transport, start.notes, notes_request(&base)),
         resource_events(transport, &base, me),
     )?;
+    let version = ItemVersion::of(&request, &notes);
+    let mut request: api::MergeRequest = request.json()?;
+    let notes: Vec<api::Note> = notes.json()?;
     let events = events(&notes, resource, me);
 
     let mut facts = vec![
@@ -88,7 +182,7 @@ pub(crate) async fn merge_request(
         total: Some(request.user_notes_count),
     }));
     sections.push(Section::Events(events));
-    Ok(sections)
+    Ok((sections, version))
 }
 
 /// The least role that may retry jobs and run pipelines on a branch it may push to.
@@ -256,18 +350,20 @@ fn pushed_since_changes(notes: &[api::Note], reviewer: &str) -> bool {
 }
 
 /// The description, the merge requests closing it, the latest comments and events of issue `iid`
-/// in `project` on `host`; with `me` (the user's username), the user's events said so.
+/// in `project` on `host`, with their version ([`ItemVersion`]), reusing what `start` already
+/// read; with `me` (the user's username), the user's events said so.
 pub(crate) async fn issue(
     transport: &dyn Transport,
     host: &str,
     project: &str,
     iid: u64,
     me: Option<&str>,
-) -> Result<Vec<Section>> {
-    let base = format!("/projects/{}/issues/{iid}", project_id(project));
+    start: Start,
+) -> Result<(Vec<Section>, Option<Validator>)> {
+    let base = issue_path(project, iid);
     let (issue, notes, closing, resource) = futures::try_join!(
-        get::<api::Issue>(transport, Request::get(base.clone())),
-        notes(transport, &base),
+        reuse(transport, start.item, Request::get(base.clone())),
+        reuse(transport, start.notes, notes_request(&base)),
         async {
             // The issue reads without them (merge requests turned off, a Guest): they only add a
             // way to close it.
@@ -279,6 +375,9 @@ pub(crate) async fn issue(
         },
         resource_events(transport, &base, me),
     )?;
+    let version = ItemVersion::of(&issue, &notes);
+    let issue: api::Issue = issue.json()?;
+    let notes: Vec<api::Note> = notes.json()?;
     let events = events(&notes, resource, me);
     let closing: Vec<Link> = closing
         .into_iter()
@@ -300,7 +399,7 @@ pub(crate) async fn issue(
         total: Some(issue.user_notes_count),
     }));
     sections.push(Section::Events(events));
-    Ok(sections)
+    Ok((sections, version))
 }
 
 /// The approvals of a merge request waiting on them; `None` otherwise, or when GitLab does not
@@ -352,16 +451,12 @@ async fn get<T: serde::de::DeserializeOwned>(transport: &dyn Transport, request:
     transport.send(request).await?.json()
 }
 
-/// The latest notes, newest first: comments and GitLab's own events.
-async fn notes(transport: &dyn Transport, base: &str) -> Result<Vec<api::Note>> {
-    get(
-        transport,
-        Request::get(format!("{base}/notes"))
-            .query("sort", "desc")
-            .query("order_by", "created_at")
-            .query("per_page", "100"),
-    )
-    .await
+/// The latest notes of the item at `base`, newest first: comments and GitLab's own events.
+fn notes_request(base: &str) -> Request {
+    Request::get(format!("{base}/notes"))
+        .query("sort", "desc")
+        .query("order_by", "created_at")
+        .query("per_page", "100")
 }
 
 /// The latest [`COMMENTS`] comments of `notes`, oldest first; GitLab's own events (pushes,

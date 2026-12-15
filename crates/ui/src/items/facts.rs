@@ -697,7 +697,14 @@ impl RenderOnce for Comment {
                     .flex()
                     .flex_col()
                     .gap(Space::Xs)
-                    .child(div().flex().items_center().gap(Space::Sm).child(head).children(actions))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(Space::Sm)
+                            .child(head)
+                            .children(actions.map(|actions| actions.flex_shrink_0())),
+                    )
                     .when(!folded, |column| column.children(body).children(footer)),
             ))
         .refine_style(&style)
@@ -718,25 +725,41 @@ impl Comment {
             .on_fold
             .as_ref()
             .map(|_| crate::keyboard::tab_stop(&id, window, cx));
+        // The head holds the keys: its Escape hides the cut name's tooltip.
+        let escape = window
+            .use_keyed_state((self.id.clone(), "escape"), cx, |_, _| Escape::default())
+            .read(cx)
+            .clone();
+        escape.frame();
+        let keys = escape.clone();
+        let ring = stop.as_ref().is_some_and(|(_, ring)| *ring);
+        // Its name gives way to what follows it, kept whole (#883): a bot's long name is cut.
+        let name = |id: ElementId, author: SharedString| {
+            Label::new(author)
+                .id(id)
+                .when(small, |author| author.typography(Typography::Sm))
+                .font_weight(FontWeight::SEMIBOLD)
+        };
+        let author = name((self.id.clone(), "author").into(), self.author.clone());
+        let natural = name((self.id.clone(), "author-natural").into(), self.author.clone());
+        let author = crate::display::CutText::new((self.id.clone(), "author"), self.author)
+            .keyboard(ring, escape)
+            .wrap(author, move |_, _| natural.into_any_element(), window, cx);
         let head = div()
             .id(id)
             .test_support()
+            .on_key_down(move |event, window, cx| keys.on_key(event, window, cx))
             .flex_1()
             .min_w_0()
             .flex()
             .items_center()
             .gap(Space::Sm)
-            .child(
-                Label::new(self.author)
-                    .id((self.id.clone(), "author"))
-                    .flex_shrink_0()
-                    .when(small, |author| author.typography(Typography::Sm))
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
+            .child(author)
             .children(self.role.map(|role| {
                 crate::Tag::new((self.id.clone(), "role"), role)
                     .variant(crate::TagVariant::Outline)
                     .size(crate::tokens::ControlSize::Sm)
+                    .flex_shrink_0()
             }))
             .children(self.time.map(|time| div().flex_shrink_0().child(time)))
             .when(folded, |head| {
@@ -774,7 +797,11 @@ impl Comment {
             })
             .when(!folded, |head| head.child(div().flex_1()))
             .child(crate::keyboard::quiet_until_hovered(
-                div().id((self.id.clone(), "chevron")).flex_shrink_0().child(chevron),
+                div()
+                    .id((self.id.clone(), "chevron"))
+                    .test_support()
+                    .flex_shrink_0()
+                    .child(chevron),
                 group.clone(),
                 folded || focused,
             ))

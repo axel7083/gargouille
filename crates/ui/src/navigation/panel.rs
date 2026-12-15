@@ -122,6 +122,15 @@ impl RenderOnce for PanelHeader {
                 .on_click(move |event, window, cx| handler(event, window, cx))
         });
         let show = self.show_actions || within.contains_focused(window, cx);
+        // Its title gives way to its count, status and actions, which keep their room (#883).
+        let title = |id: ElementId| Label::new(self.title.clone()).id(id).font_weight(FontWeight::SEMIBOLD);
+        let natural = title((self.id.clone(), "title-natural").into());
+        let title = crate::display::CutText::new((self.id.clone(), "title"), self.title.clone()).wrap(
+            title((self.id.clone(), "title").into()),
+            move |_, _| natural.into_any_element(),
+            window,
+            cx,
+        );
         (div()
             .id(self.id.clone())
             .test_support()
@@ -133,16 +142,13 @@ impl RenderOnce for PanelHeader {
             .items_center()
             .gap(Space::Xs)
             .px(INSET)
-            .child(
-                Label::new(self.title)
-                    .id((self.id.clone(), "title"))
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
+            .child(title)
             .children(self.count.map(|count| {
                 Label::new(count.to_string())
                     .id((self.id.clone(), "count"))
                     .typography(Typography::Sm)
                     .muted(true)
+                    .flex_shrink_0()
             }))
             .children(self.status.map(|status| {
                 div()
@@ -159,6 +165,7 @@ impl RenderOnce for PanelHeader {
                     .id((self.id.clone(), "actions"))
                     .test_support()
                     .track_focus(&within)
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap(Space::Xxs)

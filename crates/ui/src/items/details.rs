@@ -15,7 +15,7 @@ use super::facts::check_icon;
 use super::{CheckState, ItemMark, LinkedItem};
 use crate::overlays::MenuBuilder;
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _};
-use crate::{Avatar, Collapsible, Item, ItemGroup, ItemSize, Label, Menu, TextLink};
+use crate::{Avatar, Collapsible, Cut, Item, ItemGroup, ItemSize, Label, Menu, TextLink};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -155,10 +155,17 @@ impl RenderOnce for ItemHeader {
             .into_any_element(),
             None => title.into_any_element(),
         };
-        let tools = div().flex().items_center().gap(Space::Xxs).children(self.tools);
+        // What follows the reference, or the title, keeps its room: the text gives way (#883).
+        let tools = div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(Space::Xxs)
+            .children(self.tools);
         let (name, head): (SharedString, _) = if self.reference_shown {
             // Built only where it shows: its click and its menu, the item's.
-            let mut reference = TextLink::new((id.clone(), "reference"), self.reference.clone());
+            // Cut in its middle past the room its tools leave, so its owner and number show.
+            let mut reference = TextLink::new((id.clone(), "reference"), self.reference.clone()).cut(Cut::Middle);
             if let Some(handler) = self.on_reference {
                 reference = reference.on_click(move |event, window, cx| handler(event, window, cx));
             }
@@ -170,7 +177,7 @@ impl RenderOnce for ItemHeader {
                 .items_center()
                 .gap(Space::Sm)
                 .min_h(ControlSize::Sm.height())
-                .child(self.mark)
+                .child(div().flex_shrink_0().flex().child(self.mark))
                 .child(reference)
                 .child(div().flex_1())
                 .child(tools);
@@ -732,6 +739,53 @@ impl RenderOnce for ReviewMark {
     }
 }
 
+/// A reviewer's row title: the name, which gives way (#883), its note, then its state, kept
+/// whole.
+#[derive(IntoElement)]
+struct ReviewerTitle {
+    id: ElementId,
+    name: SharedString,
+    note: Option<SharedString>,
+    state: ReviewState,
+    state_label: SharedString,
+}
+
+impl RenderOnce for ReviewerTitle {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = self.id;
+        let label = |id: ElementId, name: SharedString| {
+            Label::new(name)
+                .id(id)
+                .typography(Typography::Sm)
+                .font_weight(FontWeight::MEDIUM)
+        };
+        let natural = label((id.clone(), "name-natural").into(), self.name.clone());
+        let name = crate::display::CutText::new((id.clone(), "name"), self.name.clone()).wrap(
+            label((id.clone(), "name").into(), self.name),
+            move |_, _| natural.into_any_element(),
+            window,
+            cx,
+        );
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(Space::Sm)
+            .child(name)
+            .children(
+                self.note
+                    .map(|note| Label::secondary(note).id((id.clone(), "note")).truncate()),
+            )
+            .child(div().flex_1())
+            .child(div().flex_shrink_0().child(ReviewMark {
+                id: (id, "state").into(),
+                state: self.state,
+                label: self.state_label,
+            }))
+    }
+}
+
 impl From<Reviewer> for Item {
     fn from(mut reviewer: Reviewer) -> Self {
         let style = std::mem::take(&mut reviewer.style);
@@ -742,30 +796,13 @@ impl From<Reviewer> for Item {
             None => avatar,
         };
         let name: SharedString = format!("{}, {}", reviewer.name, reviewer.state_label).into();
-        let title = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(Space::Sm)
-            .child(
-                Label::new(reviewer.name)
-                    .id((id.clone(), "name"))
-                    .typography(Typography::Sm)
-                    .font_weight(FontWeight::MEDIUM)
-                    .flex_shrink_0(),
-            )
-            .children(
-                reviewer
-                    .note
-                    .map(|note| Label::secondary(note).id((id.clone(), "note")).truncate()),
-            )
-            .child(div().flex_1())
-            .child(ReviewMark {
-                id: (id.clone(), "state").into(),
-                state: reviewer.state,
-                label: reviewer.state_label,
-            });
+        let title = div().flex_1().min_w_0().flex().child(ReviewerTitle {
+            id: id.clone(),
+            name: reviewer.name,
+            note: reviewer.note,
+            state: reviewer.state,
+            state_label: reviewer.state_label,
+        });
         let mut item = Item::new(id)
             .size(ItemSize::Xs)
             .label(name)

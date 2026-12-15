@@ -15,7 +15,7 @@ use gargouille_ui::{
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{Context, ElementId, Entity, TestAppContext, VisualTestContext, Window, div};
+use gpui_kit::{Context, ElementId, Entity, TestAppContext, TestSupportExt as _, VisualTestContext, Window, div};
 
 fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -1230,4 +1230,242 @@ fn an_item_header_says_its_state_by_its_mark_alone(cx: &mut TestAppContext) {
         );
     });
     // Its tooltip, the pointer resting on it: the story `item-header-state-tooltip`.
+}
+
+/// A reference longer than its line, a public one, and a bot's name as GitLab gives them.
+const LONG_REFERENCE: &str = "podman-desktop/extension-kubernetes-dashboard#1633";
+const LONG_AUTHOR: &str = "group_191354_bot_7efa53e22c1fdd8684781a8522a1658d";
+
+/// Whether the tooltip `tip` is drawn, once the frames asked for are.
+fn tip_shows(cx: &mut VisualTestContext, tip: &'static str) -> bool {
+    for _ in 0..2 {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+    }
+    cx.update(|window, _| window.try_find(tip).is_some())
+}
+
+/// Moves the focus to the next tab stop.
+fn tab(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.focus_next(cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Whether `inner` is drawn whole inside `outer`.
+fn inside(inner: gpui_kit::Bounds<gpui_kit::Pixels>, outer: gpui_kit::Bounds<gpui_kit::Pixels>) -> bool {
+    inner.left() >= outer.left() && inner.right() <= outer.right()
+}
+
+/// An item's header as narrow as a side panel: a long reference before its tools.
+struct LongReferenceHeader;
+
+impl Render for LongReferenceHeader {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(gargouille_ui::tokens::Width::Side).child(
+            gargouille_ui::ItemHeader::new(
+                "head",
+                ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB),
+                LONG_REFERENCE,
+                "chore(deps): update dependency @kubernetes/client-node to v1",
+            )
+            .on_reference(|_, _, _| {})
+            .tool(gargouille_ui::Button::icon(
+                "head-open",
+                gargouille_ui::IconName::ExternalLink,
+                "Open in the browser",
+            ))
+            .tool(gargouille_ui::Button::icon(
+                "head-more",
+                gargouille_ui::IconName::Ellipsis,
+                "More",
+            )),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_long_reference_gives_way_to_the_headers_tools(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| LongReferenceHeader);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let head = window.find("head").bounds();
+        let reference = window.find((ElementId::from("head"), "reference"));
+        for tool in ["head-open", "head-more"] {
+            let bounds = window.find(tool).bounds();
+            assert!(
+                inside(bounds, head),
+                "{tool} stays inside the header: {bounds:?} in {head:?}"
+            );
+            assert_eq!(bounds.size.width, bounds.size.height, "{tool} keeps its room");
+            assert!(
+                reference.bounds().right() <= bounds.left(),
+                "the reference ends before {tool}: {:?}, {bounds:?}",
+                reference.bounds()
+            );
+        }
+        assert_eq!(reference.label(), Some(LONG_REFERENCE), "said whole");
+    });
+    assert!(!tip_shows(cx, "head-reference-tip"), "no tooltip at rest");
+    tab(cx);
+    // A key: the focus came from the keyboard.
+    gargouille_ui::test_support::press(cx, "right");
+    assert!(
+        tip_shows(cx, "head-reference-tip"),
+        "the keyboard on the cut reference shows it whole"
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(!tip_shows(cx, "head-reference-tip"), "Escape hides it");
+}
+
+/// A bot's comment with a long name as narrow as a side panel, open then folded: its time, its
+/// fold chevron and its action after the name.
+struct LongAuthor {
+    folded: bool,
+}
+
+impl Render for LongAuthor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("column")
+            .test_support()
+            .w(gargouille_ui::tokens::Width::Side)
+            // Away from the window's corner, where the pointer rests: not hovered.
+            .mt(gargouille_ui::tokens::Space::Xxl)
+            .child(
+                gargouille_ui::Comment::new("bot", LONG_AUTHOR)
+                    .size(gargouille_ui::tokens::ControlSize::Sm)
+                    .role("Bot")
+                    .time(gargouille_ui::RelativeTime::new(
+                        "bot-time",
+                        "5d",
+                        "10 December 2026, 09:12",
+                    ))
+                    .excerpt("Integration test for pr group passed")
+                    .body(Label::new("Integration test for pr group passed"))
+                    .action(gargouille_ui::Button::icon(
+                        "reply",
+                        gargouille_ui::IconName::Reply,
+                        "Reply",
+                    ))
+                    .folded(self.folded)
+                    .on_fold(
+                        "Show the bot's comment",
+                        "Fold the bot's comment",
+                        cx.listener(|this, folded: &bool, _, cx| {
+                            this.folded = *folded;
+                            cx.notify();
+                        }),
+                    ),
+            )
+    }
+}
+
+#[gpui_kit::test]
+fn a_long_author_gives_way_to_the_comments_time_and_actions(cx: &mut TestAppContext) {
+    init(cx);
+    let (this, cx) = cx.add_window_view(|_, _| LongAuthor { folded: false });
+    tab(cx);
+    // A key: the focus came from the keyboard.
+    gargouille_ui::test_support::press(cx, "right");
+    let check = |cx: &mut VisualTestContext, parts: &[&'static str], state: &str| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let column = window.find("column").bounds();
+            let author = window.find((ElementId::from("bot"), "author")).bounds();
+            for &part in parts {
+                let at = match part {
+                    "time" => ElementId::from("bot-time"),
+                    "reply" => ElementId::from("reply"),
+                    part => ElementId::from((ElementId::from("bot"), part)),
+                };
+                let element = window.find(at);
+                let bounds = element.bounds();
+                assert!(element.visible(), "{state}: {part} shows");
+                assert!(
+                    inside(bounds, column),
+                    "{state}: {part} stays inside: {bounds:?} in {column:?}"
+                );
+                assert!(
+                    author.right() <= bounds.left(),
+                    "{state}: the name ends before {part}: {author:?}, {bounds:?}"
+                );
+            }
+            assert_eq!(window.find("bot").label(), Some(LONG_AUTHOR), "{state}: said whole");
+        });
+    };
+    check(cx, &["time", "chevron", "reply"], "open, focused");
+    assert!(
+        tip_shows(cx, "bot-author-tip"),
+        "the keyboard on its head shows the cut name whole"
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(!tip_shows(cx, "bot-author-tip"), "Escape hides it");
+    cx.update(|_, cx| {
+        this.update(cx, |this, cx| {
+            this.folded = true;
+            cx.notify();
+        });
+    });
+    check(cx, &["time", "chevron"], "folded");
+}
+
+/// A panel's header and a reviewer as narrow as a side panel, each with a long name before what
+/// follows it: the header's count and actions, the reviewer's state.
+struct LongNames;
+
+impl Render for LongNames {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("column")
+            .test_support()
+            .w(gargouille_ui::tokens::Width::Side)
+            .child(
+                gargouille_ui::PanelHeader::new(
+                    "panel",
+                    "Review requests on podman-desktop/extension-kubernetes-dashboard",
+                )
+                .count(12)
+                .show_actions(true)
+                .action(gargouille_ui::Button::icon(
+                    "panel-filter",
+                    gargouille_ui::IconName::ListFilter,
+                    "Filter",
+                )),
+            )
+            .child(gargouille_ui::Reviewer::new(
+                "reviewer",
+                LONG_AUTHOR,
+                gargouille_ui::ReviewState::Approved,
+                "approved",
+            ))
+    }
+}
+
+#[gpui_kit::test]
+fn a_long_title_or_name_gives_way_to_what_follows_it(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| LongNames);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let column = window.find("column").bounds();
+        let title = window.find((ElementId::from("panel"), "title")).bounds();
+        for id in [
+            ElementId::from((ElementId::from("panel"), "count")),
+            ElementId::from("panel-filter"),
+        ] {
+            let bounds = window.find(id.clone()).bounds();
+            assert!(inside(bounds, column), "{id:?} stays inside: {bounds:?} in {column:?}");
+            assert!(title.right() <= bounds.left(), "the title ends before {id:?}");
+        }
+        let filter = window.find("panel-filter").bounds();
+        assert_eq!(filter.size.width, filter.size.height, "the action keeps its room");
+        let name = window.find((ElementId::from("reviewer"), "name")).bounds();
+        let state = window.find((ElementId::from("reviewer"), "state")).bounds();
+        assert!(inside(state, column), "the state stays inside: {state:?} in {column:?}");
+        assert!(name.right() <= state.left(), "the name ends before the state");
+    });
 }

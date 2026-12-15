@@ -28,7 +28,7 @@ pub type OpenHandler = Rc<dyn Fn(&ItemKey, &mut Window, &mut App)>;
 pub struct Listed {
     /// The item.
     pub key: ItemKey,
-    /// How it relates to the tab's item ("fixes"); none for the item itself.
+    /// How it relates to the tab's item ("closes this"); none for the item itself.
     pub relation: Option<SharedString>,
 }
 

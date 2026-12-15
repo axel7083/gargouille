@@ -1802,7 +1802,7 @@ fn an_opened_pull_request_shows_its_checks_merge_box_reviewers_and_discussion(cx
                     ItemKey::issue("fake", "example.com", "acme/widget", 7)
                 ))
                 .label(),
-            Some("acme/widget#7, fixes"),
+            Some("acme/widget#7, fixed by this"),
             "an item nobody read: no title yet"
         );
     })
@@ -16364,7 +16364,7 @@ fn an_item_tab_is_a_page_its_conversation_in_the_column_the_item_in_the_margin(c
         assert_eq!(own.label(), Some("acme/widget#1, Change 1"));
         assert_eq!(
             window.find(link_of(2)).label(),
-            Some("acme/widget#2, fixes, Change 2"),
+            Some("acme/widget#2, fixed by this, Change 2"),
             "what it links, with how"
         );
         for id in ["item-header", "item-done", "item-more"] {
@@ -16657,7 +16657,11 @@ fn a_linked_item_outside_the_inbox_has_its_menu_and_opens_only_a_web_page(cx: &m
     *fake.details.lock().unwrap() = Some(linked_details());
     write_agents(&dir, &[]);
     let (window, _) = open_item_one(cx, setup(&dir, &fake, SOURCES));
-    wait_with_clock(cx, window, link_says(2, "acme/widget#2, fixes, Read by its key"));
+    wait_with_clock(
+        cx,
+        window,
+        link_says(2, "acme/widget#2, fixed by this, Read by its key"),
+    );
     let row = link_row(2);
     cx.update_window(window, |_, window, _| {
         assert!(
@@ -16776,6 +16780,29 @@ fn link_says(number: u64, label: &'static str) -> impl FnMut(&mut Window, &mut A
     }
 }
 
+/// A linked item chosen in the margin shows its own links as a section: each row says its
+/// reference, then how it relates to the item shown, joined as the margin's rows are.
+#[gpui_kit::test]
+fn a_links_row_on_the_page_says_its_reference_then_its_relation(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Other)];
+    *fake.details.lock().unwrap() = Some(linked_details());
+    write_agents(&dir, &[]);
+    let (window, _) = open_item_one(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(link_of(2)).is_some());
+    cx.update_window(window, |_, window, cx| window.click(link_of(2), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("link-0").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find("link-0").label(),
+            Some("acme/widget#2, fixed by this"),
+            "the page's row reads as the margin's"
+        );
+    })
+    .unwrap();
+}
+
 /// Opens item 1 (linking item 2) in a new window on `setup`.
 fn open_item_one(cx: &mut TestAppContext, setup: Arc<Setup>) -> (AnyWindowHandle, gpui_kit::Entity<Workspace>) {
     let (window, workspace) = open_workspace(cx, setup);
@@ -16798,11 +16825,11 @@ fn a_linked_item_read_in_an_earlier_run_shows_at_the_next(cx: &mut TestAppContex
     write_agents(&dir, &[]);
     let setup = setup(&dir, &fake, SOURCES);
     let (first, _) = open_item_one(cx, Arc::clone(&setup));
-    wait_with_clock(cx, first, link_says(2, "acme/widget#2, fixes, Read by its key"));
+    wait_with_clock(cx, first, link_says(2, "acme/widget#2, fixed by this, Read by its key"));
 
     // The next start: another window, another engine, on what the first stored.
     let (next, _) = open_item_one(cx, setup);
-    wait_with_clock(cx, next, link_says(2, "acme/widget#2, fixes, Read by its key"));
+    wait_with_clock(cx, next, link_says(2, "acme/widget#2, fixed by this, Read by its key"));
     assert_eq!(*fake.looked_up.lock().unwrap(), [key(2)], "read once, in the first run");
 }
 
@@ -16814,13 +16841,13 @@ fn a_linked_item_that_leaves_its_feed_keeps_its_title(cx: &mut TestAppContext) {
     *fake.details.lock().unwrap() = Some(linked_details());
     write_agents(&dir, &[]);
     let (window, workspace) = open_item_one(cx, setup(&dir, &fake, SOURCES));
-    wait_with_clock(cx, window, link_says(2, "acme/widget#2, fixes, Change 2"));
+    wait_with_clock(cx, window, link_says(2, "acme/widget#2, fixed by this, Change 2"));
 
     *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
     let engine = engine(cx, &workspace);
     futures::executor::block_on(engine.sync_once()).unwrap();
     wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_none());
-    wait_with_clock(cx, window, link_says(2, "acme/widget#2, fixes, Change 2"));
+    wait_with_clock(cx, window, link_says(2, "acme/widget#2, fixed by this, Change 2"));
     assert_eq!(
         *fake.looked_up.lock().unwrap(),
         Vec::<ItemKey>::new(),
@@ -16860,12 +16887,12 @@ fn a_linked_item_never_synced_gets_its_title(cx: &mut TestAppContext) {
         cx.executor().advance_clock(gargouille::state::QUIET);
         cx.run_until_parked();
         seen = label(cx);
-        if seen.as_deref() == Some("acme/widget#2, fixes, Read by its key") {
+        if seen.as_deref() == Some("acme/widget#2, fixed by this, Read by its key") {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(seen.as_deref(), Some("acme/widget#2, fixes, Read by its key"));
+    assert_eq!(seen.as_deref(), Some("acme/widget#2, fixed by this, Read by its key"));
     // Drawn again and again: still asked once.
     for _ in 0..5 {
         cx.executor().advance_clock(gargouille::state::QUIET);

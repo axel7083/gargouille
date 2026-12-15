@@ -74,7 +74,7 @@ pub(crate) fn mark_of(
     }
 }
 
-/// The items `view` links, each with how it relates ("fixes"), in the source's order.
+/// The items `view` links, each with how it relates ("closes this"), in the source's order.
 #[must_use]
 pub fn links(view: &ItemView) -> Vec<(gargouille_model::ItemKey, SharedString)> {
     view.sections

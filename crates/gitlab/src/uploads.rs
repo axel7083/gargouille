@@ -24,30 +24,29 @@ pub(crate) fn absolute(text: &str, site: &str, project: &str) -> String {
 }
 
 /// The API path that reads the upload at `url` (`/projects/group%2Fapp/uploads/<secret>/<name>`),
-/// when it is one of the instance's at `site` (its scheme, host and the path GitLab is served
-/// under, `https://gitlab.example.com/gitlab`); `None` otherwise. The caller checks `url` is on
-/// the connection's host ([`gargouille_source::http::on_host`]).
-pub(crate) fn api_path(url: &str, site: &str) -> Option<String> {
-    let rest = url.strip_prefix(site)?;
-    // No query nor fragment in an upload's path.
-    let path = rest.split(['?', '#']).next()?;
-    let path = path.strip_prefix('/')?;
-    let (project, upload) = path.split_once("/uploads/")?;
-    let (secret, name) = upload.split_once('/')?;
-    let plain = |part: &str| !part.is_empty() && !part.contains(['/', '\\']) && part != "." && part != "..";
-    if !plain(secret) || !secret.bytes().all(|byte| byte.is_ascii_alphanumeric()) || !plain(name) {
+/// when it is one of the instance's on `host`, GitLab served under `root` (`/gitlab`, or empty):
+/// over HTTPS on that host only, its path read once its dot segments are resolved, nothing hidden
+/// in it ([`gargouille_source::http::path_on_host`]). `None` otherwise.
+pub(crate) fn api_path(url: &str, host: &str, root: &str) -> Option<String> {
+    let (_, segments) = gargouille_source::http::path_on_host(url, host)?;
+    let root: Vec<&str> = root.split('/').filter(|part| !part.is_empty()).collect();
+    if segments.len() < root.len() || segments.iter().zip(&root).any(|(segment, part)| segment != part) {
         return None;
     }
-    let project = match project.strip_prefix("-/project/") {
-        Some(id) if !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) => id.to_owned(),
-        Some(_) => return None,
-        None => {
-            let parts: Vec<&str> = project.split('/').collect();
-            if parts.len() < 2 || parts.iter().any(|part| !plain(part) || part.starts_with('-')) {
-                return None;
-            }
-            crate::project_id(project)
+    let path = &segments[root.len()..];
+    // `<project…>/uploads/<secret>/<name>`, the secret letters and digits.
+    let [project @ .., uploads, secret, name] = path else {
+        return None;
+    };
+    if uploads != "uploads" || secret.is_empty() || !secret.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let project = match project {
+        [dash, kind, id] if dash == "-" && kind == "project" && id.bytes().all(|byte| byte.is_ascii_digit()) => {
+            id.clone()
         }
+        [_, _, ..] if project.iter().all(|part| !part.starts_with('-')) => crate::project_id(&project.join("/")),
+        _ => return None,
     };
     Some(format!("/projects/{project}/uploads/{secret}/{name}"))
 }
@@ -57,6 +56,7 @@ mod tests {
     use super::*;
 
     const SITE: &str = "https://gitlab.example.com";
+    const HOST: &str = "gitlab.example.com";
 
     #[test]
     fn an_upload_relative_to_the_project_is_made_absolute() {
@@ -75,7 +75,8 @@ mod tests {
         assert_eq!(
             api_path(
                 "https://gitlab.example.com/acme/sub/app/uploads/0123abcd/shot.png",
-                SITE
+                HOST,
+                ""
             )
             .as_deref(),
             Some("/projects/acme%2Fsub%2Fapp/uploads/0123abcd/shot.png")
@@ -83,7 +84,8 @@ mod tests {
         assert_eq!(
             api_path(
                 "https://gitlab.example.com/-/project/42/uploads/0123abcd/shot.png?x=1",
-                SITE
+                HOST,
+                ""
             )
             .as_deref(),
             Some("/projects/42/uploads/0123abcd/shot.png")
@@ -91,7 +93,8 @@ mod tests {
         assert_eq!(
             api_path(
                 "https://gitlab.example.com/gitlab/acme/app/uploads/0123abcd/shot.png",
-                "https://gitlab.example.com/gitlab"
+                HOST,
+                "/gitlab"
             )
             .as_deref(),
             Some("/projects/acme%2Fapp/uploads/0123abcd/shot.png"),
@@ -113,8 +116,12 @@ mod tests {
             "https://gitlab.example.com/-/project/x/uploads/0123abcd/shot.png",
             "https://gitlab.example.com/app/uploads/0123abcd/shot.png",
             "https://gitlab.example.com/acme/app/-/raw/main/shot.png",
+            // Hidden dots: `%2e%2e` resolves to `..`, an encoded separator stays refused.
+            "https://gitlab.example.com/acme/app/uploads/0123abcd/%2e%2e",
+            "https://gitlab.example.com/acme/app/uploads/0123abcd/a%2f..%2fb",
+            "http://gitlab.example.com/acme/app/uploads/0123abcd/shot.png",
         ] {
-            assert_eq!(api_path(url, SITE), None, "{url}");
+            assert_eq!(api_path(url, HOST, ""), None, "{url}");
         }
     }
 }

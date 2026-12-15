@@ -347,7 +347,13 @@ impl Connector for GitHubConnector {
     fn attachment<'a>(&'a self, url: &'a str, max_body: usize) -> Option<BoxFuture<'a, Result<Response>>> {
         // On its web host, read with its token; it redirects to a signed URL on a storage host
         // (`private-user-images.githubusercontent.com`), handed back to be read without it.
-        is_attachment(url, &self.host).then(|| self.web.send(Request::get(url).max_body(max_body).redirect_back()))
+        // Its normalised URL, the one whose path was checked; sent once polled.
+        let url = attachment(url, &self.host)?;
+        Some(Box::pin(async move {
+            self.web
+                .send(Request::get(url).max_body(max_body).redirect_back())
+                .await
+        }))
     }
 
     fn account(&self) -> BoxFuture<'_, Result<Account>> {
@@ -656,17 +662,16 @@ fn host(url: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
-/// Whether `url` is a file a user attached on `host` (a connection's web host): an image or a
-/// file dropped in a description or a comment, `https://github.com/user-attachments/assets/<id>`
-/// (or `/files/<id>/<name>`), over HTTPS on that host and port only.
-fn is_attachment(url: &str, host: &str) -> bool {
-    gargouille_source::http::on_host(url, host)
-        && url
-            .split_once("://")
-            .and_then(|(_, rest)| rest.find('/').map(|at| &rest[at..]))
-            .is_some_and(|path| {
-                path.starts_with("/user-attachments/assets/") || path.starts_with("/user-attachments/files/")
-            })
+/// `url`, normalised, when it is a file a user attached on `host` (a connection's web host): an
+/// image or a file dropped in a description or a comment,
+/// `https://github.com/user-attachments/assets/<id>` (or `/files/<id>/<name>`), over HTTPS on
+/// that host and port only, its path read after its dot segments are resolved
+/// ([`path_on_host`](gargouille_source::http::path_on_host)).
+fn attachment(url: &str, host: &str) -> Option<String> {
+    let (url, segments) = gargouille_source::http::path_on_host(url, host)?;
+    let kind = segments.get(1).map(String::as_str);
+    (segments.len() >= 3 && segments[0] == "user-attachments" && matches!(kind, Some("assets" | "files")))
+        .then_some(url)
 }
 
 /// Whether `host` is GitHub whatever the configuration: github.com, or GitHub Enterprise Cloud.

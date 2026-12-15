@@ -4602,6 +4602,10 @@ fn only_an_attachment_url_on_its_own_host_is_one() {
         // On the host, but no attachment.
         "https://github.com/acme/widget/raw/main/logo.png",
         "https://github.com/user-attachmentsX/assets/0b9e",
+        // Out of the attachments once its dot segments are resolved, or hiding them.
+        "https://github.com/user-attachments/assets/../../settings/tokens",
+        "https://github.com/user-attachments/assets/%2e%2e/%2e%2e/settings",
+        "https://github.com/user-attachments/assets/a%2f..%2f..%2fsettings",
     ] {
         assert!(connector.attachment(url, 1000).is_none(), "{url}");
     }

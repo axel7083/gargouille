@@ -356,13 +356,14 @@ impl Connector for GitLabConnector {
     }
 
     fn attachment<'a>(&'a self, url: &'a str, max_body: usize) -> Option<BoxFuture<'a, Result<Response>>> {
-        if !gargouille_source::http::on_host(url, &self.host) {
-            return None;
-        }
         // Through the API, with the token: the web route takes none. Object storage may answer
-        // with a redirect, handed back to be read without it.
-        let path = uploads::api_path(url, &self.site())?;
-        Some(self.read.send(Request::get(path).max_body(max_body).redirect_back()))
+        // with a redirect, handed back to be read without it. Sent once polled.
+        let path = uploads::api_path(url, &self.host, &self.root)?;
+        Some(Box::pin(async move {
+            self.read
+                .send(Request::get(path).max_body(max_body).redirect_back())
+                .await
+        }))
     }
 
     fn account(&self) -> BoxFuture<'_, Result<Account>> {

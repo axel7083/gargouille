@@ -255,32 +255,26 @@ pub trait Fetch: Send + Sync {
     fn fetch(&self, request: Request) -> BoxFuture<'_, Result<Response>>;
 }
 
-/// The app's [`Fetch`]: an [`Http`] client per origin, none with credentials; HTTPS only.
+/// The app's [`Fetch`]: one client for every host, without credentials ([`Http::anywhere`]):
+/// HTTPS only, never to this machine nor a private network, redirects followed by the same rules.
 #[derive(Debug, Default)]
 pub struct HttpFetch {
-    clients: std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<Http>>>,
-}
-
-impl HttpFetch {
-    /// The client of `url`'s origin, made on first use.
-    fn client(&self, url: &str) -> Result<std::sync::Arc<Http>> {
-        let parsed = reqwest::Url::parse(url).map_err(|error| Error::Other(format!("not a URL: {error}")))?;
-        let origin = parsed.origin().ascii_serialization();
-        let mut clients = self.clients.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(client) = clients.get(&origin) {
-            return Ok(std::sync::Arc::clone(client));
-        }
-        // HTTPS, and no user name or password: `Http::new` refuses the others.
-        let client = std::sync::Arc::new(Http::new(&origin, None)?);
-        clients.insert(origin, std::sync::Arc::clone(&client));
-        Ok(client)
-    }
+    /// Made on first use.
+    http: std::sync::OnceLock<std::result::Result<Http, String>>,
 }
 
 impl Fetch for HttpFetch {
     fn fetch(&self, request: Request) -> BoxFuture<'_, Result<Response>> {
-        let client = self.client(&request.path);
-        Box::pin(async move { client?.send_request(request).await })
+        let http = self
+            .http
+            .get_or_init(|| Http::anywhere().map_err(|error| error.to_string()));
+        match http {
+            Ok(http) => Box::pin(http.send_request(request)),
+            Err(error) => {
+                let error = error.clone();
+                Box::pin(async move { Err(Error::Other(error)) })
+            }
+        }
     }
 }
 
@@ -339,6 +333,8 @@ pub struct Http {
     client: reqwest::Client,
     base: reqwest::Url,
     authorization: Option<Authorization>,
+    /// Any public host, without credentials ([`Http::anywhere`]), in place of `base`'s origin.
+    anywhere: bool,
 }
 
 /// Redirects followed, at most.
@@ -383,6 +379,99 @@ pub fn key_may_go_to(url: &str) -> bool {
         "http" => is_loopback(&url),
         _ => false,
     })
+}
+
+/// Whether an address is on the public internet: not this machine, a private or shared network,
+/// a link-local, multicast, documentation or reserved range (IPv4-mapped IPv6 read as IPv4).
+#[must_use]
+pub fn is_public(address: std::net::IpAddr) -> bool {
+    match address {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            !(v4.is_unspecified()
+                || v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_multicast()
+                || a == 0
+                // Shared address space (carrier-grade NAT), benchmarking, reserved.
+                || (a == 100 && (64..128).contains(&b))
+                || (a == 198 && (18..20).contains(&b))
+                || a >= 240)
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public(std::net::IpAddr::V4(v4));
+            }
+            let first = v6.segments()[0];
+            !(v6.is_unspecified()
+                || v6.is_loopback()
+                || v6.is_multicast()
+                // Unique local, link-local, documentation.
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+                || first == 0x2001 && v6.segments()[1] == 0x0db8)
+        }
+    }
+}
+
+/// Whether a client without credentials may reach `url`: HTTPS, no user name or password, and
+/// not an address that isn't public ([`is_public`]); a name's addresses are checked as it is
+/// resolved ([`PublicOnly`]).
+fn may_reach(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    // An address written in place of a name (`[::1]` for IPv6).
+    let address = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<std::net::IpAddr>()
+        .ok();
+    url.scheme() == "https" && !has_userinfo(url) && address.is_none_or(is_public)
+}
+
+/// Resolves a name to its public addresses only ([`is_public`]); one with none is refused.
+struct PublicOnly;
+
+impl reqwest::dns::Resolve for PublicOnly {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let found = tokio::net::lookup_host((host.as_str(), 0)).await?;
+            let public: Vec<std::net::SocketAddr> = found.filter(|address| is_public(address.ip())).collect();
+            if public.is_empty() {
+                return Err("no public address: this machine or a private network is not reached".into());
+            }
+            let addresses: reqwest::dns::Addrs = Box::new(public.into_iter());
+            Ok(addresses)
+        })
+    }
+}
+
+/// `url`, normalised (its dot segments resolved), when it is on `host` ([`on_host`]): as a
+/// string, and its path's segments as written (percent-encoded). `None` when it is not, or a
+/// segment is empty, or hides a dot or a separator (`%2e`, `%2f`, `%5c`): what a kind checks of
+/// an attachment's path is exactly the path the request goes to.
+#[must_use]
+pub fn path_on_host(url: &str, host: &str) -> Option<(String, Vec<String>)> {
+    if !on_host(url, host) {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let segments: Vec<String> = parsed.path_segments()?.map(str::to_owned).collect();
+    let hidden = |segment: &str| {
+        let lower = segment.to_ascii_lowercase();
+        ["%2e", "%2f", "%5c"].iter().any(|code| lower.contains(code))
+    };
+    if segments.iter().any(|segment| {
+        segment.is_empty() || segment == "." || segment == ".." || segment.contains('\\') || hidden(segment)
+    }) {
+        return None;
+    }
+    Some((parsed.to_string(), segments))
 }
 
 /// What a person's picture may weigh, at most (bytes): an avatar is a few kilobytes.
@@ -447,7 +536,7 @@ impl Http {
                 base.origin().ascii_serialization()
             )));
         }
-        Self::build(base, authorization)
+        Self::build(base, authorization, false)
     }
 
     /// A client for an endpoint the user configured (an LLM provider): like [`Http::new`], but
@@ -470,7 +559,7 @@ impl Http {
                         url.origin().ascii_serialization()
                     )));
                 }
-                Self::build(url, authorization)
+                Self::build(url, authorization, false)
             }
             "http" => Err(Error::Other(format!(
                 "{} is not HTTPS: a key is only sent over HTTPS, or to this machine",
@@ -480,9 +569,22 @@ impl Http {
         }
     }
 
+    /// A client for any public host, without credentials: what no connection serves (an
+    /// image in a comment, a person's picture elsewhere). HTTPS only; never this machine, a
+    /// private network or a link-local address, by its name's addresses as by an address
+    /// written; redirects followed by the same rules, five at most.
+    ///
+    /// # Errors
+    ///
+    /// When the HTTP client cannot be built.
+    pub fn anywhere() -> Result<Self> {
+        let base = reqwest::Url::parse("https://anywhere.invalid").map_err(|error| Error::Other(error.to_string()))?;
+        Self::build(base, None, true)
+    }
+
     /// A client for `base`, whatever its scheme: [`Http::new`] checks it is HTTPS; the tests
     /// talk plain HTTP to servers on the loopback interface.
-    fn build(base: reqwest::Url, authorization: Option<Authorization>) -> Result<Self> {
+    fn build(base: reqwest::Url, authorization: Option<Authorization>, anywhere: bool) -> Result<Self> {
         static PROVIDER: Once = Once::new();
         PROVIDER.call_once(|| {
             // One process-wide TLS provider: ring, as the updater already uses. Installing it
@@ -496,7 +598,12 @@ impl Http {
         let origin = base.clone();
         let redirects = reqwest::redirect::Policy::custom(move |attempt| {
             // `previous` holds the first request's URL as well as each redirect's.
-            if attempt.previous().len() > MAX_REDIRECTS || !allowed(attempt.url(), &origin) {
+            let allowed = if anywhere {
+                may_reach(attempt.url())
+            } else {
+                allowed(attempt.url(), &origin)
+            };
+            if attempt.previous().len() > MAX_REDIRECTS || !allowed {
                 attempt.stop()
             } else {
                 attempt.follow()
@@ -507,6 +614,13 @@ impl Http {
             .user_agent(concat!("gargouille/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(60));
+        // Anywhere: a name is reached only at public addresses, redirects and later lookups
+        // included (no DNS rebinding to this machine).
+        let client = if anywhere {
+            client.dns_resolver(PublicOnly)
+        } else {
+            client
+        };
         // The tests' servers are on the loopback interface: a proxy of the machine running them
         // must not stand in between.
         #[cfg(test)]
@@ -518,6 +632,7 @@ impl Http {
             client,
             base,
             authorization,
+            anywhere,
         })
     }
 
@@ -526,6 +641,15 @@ impl Http {
     /// no user name or password of its own: nothing a server returns, nor a path glued to the
     /// base (`@elsewhere/…`), takes the credentials to another host.
     fn url(&self, path: &str) -> Result<reqwest::Url> {
+        if self.anywhere {
+            let url = reqwest::Url::parse(path).map_err(|error| Error::Other(format!("not a URL: {error}")))?;
+            if !may_reach(&url) {
+                return Err(Error::Other(
+                    "refusing a URL that is not HTTPS to a public host (this machine, a private network)".into(),
+                ));
+            }
+            return Ok(url);
+        }
         let url = if path.starts_with('/') {
             reqwest::Url::parse(&format!("{}{path}", self.base.as_str().trim_end_matches('/')))
         } else {
@@ -626,6 +750,11 @@ impl Http {
         if response.status().is_redirection() && status != 304 {
             // The redirect policy stopped: another origin, or too many hops. Where it pointed is
             // left out of the message.
+            if self.anywhere {
+                return Err(Error::Other(format!(
+                    "HTTP {status}: a redirect to a private address (or too many) is not followed"
+                )));
+            }
             return Err(Error::Other(format!(
                 "HTTP {status}: a redirect away from {} (or too many) is not followed, so the credentials stay there",
                 self.base.origin().ascii_serialization()
@@ -1092,7 +1221,7 @@ mod tests {
 
     /// A client of `server` over plain HTTP, as [`Http::new`] builds it for HTTPS.
     fn client(server: &Server, authorization: Authorization) -> Http {
-        Http::build(reqwest::Url::parse(&server.origin).unwrap(), Some(authorization)).unwrap()
+        Http::build(reqwest::Url::parse(&server.origin).unwrap(), Some(authorization), false).unwrap()
     }
 
     fn send(http: &Http, path: &str) -> Result<Response> {
@@ -1211,7 +1340,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         drop(listener);
-        let http = Http::build(reqwest::Url::parse(&origin).unwrap(), None).unwrap();
+        let http = Http::build(reqwest::Url::parse(&origin).unwrap(), None, false).unwrap();
         let said = logged_at_debug(|| {
             let _ = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -1225,7 +1354,7 @@ mod tests {
     #[test]
     fn a_body_its_length_says_is_too_large_is_refused_before_it_is_read() {
         let server = Server::start("127.0.0.1", |_| reply("200 OK", &[], &"x".repeat(100)));
-        let http = Http::build(reqwest::Url::parse(&server.origin).unwrap(), None).unwrap();
+        let http = Http::build(reqwest::Url::parse(&server.origin).unwrap(), None, false).unwrap();
         let answer = send_bounded(&http, 10);
         assert!(
             matches!(answer, Err(Error::Other(ref message)) if message.contains("larger than 10 bytes")),
@@ -1241,7 +1370,7 @@ mod tests {
         let server = Server::start("127.0.0.1", |_| {
             format!("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{}", "x".repeat(4096))
         });
-        let http = Http::build(reqwest::Url::parse(&server.origin).unwrap(), None).unwrap();
+        let http = Http::build(reqwest::Url::parse(&server.origin).unwrap(), None, false).unwrap();
         let answer = send_bounded(&http, 1000);
         assert!(
             matches!(answer, Err(Error::Other(ref message)) if message.contains("larger than 1000 bytes")),
@@ -1356,6 +1485,92 @@ mod tests {
                 Some(format!("{}/signed?jwt=x", elsewhere.origin).as_str())
             );
             assert!(elsewhere.heads().is_empty(), "the client never goes there itself");
+        }
+    }
+
+    #[test]
+    fn only_public_addresses_are_public() {
+        for private in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "fc00::1",
+            "fd12::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+            "2001:db8::1",
+        ] {
+            assert!(!is_public(private.parse().unwrap()), "{private}");
+        }
+        for public in ["140.82.112.3", "1.1.1.1", "2606:4700:4700::1111", "::ffff:140.82.112.3"] {
+            assert!(is_public(public.parse().unwrap()), "{public}");
+        }
+    }
+
+    #[test]
+    fn the_client_without_credentials_never_reaches_this_machine_or_a_private_network() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let fetch = HttpFetch::default();
+        for url in [
+            "https://127.0.0.1:9/x.png",
+            "https://[::1]:9/x.png",
+            "https://10.0.0.1/x.png",
+            "https://169.254.169.254/latest/meta-data",
+            // A name resolving to this machine: refused at its lookup, no request made.
+            "https://localhost:9/x.png",
+            "http://example.com/x.png",
+            "https://me:pw@example.com/x.png",
+        ] {
+            let refused = runtime.block_on(fetch.fetch(Request::get(url)));
+            assert!(refused.is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_path_on_its_host_is_read_normalised_and_nothing_hides_in_it() {
+        assert_eq!(
+            path_on_host("https://github.com/user-attachments/assets/0b9e", "github.com"),
+            Some((
+                "https://github.com/user-attachments/assets/0b9e".to_owned(),
+                vec!["user-attachments".into(), "assets".into(), "0b9e".into()]
+            ))
+        );
+        // Dot segments resolved before the path is looked at: what is checked is what is asked.
+        assert_eq!(
+            path_on_host(
+                "https://github.com/user-attachments/assets/../../settings",
+                "github.com"
+            )
+            .map(|(_, segments)| segments),
+            Some(vec!["settings".into()])
+        );
+        assert_eq!(
+            path_on_host(
+                "https://github.com/user-attachments/assets/%2e%2e/%2e%2e/x",
+                "github.com"
+            )
+            .map(|(_, segments)| segments),
+            Some(vec!["x".into()])
+        );
+        for hidden in [
+            "https://github.com/a/b%2fc",
+            "https://github.com/a/b%5Cc",
+            "https://github.com/a/.%2e./c",
+            "https://github.com/a//c",
+            "https://elsewhere.example/a",
+        ] {
+            assert_eq!(path_on_host(hidden, "github.com"), None, "{hidden}");
         }
     }
 

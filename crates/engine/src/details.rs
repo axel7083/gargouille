@@ -371,12 +371,150 @@ async fn read_connection(shared: &Shared, connector: Arc<dyn Connector>, items: 
     }
 }
 
+/// The details reads in flight, by item: who asks for an item's details while they are read at
+/// its version (or a newer one) joins that read and is told how it ended (#926). An item is read
+/// once whoever asks: its tab opened, its panel shown, its watcher, the window coming forward, a
+/// background round.
+#[derive(Debug, Default)]
+pub(crate) struct Reads {
+    in_flight: Mutex<HashMap<ItemKey, InFlight>>,
+    /// The next read's id: a read ends its own entry only, never a newer read's.
+    next: std::sync::atomic::AtomicU64,
+}
+
+#[derive(Debug)]
+struct InFlight {
+    /// The item's version it reads at.
+    version: Timestamp,
+    id: u64,
+    /// Tells who joined it how it ended.
+    ended: tokio::sync::watch::Sender<Ending>,
+}
+
+/// Where a read in flight is, for who joined it.
+#[derive(Debug, Clone)]
+enum Ending {
+    Reading,
+    /// It read: whether the checks run, or what the source answered.
+    Read(std::result::Result<bool, SourceError>),
+    /// It failed other than at the source (the store), or was dropped: who joined reads.
+    Failed,
+}
+
+/// What one asking for an item's details does.
+enum Turn<'a> {
+    /// Reads them; ends the read in flight when dropped.
+    Lead(Leading<'a>),
+    /// Joins the read in flight, at the item's version or a newer one.
+    Join(tokio::sync::watch::Receiver<Ending>),
+    /// Waits for the read in flight, at an older version, to end; then asks again.
+    Wait(tokio::sync::watch::Receiver<Ending>),
+}
+
+/// The read in flight one leads, told to who joined it as it is dropped.
+struct Leading<'a> {
+    reads: &'a Reads,
+    key: ItemKey,
+    id: u64,
+    ending: Ending,
+}
+
+impl Drop for Leading<'_> {
+    fn drop(&mut self) {
+        let mut in_flight = self.reads.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+        if in_flight.get(&self.key).is_some_and(|read| read.id == self.id)
+            && let Some(read) = in_flight.remove(&self.key)
+        {
+            read.ended
+                .send_replace(std::mem::replace(&mut self.ending, Ending::Failed));
+        }
+    }
+}
+
+impl Reads {
+    /// What one asking for `item`'s details at its version does now.
+    fn turn(&self, item: &Item) -> Turn<'_> {
+        let mut in_flight = self.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(read) = in_flight.get(&item.key) {
+            let ended = read.ended.subscribe();
+            return if read.version >= item.updated_at {
+                Turn::Join(ended)
+            } else {
+                Turn::Wait(ended)
+            };
+        }
+        let id = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (ended, _) = tokio::sync::watch::channel(Ending::Reading);
+        in_flight.insert(
+            item.key.clone(),
+            InFlight {
+                version: item.updated_at,
+                id,
+                ended,
+            },
+        );
+        Turn::Lead(Leading {
+            reads: self,
+            key: item.key.clone(),
+            id,
+            ending: Ending::Failed,
+        })
+    }
+
+    /// How many wait for the read of `key`'s details in flight.
+    #[cfg(test)]
+    pub(crate) fn joining(&self, key: &ItemKey) -> usize {
+        self.in_flight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+            .map_or(0, |read| read.ended.receiver_count())
+    }
+}
+
+/// How the read `ended` ended, once it has; `None` when it failed other than at the source, or
+/// was dropped.
+async fn ended(mut ended: tokio::sync::watch::Receiver<Ending>) -> Option<std::result::Result<bool, SourceError>> {
+    match ended.wait_for(|ending| !matches!(ending, Ending::Reading)).await {
+        Ok(ending) => match &*ending {
+            Ending::Read(read) => Some(read.clone()),
+            Ending::Reading | Ending::Failed => None,
+        },
+        Err(_) => None,
+    }
+}
+
 /// Reads `item`'s details with the stored validator and stores them when they changed, with the
 /// item's version they were read at (the rules read its reviews for that version only); the
-/// change is published. Says whether its checks, as stored now, still run. In a `details.read`
-/// span (at `debug`): the item's key, whether the source said they were unchanged, how many
-/// sections it sent; it says how long the read took as it closes.
+/// change is published. Says whether its checks, as stored now, still run. A read of them in
+/// flight at the item's version is joined: its ending is this one's ([`Reads`]). In a
+/// `details.read` span (at `debug`): the item's key, whether the source said they were
+/// unchanged, how many sections it sent; it says how long the read took as it closes.
 pub(crate) async fn read(shared: &Shared, connector: &dyn Connector, item: &Item) -> Result<bool> {
+    loop {
+        match shared.details_reads.turn(item) {
+            Turn::Lead(mut leading) => {
+                let read = read_traced(shared, connector, item).await;
+                leading.ending = match &read {
+                    Ok(running) => Ending::Read(Ok(*running)),
+                    Err(Error::Source(error)) => Ending::Read(Err(error.clone())),
+                    Err(_) => Ending::Failed,
+                };
+                return read;
+            }
+            Turn::Join(read) => {
+                if let Some(read) = ended(read).await {
+                    return read.map_err(Error::Source);
+                }
+            }
+            Turn::Wait(read) => {
+                ended(read).await;
+            }
+        }
+    }
+}
+
+async fn read_traced(shared: &Shared, connector: &dyn Connector, item: &Item) -> Result<bool> {
     use tracing::Instrument as _;
 
     let span = tracing::debug_span!(

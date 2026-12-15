@@ -7400,6 +7400,88 @@ fn a_running_check_updates_while_its_item_is_shown_and_is_left_alone_once_its_ta
     wait_until(cx, window, |_, _| !engine.watching(&key(1)));
 }
 
+/// An item opened reads its details once, though its tab both opens it and shows it (#926).
+#[gpui_kit::test]
+fn an_item_opened_reads_its_details_once(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    let read = fake.details_read.load(Ordering::SeqCst);
+    let (release, held) = futures::channel::oneshot::channel::<()>();
+    *fake.held_details.lock().unwrap() = Some(held);
+
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |_, _| fake.details_read.load(Ordering::SeqCst) > read);
+    settle(cx);
+    release.send(()).unwrap();
+    wait_until(cx, window, |window, _| window.try_find_by_label("Facts").is_some());
+    settle(cx);
+    assert_eq!(fake.details_read.load(Ordering::SeqCst), read + 1, "one read, joined");
+}
+
+/// An item shown again reads its details when they are stale (never read, here: the source was
+/// down) and not when they are fresh (#926).
+#[gpui_kit::test]
+fn an_item_shown_again_reads_its_details_only_when_they_are_stale(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(3, Reason::Mention)];
+    *fake.refuse_details.lock().unwrap() = Some("the forge is down".into());
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    click(cx, window, row_id(3));
+    settle(cx);
+    *fake.refuse_details.lock().unwrap() = None;
+
+    let read = fake.details_read.load(Ordering::SeqCst);
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| window.try_find_by_label("Facts").is_some());
+    assert_eq!(fake.details_read.load(Ordering::SeqCst), read + 1, "shown again: read");
+
+    click(cx, window, row_id(3));
+    wait_until(cx, window, |_, _| fake.details_read.load(Ordering::SeqCst) == read + 2);
+    settle(cx);
+    click(cx, window, row_id(1));
+    settle(cx);
+    assert_eq!(
+        fake.details_read.load(Ordering::SeqCst),
+        read + 2,
+        "read under a minute ago, at the item's version: not again"
+    );
+}
+
+/// The window coming forward reads the details of the item shown when they are stale, and not
+/// when they are fresh (#926).
+#[gpui_kit::test]
+fn the_window_coming_forward_reads_the_shown_items_details_only_when_they_are_stale(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.refuse_details.lock().unwrap() = Some("the forge is down".into());
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    settle(cx);
+    leave(cx, window);
+    *fake.refuse_details.lock().unwrap() = None;
+
+    let read = fake.details_read.load(Ordering::SeqCst);
+    cx.update_window(window, |_, window, _| window.activate_window())
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find_by_label("Facts").is_some());
+    assert_eq!(fake.details_read.load(Ordering::SeqCst), read + 1, "forward: read");
+
+    leave(cx, window);
+    cx.update_window(window, |_, window, _| window.activate_window())
+        .unwrap();
+    settle(cx);
+    assert_eq!(
+        fake.details_read.load(Ordering::SeqCst),
+        read + 1,
+        "read under a minute ago, at the item's version: not again"
+    );
+}
+
 #[gpui_kit::test]
 fn an_item_opens_in_one_tab_and_its_tab_closes(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));

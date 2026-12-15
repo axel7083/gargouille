@@ -678,6 +678,67 @@ fn details_are_stored_and_touch_only_when_they_change() {
     );
 }
 
+#[test]
+fn details_freshness_says_their_version_and_read_time_alone() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| w.put_feed("notifications", "github", &[entry(item(1, 100), Reason::Mention)], true))
+        .unwrap();
+    assert_eq!(
+        store.read(|r| r.details_freshness(&key(1))).unwrap(),
+        None,
+        "never read"
+    );
+    store
+        .write(|w| w.put_details(&key(1), &[], Some("e1"), Timestamp(100), Timestamp(5)))
+        .unwrap();
+    assert_eq!(
+        store.read(|r| r.details_freshness(&key(1))).unwrap(),
+        Some((Timestamp(100), Timestamp(5)))
+    );
+    store
+        .write(|w| w.details_confirmed(&key(1), Timestamp(150), Timestamp(9)))
+        .unwrap();
+    assert_eq!(
+        store.read(|r| r.details_freshness(&key(1))).unwrap(),
+        Some((Timestamp(150), Timestamp(9))),
+        "confirmed at the item's new version"
+    );
+    assert_eq!(
+        store.read(|r| r.details_freshness(&key(2))).unwrap(),
+        None,
+        "not stored"
+    );
+}
+
+#[test]
+fn sections_read_again_alone_keep_the_version_and_read_time_of_the_whole_read() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| w.put_feed("notifications", "github", &[entry(item(1, 100), Reason::Mention)], true))
+        .unwrap();
+    store
+        .write(|w| w.put_details(&key(1), &[], Some("e1"), Timestamp(100), Timestamp(5)))
+        .unwrap();
+    let sections = vec![gargouille_model::Section::Checks(Vec::new())];
+    let ((), changed) = store.write(|w| w.put_details_sections(&key(1), &sections)).unwrap();
+    assert!(changed.changes.iter().any(|change| change.entity == Entity::Details));
+    let ((), again) = store.write(|w| w.put_details_sections(&key(1), &sections)).unwrap();
+    assert!(again.changes.is_empty(), "the same sections change nothing");
+    let details = store.read(|r| r.details(&key(1))).unwrap().unwrap();
+    assert_eq!(
+        (details.sections, details.validator.as_deref(), details.fetched_at),
+        (sections, Some("e1"), Timestamp(5))
+    );
+    assert_eq!(
+        store.read(|r| r.details_freshness(&key(1))).unwrap(),
+        Some((Timestamp(100), Timestamp(5))),
+        "still the whole read's"
+    );
+}
+
 fn read_at(store: &Store, number: u64) -> Option<i64> {
     store
         .read(|r| {

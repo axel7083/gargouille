@@ -5,8 +5,11 @@
 //! last ([`Connector::live_checks`](gargouille_source::Connector::live_checks)), and stores them: the panel shows each step as it goes. A
 //! check that ends has the whole details read again (the merge box may have changed with it).
 //!
-//! **Bounds.** One watcher per item, whatever shows it. Nothing is read while nothing runs (the
-//! stored details are looked at every [`IDLE`]). Nothing is read while the connection's quota is
+//! The item changed since its details were read (their version is no longer its `updated_at`:
+//! a session's turn end read it again, #925): its watcher reads them whole at once (#926).
+//!
+//! **Bounds.** One watcher per item, whatever shows it. Nothing is read while nothing runs and
+//! the item did not change (the stored details are looked at every [`IDLE`]). Nothing is read while the connection's quota is
 //! under a tenth or spent (the background reads' pause); a spent quota, a source out of reach or
 //! a refused token stops the watcher, and the next panel shown starts it again.
 
@@ -58,6 +61,17 @@ struct Watch {
     generation: u64,
     /// What the last live read returned, for the next one.
     validator: Option<Validator>,
+    /// Its stale details' reads that failed in a row, for the item's version they were for.
+    failed: Option<Failed>,
+}
+
+/// Reads of an item's stale details that failed in a row: read again later and later, as a feed
+/// is ([`sync::doubling`](crate::sync::doubling)), or at once when the item changes again.
+#[derive(Debug, Clone, Copy)]
+struct Failed {
+    version: Timestamp,
+    failures: u32,
+    at: Instant,
 }
 
 impl Watches {
@@ -72,6 +86,7 @@ impl Watches {
         }
         watch.running = true;
         watch.validator = None;
+        watch.failed = None;
         watch.generation = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Some(watch.generation)
     }
@@ -123,6 +138,7 @@ impl Watches {
         if let Some(watch) = items.get_mut(key).filter(|watch| watch.generation == generation) {
             watch.running = false;
             watch.validator = None;
+            watch.failed = None;
             if watch.holders == 0 {
                 items.remove(key);
             }
@@ -135,6 +151,44 @@ impl Watches {
             .unwrap_or_else(PoisonError::into_inner)
             .get(key)
             .and_then(|watch| watch.validator.clone())
+    }
+
+    /// Whether `key`'s stale details, the item being at `version`, are to be read at `now`: no
+    /// read of them failed at that version, or the wait after the last one (`poll` doubling) is
+    /// over.
+    fn stale_due(&self, key: &ItemKey, version: Timestamp, now: Instant, poll: Duration) -> bool {
+        self.items
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+            .and_then(|watch| watch.failed)
+            .is_none_or(|failed| {
+                failed.version != version
+                    || now.saturating_duration_since(failed.at) >= crate::sync::doubling(poll, failed.failures)
+            })
+    }
+
+    /// Reading `key`'s stale details at `now`, the item being at `version`, failed (watcher
+    /// `generation`).
+    fn stale_failed(&self, key: &ItemKey, generation: u64, version: Timestamp, now: Instant) {
+        if let Some(watch) = self
+            .items
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(key)
+            .filter(|watch| watch.generation == generation)
+        {
+            let failures = watch
+                .failed
+                .filter(|failed| failed.version == version)
+                .map_or(0, |failed| failed.failures)
+                .saturating_add(1);
+            watch.failed = Some(Failed {
+                version,
+                failures,
+                at: now,
+            });
+        }
     }
 
     fn set_validator(&self, key: &ItemKey, generation: u64, validator: Option<Validator>) {
@@ -212,10 +266,10 @@ async fn read(shared: &Shared, key: &ItemKey, generation: u64, now: Instant) -> 
     }
     let lookup = key.clone();
     let stored = shared
-        .store(move |store| store.read(|r| Ok((r.item(&lookup)?, r.details(&lookup)?))))
+        .store(move |store| store.read(|r| Ok((r.item(&lookup)?, r.details(&lookup)?, r.details_freshness(&lookup)?))))
         .await;
-    let (item, details) = match stored {
-        Ok((Some(item), Some(details))) => (item, details),
+    let (item, details, read) = match stored {
+        Ok((Some(item), Some(details), read)) => (item, details, read),
         // Not read yet: its first read is the panel's, under way.
         Ok(_) => return Next::After(UNREAD),
         Err(error) => {
@@ -226,7 +280,22 @@ async fn read(shared: &Shared, key: &ItemKey, generation: u64, now: Instant) -> 
     let Ok(connector) = shared.connector(&item.connection) else {
         return Next::Stop;
     };
-    let Some(spec) = connector.live(key, &details.sections) else {
+    let spec = connector.live(key, &details.sections);
+    // The item changed since its details were read (a turn's end read it again, #925): read
+    // whole at once; after a failed read, later and later.
+    let stale = read.is_none_or(|(version, _)| version != item.updated_at);
+    if stale
+        && details::may_read(shared, &item.connection, now)
+        && shared.live.stale_due(key, item.updated_at, now, shared.poll_interval)
+    {
+        let every = spec.map_or(IDLE, |spec| spec.every);
+        let (next, read) = whole(shared, connector.as_ref(), &item, now, every).await;
+        if !read && next != Next::Stop {
+            shared.live.stale_failed(key, generation, item.updated_at, now);
+        }
+        return next;
+    }
+    let Some(spec) = spec else {
         return Next::After(IDLE);
     };
     if !details::may_read(shared, &item.connection, now) {
@@ -238,7 +307,7 @@ async fn read(shared: &Shared, key: &ItemKey, generation: u64, now: Instant) -> 
         Ok(answer) => answer,
         Err(SourceError::Unsupported) => {
             // The kind reads its checks with the rest: read them all, conditionally.
-            return whole(shared, connector.as_ref(), &item, now, spec.every).await;
+            return whole(shared, connector.as_ref(), &item, now, spec.every).await.0;
         }
         Err(error) => return stop_on(shared, &item.connection, error, now, spec.every),
     };
@@ -259,19 +328,11 @@ async fn read(shared: &Shared, key: &ItemKey, generation: u64, now: Instant) -> 
             other => other,
         })
         .collect();
-    let (stored_key, stored_validator, version) = (key.clone(), details.validator, item.updated_at);
+    // The checks alone: the other sections stay those of the item's version they were read at
+    // (stale ones stay stale until read whole).
+    let stored_key = key.clone();
     let written = shared
-        .store(move |store| {
-            store.write(|w| {
-                w.put_details(
-                    &stored_key,
-                    &sections,
-                    stored_validator.as_deref(),
-                    version,
-                    Timestamp::now(),
-                )
-            })
-        })
+        .store(move |store| store.write(|w| w.put_details_sections(&stored_key, &sections)))
         .await;
     let stored = match written {
         Ok(((), commit)) => {
@@ -292,7 +353,7 @@ async fn read(shared: &Shared, key: &ItemKey, generation: u64, now: Instant) -> 
         // read gives the running checks as the live read does (`Connector::details`), so the
         // next live read stays conditional, the connector asking so only for a check stored as
         // its answer was (#907).
-        return whole(shared, connector.as_ref(), &item, now, spec.every).await;
+        return whole(shared, connector.as_ref(), &item, now, spec.every).await.0;
     }
     Next::After(spec.every)
 }
@@ -306,23 +367,23 @@ fn same(a: &Check, b: &Check) -> bool {
     }
 }
 
-/// The whole details read again (conditionally), for the watcher of `item`.
+/// The whole details read again (conditionally), for the watcher of `item`; whether they were.
 async fn whole(
     shared: &Shared,
     connector: &dyn gargouille_source::Connector,
     item: &gargouille_model::Item,
     now: Instant,
     every: Duration,
-) -> Next {
+) -> (Next, bool) {
     match details::read(shared, connector, item).await {
         Ok(running) => {
             shared.details.read(item, now, running);
-            Next::After(every)
+            (Next::After(every), true)
         }
-        Err(Error::Source(error)) => stop_on(shared, &item.connection, error, now, every),
+        Err(Error::Source(error)) => (stop_on(shared, &item.connection, error, now, every), false),
         Err(error) => {
             tracing::warn!("cannot read a watched item's details: {error}");
-            Next::After(every)
+            (Next::After(every), false)
         }
     }
 }

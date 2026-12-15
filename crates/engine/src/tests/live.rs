@@ -368,3 +368,159 @@ fn an_earlier_run_of_the_same_name_does_not_count_as_ended() {
     );
     assert_eq!(stored_checks(&engine)[1].steps.len(), 1);
 }
+
+/// Item 1 changed at its source since its details were read (a turn's end read it again, #925):
+/// updated at 200.
+fn changed(engine: &Engine, script: &Script) {
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(200))], "e2")));
+    block_on(engine.sync_once()).unwrap();
+}
+
+#[test]
+fn a_shown_item_changed_since_its_details_were_read_has_them_read_on_the_next_tick() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir, CheckStatus::Completed);
+    assert!(hold(&engine));
+    let start = Instant::now();
+    assert_eq!(tick(&engine, start), Next::After(IDLE));
+    assert!(
+        script.details_read.lock().unwrap().is_empty(),
+        "unchanged: nothing read"
+    );
+
+    changed(&engine, &script);
+    assert_eq!(tick(&engine, start + IDLE), Next::After(IDLE));
+    assert_eq!(
+        script.details_read.lock().unwrap().drain(..).count(),
+        1,
+        "read whole, at once"
+    );
+    assert_eq!(tick(&engine, start + IDLE * 2), Next::After(IDLE));
+    assert!(
+        script.details_read.lock().unwrap().is_empty(),
+        "read at the item's version now: not again"
+    );
+}
+
+#[test]
+fn a_shown_item_changed_since_is_not_read_while_the_quota_is_spent() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir, CheckStatus::Completed);
+    changed(&engine, &script);
+    let now = Instant::now();
+    block_on(engine.spawn(move |shared| {
+        Box::pin(async move {
+            crate::details::pause_until_reset(&shared, "fake", None, now);
+            Ok(())
+        })
+    }))
+    .unwrap();
+    assert!(hold(&engine));
+    assert_eq!(tick(&engine, now), Next::After(IDLE));
+    assert!(
+        script.details_read.lock().unwrap().is_empty(),
+        "the quota is the user's"
+    );
+}
+
+#[test]
+fn a_shown_item_changed_since_whose_read_fails_is_not_read_on_every_tick() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir, CheckStatus::Completed);
+    changed(&engine, &script);
+    script
+        .details
+        .lock()
+        .unwrap()
+        .push_back(Err(SourceError::Other("the forge answered nonsense".into())));
+    assert!(hold(&engine));
+    let start = Instant::now();
+    assert_eq!(tick(&engine, start), Next::After(IDLE));
+    assert_eq!(script.details_read.lock().unwrap().drain(..).count(), 1);
+    assert_eq!(tick(&engine, start + IDLE), Next::After(IDLE));
+    assert!(
+        script.details_read.lock().unwrap().is_empty(),
+        "tried again later and later, as a background read is"
+    );
+}
+
+/// Item 1's details' version and read time, as stored.
+fn freshness(engine: &Engine) -> Option<(Timestamp, Timestamp)> {
+    block_on(engine.spawn(|shared| {
+        Box::pin(async move { shared.store(|store| store.read(|r| r.details_freshness(&key(1)))).await })
+    }))
+    .unwrap()
+}
+
+#[test]
+fn checks_read_live_while_the_whole_read_backs_off_keep_the_details_stale() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir, CheckStatus::InProgress);
+    changed(&engine, &script);
+    script
+        .details
+        .lock()
+        .unwrap()
+        .push_back(Err(SourceError::Other("the forge answered nonsense".into())));
+    let steps = vec![step("Run tests", CheckStatus::InProgress)];
+    script.live_checks.lock().unwrap().push_back(Ok(Fetched::Fresh {
+        value: vec![check("test", CheckStatus::InProgress, steps.clone())],
+        validator: None,
+    }));
+    let before = freshness(&engine);
+    assert_eq!(before.map(|(version, _)| version), Some(Timestamp(100)));
+    assert!(hold(&engine));
+    let start = Instant::now();
+    assert_eq!(tick(&engine, start), Next::After(EVERY));
+    assert_eq!(script.details_read.lock().unwrap().drain(..).count(), 1, "failed");
+
+    assert_eq!(tick(&engine, start + EVERY), Next::After(EVERY));
+    assert_eq!(live_reads(&script).len(), 1, "its checks still read live");
+    assert_eq!(stored_checks(&engine)[0].steps, steps);
+    assert_eq!(
+        freshness(&engine),
+        before,
+        "the other sections are still the version 100's: stale, read when"
+    );
+
+    assert_eq!(tick(&engine, start + Duration::from_hours(2)), Next::After(EVERY));
+    assert_eq!(
+        script.details_read.lock().unwrap().drain(..).count(),
+        1,
+        "read whole again once the wait is over"
+    );
+    assert_eq!(freshness(&engine).map(|(version, _)| version), Some(Timestamp(200)));
+}
+
+#[test]
+fn a_failed_read_of_a_shown_item_that_does_not_need_me_still_waits_after_a_round() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir, CheckStatus::Completed);
+    changed(&engine, &script);
+    block_on(engine.set_care(key(1), Some(gargouille_model::Care::Later))).unwrap();
+    script
+        .details
+        .lock()
+        .unwrap()
+        .push_back(Err(SourceError::Other("the forge answered nonsense".into())));
+    assert!(hold(&engine));
+    let start = Instant::now();
+    assert_eq!(tick(&engine, start), Next::After(IDLE));
+    assert_eq!(script.details_read.lock().unwrap().drain(..).count(), 1, "failed");
+    block_on(engine.spawn(move |shared| {
+        Box::pin(async move {
+            crate::details::round(&shared, start).await;
+            Ok(())
+        })
+    }))
+    .unwrap();
+    assert_eq!(tick(&engine, start + IDLE), Next::After(IDLE));
+    assert!(
+        script.details_read.lock().unwrap().is_empty(),
+        "the background round, which reads what needs me only, forgets nothing of it"
+    );
+}

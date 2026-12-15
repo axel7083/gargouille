@@ -308,6 +308,32 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// Replaces the sections of `key`'s stored details alone, part of them read again on its own
+    /// (running checks read live): their validator, the item's version they were read at and
+    /// when they were read stay those of the whole read, so details stale for the item stay
+    /// stale. Unchanged sections touch nothing; nothing is written where no details are stored.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn put_details_sections(&mut self, key: &ItemKey, sections: &[Section]) -> Result<()> {
+        let key = key.to_string();
+        let json = serde_json::to_string(sections).map_err(|error| crate::Error::Corrupt {
+            column: "details.sections",
+            reason: error.to_string(),
+        })?;
+        let changed = self.transaction.execute(
+            "UPDATE details SET sections = ?2, rev = ?3 WHERE key = ?1 AND sections IS NOT ?2",
+            params![key, json, self.revision.0],
+        )?;
+        if changed > 0 {
+            self.prune_comment_folds(&key, sections)?;
+            self.index_details(&key, sections)?;
+            self.touch(Entity::Details, key);
+        }
+        Ok(())
+    }
+
     /// `key`'s stored details were confirmed current at `now`, the item being at `version` (its
     /// source answered "unchanged"): the rules may read them for that version.
     ///

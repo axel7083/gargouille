@@ -72,7 +72,7 @@ impl Schedule {
 
     /// Reading `item` at `at` failed: read again when it changes, or later and later, as a feed
     /// is (`poll` its interval, [`sync::doubling`]).
-    pub(crate) fn failed(&self, item: &Item, at: Instant, poll: Duration) {
+    fn failed(&self, item: &Item, at: Instant, poll: Duration) {
         let failures = self
             .reads
             .lock()
@@ -120,7 +120,7 @@ impl Schedule {
 
     /// Whether `item` is to be read at `now`: never read, changed since its last read, or its
     /// time to be read again came (its checks ran, or its read failed).
-    pub(crate) fn due(&self, item: &Item, now: Instant) -> bool {
+    fn due(&self, item: &Item, now: Instant) -> bool {
         self.reads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

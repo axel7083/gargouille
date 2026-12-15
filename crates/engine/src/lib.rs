@@ -43,6 +43,7 @@ mod details;
 mod fetch;
 mod git;
 mod handle;
+mod images;
 mod inbox;
 mod items;
 mod live;
@@ -106,6 +107,7 @@ pub use gargouille_store::{
 pub use git::clones::{CLONE_DEPTH, CLONE_FOLDERS, CLONES_FRESH, default_clone_roots};
 pub use git::{GitOptions, REPOSITORIES_FRESH};
 pub use handle::Handle;
+pub use images::{IMAGE_RETRY, Image, ImageFormat, ImageOutcome, MAX_IMAGE};
 pub use inbox::{InboxList, InboxQuery, InboxRow, ItemView};
 pub use live::DetailsWatch;
 pub use login_cli::{FoundLoginCli, LoginCliError, LoginClis};
@@ -145,9 +147,13 @@ pub struct EngineOptions {
     pub git: GitOptions,
     /// Where people's pictures are kept (a directory of the cache directory).
     pub avatars: PathBuf,
-    /// How a person's picture off every connection's host (the source's avatar host, a CDN) is
-    /// reached: without credentials ([`HttpFetch`]; recorded answers in tests).
+    /// How a person's picture off every connection's host (the source's avatar host, a CDN), or
+    /// an image in a text no connection serves as its attachment, is reached: without
+    /// credentials ([`HttpFetch`]; recorded answers in tests).
     pub pictures: Arc<dyn Fetch>,
+    /// Where the images in the text shown (descriptions, comments, agents' messages) are kept
+    /// (a directory of the cache directory): [`Engine::image`].
+    pub images: PathBuf,
     /// Where agents' programs are looked up, and the `PATH` they start with: the user's login
     /// shell's ([`Programs::login_shell`]), shared with the app; a fixed one in tests.
     pub programs: Programs,
@@ -164,6 +170,7 @@ impl std::fmt::Debug for EngineOptions {
             .field("poll_interval", &self.poll_interval)
             .field("git", &self.git)
             .field("avatars", &self.avatars)
+            .field("images", &self.images)
             .finish_non_exhaustive()
     }
 }
@@ -527,6 +534,8 @@ pub(crate) struct Shared {
     details_reads: details::Reads,
     /// People's pictures, kept on disk.
     avatars: avatars::Avatars,
+    /// The images in the text shown, kept in memory and on disk.
+    images: images::Images,
     /// The items shown, whose running checks are read again.
     live: Arc<live::Watches>,
     /// Who each connection's read token belongs to, once asked (the user's own items, for the
@@ -592,6 +601,23 @@ impl Shared {
                 .entry(connection.to_owned())
                 .or_default(),
         )
+    }
+
+    /// The connections connected, those of `home`'s kind and host first, in `sources.toml`'s
+    /// order: the first whose attachment an image is reads it ([`Engine::image`]).
+    fn attachment_connectors(&self, home: Option<&ItemKey>) -> Vec<(String, Arc<dyn Connector>)> {
+        let connectors = self.connectors.read().unwrap_or_else(PoisonError::into_inner);
+        let of_home = |connection: &&gargouille_source::ConnectionConfig| {
+            home.is_some_and(|home| {
+                connection.kind == home.kind() && connection_host(&connection.url).as_deref() == Some(home.host())
+            })
+        };
+        let (first, rest): (Vec<_>, Vec<_>) = self.sources.connections.iter().partition(of_home);
+        first
+            .into_iter()
+            .chain(rest)
+            .filter_map(|connection| Some((connection.id.clone(), connectors.get(&connection.id).cloned()?)))
+            .collect()
     }
 
     fn connector(&self, connection: &str) -> Result<Arc<dyn Connector>> {
@@ -759,6 +785,7 @@ impl Engine {
             background: std::sync::atomic::AtomicBool::new(false),
             details: details::Schedule::default(),
             details_reads: details::Reads::default(),
+            images: images::Images::new(options.images, Arc::clone(&options.pictures)),
             avatars: avatars::Avatars::new(options.avatars, options.pictures),
             details_wake: tokio::sync::Notify::new(),
             briefs_round: tokio::sync::Mutex::new(()),
@@ -780,6 +807,17 @@ impl Engine {
         runtime.spawn(agents::delete_left_starting(Arc::clone(&shared)));
         runtime.spawn(sync::start(Arc::clone(&shared), options.kinds, options.tokens));
         runtime.spawn(avatars::run_lists(Arc::clone(&shared)));
+        // The images of a connection removed go with it.
+        let tidied = Arc::clone(&shared);
+        runtime.spawn(async move {
+            let connections = tidied
+                .sources
+                .connections
+                .iter()
+                .map(|connection| connection.id.clone())
+                .collect();
+            tidied.images.tidy(connections).await;
+        });
         Ok(Self {
             shared,
             runtime: Some(runtime),
@@ -1254,6 +1292,28 @@ impl Engine {
     /// ([`review_changes`](Self::review_changes)), [`Changed::Avatars`] for the item saying when.
     pub fn avatars(&self, urls: Vec<String>) -> Handle<HashMap<String, PathBuf>> {
         self.spawn(move |shared| Box::pin(async move { Ok(shared.avatars.cached(&urls).await) }))
+    }
+
+    /// The image at `url`, named in a text the app shows (a description, a comment, an agent's
+    /// message), for its Markdown, `asked` for by the user (they activated it) or not: read in
+    /// the background (kept in memory and on disk). One a connection claims as its attachment is
+    /// read through it, with its token on its own host only (the connections of `home`'s kind
+    /// and host asked first, `home` the item the text is about), asked or not; any other only
+    /// once asked, without credentials, never on this machine or a private network
+    /// ([`ImageOutcome::AskFirst`] until then). HTTPS only, [`MAX_IMAGE`] at most, a PNG, JPEG,
+    /// GIF or WebP (never SVG); undecoded. An error, which names neither the URL nor a
+    /// credential, when it can't be had; not asked again for a while then.
+    pub fn image(&self, url: String, home: Option<ItemKey>, asked: bool) -> Handle<ImageOutcome> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                let connectors = shared.attachment_connectors(home.as_ref());
+                shared
+                    .images
+                    .get(&url, &connectors, asked, Timestamp::now())
+                    .await
+                    .map_err(|why| Error::Source(gargouille_source::Error::Other(why.0)))
+            })
+        })
     }
 
     /// Submits the review of `key` at its source: `verdict`, `body` (the summary), and the drafts

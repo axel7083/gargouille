@@ -513,7 +513,7 @@ pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, _window: &mut Window,
             attachments,
         } => {
             let mut message = Message::new(entry_id("message", *seq), Author::You, text("session.you"))
-                .body(markdown(*seq, said, context));
+                .body(markdown(*seq, said, context, cx));
             if !links.is_empty() {
                 message = message.body(given(*seq, links, cx));
             }
@@ -524,15 +524,15 @@ pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, _window: &mut Window,
         }
         ConvRow::Agent { seq, text: said } => {
             Message::new(entry_id("message", *seq), Author::Agent, context.agent.clone())
-                .body(markdown(*seq, said, context))
+                .body(markdown(*seq, said, context, cx))
                 .into_any_element()
         }
-        ConvRow::Trace { seq, steps, running } => trace(*seq, steps, *running, context).into_any_element(),
+        ConvRow::Trace { seq, steps, running } => trace(*seq, steps, *running, context, cx).into_any_element(),
         ConvRow::Plan { seq, plan } => match plan {
             Plan::Items(entries) => gargouille_ui::Plan::new(entry_id("plan", *seq), text("session.plan"))
                 .entries(entries)
                 .into_any_element(),
-            Plan::Markdown { content, .. } => Markdown::new(entry_id("plan", *seq), content.clone()).into_any_element(),
+            Plan::Markdown { content, .. } => markdown_plan(*seq, content, context, cx).into_any_element(),
         },
         ConvRow::Permission {
             seq,
@@ -648,8 +648,16 @@ fn entry_id(kind: &str, seq: i64) -> ElementId {
     ElementId::Name(format!("session-{kind}-{seq}").into())
 }
 
-fn markdown(seq: i64, said: &SharedString, context: &Context) -> Markdown {
-    let view = Markdown::new(entry_id("text", seq), said.clone());
+/// The plan of entry `seq`, written as Markdown, its images drawn through the app's.
+fn markdown_plan(seq: i64, plan: &str, context: &Context, cx: &App) -> Markdown {
+    Markdown::new(entry_id("plan", seq), plan.to_owned())
+        .when_some(crate::images::loader(context.home.as_ref(), cx), Markdown::images)
+}
+
+/// What was said in entry `seq`, its images drawn through the app's ([`crate::images`]).
+fn markdown(seq: i64, said: &SharedString, context: &Context, cx: &App) -> Markdown {
+    let view = Markdown::new(entry_id("text", seq), said.clone())
+        .when_some(crate::images::loader(context.home.as_ref(), cx), Markdown::images);
     match &context.home {
         Some(home) => view.home(home.clone()),
         None => view,
@@ -671,7 +679,8 @@ fn with_body(seq: i64, call: &ToolCall, context: &Context) -> ToolCall {
 }
 
 /// What the agent did between two messages, line by line.
-fn trace(seq: i64, steps: &[TranscriptEntry], running: bool, context: &Context) -> Trace {
+fn trace(seq: i64, steps: &[TranscriptEntry], running: bool, context: &Context, cx: &App) -> Trace {
+    let images = crate::images::loader(context.home.as_ref(), cx);
     let summary = if running {
         text("session.trace.running")
     } else {
@@ -689,7 +698,7 @@ fn trace(seq: i64, steps: &[TranscriptEntry], running: bool, context: &Context) 
             Entry::Message { text: thought, .. } => {
                 TraceLine::new(id.clone(), text("session.thought"), LineStatus::Done)
                     .icon(IconName::Brain)
-                    .detail(Markdown::new((id, "text"), thought.clone()))
+                    .detail(Markdown::new((id, "text"), thought.clone()).when_some(images.clone(), Markdown::images))
             }
             Entry::Terminal(terminal) => {
                 let line = TraceLine::new(

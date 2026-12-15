@@ -20,6 +20,8 @@ rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+# Resolving a name for the client without credentials, to its public addresses only.
+tokio = { workspace = true, features = ["net"] }
 tracing.workspace = true
 
 [dev-dependencies]

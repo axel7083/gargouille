@@ -273,6 +273,7 @@ impl Setup {
                 clone_roots: vec![self.code(), self.scratch.path("nowhere")],
             },
             avatars: self.dir.0.join("avatars"),
+            images: self.dir.0.join("images"),
             pictures: Arc::new(super::Offline),
             programs: gargouille_platform::Programs::fixed(gargouille_platform::ProgramPath::from_env()),
         })

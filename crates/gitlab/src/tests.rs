@@ -3989,3 +3989,77 @@ fn a_login_in_a_discussion_is_mentioned_as_at_login() {
         );
     }
 }
+
+#[test]
+fn an_issues_uploads_are_made_absolute_on_its_instance() {
+    let (connector, read, _) = connector();
+    let base = "/projects/acme%2Ftools%2Fcli/issues/4";
+    read.on(
+        Method::Get,
+        base,
+        ok(
+            r#"{"iid": 4, "title": "Crash", "state": "opened", "web_url": "https://gitlab.example.com/acme/tools/cli/-/issues/4",
+              "updated_at": "2026-11-02T08:00:00Z", "description": "It crashes: ![shot](/uploads/0a1b/shot.png)", "user_notes_count": 1}"#,
+            &[],
+        ),
+    )
+    .on(
+        Method::Get,
+        &format!("{base}/notes"),
+        ok(
+            r#"[{"id": 1, "body": "Same <img src=\"/uploads/2c3d/mine.png\">", "system": false,
+                 "author": {"username": "grace"}, "created_at": "2026-11-02T08:00:00Z"}]"#,
+            &[],
+        ),
+    )
+    .on(Method::Get, "/user", ok(r#"{"username": "me"}"#, &[]))
+    .on(Method::Get, &format!("{base}/closed_by"), ok("[]", &[]));
+    no_resource_events(&read, base);
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&issue(4), None)).unwrap() else {
+        panic!("details are always read");
+    };
+    assert_eq!(
+        sections[0],
+        Section::Description(
+            "It crashes: ![shot](https://gitlab.example.com/acme/tools/cli/uploads/0a1b/shot.png)".into()
+        )
+    );
+    let Some(Section::Discussion(discussion)) = sections
+        .iter()
+        .find(|section| matches!(section, Section::Discussion(_)))
+    else {
+        panic!("a discussion");
+    };
+    assert_eq!(
+        discussion.comments[0].body,
+        "Same <img src=\"https://gitlab.example.com/acme/tools/cli/uploads/2c3d/mine.png\">"
+    );
+}
+
+#[test]
+fn an_upload_of_its_instance_is_read_through_the_api_with_its_token() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/projects/acme%2Ftools%2Fcli/uploads/0a1b/shot.png",
+        ok("\u{89}PNG", &[("content-type", "image/png")]),
+    );
+
+    let answer = block_on(
+        connector
+            .attachment("https://gitlab.example.com/acme/tools/cli/uploads/0a1b/shot.png", 1000)
+            .expect("an upload of its instance"),
+    )
+    .unwrap();
+
+    assert_eq!(answer.status, 200);
+    let sent = read.sent();
+    assert_eq!((sent[0].max_body, sent[0].redirect_back), (Some(1000), true));
+    for elsewhere in [
+        "https://gitlab.other.example/acme/tools/cli/uploads/0a1b/shot.png",
+        "http://gitlab.example.com/acme/tools/cli/uploads/0a1b/shot.png",
+        "https://gitlab.example.com/uploads/-/system/user/avatar/7/avatar.png",
+    ] {
+        assert!(connector.attachment(elsewhere, 1000).is_none(), "{elsewhere}");
+    }
+}

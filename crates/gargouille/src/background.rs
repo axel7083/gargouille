@@ -673,8 +673,9 @@ impl Background {
     fn window_closed(&mut self, id: WindowId, cx: &mut Context<Self>) {
         if self.window.as_ref().is_some_and(|(handle, _)| handle.window_id() == id) {
             self.window = None;
-            // The live items open in the window's frame, gone with it.
+            // The live items and images open in the window's frame, gone with it.
             crate::live::install(None, cx);
+            crate::images::install(None, cx);
             // No Dock icon while no window is open.
             #[cfg(target_os = "macos")]
             cx.set_activation_policy(gpui_kit::ActivationPolicy::Accessory);
@@ -768,6 +769,7 @@ impl Background {
         self.quitting = true;
         self.engine = Err(text("background.quitting"));
         crate::live::install(None, cx);
+        crate::images::install(None, cx);
         self.instance = None;
         self.opening = None;
         self.tray = None;

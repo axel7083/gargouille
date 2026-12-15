@@ -105,6 +105,8 @@ struct Fake {
     held_write: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
     /// People's pictures, by URL, as their hosts answer them; any other is not found.
     pictures: Mutex<HashMap<String, Vec<u8>>>,
+    /// The files users attached, by URL: the connection's attachments, read through it.
+    attachments: Mutex<HashMap<String, Vec<u8>>>,
     /// Whom a people search finds (what follows an `@`).
     people: Mutex<Vec<gargouille_source::Person>>,
     /// The people searches asked, in order: their text.
@@ -214,6 +216,21 @@ impl SourceKind for FakeKind {
 }
 
 impl Connector for FakeConnector {
+    fn attachment<'a>(
+        &'a self,
+        url: &'a str,
+        _max_body: usize,
+    ) -> Option<BoxFuture<'a, gargouille_source::Result<Response>>> {
+        let body = self.0.attachments.lock().unwrap().get(url).cloned()?;
+        Some(Box::pin(async move {
+            Ok(Response {
+                status: 200,
+                headers: Vec::new(),
+                body,
+            })
+        }))
+    }
+
     fn people<'a>(
         &'a self,
         _item: &'a ItemKey,
@@ -955,6 +972,7 @@ fn setup_full(
         vault: Arc::new(FakeVault::default()),
         llm: Arc::new(FakeLlm::default()),
         avatars: dir.0.join("avatars"),
+        images: dir.0.join("images"),
         pictures: Arc::new(FakePictures(Arc::clone(fake))),
         poll_interval: Duration::from_secs(3600),
         git_environment,
@@ -19336,6 +19354,87 @@ fn an_items_head_shows_its_authors_picture_once_kept(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| {
         !paints_initials(window, child_of("item-header", "author-avatar"))
     });
+}
+
+/// The images in an item's description and comments (#936): an attachment of the connection
+/// draws once read, its alt text until then; one on another host stays its alt text until it is
+/// activated, then draws in place; one that can't be had stays its alt text (#942).
+#[gpui_kit::test]
+fn an_items_description_and_comments_draw_their_images(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(vec![
+        Section::Description(
+            "It overflows:\n\n![The overflowing button](https://example.com/attachments/shot.png)".into(),
+        ),
+        Section::Discussion(Discussion {
+            comments: vec![gargouille_model::Comment {
+                id: "201".into(),
+                author: "grace".into(),
+                author_is_bot: false,
+                body: "Same here:\n\n![Grace's screenshot](https://images.example.com/mine.png)\n\n\
+                       ![A missing one](https://example.com/attachments/gone.png)"
+                    .into(),
+                at: Timestamp(1000),
+                avatar: None,
+                review: None,
+            }],
+            total: Some(1),
+        }),
+    ]);
+    fake.attachments
+        .lock()
+        .unwrap()
+        .insert("https://example.com/attachments/shot.png".into(), PICTURE.to_vec());
+    fake.pictures
+        .lock()
+        .unwrap()
+        .insert("https://images.example.com/mine.png".into(), PICTURE.to_vec());
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    // An image drawn is its link, named by its alt text, the words no longer painted.
+    let drawn = |window: &mut gpui_kit::Window, name: &str| {
+        let painted = painted_texts(window);
+        window
+            .find_all_by_role(Role::Link)
+            .iter()
+            .any(|link| link.label() == Some(name))
+            && !painted.iter().any(|text| text == name)
+    };
+    wait_until(cx, window, move |window, _| drawn(window, "The overflowing button"));
+    // Another host's: its words, never asked for while unasked.
+    for _ in 0..20 {
+        cx.run_until_parked();
+    }
+    let link = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let painted = painted_texts(window);
+            assert!(painted.iter().any(|text| text == "Grace's screenshot"), "its alt text");
+            assert!(
+                painted.iter().any(|text| text == "A missing one"),
+                "can't be had: its alt text"
+            );
+            window
+                .find_all_by_role(Role::Link)
+                .iter()
+                .find(|link| link.label() == Some("Grace's screenshot"))
+                .and_then(|link| link.path().last().cloned())
+                .expect("a link to it")
+        })
+        .unwrap();
+    // Activated: read, and drawn in place.
+    click(cx, window, link);
+    wait_until(cx, window, move |window, _| drawn(window, "Grace's screenshot"));
+}
+
+/// The texts painted in `window`.
+fn painted_texts(window: &gpui_kit::Window) -> Vec<String> {
+    gpui_kit::base::test_support::texts(window)
+        .iter()
+        .map(|text| text.text().to_owned())
+        .collect()
 }
 
 /// An item's row in the inbox and in a view shows its author's picture once kept, read after

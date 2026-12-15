@@ -18,8 +18,9 @@ use gargouille_model::{
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use gargouille_ui::{
-    Button, ButtonVariant, CheckRow, CheckState, Collapsible, DescriptionList, IconName, Item, ItemGroup, ItemIcon,
-    ItemSize, Label, Markdown, Menu, MenuItem, MergeBox, RelativeTime, ReviewState, Reviewer, Segment, TextLink,
+    Button, ButtonVariant, CheckRow, CheckState, Collapsible, DescriptionList, IconName, ImageLoader, Item, ItemGroup,
+    ItemIcon, ItemSize, Label, Markdown, Menu, MenuItem, MergeBox, RelativeTime, ReviewState, Reviewer, Segment,
+    TextLink,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, TestSupportExt as _, div};
@@ -831,10 +832,11 @@ pub(crate) fn render(index: usize, part: &Part, extras: &mut Extras, cx: &App) -
                 review: extras.review.as_ref(),
             },
             extras.show_held.take(),
+            crate::images::loader(comments.first().map(|comment| &comment.home), cx).as_ref(),
         ),
         Part::Links(links) => render_links(index, links),
         Part::Facts(facts) => render_facts(index, facts, extras.review.as_ref(), cx),
-        Part::Description(text, home) => render_description(index, text, home),
+        Part::Description(text, home) => render_description(index, text, home, crate::images::loader(Some(home), cx)),
     }
 }
 
@@ -1073,7 +1075,7 @@ fn reviewer_group(id: &'static str, label: &str, prefix: &str, rows: &[ReviewSho
 /// counts them all. The order is chosen in Settings › Appearance. A comment's id is its place
 /// from the oldest, so one that comes later moves no other's (one taken away does). Each folds and
 /// opens with `fold`, a folded one drawn on one line. Drawn for the editor alone when nobody said
-/// anything yet.
+/// anything yet. Their images are drawn through `images`, when given.
 pub(crate) fn render_discussion(
     comments: &[CommentShown],
     order: DiscussionOrder,
@@ -1081,6 +1083,7 @@ pub(crate) fn render_discussion(
     editor: Option<AnyElement>,
     actions: DiscussionActions<'_>,
     show_held: Option<AnyElement>,
+    images: Option<&Arc<dyn ImageLoader>>,
 ) -> AnyElement {
     let DiscussionActions { reply, fold, review } = actions;
     let count = comments.len();
@@ -1135,7 +1138,8 @@ pub(crate) fn render_discussion(
         } else {
             view.body(
                 Markdown::new(ElementId::Name(format!("{id}-body").into()), comment.body.clone())
-                    .home(comment.home.clone()),
+                    .home(comment.home.clone())
+                    .when_some(images.cloned(), Markdown::images),
             )
         };
         let view = match comment
@@ -1270,12 +1274,19 @@ fn changes(size: ChangeSize, review: Option<&ReviewHandler>, cx: &App) -> impl I
         .child(files)
 }
 
-fn render_description(index: usize, text: &SharedString, home: &ItemKey) -> AnyElement {
+fn render_description(
+    index: usize,
+    text: &SharedString,
+    home: &ItemKey,
+    images: Option<Arc<dyn ImageLoader>>,
+) -> AnyElement {
     section(
         ("item-description", index),
         "section.description",
         None,
-        Markdown::new(("item-description-text", index), text.clone()).home(home.clone()),
+        Markdown::new(("item-description-text", index), text.clone())
+            .home(home.clone())
+            .when_some(images, Markdown::images),
     )
     .into_any_element()
 }

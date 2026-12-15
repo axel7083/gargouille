@@ -141,7 +141,7 @@ impl Transport for Replay {
                     }),
             }
         };
-        let max_body = request.max_body;
+        let (max_body, redirect_back) = (request.max_body, request.redirect_back);
         self.sent.lock().unwrap().push(request);
         Box::pin(async move {
             match response {
@@ -150,6 +150,8 @@ impl Transport for Replay {
                     Some(max_body) if response.body.len() > max_body => Err(crate::Error::Other(format!(
                         "the answer is larger than {max_body} bytes"
                     ))),
+                    // As over HTTP: a redirect handed back to a caller that asked.
+                    _ if redirect_back && response.redirect().is_some() => Ok(response),
                     _ => check(response),
                 },
                 Err(reason) => Err(crate::Error::Unreachable(reason)),
@@ -178,6 +180,17 @@ pub fn ok(body: &str, headers: &[(&str, &str)]) -> Response {
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect(),
         body: body.as_bytes().to_vec(),
+    }
+}
+
+/// A redirect (`status`) to `location`, as [`Http`](crate::http::Http) hands one back
+/// ([`Request::redirect_back`](crate::http::Request::redirect_back)).
+#[must_use]
+pub fn redirect(status: u16, location: &str) -> Response {
+    Response {
+        status,
+        headers: vec![("location".to_owned(), location.to_owned())],
+        body: Vec::new(),
     }
 }
 

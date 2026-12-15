@@ -121,6 +121,7 @@ fn engine(dir: &TempDir, flags: &[&str], provider: Option<&str>) -> (Engine, Arc
         poll_interval: Duration::from_secs(3600),
         git: crate::GitOptions::new(dir.0.join("data")),
         avatars: dir.0.join("avatars"),
+        images: dir.0.join("images"),
         pictures: Arc::new(super::Offline),
         programs: gargouille_platform::Programs::fixed(gargouille_platform::ProgramPath::from_env()),
     })

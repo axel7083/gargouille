@@ -4555,3 +4555,58 @@ fn a_login_in_a_discussion_is_mentioned_as_at_login() {
         );
     }
 }
+
+#[test]
+fn an_attachment_on_the_web_host_goes_through_the_web_transport_handing_back_its_redirect() {
+    let (connector, read, _) = connector();
+    let web = Arc::new(Replay::default());
+    let connector = connector.web(Arc::clone(&web) as Arc<dyn Transport>);
+    let signed = "https://private-user-images.githubusercontent.com/1/abc.png?jwt=x";
+    web.on(
+        Method::Get,
+        "/user-attachments/assets/0b9e",
+        gargouille_source::replay::redirect(302, signed),
+    );
+
+    let answer = block_on(
+        connector
+            .attachment("https://github.com/user-attachments/assets/0b9e", 1000)
+            .expect("an attachment of github.com's"),
+    )
+    .unwrap();
+
+    assert_eq!(
+        answer.redirect(),
+        Some(signed),
+        "handed back, to read without the token"
+    );
+    let sent = web.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].max_body, Some(1000), "bounded");
+    assert!(sent[0].redirect_back);
+    assert!(read.sent().is_empty(), "not the API's transport");
+}
+
+#[test]
+fn only_an_attachment_url_on_its_own_host_is_one() {
+    let (connector, _, _) = connector();
+    for url in [
+        // Another host: the token never goes there.
+        "https://github.com.evil.example/user-attachments/assets/0b9e",
+        "https://private-user-images.githubusercontent.com/1/abc.png?jwt=x",
+        "https://user-images.githubusercontent.com/1/abc.png",
+        // Not HTTPS, a user name, another port.
+        "http://github.com/user-attachments/assets/0b9e",
+        "https://me@github.com/user-attachments/assets/0b9e",
+        "https://github.com:8443/user-attachments/assets/0b9e",
+        // On the host, but no attachment.
+        "https://github.com/acme/widget/raw/main/logo.png",
+        "https://github.com/user-attachmentsX/assets/0b9e",
+        // Out of the attachments once its dot segments are resolved, or hiding them.
+        "https://github.com/user-attachments/assets/../../settings/tokens",
+        "https://github.com/user-attachments/assets/%2e%2e/%2e%2e/settings",
+        "https://github.com/user-attachments/assets/a%2f..%2f..%2fsettings",
+    ] {
+        assert!(connector.attachment(url, 1000).is_none(), "{url}");
+    }
+}

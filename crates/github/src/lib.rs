@@ -143,9 +143,10 @@ impl SourceKind for GitHub {
         };
         let (read_token, write_token) = (token(TokenUse::Read)?, token(TokenUse::Write)?);
         let apart = read_token != write_token;
+        let web = Http::new(&format!("https://{host}"), read_token.clone())?;
         let read = Http::new(&base, read_token)?;
         let write = Http::new(&base, write_token)?;
-        let connector = GitHubConnector::new(&connection.id, &host, Arc::new(read), Arc::new(write));
+        let connector = GitHubConnector::new(&connection.id, &host, Arc::new(read), Arc::new(write)).web(Arc::new(web));
         let connector = if apart {
             connector.write_token_apart()
         } else {
@@ -252,6 +253,9 @@ pub struct GitHubConnector {
     host: String,
     read: Arc<dyn Transport>,
     write: Arc<dyn Transport>,
+    /// Its web host's (`https://github.com`), with the read token: the files users attach
+    /// ([`Connector::attachment`]). The API's own on an Enterprise Server, served there too.
+    web: Arc<dyn Transport>,
     /// It reads with a token (not public data only, `auth = "none"`).
     signed_in: bool,
     /// Who the user is, and their teams.
@@ -277,6 +281,7 @@ impl GitHubConnector {
         Self {
             connection: connection.to_owned(),
             host: host.to_owned(),
+            web: Arc::clone(&read),
             read,
             write,
             signed_in: true,
@@ -293,6 +298,13 @@ impl GitHubConnector {
             write_apart: true,
             ..self
         }
+    }
+
+    /// The same, reading the files users attach on the web host through `web`
+    /// ([`Connector::attachment`]): github.com's web host is not its API's.
+    #[must_use]
+    pub fn web(self, web: Arc<dyn Transport>) -> Self {
+        Self { web, ..self }
     }
 
     /// The same, reading public data only (`auth = "none"`): there is no account to ask about.
@@ -330,6 +342,18 @@ impl Connector for GitHubConnector {
         // Its API's host: github.com's is `api.github.com`, an Enterprise server's its own.
         let host = gargouille_source::http::authority(&api_base(&self.host))?;
         gargouille_source::http::picture(self.read.as_ref(), &host, url, etag)
+    }
+
+    fn attachment<'a>(&'a self, url: &'a str, max_body: usize) -> Option<BoxFuture<'a, Result<Response>>> {
+        // On its web host, read with its token; it redirects to a signed URL on a storage host
+        // (`private-user-images.githubusercontent.com`), handed back to be read without it.
+        // Its normalised URL, the one whose path was checked; sent once polled.
+        let url = attachment(url, &self.host)?;
+        Some(Box::pin(async move {
+            self.web
+                .send(Request::get(url).max_body(max_body).redirect_back())
+                .await
+        }))
     }
 
     fn account(&self) -> BoxFuture<'_, Result<Account>> {
@@ -636,6 +660,18 @@ fn host(url: &str) -> Option<String> {
     let rest = url.trim().strip_prefix("https://")?;
     let host = rest.split('/').next()?.to_ascii_lowercase();
     (!host.is_empty()).then_some(host)
+}
+
+/// `url`, normalised, when it is a file a user attached on `host` (a connection's web host): an
+/// image or a file dropped in a description or a comment,
+/// `https://github.com/user-attachments/assets/<id>` (or `/files/<id>/<name>`), over HTTPS on
+/// that host and port only, its path read after its dot segments are resolved
+/// ([`path_on_host`](gargouille_source::http::path_on_host)).
+fn attachment(url: &str, host: &str) -> Option<String> {
+    let (url, segments) = gargouille_source::http::path_on_host(url, host)?;
+    let kind = segments.get(1).map(String::as_str);
+    (segments.len() >= 3 && segments[0] == "user-attachments" && matches!(kind, Some("assets" | "files")))
+        .then_some(url)
 }
 
 /// Whether `host` is GitHub whatever the configuration: github.com, or GitHub Enterprise Cloud.

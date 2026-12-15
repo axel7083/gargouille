@@ -24,6 +24,7 @@ use gpui_kit::{
 pub mod app_settings;
 pub mod background;
 pub mod diagnostics;
+pub mod images;
 pub mod inbox;
 pub mod item;
 pub mod live;
@@ -442,6 +443,7 @@ impl Workspace {
                 // Set before the bridge's first round applies: the items it reads show at once.
                 let items = Rc::clone(bridge.read(cx).live());
                 live::install(Some((items, Arc::clone(&engine), shell.downgrade())), cx);
+                images::install(Some(Arc::clone(&engine)), cx);
                 // The title counts what needs the user: the inbox's items, the agents' requests.
                 let inbox = bridge.read(cx).inbox().clone();
                 let counted = bridge.clone();
@@ -480,8 +482,9 @@ impl Workspace {
         self.count.clear();
         self.engine = None;
         self.settings.update(cx, |settings, cx| settings.set_engine(None, cx));
-        // The last engine's items and references go with it.
+        // The last engine's items, references and images go with it.
         live::install(None, cx);
+        images::install(None, cx);
         cx.notify();
     }
 

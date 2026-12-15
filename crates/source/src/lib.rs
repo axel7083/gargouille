@@ -184,6 +184,19 @@ pub trait Connector: Send + Sync {
         None
     }
 
+    /// Reads the file at `url` when it is one of this connection's attachments (an image a user
+    /// put in a description or a comment, on the source's own host), with the connection's
+    /// credentials, its body `max_body` bytes at most. A redirect away from the host (a signed
+    /// URL on a storage host) is answered as is ([`http::Request::redirect_back`]), for the
+    /// caller to follow without credentials. `None` when `url` is no attachment of this
+    /// connection's, or not on its own host: the caller reads it without any credentials.
+    ///
+    /// Each kind knows its attachments' URLs; the credentials never go to another host
+    /// ([`http::on_host`]).
+    fn attachment<'a>(&'a self, _url: &'a str, _max_body: usize) -> Option<BoxFuture<'a, Result<http::Response>>> {
+        None
+    }
+
     /// What to keep re-reading while a panel shows the item (running CI jobs), and how often.
     fn live(&self, _key: &ItemKey, _sections: &[Section]) -> Option<LiveSpec> {
         None

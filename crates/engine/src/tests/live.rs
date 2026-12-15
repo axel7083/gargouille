@@ -306,7 +306,7 @@ fn a_check_that_ends_is_stored_ended_even_when_the_whole_details_are_unchanged()
 }
 
 #[test]
-fn after_a_whole_read_the_next_live_read_is_not_conditional() {
+fn a_whole_read_after_a_check_ends_keeps_the_steps_and_the_next_live_read_conditional() {
     let dir = TempDir::new();
     let (script, engine) = engine_with(
         &dir,
@@ -318,22 +318,29 @@ fn after_a_whole_read_the_next_live_read_is_not_conditional() {
     let steps = vec![step("Run", CheckStatus::InProgress)];
     script.live_checks.lock().unwrap().extend([
         Ok(Fetched::Fresh {
-            value: vec![ended("test"), check("lint", CheckStatus::InProgress, steps)],
+            value: vec![ended("test"), check("lint", CheckStatus::InProgress, steps.clone())],
             validator: Some(Validator("j2".into())),
         }),
         Ok(Fetched::Unchanged),
     ]);
+    // The whole read gives the running checks' steps, as every kind's details do.
+    *script.details_always.lock().unwrap() = Some(vec![Section::Checks(vec![
+        ended("test"),
+        check("lint", CheckStatus::InProgress, steps.clone()),
+    ])]);
     let start = Instant::now();
     assert!(hold(&engine));
-    // `test` ended: the whole details are read again, and the steps they do not have go.
+    // `test` ended: the whole details are read again, and `lint` keeps its steps.
     assert_eq!(tick(&engine, start), Next::After(EVERY));
-    assert!(stored_checks(&engine)[1].steps.is_empty(), "read whole, without steps");
+    assert_eq!(script.details_read.lock().unwrap().len(), 1, "read whole");
+    assert_eq!(stored_checks(&engine)[1].steps, steps, "read whole, steps kept");
     assert_eq!(tick(&engine, start + EVERY), Next::After(EVERY));
     assert_eq!(
         live_reads(&script),
-        [None, None],
-        "read in full again, so that `lint` gets its steps back"
+        [None, Some("j2".to_owned())],
+        "conditional on the jobs read: a 304 keeps the steps stored (#907)"
     );
+    assert_eq!(stored_checks(&engine)[1].steps, steps, "two successive reads keep them");
 }
 
 #[test]

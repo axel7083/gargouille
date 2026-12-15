@@ -514,6 +514,12 @@ fn pull_request_routes_of(read: &Replay, pull: &str, reviews: &str, review_comme
         "/repos/acme/widget/commits/abc123/check-runs",
         ok(fixture!("check-runs.json"), &[("etag", "W/\"r1\"")]),
     )
+    // `test` runs: its run's jobs give its steps.
+    .on(
+        Method::Get,
+        "/repos/acme/widget/actions/runs/900/jobs",
+        ok(fixture!("run-900-jobs.json"), &[]),
+    )
     .on(
         Method::Get,
         "/repos/acme/widget/commits/abc123/status",
@@ -3131,6 +3137,200 @@ fn a_running_jobs_steps_are_read_again_conditionally() {
     let again = block_on(connector.live_checks(&pull(12), &value, validator.as_ref())).unwrap();
     assert_eq!(again, Fetched::Unchanged, "a 304 costs no quota");
     assert_eq!(read.sent()[1].etag.as_deref(), Some("W/\"j1\""));
+}
+
+/// The steps of `checks`' check named `name`, by name.
+fn steps_of(checks: &[gargouille_model::Check], name: &str) -> Vec<String> {
+    checks
+        .iter()
+        .find(|check| check.name == name)
+        .expect("the check")
+        .steps
+        .iter()
+        .map(|step| step.name.clone())
+        .collect()
+}
+
+fn checks_of(sections: &[Section]) -> Vec<gargouille_model::Check> {
+    sections
+        .iter()
+        .find_map(|section| match section {
+            Section::Checks(checks) => Some(checks.clone()),
+            _ => None,
+        })
+        .expect("a checks section")
+}
+
+#[test]
+fn a_running_actions_jobs_steps_come_with_the_details() {
+    let (connector, read, _) = connector();
+    pull_request_routes(&read);
+
+    let Fetched::Fresh { value, .. } = block_on(connector.details(&pull(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    let checks = checks_of(&value);
+    assert_eq!(
+        steps_of(&checks, "test"),
+        ["Set up job", "Run tests", "Post"],
+        "the details give the steps the live read gives (#907)"
+    );
+    assert_eq!(
+        steps_of(&checks, "lint"),
+        ["Set up job", "Lint"],
+        "its run read, every job of it has its steps"
+    );
+    assert!(steps_of(&checks, "ci/legacy").is_empty(), "a commit status has none");
+    let jobs: Vec<_> = read
+        .sent()
+        .into_iter()
+        .filter(|request| request.path.contains("/actions/"))
+        .collect();
+    assert_eq!(jobs.len(), 1, "one request for the run, not one per job");
+    assert!(
+        jobs[0].query.contains(&("per_page".to_owned(), "100".to_owned())),
+        "a page as large as GitHub gives"
+    );
+}
+
+#[test]
+fn two_successive_reads_of_a_running_check_keep_its_steps() {
+    let (connector, read, _) = connector();
+    pull_request_routes(&read);
+    let Fetched::Fresh { value, validator } = block_on(connector.details(&pull(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+    let shown = checks_of(&value);
+    // The live read while the page is shown…
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/actions/jobs/902",
+        ok(JOB, &[("etag", "W/\"j1\"")]),
+    );
+    let Fetched::Fresh { value: live, .. } = block_on(connector.live_checks(&pull(12), &shown, None)).unwrap() else {
+        panic!("read the first time");
+    };
+    assert_eq!(steps_of(&live, "test"), ["Set up job", "Run tests", "Post"]);
+    // …then the whole details again, another check having moved: the steps stay.
+    read.on(Method::Get, "/repos/acme/widget/pulls/12", status(304))
+        .on(
+            Method::Get,
+            "/repos/acme/widget/commits/abc123/check-runs",
+            ok(fixture!("check-runs.json"), &[("etag", "W/\"r2\"")]),
+        )
+        .on(Method::Get, "/repos/acme/widget/commits/abc123/status", status(304));
+    pull_request_routes(&read);
+    let Fetched::Fresh { value, .. } = block_on(connector.details(&pull(12), validator.as_ref())).unwrap() else {
+        panic!("the checks changed");
+    };
+    assert_eq!(
+        steps_of(&checks_of(&value), "test"),
+        ["Set up job", "Run tests", "Post"],
+        "a whole read never drops the steps the live read gave (#907)"
+    );
+}
+
+#[test]
+fn a_run_whose_jobs_may_not_be_read_leaves_its_checks_without_steps() {
+    let (connector, read, _) = connector();
+    // A fine-grained token without the Actions permission: GitHub refuses the jobs alone.
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/actions/runs/900/jobs",
+        Response {
+            status: 403,
+            ..ok(
+                r#"{"message": "Resource not accessible by personal access token"}"#,
+                &[],
+            )
+        },
+    );
+    pull_request_routes(&read);
+
+    let Fetched::Fresh { value, .. } = block_on(connector.details(&pull(12), None)).unwrap() else {
+        panic!("the details are read all the same");
+    };
+
+    assert!(steps_of(&checks_of(&value), "test").is_empty(), "no steps known");
+}
+
+#[test]
+fn a_jobs_request_that_fails_leaves_the_steps_out_and_the_details_read() {
+    let (connector, read, _) = connector();
+    // An Actions incident: its API answers 502 while the rest of GitHub's answers.
+    read.on(Method::Get, "/repos/acme/widget/actions/runs/900/jobs", status(502));
+    pull_request_routes(&read);
+
+    let Fetched::Fresh { value, .. } = block_on(connector.details(&pull(12), None)).unwrap() else {
+        panic!("the details are read all the same");
+    };
+
+    let checks = checks_of(&value);
+    assert!(steps_of(&checks, "test").is_empty(), "no steps known");
+    assert_eq!(checks[1].status, CheckStatus::InProgress, "as the check runs say");
+}
+
+#[test]
+fn the_details_take_a_jobs_whole_state_from_its_run() {
+    use gargouille_model::CheckConclusion;
+    let (connector, read, _) = connector();
+    // The check runs lag behind: they still say `test` runs, its run's jobs that it ended.
+    let ended = fixture!("run-900-jobs.json")
+        .replace(r#""status": "in_progress", "conclusion": null, "started_at": "2026-11-30T10:00:00Z", "completed_at": null"#,
+            r#""status": "completed", "conclusion": "failure", "started_at": "2026-11-30T10:00:00Z", "completed_at": "2026-11-30T10:07:00Z""#);
+    assert_ne!(ended, fixture!("run-900-jobs.json"), "the job ended");
+    read.on(Method::Get, "/repos/acme/widget/actions/runs/900/jobs", ok(&ended, &[]));
+    pull_request_routes(&read);
+
+    let Fetched::Fresh { value, .. } = block_on(connector.details(&pull(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    let test = checks_of(&value)
+        .into_iter()
+        .find(|check| check.name == "test")
+        .unwrap();
+    assert_eq!(
+        (test.status, test.conclusion, test.completed_at.is_some()),
+        (CheckStatus::Completed, Some(CheckConclusion::Failure), true),
+        "the job's own state, as the live read takes it"
+    );
+}
+
+#[test]
+fn a_304_never_keeps_a_check_its_etag_was_not_given_for() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/actions/jobs/902",
+        ok(JOB, &[("etag", "W/\"j1\"")]),
+    );
+    let Fetched::Fresh { value, validator } =
+        block_on(connector.live_checks(&pull(12), &[running("test", "902")], None)).unwrap()
+    else {
+        panic!("read the first time");
+    };
+    // Another read (the whole details) stored the check otherwise since: a 304 would keep it so.
+    let mut stored = value.clone();
+    stored[0].steps.clear();
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/actions/jobs/902",
+        ok(JOB, &[("etag", "W/\"j1\"")]),
+    );
+
+    let again = block_on(connector.live_checks(&pull(12), &stored, validator.as_ref())).unwrap();
+
+    assert_eq!(
+        read.sent()[1].etag,
+        None,
+        "read in full: the ETag stands for another check"
+    );
+    let Fetched::Fresh { value: again, .. } = again else {
+        panic!("read again");
+    };
+    assert_eq!(again, value, "as the job is");
 }
 
 #[test]

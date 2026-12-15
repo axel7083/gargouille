@@ -303,7 +303,7 @@ async fn get<T: serde::de::DeserializeOwned>(transport: &dyn Transport, request:
 }
 
 /// The entries of up to `max` pages of a list, and whether more pages follow.
-async fn pages<T: serde::de::DeserializeOwned>(
+pub(crate) async fn pages<T: serde::de::DeserializeOwned>(
     transport: &dyn Transport,
     first: Request,
     max: usize,

@@ -283,16 +283,17 @@ async fn read(shared: &Shared, key: &ItemKey, generation: u64, now: Instant) -> 
             false
         }
     };
-    if ended {
-        // Stored ended first: a whole read the source answers unchanged keeps it so. The whole
-        // read drops the steps: the next live read is not conditional, so they come back.
-        shared.live.set_validator(key, generation, None);
-        return whole(shared, connector.as_ref(), &item, now, spec.every).await;
-    }
     // Conditional on what was read only once it is stored.
     shared
         .live
         .set_validator(key, generation, stored.then_some(validator).flatten());
+    if ended {
+        // Stored ended first: a whole read the source answers unchanged keeps it so. The whole
+        // read gives the running checks as the live read does (`Connector::details`), so the
+        // next live read stays conditional, the connector asking so only for a check stored as
+        // its answer was (#907).
+        return whole(shared, connector.as_ref(), &item, now, spec.every).await;
+    }
     Next::After(spec.every)
 }
 

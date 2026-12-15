@@ -931,15 +931,15 @@ merge.rule.up_to_date:
 merge.rule.behind:
   en: "Behind %{base}"
 relation.fixes:
-  en: fixes
+  en: fixed by this
 relation.closes:
-  en: closes
+  en: closed by this
 relation.closed_by:
-  en: closed by
+  en: closes this
 relation.blocks:
-  en: blocks
+  en: blocked by this
 relation.blocked_by:
-  en: blocked by
+  en: blocks this
 relation.parent:
   en: parent
 relation.child:
@@ -947,11 +947,11 @@ relation.child:
 relation.related:
   en: related
 relation.follow_up:
-  en: follows up
+  en: followed up by this
 relation.part_of:
-  en: part of
+  en: contains this
 relation.backport_of:
-  en: backport of
+  en: backported by this
 time.now:
   en: now
 time.minutes:

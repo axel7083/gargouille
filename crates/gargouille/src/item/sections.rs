@@ -685,6 +685,9 @@ pub(crate) fn item_type_of(key: &ItemKey) -> ItemType {
     }
 }
 
+/// How the linked item relates to the item shown, as its row reads after its reference:
+/// worded from the linked item's side ("#12 closes this" for an issue a change closes), as a
+/// [`Relation`] is said from the shown item's side ([`Relation::ClosedBy`]).
 pub(crate) fn relation_word(relation: Relation) -> SharedString {
     text(match relation {
         Relation::Fixes => "relation.fixes",
@@ -1179,7 +1182,7 @@ fn render_links(index: usize, links: &[LinkShown]) -> AnyElement {
         |(at, link)| {
             Item::new(ElementId::Name(format!("link-{at}").into()))
                 .size(ItemSize::Xs)
-                .label(format!("{} {}", link.relation, link.reference))
+                .label(format!("{} {}", link.reference, link.relation))
                 .media(ItemIcon::new(link.item_type, ItemState::Unknown))
                 .title(link.reference.clone())
                 .description(link.relation.clone())
@@ -1853,5 +1856,63 @@ mod tests {
         }
         assert!(!Part::Description(cut("text", DESCRIPTION_LINES).into(), home()).is_empty());
         assert!(!Part::Merge(merge_shown(&mergeability(MergeStatus::Clean), None, None)).is_empty());
+    }
+
+    // A linked row reads "<the other item> <relation>": each relation is worded from the other
+    // item's side, saying what it is to the item shown ("this").
+
+    #[test]
+    fn an_item_that_closes_this_one_reads_closes_this() {
+        assert_eq!(relation_word(Relation::ClosedBy), "closes this");
+    }
+
+    #[test]
+    fn an_item_this_change_closes_reads_closed_by_this() {
+        assert_eq!(relation_word(Relation::Closes), "closed by this");
+    }
+
+    #[test]
+    fn an_item_this_change_fixes_reads_fixed_by_this() {
+        assert_eq!(relation_word(Relation::Fixes), "fixed by this");
+    }
+
+    #[test]
+    fn an_item_this_one_blocks_reads_blocked_by_this() {
+        assert_eq!(relation_word(Relation::Blocks), "blocked by this");
+    }
+
+    #[test]
+    fn an_item_blocking_this_one_reads_blocks_this() {
+        assert_eq!(relation_word(Relation::BlockedBy), "blocks this");
+    }
+
+    #[test]
+    fn this_items_parent_reads_parent() {
+        assert_eq!(relation_word(Relation::Parent), "parent");
+    }
+
+    #[test]
+    fn this_items_child_reads_child() {
+        assert_eq!(relation_word(Relation::Child), "child");
+    }
+
+    #[test]
+    fn a_related_item_reads_related() {
+        assert_eq!(relation_word(Relation::Related), "related");
+    }
+
+    #[test]
+    fn an_item_this_one_follows_up_reads_followed_up_by_this() {
+        assert_eq!(relation_word(Relation::FollowUp), "followed up by this");
+    }
+
+    #[test]
+    fn an_item_this_one_is_part_of_reads_contains_this() {
+        assert_eq!(relation_word(Relation::PartOf), "contains this");
+    }
+
+    #[test]
+    fn an_item_this_change_backports_reads_backported_by_this() {
+        assert_eq!(relation_word(Relation::BackportOf), "backported by this");
     }
 }

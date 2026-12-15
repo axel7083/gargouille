@@ -1182,7 +1182,7 @@ fn render_links(index: usize, links: &[LinkShown]) -> AnyElement {
         |(at, link)| {
             Item::new(ElementId::Name(format!("link-{at}").into()))
                 .size(ItemSize::Xs)
-                .label(format!("{} {}", link.reference, link.relation))
+                .label(format!("{}, {}", link.reference, link.relation))
                 .media(ItemIcon::new(link.item_type, ItemState::Unknown))
                 .title(link.reference.clone())
                 .description(link.relation.clone())

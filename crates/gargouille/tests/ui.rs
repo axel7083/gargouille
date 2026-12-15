@@ -16780,6 +16780,29 @@ fn link_says(number: u64, label: &'static str) -> impl FnMut(&mut Window, &mut A
     }
 }
 
+/// A linked item chosen in the margin shows its own links as a section: each row says its
+/// reference, then how it relates to the item shown, joined as the margin's rows are.
+#[gpui_kit::test]
+fn a_links_row_on_the_page_says_its_reference_then_its_relation(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Other)];
+    *fake.details.lock().unwrap() = Some(linked_details());
+    write_agents(&dir, &[]);
+    let (window, _) = open_item_one(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(link_of(2)).is_some());
+    cx.update_window(window, |_, window, cx| window.click(link_of(2), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("link-0").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find("link-0").label(),
+            Some("acme/widget#2, fixed by this"),
+            "the page's row reads as the margin's"
+        );
+    })
+    .unwrap();
+}
+
 /// Opens item 1 (linking item 2) in a new window on `setup`.
 fn open_item_one(cx: &mut TestAppContext, setup: Arc<Setup>) -> (AnyWindowHandle, gpui_kit::Entity<Workspace>) {
     let (window, workspace) = open_workspace(cx, setup);

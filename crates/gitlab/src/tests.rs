@@ -187,6 +187,12 @@ fn merge_request_routes(read: &Replay, approvals: Result<&str, u16>) {
             Method::Get,
             &format!("{base}/merge_requests/12/resource_label_events"),
             ok(fixture!("label-events-12.json"), &[]),
+        )
+        // Its head pipeline runs: its jobs are its steps.
+        .on(
+            Method::Get,
+            &format!("{base}/pipelines/900/jobs"),
+            ok(fixture!("pipeline-900-jobs.json"), &[]),
         );
 }
 
@@ -2096,6 +2102,57 @@ fn running_pipeline() -> gargouille_model::Check {
 }
 
 #[test]
+fn a_running_head_pipelines_jobs_come_with_the_details_as_its_steps() {
+    let (connector, read, _) = connector();
+    merge_request_routes(&read, Ok(fixture!("approval-state-12.json")));
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    let checks = sections
+        .iter()
+        .find_map(|section| match section {
+            Section::Checks(checks) => Some(checks.clone()),
+            _ => None,
+        })
+        .expect("a checks section");
+    let steps: Vec<_> = checks[0]
+        .steps
+        .iter()
+        .map(|step| (step.name.as_str(), step.status))
+        .collect();
+    assert_eq!(
+        steps,
+        [("lint", CheckStatus::Completed), ("test", CheckStatus::InProgress)],
+        "the details give the steps the live read gives (#907)"
+    );
+}
+
+#[test]
+fn a_pipeline_whose_jobs_may_not_be_read_leaves_its_check_without_steps() {
+    let (connector, read, _) = connector();
+    // A guest may see a merge request and not its pipeline's jobs.
+    read.on(
+        Method::Get,
+        "/projects/acme%2Ftools%2Fcli/pipelines/900/jobs",
+        status(403),
+    );
+    merge_request_routes(&read, Ok(fixture!("approval-state-12.json")));
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
+        panic!("the details are read all the same");
+    };
+
+    assert!(
+        sections
+            .iter()
+            .any(|section| matches!(section, Section::Checks(checks) if checks[0].steps.is_empty())),
+        "no steps known"
+    );
+}
+
+#[test]
 fn a_running_pipelines_jobs_are_its_steps_read_again() {
     use gargouille_model::{CheckConclusion, CheckStep};
     let (connector, read, _) = connector();
@@ -2205,6 +2262,11 @@ fn merge_box_read(
         Method::Get,
         &format!("{base}/merge_requests/12/approval_state"),
         ok(r#"{"rules": []}"#, &[]),
+    )
+    .on(
+        Method::Get,
+        &format!("{base}/pipelines/900/jobs"),
+        ok(fixture!("pipeline-900-jobs.json"), &[]),
     );
     more(read);
     let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {

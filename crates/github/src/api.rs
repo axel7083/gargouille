@@ -211,9 +211,17 @@ pub(crate) struct CheckRun {
     pub completed_at: Option<String>,
 }
 
-/// An Actions job, as `GET /repos/{r}/actions/jobs/{id}` returns it.
+/// A workflow run's jobs, as `GET /repos/{r}/actions/runs/{id}/jobs` lists them.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Jobs {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub jobs: Vec<Job>,
+}
+
+/// An Actions job, as `GET /repos/{r}/actions/jobs/{id}` returns it, and as its run lists it.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Job {
+    pub id: u64,
     pub status: String,
     pub conclusion: Option<String>,
     pub started_at: Option<String>,

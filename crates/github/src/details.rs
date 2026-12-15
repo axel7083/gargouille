@@ -128,11 +128,12 @@ pub(crate) async fn pull_request(
     ];
     let comments = with_reviews(comments, &reviews, &on_code);
     let reviews = reviews_of(&pull, reviews, me.as_deref(), owner);
-    let checks: Vec<Check> = runs
+    let mut checks: Vec<Check> = runs
         .into_iter()
         .map(check)
         .chain(statuses.statuses.into_iter().map(status_check))
         .collect();
+    running_steps(transport, &base, &mut checks).await?;
     if open {
         let merge = mergeability(&pull, &settings, rules.as_ref(), &reviews, &checks);
         sections.push(Section::Merge(merge));
@@ -951,6 +952,58 @@ fn status_check(status: api::Status) -> Check {
     }
 }
 
+/// The steps of `checks` that are Actions jobs of a run still running (one of its jobs is not
+/// completed), from the repository at `base`: each such run's jobs read once (`actions/runs/{id}/jobs`,
+/// every page), each job of it given its steps. The live read gives the same steps
+/// ([`live_checks`]): a whole read never drops what it showed (#907). A run whose jobs the token
+/// may not read (a fine-grained token without the Actions permission) leaves its checks without
+/// steps, as the live read has none for them either.
+async fn running_steps(transport: &dyn Transport, base: &str, checks: &mut [Check]) -> Result<()> {
+    let mut running: Vec<&str> = checks
+        .iter()
+        .filter(|check| check.status != CheckStatus::Completed && check.job_id.is_some())
+        .filter_map(|check| check.run_id.as_deref())
+        .filter(|run| gargouille_source::is_number(run))
+        .collect();
+    running.sort_unstable();
+    running.dedup();
+    let reads = futures::future::join_all(running.iter().map(|run| {
+        pages::<api::Job, api::Jobs>(
+            transport,
+            Request::get(format!("{base}/actions/runs/{run}/jobs")).query("per_page", "100"),
+            |page| page.jobs,
+        )
+    }))
+    .await;
+    let mut steps: HashMap<String, Vec<CheckStep>> = HashMap::new();
+    for read in reads {
+        let jobs = match read {
+            Ok(jobs) => jobs,
+            Err(Error::Unauthorized(_) | Error::NotFound) => continue,
+            Err(error) => return Err(error),
+        };
+        steps.extend(jobs.into_iter().map(|job| (job.id.to_string(), job_steps(job.steps))));
+    }
+    for check in checks {
+        if let Some(read) = check.job_id.as_ref().and_then(|job| steps.remove(job)) {
+            check.steps = read;
+        }
+    }
+    Ok(())
+}
+
+/// A job's steps, in order.
+fn job_steps(steps: Vec<api::JobStep>) -> Vec<CheckStep> {
+    steps
+        .into_iter()
+        .map(|step| CheckStep {
+            name: step.name,
+            status: check_status(&step.status),
+            conclusion: step.conclusion.as_deref().map(conclusion_of),
+        })
+        .collect()
+}
+
 /// The running Actions jobs among `checks` of `repository` read again, each conditionally on
 /// its `ETag` in `cached` (`<job> <etag>` lines): where each stands and its steps; the other
 /// checks as they were. All unchanged (304s, which cost no quota) is [`Fetched::Unchanged`].
@@ -1000,15 +1053,7 @@ pub(crate) async fn live_checks(
             .and_then(Timestamp::parse)
             .or(check.started_at);
         check.completed_at = read.completed_at.as_deref().and_then(Timestamp::parse);
-        check.steps = read
-            .steps
-            .into_iter()
-            .map(|step| CheckStep {
-                name: step.name,
-                status: check_status(&step.status),
-                conclusion: step.conclusion.as_deref().map(conclusion_of),
-            })
-            .collect();
+        check.steps = job_steps(read.steps);
         changed = true;
     }
     if !changed {

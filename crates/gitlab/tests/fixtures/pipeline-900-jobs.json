@@ -1,0 +1,4 @@
+[
+  { "id": 3, "name": "test", "stage": "test", "status": "running" },
+  { "id": 2, "name": "lint", "stage": "build", "status": "success" }
+]

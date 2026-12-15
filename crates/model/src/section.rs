@@ -207,7 +207,8 @@ pub struct Check {
     pub started_at: Option<Timestamp>,
     /// When it ended.
     pub completed_at: Option<Timestamp>,
-    /// Its steps, in order, when the source says them (read while it runs and is shown).
+    /// Its steps, in order, when the source says them (read while it runs: with the details, and
+    /// again while it is shown).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<CheckStep>,
 }

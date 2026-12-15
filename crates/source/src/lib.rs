@@ -165,7 +165,9 @@ pub trait Connector: Send + Sync {
     ) -> BoxFuture<'a, Result<Poll>>;
 
     /// An item's details, as sections. With `cached`, the source may answer
-    /// [`Fetched::Unchanged`] without reading them again.
+    /// [`Fetched::Unchanged`] without reading them again. A running check has the steps
+    /// [`live_checks`](Connector::live_checks) would give it: a whole read replacing a live one
+    /// never drops them (#907).
     fn details<'a>(
         &'a self,
         _key: &'a ItemKey,

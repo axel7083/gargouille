@@ -368,3 +368,82 @@ fn an_earlier_run_of_the_same_name_does_not_count_as_ended() {
     );
     assert_eq!(stored_checks(&engine)[1].steps.len(), 1);
 }
+
+/// Item 1 changed at its source since its details were read (a turn's end read it again, #925):
+/// updated at 200.
+fn changed(engine: &Engine, script: &Script) {
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(200))], "e2")));
+    block_on(engine.sync_once()).unwrap();
+}
+
+#[test]
+fn a_shown_item_changed_since_its_details_were_read_has_them_read_on_the_next_tick() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir, CheckStatus::Completed);
+    assert!(hold(&engine));
+    let start = Instant::now();
+    assert_eq!(tick(&engine, start), Next::After(IDLE));
+    assert!(
+        script.details_read.lock().unwrap().is_empty(),
+        "unchanged: nothing read"
+    );
+
+    changed(&engine, &script);
+    assert_eq!(tick(&engine, start + IDLE), Next::After(IDLE));
+    assert_eq!(
+        script.details_read.lock().unwrap().drain(..).count(),
+        1,
+        "read whole, at once"
+    );
+    assert_eq!(tick(&engine, start + IDLE * 2), Next::After(IDLE));
+    assert!(
+        script.details_read.lock().unwrap().is_empty(),
+        "read at the item's version now: not again"
+    );
+}
+
+#[test]
+fn a_shown_item_changed_since_is_not_read_while_the_quota_is_spent() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir, CheckStatus::Completed);
+    changed(&engine, &script);
+    let now = Instant::now();
+    block_on(engine.spawn(move |shared| {
+        Box::pin(async move {
+            crate::details::pause_until_reset(&shared, "fake", None, now);
+            Ok(())
+        })
+    }))
+    .unwrap();
+    assert!(hold(&engine));
+    assert_eq!(tick(&engine, now), Next::After(IDLE));
+    assert!(
+        script.details_read.lock().unwrap().is_empty(),
+        "the quota is the user's"
+    );
+}
+
+#[test]
+fn a_shown_item_changed_since_whose_read_fails_is_not_read_on_every_tick() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir, CheckStatus::Completed);
+    changed(&engine, &script);
+    script
+        .details
+        .lock()
+        .unwrap()
+        .push_back(Err(SourceError::Other("the forge answered nonsense".into())));
+    assert!(hold(&engine));
+    let start = Instant::now();
+    assert_eq!(tick(&engine, start), Next::After(IDLE));
+    assert_eq!(script.details_read.lock().unwrap().drain(..).count(), 1);
+    assert_eq!(tick(&engine, start + IDLE), Next::After(IDLE));
+    assert!(
+        script.details_read.lock().unwrap().is_empty(),
+        "tried again later and later, as a background read is"
+    );
+}

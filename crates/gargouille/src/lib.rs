@@ -287,10 +287,14 @@ fn open_workspace_window(
             // so a desktop that turned while no window was open (closed to the tray) is caught.
             let appearance = cx.observe_window_appearance(window, |_, window, cx| window_appearance_said(window, cx));
             // Coming forward, the window reads the system's reduced motion again where the
-            // platform does not say when it changes (macOS, Windows).
-            let activation = cx.observe_window_activation(window, |_, window, cx| {
+            // platform does not say when it changes (macOS, Windows), and the items it shows
+            // their details when stale or old (#926).
+            let activation = cx.observe_window_activation(window, |workspace, window, cx| {
                 if window.is_window_active() {
                     SharedSettings::window_came_forward(cx);
+                    if let Content::Running(shell) = &workspace.content {
+                        shell.read(cx).refresh_shown(cx);
+                    }
                 }
             });
             let weak = cx.weak_entity();

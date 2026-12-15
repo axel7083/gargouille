@@ -11,7 +11,7 @@ mod events;
 mod sections;
 
 use futures::FutureExt as _;
-use gargouille_engine::{BriefOutcome, CommentFold, Engine, ItemView, Origin};
+use gargouille_engine::{BriefOutcome, CommentFold, Engine, Freshness, ItemView, Origin};
 use gargouille_model::{Action, ItemState, ItemType, Section, SourceIdentity, Timestamp};
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
@@ -127,6 +127,11 @@ pub fn suggestions(view: &ItemView) -> Vec<&'static str> {
 fn discussion_order(cx: &gpui_kit::App) -> DiscussionOrder {
     SharedSettings::global(cx).map_or_default(|shared| shared.read(cx).settings().discussion_order)
 }
+
+/// How long the details of an item shown stay fresh: shown again, or the window coming forward
+/// with it shown, past this, they are read again (#926). Stale ones (the item changed since its
+/// details were read) are read at once, whatever their age.
+pub const SHOWN_FRESH: std::time::Duration = std::time::Duration::from_mins(1);
 
 /// How long `@` waits for the user to pause before it asks the item's source for people.
 const PEOPLE_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
@@ -959,7 +964,8 @@ impl ItemPanel {
     }
 
     /// Whether it is on screen: while it is, its running checks are read again and how long they
-    /// have run is redrawn every second; a while after it is not, they are left alone.
+    /// have run is redrawn every second; a while after it is not, they are left alone. Coming on
+    /// screen, its details are read again when stale or old ([`refresh_if_old`](Self::refresh_if_old)).
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         if shown == self.watch.is_some() {
             return;
@@ -971,6 +977,7 @@ impl ItemPanel {
         }
         let key = self.model.read(cx).key().clone();
         self.watch = Some(self.bridge.read(cx).engine().watch_details(key));
+        self.refresh_if_old(cx);
         self.ticking = Some(cx.spawn(async move |panel, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
@@ -985,6 +992,20 @@ impl ItemPanel {
                 }
             }
         }));
+    }
+
+    /// Reads its details again when they are stale (the item changed since, or they were never
+    /// read) or were read more than [`SHOWN_FRESH`] ago: shown, or the window coming forward
+    /// with it shown (#926). A read in flight is joined, never sent twice.
+    pub fn refresh_if_old(&self, cx: &App) {
+        let key = self.model.read(cx).key().clone();
+        // Fire and forget: the engine logs a failure; what is read comes back as a change.
+        drop(
+            self.bridge
+                .read(cx)
+                .engine()
+                .refresh_details_if(key, Freshness::Within(SHOWN_FRESH)),
+        );
     }
 
     /// Whether something it shows moves with time: how long a running check has run.

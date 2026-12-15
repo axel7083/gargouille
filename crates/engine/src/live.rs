@@ -5,8 +5,11 @@
 //! last ([`Connector::live_checks`](gargouille_source::Connector::live_checks)), and stores them: the panel shows each step as it goes. A
 //! check that ends has the whole details read again (the merge box may have changed with it).
 //!
-//! **Bounds.** One watcher per item, whatever shows it. Nothing is read while nothing runs (the
-//! stored details are looked at every [`IDLE`]). Nothing is read while the connection's quota is
+//! The item changed since its details were read (their version is no longer its `updated_at`:
+//! a session's turn end read it again, #925): its watcher reads them whole at once (#926).
+//!
+//! **Bounds.** One watcher per item, whatever shows it. Nothing is read while nothing runs and
+//! the item did not change (the stored details are looked at every [`IDLE`]). Nothing is read while the connection's quota is
 //! under a tenth or spent (the background reads' pause); a spent quota, a source out of reach or
 //! a refused token stops the watcher, and the next panel shown starts it again.
 
@@ -212,10 +215,10 @@ async fn read(shared: &Shared, key: &ItemKey, generation: u64, now: Instant) -> 
     }
     let lookup = key.clone();
     let stored = shared
-        .store(move |store| store.read(|r| Ok((r.item(&lookup)?, r.details(&lookup)?))))
+        .store(move |store| store.read(|r| Ok((r.item(&lookup)?, r.details(&lookup)?, r.details_freshness(&lookup)?))))
         .await;
-    let (item, details) = match stored {
-        Ok((Some(item), Some(details))) => (item, details),
+    let (item, details, read) = match stored {
+        Ok((Some(item), Some(details), read)) => (item, details, read),
         // Not read yet: its first read is the panel's, under way.
         Ok(_) => return Next::After(UNREAD),
         Err(error) => {
@@ -226,7 +229,15 @@ async fn read(shared: &Shared, key: &ItemKey, generation: u64, now: Instant) -> 
     let Ok(connector) = shared.connector(&item.connection) else {
         return Next::Stop;
     };
-    let Some(spec) = connector.live(key, &details.sections) else {
+    let spec = connector.live(key, &details.sections);
+    // The item changed since its details were read (a turn's end read it again, #925): read
+    // whole at once; after a failed read, later and later, as the background reads do.
+    let stale = read.is_none_or(|(version, _)| version != item.updated_at);
+    if stale && details::may_read(shared, &item.connection, now) && shared.details.due(&item, now) {
+        let every = spec.map_or(IDLE, |spec| spec.every);
+        return whole(shared, connector.as_ref(), &item, now, every).await;
+    }
+    let Some(spec) = spec else {
         return Next::After(IDLE);
     };
     if !details::may_read(shared, &item.connection, now) {
@@ -319,10 +330,19 @@ async fn whole(
             shared.details.read(item, now, running);
             Next::After(every)
         }
-        Err(Error::Source(error)) => stop_on(shared, &item.connection, error, now, every),
         Err(error) => {
-            tracing::warn!("cannot read a watched item's details: {error}");
-            Next::After(every)
+            let next = match error {
+                Error::Source(error) => stop_on(shared, &item.connection, error, now, every),
+                error => {
+                    tracing::warn!("cannot read a watched item's details: {error}");
+                    Next::After(every)
+                }
+            };
+            if next != Next::Stop {
+                // Read again when it changes, or later and later (`details::Schedule::due`).
+                shared.details.failed(item, now, shared.poll_interval);
+            }
+            next
         }
     }
 }

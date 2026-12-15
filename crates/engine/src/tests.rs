@@ -3076,6 +3076,7 @@ mod review;
 mod round;
 mod routed;
 mod sessions;
+mod shown;
 mod subagents;
 mod views;
 

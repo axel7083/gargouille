@@ -233,6 +233,24 @@ impl<'a> Reader<'a> {
             .flatten())
     }
 
+    /// The item's `updated_at` `key`'s details were read (or confirmed) at, and when they were
+    /// last read, without reading their sections; `None` when they were never read (or read
+    /// before their version was stored: as never).
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
+    pub fn details_freshness(&self, key: &ItemKey) -> Result<Option<(Timestamp, Timestamp)>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT version, fetched_at FROM details WHERE key = ?1 AND version IS NOT NULL",
+                [key.to_string()],
+                |row| Ok((Timestamp(row.get(0)?), Timestamp(row.get(1)?))),
+            )
+            .optional()?)
+    }
+
     /// `key`'s details, if they were read.
     ///
     /// # Errors

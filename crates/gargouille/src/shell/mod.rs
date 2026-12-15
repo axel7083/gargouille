@@ -1734,6 +1734,24 @@ impl Shell {
     /// Tells each item panel whether it is shown: the active tab's margin (its linked item
     /// chosen, else its own). A panel shown has its running checks read again.
     fn show_panels(&self, cx: &mut Context<Self>) {
+        for (panel, shown) in self.panels() {
+            panel.update(cx, |panel, cx| panel.set_shown(shown, cx));
+        }
+    }
+
+    /// The panels shown (as `show_panels` says) read their details again when stale
+    /// or old: the window came forward (#926).
+    pub fn refresh_shown(&self, cx: &App) {
+        for (panel, shown) in self.panels() {
+            if shown {
+                panel.read(cx).refresh_if_old(cx);
+            }
+        }
+    }
+
+    /// Each item panel of the tabs, and whether it is shown: the active tab's margin (its linked
+    /// item chosen, else its own).
+    fn panels(&self) -> Vec<(Entity<ItemPanel>, bool)> {
         let active = self.tabs.active_index();
         let mut panels: Vec<(Entity<ItemPanel>, bool)> = Vec::new();
         for (index, tab) in self.tabs.iter().enumerate() {
@@ -1751,9 +1769,7 @@ impl Shell {
                 panels.push((own.clone(), margin && chosen.is_none()));
             }
         }
-        for (panel, shown) in panels {
-            panel.update(cx, |panel, cx| panel.set_shown(shown, cx));
-        }
+        panels
     }
 
     fn source(&self, key: &ItemKey) -> Option<SourceIdentity> {

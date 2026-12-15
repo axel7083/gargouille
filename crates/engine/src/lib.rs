@@ -523,6 +523,8 @@ pub(crate) struct Shared {
     background: std::sync::atomic::AtomicBool,
     /// The background reads of details: what was read when.
     details: details::Schedule,
+    /// The details reads in flight: who asks for one joins it.
+    details_reads: details::Reads,
     /// People's pictures, kept on disk.
     avatars: avatars::Avatars,
     /// The items shown, whose running checks are read again.
@@ -756,6 +758,7 @@ impl Engine {
             poll_interval: options.poll_interval,
             background: std::sync::atomic::AtomicBool::new(false),
             details: details::Schedule::default(),
+            details_reads: details::Reads::default(),
             avatars: avatars::Avatars::new(options.avatars, options.pictures),
             details_wake: tokio::sync::Notify::new(),
             briefs_round: tokio::sync::Mutex::new(()),
@@ -1019,17 +1022,28 @@ impl Engine {
     /// background, on each sync round they changed (see [`Connector::reads_in_background`]); the briefs due are
     /// written after.
     pub fn refresh_details(&self, key: ItemKey) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(refresh_opened(shared, key)))
+    }
+
+    /// [`refresh_details`](Self::refresh_details) when `key`'s details are stale (read at
+    /// another version of the item, or never) or older than `freshness` allows; otherwise
+    /// nothing is sent. An item shown asks so (#926). Logs its own failure: who asks may drop
+    /// the handle.
+    pub fn refresh_details_if(&self, key: ItemKey, freshness: Freshness) -> Handle<()> {
         self.spawn(move |shared| {
             Box::pin(async move {
-                let refreshed = refresh_details(&shared, key.clone()).await;
-                // Its people's pictures, in the background, as stored (the details just read, or
-                // the ones kept when they could not be): the change says when they are there.
-                tokio::spawn(avatars::opened(Arc::clone(&shared), key.clone()));
-                refreshed?;
-                // What the details say may change its brief: briefed next, from them, in the
-                // background (by the round running, when one runs).
-                briefs::opened(&shared, key);
-                Ok(())
+                let refreshed = refresh_details_if(shared, key, freshness).await;
+                match &refreshed {
+                    Ok(()) => {}
+                    // Out of reach or out of quota: it passes, and the next show asks again.
+                    Err(
+                        error @ Error::Source(
+                            gargouille_source::Error::Unreachable(_) | gargouille_source::Error::RateLimited { .. },
+                        ),
+                    ) => tracing::info!("cannot read an item's details again: {error}"),
+                    Err(error) => tracing::warn!("cannot read an item's details again: {error}"),
+                }
+                refreshed
             })
         })
     }
@@ -2019,6 +2033,50 @@ pub fn container(key: &ItemKey) -> Container {
         kind: key.kind().to_owned(),
         host: key.host().to_owned(),
         path: key.container().to_owned(),
+    }
+}
+
+/// How fresh an item's details are to be ([`Engine::refresh_details_if`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freshness {
+    /// Read at the item's version, under this long ago.
+    Within(Duration),
+}
+
+impl Freshness {
+    /// Whether details `read` (their version and when, [`gargouille_store::Reader::details_freshness`])
+    /// are to be read again at `now`, the item being at `version`.
+    fn wants(self, version: Timestamp, read: Option<(Timestamp, Timestamp)>, now: Timestamp) -> bool {
+        let Self::Within(limit) = self;
+        read.is_none_or(|(read_version, read_at)| {
+            read_version != version
+                || Duration::from_millis(u64::try_from(now.0.saturating_sub(read_at.0)).unwrap_or(0)) >= limit
+        })
+    }
+}
+
+/// [`Engine::refresh_details`]: `key`'s details read, then its people's pictures and its brief.
+async fn refresh_opened(shared: Arc<Shared>, key: ItemKey) -> Result<()> {
+    let refreshed = refresh_details(&shared, key.clone()).await;
+    // Its people's pictures, in the background, as stored (the details just read, or the ones
+    // kept when they could not be): the change says when they are there.
+    tokio::spawn(avatars::opened(Arc::clone(&shared), key.clone()));
+    refreshed?;
+    // What the details say may change its brief: briefed next, from them, in the background (by
+    // the round running, when one runs).
+    briefs::opened(&shared, key);
+    Ok(())
+}
+
+/// [`Engine::refresh_details_if`]: nothing for an item not stored (nothing shows it).
+async fn refresh_details_if(shared: Arc<Shared>, key: ItemKey, freshness: Freshness) -> Result<()> {
+    let lookup = key.clone();
+    let (item, read) = shared
+        .store(move |store| store.read(|r| Ok((r.item(&lookup)?, r.details_freshness(&lookup)?))))
+        .await?;
+    match item {
+        Some(item) if freshness.wants(item.updated_at, read, Timestamp::now()) => refresh_opened(shared, key).await,
+        Some(_) | None => Ok(()),
     }
 }
 

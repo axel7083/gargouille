@@ -1,7 +1,7 @@
 use gargouille_model::Timestamp;
 
 /// What can go wrong talking to a source.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum Error {
     /// This kind does not do that.
     #[error("not supported by this source")]

@@ -678,6 +678,40 @@ fn details_are_stored_and_touch_only_when_they_change() {
     );
 }
 
+#[test]
+fn details_freshness_says_their_version_and_read_time_alone() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| w.put_feed("notifications", "github", &[entry(item(1, 100), Reason::Mention)], true))
+        .unwrap();
+    assert_eq!(
+        store.read(|r| r.details_freshness(&key(1))).unwrap(),
+        None,
+        "never read"
+    );
+    store
+        .write(|w| w.put_details(&key(1), &[], Some("e1"), Timestamp(100), Timestamp(5)))
+        .unwrap();
+    assert_eq!(
+        store.read(|r| r.details_freshness(&key(1))).unwrap(),
+        Some((Timestamp(100), Timestamp(5)))
+    );
+    store
+        .write(|w| w.details_confirmed(&key(1), Timestamp(150), Timestamp(9)))
+        .unwrap();
+    assert_eq!(
+        store.read(|r| r.details_freshness(&key(1))).unwrap(),
+        Some((Timestamp(150), Timestamp(9))),
+        "confirmed at the item's new version"
+    );
+    assert_eq!(
+        store.read(|r| r.details_freshness(&key(2))).unwrap(),
+        None,
+        "not stored"
+    );
+}
+
 fn read_at(store: &Store, number: u64) -> Option<i64> {
     store
         .read(|r| {

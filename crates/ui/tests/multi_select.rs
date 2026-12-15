@@ -4,14 +4,19 @@
 //! keeps the rows chosen as keys, and the list keeps where its keys are by key too, so both stay
 //! on their rows as the list changes; the item open stays open. While two or more are chosen, a
 //! selection bar floats over the list's foot, with room under the last row to scroll it above
-//! the bar; the focus goes back to the list when the bar goes.
+//! the bar; the focus goes back to the list when the bar goes. The pointer over the bar is its
+//! own: no row under it is hovered, clicked or scrolled.
 
 use gargouille_model::{ItemState, ItemType};
 use gargouille_ui::{Button, ButtonVariant, GroupedList, ItemRow, ListBox, ListGroup, Menu, MenuItem, SelectionBar};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{ClickOptions, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{Context, Entity, FocusHandle, Modifiers, SharedString, TestAppContext, VisualTestContext, Window, div};
+use gpui_kit::{
+    Context, Entity, FocusHandle, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, SharedString,
+    TestAppContext, VisualTestContext, Window, div, point,
+};
 
 fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -31,6 +36,12 @@ struct Inbox {
     short: bool,
     /// How wide it is: the side panel's default width unless told.
     width: gargouille_ui::tokens::Width,
+    /// Whether each row ends with a probe that keeps whether the pointer is over it.
+    probes: bool,
+    /// The row whose probe the pointer is over.
+    hovered: Option<&'static str>,
+    /// How many times the bar's primary action ran.
+    started: usize,
 }
 
 impl Inbox {
@@ -42,6 +53,9 @@ impl Inbox {
             chosen: Vec::new(),
             short: false,
             width: gargouille_ui::tokens::Width::Side,
+            probes: false,
+            hovered: None,
+            started: 0,
         }
     }
 
@@ -53,6 +67,22 @@ impl Inbox {
             ItemState::Open,
             format!("Issue {key}"),
         )
+        .when(self.probes, |row| {
+            row.trailing(
+                div()
+                    .id(format!("probe-{key}"))
+                    .test_support()
+                    .size(gargouille_ui::tokens::Space::Md)
+                    .on_hover(cx.listener(move |inbox, hovered: &bool, _, cx| {
+                        if *hovered {
+                            inbox.hovered = Some(key);
+                        } else if inbox.hovered == Some(key) {
+                            inbox.hovered = None;
+                        }
+                        cx.notify();
+                    })),
+            )
+        })
         .selected(open)
         .highlighted(open && ListBox::shows_focus(&self.focus, window))
         .on_click(cx.listener(move |inbox, _, _, cx| {
@@ -123,7 +153,11 @@ impl Render for Inbox {
                     })))
                     .primary(
                         Button::new("bar-start", format!("Start a session with {count} items"))
-                            .variant(ButtonVariant::Primary),
+                            .variant(ButtonVariant::Primary)
+                            .on_click(cx.listener(|inbox, _, _, cx| {
+                                inbox.started += 1;
+                                cx.notify();
+                            })),
                     ),
             )
             .group(
@@ -514,6 +548,169 @@ fn the_last_row_scrolls_above_the_bar(cx: &mut TestAppContext) {
         assert!(bar.bottom() <= whole.bottom(), "the bar is over the list");
         assert!(last.bottom() <= bar.top(), "{last:?} under {bar:?}");
     });
+}
+
+/// A short inbox, scrolled to its top, rows "a" and "b" chosen: the bar over its foot covers
+/// rows. Each row ends with a probe that keeps whether the pointer is over it.
+fn bar_over_rows(cx: &mut TestAppContext) -> (Entity<Inbox>, &mut VisualTestContext) {
+    let (inbox, cx) = open(cx);
+    cx.update(|_, cx| {
+        inbox.update(cx, |inbox, _| {
+            inbox.short = true;
+            inbox.probes = true;
+            inbox.chosen = vec!["a".into(), "b".into()];
+        });
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+    });
+    (inbox, cx)
+}
+
+/// The row drawn under `at`, if any.
+fn row_under(cx: &mut VisualTestContext, at: Point<Pixels>) -> Option<&'static str> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        ["a", "b", "c", "d", "e", "f"].into_iter().find(|key| {
+            window
+                .try_find(format!("row-{key}"))
+                .is_some_and(|row| row.visible() && row.bounds().contains(&at))
+        })
+    })
+}
+
+/// The row whose probe the pointer is over, once the pointer moved to `at`.
+fn hovered_at(inbox: &Entity<Inbox>, cx: &mut VisualTestContext, at: Point<Pixels>) -> Option<&'static str> {
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.run_until_parked();
+    cx.read(|cx| inbox.read(cx).hovered)
+}
+
+/// Where the bar's primary action is, and where the room between its two last actions is.
+fn bar_points(cx: &mut VisualTestContext) -> (Point<Pixels>, Point<Pixels>) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let (done, start) = (window.find("bar-done").bounds(), window.find("bar-start").bounds());
+        assert!(done.right() < start.left(), "room between {done:?} and {start:?}");
+        let gap = point((done.right() + start.left()) / 2., start.center().y);
+        (start.center(), gap)
+    })
+}
+
+#[gpui_kit::test]
+fn the_pointer_over_the_bar_hovers_none_of_the_rows_behind_it(cx: &mut TestAppContext) {
+    let (inbox, cx) = bar_over_rows(cx);
+    // A row's probe partly behind the bar's primary action, and one out of the bar's way.
+    let (behind, button, padding, out) = cx.update(|window, cx| {
+        window.render_frame(cx);
+        let (bar, start) = (window.find("bar").bounds(), window.find("bar-start").bounds());
+        let (behind, probe) = ["a", "b", "c", "d", "e", "f"]
+            .into_iter()
+            .find_map(|key| {
+                let probe = window.try_find(format!("probe-{key}"))?;
+                (probe.visible() && probe.bounds().intersects(&start)).then(|| (key, probe.bounds()))
+            })
+            .expect("a row's probe behind the primary action");
+        // On the button, and beside it in the bar.
+        let button = probe.intersect(&start).center();
+        let padding = probe.center();
+        assert!(
+            bar.contains(&padding) && !start.contains(&padding),
+            "{probe:?} {start:?}"
+        );
+        (behind, button, padding, window.find("probe-a").bounds().center())
+    });
+    assert_ne!(behind, "a");
+    assert_eq!(
+        hovered_at(&inbox, cx, out),
+        Some("a"),
+        "a row out of the bar's way is hovered"
+    );
+    for at in [button, padding] {
+        assert_eq!(
+            hovered_at(&inbox, cx, at),
+            None,
+            "{behind} hovered through the bar at {at:?}"
+        );
+    }
+    assert_eq!(opened(&inbox, cx), None);
+}
+
+#[gpui_kit::test]
+fn a_click_on_the_bar_is_the_bars_alone(cx: &mut TestAppContext) {
+    let (inbox, cx) = bar_over_rows(cx);
+    let (start, gap) = bar_points(cx);
+    assert!(
+        row_under(cx, start).is_some() && row_under(cx, gap).is_some(),
+        "rows behind the bar"
+    );
+    cx.simulate_click(start, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| inbox.read(cx).started), 1, "the primary action ran");
+    assert_eq!(opened(&inbox, cx), None, "no row opened behind it");
+    assert_eq!(chosen(&inbox, cx), ["a", "b"], "the rows chosen stay");
+    // The room between its actions takes the click too, and does nothing.
+    cx.simulate_click(gap, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| inbox.read(cx).started), 1);
+    assert_eq!(opened(&inbox, cx), None, "no row opened behind the room");
+    assert_eq!(chosen(&inbox, cx), ["a", "b"]);
+    // A right click on a row out of the bar's way opens its menu; Escape closes it.
+    let a = cx.update(|window, _| window.find("row-a").bounds().center());
+    cx.simulate_mouse_down(a, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(a, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find_by_label("Open a").is_some(), "the row's menu opens");
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.find_all_by_role(gpui_kit::Role::Menu).is_empty(),
+            "Escape closes it"
+        );
+    });
+    // A right click on the bar opens no row's menu behind it.
+    for at in [start, gap] {
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.find_all_by_role(gpui_kit::Role::Menu).is_empty(),
+                "no menu at {at:?}"
+            );
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn the_wheel_over_the_bar_scrolls_nothing_behind_it(cx: &mut TestAppContext) {
+    let (_, cx) = bar_over_rows(cx);
+    let (_, gap) = bar_points(cx);
+    let top = |cx: &mut VisualTestContext| cx.update(|window, _| window.find("row-a").bounds().top());
+    let before = top(cx);
+    let wheel = |cx: &mut VisualTestContext, position| {
+        cx.simulate_mouse_move(position, None, Modifiers::none());
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., -2.)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+    };
+    wheel(cx, gap);
+    assert_eq!(top(cx), before, "the list stays where it was");
+    // Over a row out of its way, the list scrolls.
+    let a = cx.update(|window, _| window.find("row-a").bounds().center());
+    wheel(cx, a);
+    assert!(top(cx) < before, "the wheel over a row scrolls the list");
 }
 
 /// Three rows chosen in `inbox`, `width` wide.

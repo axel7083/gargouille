@@ -25,7 +25,8 @@ const INSET: Space = Space::Sm;
 /// how many there are ("3 selected") with a × that clears them at the top right, and under them
 /// its actions, the primary one last. Always two lines, at any width. It floats over the foot of
 /// its list ([`GroupedList::selection_bar`](crate::GroupedList::selection_bar)), on a popover's
-/// surface; the list leaves room under its last row so that it scrolls above it.
+/// surface; the list leaves room under its last row so that it scrolls above it. The pointer
+/// over it is its own: the rows under it get no hover, click or scroll.
 ///
 /// A toolbar named by its count.
 #[derive(IntoElement)]
@@ -156,6 +157,9 @@ impl RenderOnce for SelectionBar {
                 bar.track_focus(&within)
             })
             .popover_style(cx)
+            // It floats over its list's rows: the pointer over any of it (its actions, the room
+            // between them, its padding) is its own, no hover, click or wheel reaches a row.
+            .occlude()
             .relative()
             .child(measure)
             .rounded(Radius::Lg.get(cx))

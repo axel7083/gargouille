@@ -167,6 +167,26 @@ fn highlighted_code_reads_on_every_background_it_is_drawn_on(cx: &mut TestAppCon
     });
 }
 
+#[gpui_kit::test]
+fn a_tables_head_reads_on_its_own_surface(cx: &mut TestAppContext) {
+    use gargouille_ui::theme::ActiveSurfaces as _;
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            set_mode(mode, cx);
+            let theme = cx.theme();
+            // A Markdown table's head: the inline surface, as a code block, its words muted.
+            assert_eq!(theme.table_head, cx.surfaces().inline, "{mode:?}: the head's surface");
+            assert_eq!(
+                theme.table_head_foreground, theme.muted_foreground,
+                "{mode:?}: the head's words"
+            );
+            let ratio = contrast(theme.table_head_foreground.into(), theme.table_head.into());
+            assert!(ratio >= 4.5, "{mode:?}: the head reads at {ratio:.2}:1, under 4.5:1");
+        }
+    });
+}
+
 /// The app may not import gpui-kit's components (`cargo xtask check-ui`): it names the mode the
 /// theme and the theme's picture take through `gargouille_ui::theme` (#754).
 #[gpui_kit::test]

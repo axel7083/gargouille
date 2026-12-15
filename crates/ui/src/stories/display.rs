@@ -91,6 +91,18 @@ pub(super) fn stories() -> Vec<Story> {
             render: markdown_html_comment,
         },
         Story {
+            component: "Markdown",
+            name: "markdown-html-table",
+            size: size(rems(56.), rems(22.)),
+            render: markdown_html_table,
+        },
+        Story {
+            component: "Markdown",
+            name: "markdown-table-margin",
+            size: size(rems(30.), rems(44.)),
+            render: markdown_table_margin,
+        },
+        Story {
             component: "Label",
             name: "labels",
             size: size(rems(24.), rems(9.)),
@@ -586,6 +598,46 @@ fn markdown_html_comment(_: &mut Window, cx: &mut App) -> AnyElement {
     div()
         .w(Width::Reading)
         .child(Markdown::new("html-comment", TOKIO_8871))
+        .into_any_element()
+}
+
+/// A GitLab bot's comment on a merge request (a pipeline's task statuses): a rule and a table
+/// written in HTML, each task's link written in Markdown inside its cell. The failed task's ❌ is
+/// left out: the bundled emoji font has no glyph for it, and a fallback differs between machines
+/// (#922).
+const GITLAB_PIPELINE_TASKS: &str = include_str!("data/gitlab-pipeline-tasks.md");
+
+/// The pipeline's task statuses, a rule and a table, in a reading column.
+fn markdown_html_table(_: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    div()
+        .w(Width::Reading)
+        .child(Markdown::new("html-table", GITLAB_PIPELINE_TASKS))
+        .into_any_element()
+}
+
+/// Tables wider than a margin: they stay inside it, their cells wrapping.
+const WIDE_TABLE: &str = "\
+| Check | Runner | Result |
+|---|---|---|
+| `cargo clippy --workspace --all-targets --all-features` | ubuntu-24.04-x86_64-large | Passed after 4 minutes |
+| `cargo test --workspace` | ubuntu-24.04-x86_64-large | Failed: 2 of 1,204 tests |
+
+---
+
+Written in Markdown above the rule, in HTML below it.
+";
+
+/// The pipeline's task statuses and a wide Markdown table, in a margin.
+fn markdown_table_margin(_: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    div()
+        .w(Width::Margin)
+        .flex()
+        .flex_col()
+        .gap(Space::Lg)
+        .child(Markdown::new("wide-table", WIDE_TABLE))
+        .child(Markdown::new("margin-table", GITLAB_PIPELINE_TASKS))
         .into_any_element()
 }
 

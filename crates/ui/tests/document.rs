@@ -641,3 +641,86 @@ fn the_margins_item_is_at_its_top_alone_and_under_a_list_that_comes(cx: &mut Tes
         }
     }
 }
+
+/// What a session's head says where it runs, each part long: its agent, a repository and a
+/// branch with long names.
+const LONG_PARTS: [(IconName, &str); 3] = [
+    (IconName::Bot, "Claude Code"),
+    (IconName::FolderGit2, "podman-desktop/extension-kubernetes-dashboard"),
+    (
+        IconName::GitBranch,
+        "renovate/major-kubernetes-client-node-dependencies",
+    ),
+];
+
+/// The same session's head twice, one as narrow as a dialog, one with room for everything: long
+/// parts, the agent's state, then the session's actions.
+struct LongHeads;
+
+impl Render for LongHeads {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let head = |id: &'static str| {
+            let at = |name: &str| gpui_kit::ElementId::Name(format!("{id}-{name}").into());
+            let action = |name: &str, icon: IconName, label: &'static str| {
+                Button::icon(at(name), icon, label)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm)
+            };
+            let tabs = TabBar::new(at("tabs"), "Open")
+                .selected(0)
+                .tab(Tab::new("Fix the dashboard"));
+            LONG_PARTS
+                .iter()
+                .fold(DocumentHead::new(id, tabs), |head, (icon, text)| {
+                    head.part(Icon::new(*icon), *text)
+                })
+                .status(AgentStatus::new(at("state"), AgentState::Working, "Working"))
+                .trailing(
+                    Button::new(at("changes"), "Changes")
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm),
+                )
+                .trailing(action("rename", IconName::FilePen, "Rename"))
+                .trailing(action("done", IconName::Check, "Mark as done"))
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().w(gargouille_ui::tokens::Width::Dialog).child(head("narrow")))
+            .child(div().w(gargouille_ui::tokens::Width::Page).child(head("wide")))
+    }
+}
+
+#[gpui_kit::test]
+fn long_parts_give_way_to_the_heads_state_and_actions(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| LongHeads);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let at = |head: &str, name: &str| window.find(gpui_kit::ElementId::Name(format!("{head}-{name}").into()));
+        let row = window.find((gpui_kit::ElementId::from("narrow"), "row")).bounds();
+        for name in ["state", "changes", "rename", "done"] {
+            let (narrow, wide) = (at("narrow", name).bounds(), at("wide", name).bounds());
+            assert!(
+                narrow.left() >= row.left() && narrow.right() <= row.right(),
+                "{name} stays inside the narrow head: {narrow:?} in {row:?}"
+            );
+            assert_eq!(
+                narrow.size.width, wide.size.width,
+                "{name} keeps its room in the narrow head"
+            );
+        }
+        // The parts are what gives way: each ends before the state, said whole.
+        let state = at("narrow", "state").bounds();
+        for (index, (_, text)) in LONG_PARTS.iter().enumerate() {
+            let part = window.find(gpui_kit::ElementId::Name(format!("narrow-part-{index}").into()));
+            assert!(
+                part.bounds().right() <= state.left(),
+                "part {index} ends before the state: {:?}, {state:?}",
+                part.bounds()
+            );
+            assert_eq!(part.label(), Some(*text), "part {index} is said whole");
+        }
+    });
+}

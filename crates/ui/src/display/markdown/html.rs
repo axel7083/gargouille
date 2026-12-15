@@ -3,9 +3,12 @@
 //! draws it without ever reading HTML itself.
 //!
 //! Lists (`ul`, `ol`, `li`), paragraphs (`p`, `br`), headings (`h1`–`h6`), quotes
-//! (`blockquote`), code (`code`, `pre`), emphasis (`b`, `strong`, `i`, `em`) and links (`a href`,
-//! on the web only) become their Markdown; comments are dropped, as a forge hides them. Any other
-//! tag (`img`, `script`, `style`, a `div`, an event attribute with it) stays the text it is
+//! (`blockquote`), rules (`hr`), code (`code`, `pre`), emphasis (`b`, `strong`, `i`, `em`), links
+//! (`a href`, on the web only) and tables (`table`, `thead`, `tbody`, `tfoot`, `tr`, `th`, `td`)
+//! become their Markdown; comments are dropped, as a forge hides them. A table becomes a pipe
+//! table, its first row the head, each cell one line of inline Markdown; one Markdown cannot draw
+//! (a cell spanning others, a table in a table, a caption, text outside the cells) stays text. Any
+//! other tag (`img`, `script`, `style`, a `div`, an event attribute with it) stays the text it is
 //! written as, and nothing is fetched or run.
 
 use markdown::mdast::Node;
@@ -33,8 +36,9 @@ pub(super) fn to_markdown(source: &str) -> String {
     else {
         return source.to_owned();
     };
+    let children = root.children().map_or(&[][..], Vec::as_slice);
     let mut regions = Vec::new();
-    for child in root.children().into_iter().flatten() {
+    for child in children {
         if let Node::Html(_) = child {
             push_region(child, source, Mode::Block, usize::MAX, &mut regions);
         } else {
@@ -48,6 +52,8 @@ pub(super) fn to_markdown(source: &str) -> String {
     let limit = source.len().saturating_mul(MAX_GROWTH).saturating_add(1024);
     let mut writer = Writer {
         line_start: true,
+        tables: drawn_tables(children, source),
+        limit,
         ..Writer::default()
     };
     let mut end = 0;
@@ -64,7 +70,7 @@ pub(super) fn to_markdown(source: &str) -> String {
             writer.end_block();
         }
         writer.markdown(&source[end..region.start]);
-        writer.html(&source[region.start..region.stop], region.mode);
+        writer.html(&source[region.start..region.stop], region.mode, region.start);
         end = region.stop;
         match region.mode {
             Mode::Block => writer.end_block(),
@@ -100,6 +106,106 @@ pub(super) fn draws_nothing(text: &str) -> bool {
             return false;
         }
     }
+}
+
+/// Where the tables Markdown draws start, in order: in the HTML blocks at the top of the text,
+/// closed, holding rows of cells (in `thead`, `tbody` and `tfoot`, or not), each cell spanning
+/// one row and one column, and nothing outside the cells but whitespace and comments. A cell may
+/// hold Markdown between two blocks of HTML (a forge's bot writes its links so); Markdown outside
+/// the cells, a caption, columns' tags or a table in a table keep the table as text.
+fn drawn_tables(nodes: &[Node], source: &str) -> Vec<usize> {
+    /// The table being read.
+    struct Reading {
+        start: usize,
+        draws: bool,
+        /// Tables open in it.
+        inner: usize,
+        row: bool,
+        cell: bool,
+    }
+    let mut drawn = Vec::new();
+    let mut table: Option<Reading> = None;
+    for node in nodes {
+        let Some(position) = node.position() else { continue };
+        let Some(html) = source.get(position.start.offset..position.end.offset) else {
+            continue;
+        };
+        if !matches!(node, Node::Html(_)) {
+            if let Some(reading) = table.as_mut().filter(|reading| !reading.cell) {
+                reading.draws = false;
+            }
+            continue;
+        }
+        let mut rest = html;
+        while !rest.is_empty() {
+            let at = position.start.offset + html.len() - rest.len();
+            let text_end = rest.find('<').unwrap_or(rest.len());
+            let (text, tag) = if text_end > 0 {
+                (&rest[..text_end], None)
+            } else if let Some(comment) = rest.strip_prefix("<!--") {
+                rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
+                continue;
+            } else if let Some(tag) = tag(rest) {
+                ("", Some(tag))
+            } else {
+                ("<", None)
+            };
+            rest = &rest[tag.as_ref().map_or(text.len(), |tag| tag.raw.len())..];
+            let Some(reading) = table.as_mut() else {
+                if tag.is_some_and(|tag| tag.name == "table" && !tag.closing) {
+                    table = Some(Reading {
+                        start: at,
+                        draws: true,
+                        inner: 0,
+                        row: false,
+                        cell: false,
+                    });
+                }
+                continue;
+            };
+            let Some(tag) = tag else {
+                if !reading.cell && !text.trim().is_empty() {
+                    reading.draws = false;
+                }
+                continue;
+            };
+            match (tag.name.as_str(), tag.closing) {
+                ("table", false) => {
+                    reading.inner += 1;
+                    reading.draws = false;
+                }
+                ("table", true) if reading.inner > 0 => reading.inner -= 1,
+                ("table", true) => {
+                    if reading.draws {
+                        drawn.push(reading.start);
+                    }
+                    table = None;
+                }
+                ("thead" | "tbody" | "tfoot", _) | ("tr", true) => {
+                    reading.row = false;
+                    reading.cell = false;
+                }
+                ("tr", false) => {
+                    reading.row = true;
+                    reading.cell = false;
+                }
+                ("td" | "th", false) => {
+                    let spans = ["colspan", "rowspan"]
+                        .into_iter()
+                        .any(|name| attribute(tag.attributes, name).is_some_and(|span| span.trim() != "1"));
+                    if spans || !reading.row {
+                        reading.draws = false;
+                    }
+                    reading.cell = true;
+                }
+                ("td" | "th", true) => reading.cell = false,
+                ("caption" | "colgroup" | "col", _) => reading.draws = false,
+                _ if !reading.cell => reading.draws = false,
+                _ => {}
+            }
+        }
+    }
+    drawn
 }
 
 /// How HTML is read where it is.
@@ -206,6 +312,23 @@ struct Writer {
     opened: Option<usize>,
     /// Quotes and lists past [`MAX_NESTING`], open and shown as text.
     too_deep: usize,
+    /// Where the tables that draw start in the source ([`drawn_tables`]).
+    tables: Vec<usize>,
+    /// The table being written.
+    table: Option<Table>,
+    /// How long `out` may grow: a table stops being written past it.
+    limit: usize,
+}
+
+/// A table being read: its rows, written when it closes.
+#[derive(Debug, Default)]
+struct Table {
+    /// Where it starts in `out`: what follows is the open cell's text, cut out when it closes.
+    start: usize,
+    rows: Vec<Vec<String>>,
+    row: Option<Vec<String>>,
+    /// Whether a cell is open.
+    cell: bool,
 }
 
 impl Writer {
@@ -238,13 +361,14 @@ impl Writer {
         }
     }
 
-    /// HTML read in `mode`.
-    fn html(&mut self, html: &str, mode: Mode) {
+    /// HTML read in `mode`, found at `start` in the source.
+    fn html(&mut self, html: &str, mode: Mode, start: usize) {
         let block = mode == Mode::Block;
         let mut rest = html;
         while let Some(at) = rest.find('<') {
             self.text(&rest[..at], block);
             rest = &rest[at..];
+            let at = start + html.len() - rest.len();
             if let Some(comment) = rest.strip_prefix("<!--") {
                 rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
                 continue;
@@ -252,7 +376,7 @@ impl Writer {
             if let Some(tag) = tag(rest) {
                 rest = &rest[tag.raw.len()..];
                 match mode {
-                    Mode::Block => self.tag(&tag),
+                    Mode::Block => self.tag(&tag, at),
                     Mode::Line { breaks } => self.inline_tag(&tag, breaks),
                 }
             } else {
@@ -280,11 +404,7 @@ impl Writer {
         }
         for character in text.chars() {
             if character.is_whitespace() {
-                if self.opened.is_some() {
-                    self.hoist_space();
-                } else {
-                    self.space = !self.line_start;
-                }
+                self.whitespace();
                 continue;
             }
             self.opened = None;
@@ -303,6 +423,15 @@ impl Writer {
             self.out.push(character);
             self.line_start = false;
             self.breaks = 0;
+        }
+    }
+
+    /// Whitespace read: one space, if text follows on the line.
+    fn whitespace(&mut self) {
+        if self.opened.is_some() {
+            self.hoist_space();
+        } else {
+            self.space = !self.line_start;
         }
     }
 
@@ -364,7 +493,10 @@ impl Writer {
     fn newline(&mut self) {
         self.opened = None;
         self.out.push('\n');
-        self.out.push_str(&self.prefix());
+        // A cell's lines are joined into one: no markers.
+        if !self.in_cell() {
+            self.out.push_str(&self.prefix());
+        }
         self.line_start = true;
         self.line_text = self.out.len();
         self.breaks += 1;
@@ -378,9 +510,10 @@ impl Writer {
         }
     }
 
-    /// Starts a block: after a blank line, unless it is the first thing written.
+    /// Starts a block: after a blank line, unless it is the first thing written or follows a list
+    /// item's marker (a blank line there would end the item).
     fn block(&mut self) {
-        if self.out.is_empty() {
+        if self.out.is_empty() || (self.line_start && self.breaks == 0) {
             return;
         }
         self.end_line();
@@ -399,13 +532,17 @@ impl Writer {
         }
     }
 
-    fn tag(&mut self, tag: &Tag<'_>) {
+    /// A tag of a block of HTML, found at `at` in the source.
+    fn tag(&mut self, tag: &Tag<'_>, at: usize) {
         let name = tag.name.as_str();
         // In `pre`, only its end counts: its text is code.
         if self.pre.is_some() {
             if name == "pre" && tag.closing {
                 self.close_pre();
             }
+            return;
+        }
+        if self.table_tag(tag, at) {
             return;
         }
         if self.code.is_some() && name != "code" {
@@ -453,23 +590,7 @@ impl Writer {
                     self.end_line();
                 }
             }
-            ("li", false) => {
-                self.close_item();
-                self.end_line();
-                let marker = match self.lists.last_mut() {
-                    Some((Some(number), _)) => {
-                        let marker = format!("{number}. ");
-                        *number = number.saturating_add(1).min(MAX_NUMBER);
-                        marker
-                    }
-                    _ => "- ".to_owned(),
-                };
-                self.out.push_str(&marker);
-                self.containers.push(Container::Item(marker.len()));
-                self.line_start = true;
-                self.line_text = self.out.len();
-                self.breaks = 0;
-            }
+            ("li", false) => self.open_item(),
             ("li", true) => self.close_item(),
             ("blockquote", false) => {
                 self.block();
@@ -494,8 +615,174 @@ impl Writer {
                 self.block();
                 self.pre = Some(String::new());
             }
+            ("hr", false) => {
+                self.block();
+                self.span("***");
+                self.block();
+            }
             _ => self.inline_tag(tag, true),
         }
+    }
+
+    /// Starts an item of the innermost list, after its marker.
+    fn open_item(&mut self) {
+        self.close_item();
+        self.end_line();
+        let marker = match self.lists.last_mut() {
+            Some((Some(number), _)) => {
+                let marker = format!("{number}. ");
+                *number = number.saturating_add(1).min(MAX_NUMBER);
+                marker
+            }
+            _ => "- ".to_owned(),
+        };
+        self.out.push_str(&marker);
+        self.containers.push(Container::Item(marker.len()));
+        self.line_start = true;
+        self.line_text = self.out.len();
+        self.breaks = 0;
+    }
+
+    fn in_cell(&self) -> bool {
+        self.table.as_ref().is_some_and(|table| table.cell)
+    }
+
+    /// A tag of a table, or of a block in one of its cells: whether it was one. A table's tags end
+    /// what they end in HTML (a cell, a row), and code open in a cell; in a cell, a block is a
+    /// space and `pre` is code, so the cell stays one line.
+    fn table_tag(&mut self, tag: &Tag<'_>, at: usize) -> bool {
+        let Some(table) = self.table.as_mut() else {
+            if tag.name == "table" && !tag.closing && self.tables.binary_search(&at).is_ok() {
+                // A block: what was left open before it (code, a link) ends there.
+                self.end_block();
+                self.block();
+                self.table = Some(Table {
+                    start: self.out.len(),
+                    ..Table::default()
+                });
+                return true;
+            }
+            return false;
+        };
+        let cell = table.cell;
+        match (tag.name.as_str(), tag.closing) {
+            ("table", true) => self.close_table(),
+            ("thead" | "tbody" | "tfoot", _) | ("tr", true) => self.close_row(),
+            ("tr", false) => {
+                self.close_row();
+                if let Some(table) = self.table.as_mut() {
+                    table.row = Some(Vec::new());
+                }
+            }
+            ("td" | "th", false) => {
+                self.close_cell();
+                if let Some(table) = self.table.as_mut() {
+                    // What came between the cells is whitespace.
+                    self.out.truncate(table.start);
+                    table.row.get_or_insert_default();
+                    table.cell = true;
+                }
+                self.line_start = true;
+                self.line_text = self.out.len();
+                self.breaks = 0;
+                self.space = false;
+                self.opened = None;
+            }
+            ("td" | "th", true) => self.close_cell(),
+            _ if !cell => return false,
+            ("pre", false) => {
+                self.whitespace();
+                self.code = Some(String::new());
+            }
+            ("pre", true) => {
+                self.close_code();
+                self.whitespace();
+            }
+            _ if self.code.is_some() => return false,
+            ("p" | "br" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "li" | "blockquote" | "hr", _) => {
+                self.whitespace();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Ends the open cell: its text becomes one line of the row, its pipes escaped.
+    fn close_cell(&mut self) {
+        if !self.in_cell() {
+            return;
+        }
+        self.end_block();
+        let start = self.table.as_ref().map_or(self.out.len(), |table| table.start);
+        let text = self.out.split_off(start.min(self.out.len()));
+        let line = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut cell = String::with_capacity(line.len());
+        let mut backslashes = 0;
+        for character in line.chars() {
+            if character == '|' && backslashes % 2 == 0 {
+                cell.push('\\');
+            }
+            backslashes = if character == '\\' { backslashes + 1 } else { 0 };
+            cell.push(character);
+        }
+        if let Some(table) = self.table.as_mut() {
+            table.cell = false;
+            table.row.get_or_insert_default().push(cell);
+        }
+    }
+
+    /// Ends the open row, and its open cell.
+    fn close_row(&mut self) {
+        self.close_cell();
+        if let Some(table) = self.table.as_mut()
+            && let Some(row) = table.row.take()
+        {
+            table.rows.push(row);
+        }
+    }
+
+    /// Ends the table: written as a pipe table, its first row the head, every row as wide as the
+    /// widest. A table with no cell writes nothing.
+    fn close_table(&mut self) {
+        self.close_row();
+        let Some(table) = self.table.take() else { return };
+        // Back where the table started: after a blank line, or a list item's marker.
+        self.out.truncate(table.start);
+        self.line_start = true;
+        self.line_text = table.start;
+        self.breaks = 0;
+        self.space = false;
+        self.opened = None;
+        let columns = table.rows.iter().map(Vec::len).max().unwrap_or(0);
+        if columns == 0 {
+            return;
+        }
+        for (index, row) in table.rows.iter().enumerate() {
+            if self.out.len() > self.limit {
+                return;
+            }
+            if index > 0 {
+                self.newline();
+            }
+            let mut line = String::from("|");
+            for column in 0..columns {
+                line.push(' ');
+                line.push_str(row.get(column).map_or("", String::as_str));
+                line.push_str(" |");
+            }
+            self.span(&line);
+            if index == 0 {
+                self.newline();
+                self.span(&"|---".repeat(columns));
+                self.span("|");
+            }
+        }
+        self.block();
     }
 
     /// A tag inside a line: emphasis, a link, code, a line break where the line may break
@@ -611,6 +898,7 @@ impl Writer {
 
     fn finish(mut self) -> String {
         self.end_block();
+        self.close_table();
         self.out
     }
 }
@@ -873,6 +1161,287 @@ mod tests {
         assert_eq!(to_markdown("<p><strong> Note:</strong> x</p>"), "**Note:** x\n\n");
         assert_eq!(to_markdown("<p>a<b> b</b></p>"), "a **b**\n\n");
         assert_eq!(to_markdown("Say<b> hi</b>"), "Say **hi**");
+    }
+
+    /// The tables `markdown` draws, each a list of rows of cells, a cell's inline Markdown
+    /// written back (links, code, emphasis), and how many rules it draws.
+    fn drawn(markdown: &str) -> (Vec<Vec<Vec<String>>>, usize) {
+        fn inline(node: &Node, out: &mut String) {
+            match node {
+                Node::Text(text) => out.push_str(&text.value),
+                Node::InlineCode(code) => {
+                    out.push('`');
+                    out.push_str(&code.value);
+                    out.push('`');
+                }
+                Node::Link(link) => {
+                    out.push('[');
+                    node.children()
+                        .into_iter()
+                        .flatten()
+                        .for_each(|child| inline(child, out));
+                    out.push_str("](");
+                    out.push_str(&link.url);
+                    out.push(')');
+                }
+                Node::Emphasis(_) | Node::Strong(_) => {
+                    let marker = if matches!(node, Node::Strong(_)) { "**" } else { "*" };
+                    out.push_str(marker);
+                    node.children()
+                        .into_iter()
+                        .flatten()
+                        .for_each(|child| inline(child, out));
+                    out.push_str(marker);
+                }
+                _ => node
+                    .children()
+                    .into_iter()
+                    .flatten()
+                    .for_each(|child| inline(child, out)),
+            }
+        }
+        fn walk(node: &Node, tables: &mut Vec<Vec<Vec<String>>>, rules: &mut usize) {
+            match node {
+                Node::Table(table) => tables.push(
+                    table
+                        .children
+                        .iter()
+                        .map(|row| {
+                            row.children()
+                                .into_iter()
+                                .flatten()
+                                .map(|cell| {
+                                    let mut text = String::new();
+                                    inline(cell, &mut text);
+                                    text
+                                })
+                                .collect()
+                        })
+                        .collect(),
+                ),
+                Node::ThematicBreak(_) => *rules += 1,
+                _ => node
+                    .children()
+                    .into_iter()
+                    .flatten()
+                    .for_each(|child| walk(child, tables, rules)),
+            }
+        }
+        let root = markdown::to_mdast(markdown, &markdown::ParseOptions::gfm()).expect("Markdown");
+        let (mut tables, mut rules) = (Vec::new(), 0);
+        walk(&root, &mut tables, &mut rules);
+        (tables, rules)
+    }
+
+    fn rows(rows: &[&[&str]]) -> Vec<Vec<String>> {
+        rows.iter()
+            .map(|row| row.iter().map(|cell| (*cell).to_owned()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_gitlab_bot_draws_its_rule_and_its_table() {
+        let comment = include_str!("../../stories/data/gitlab-pipeline-tasks.md");
+        let markdown = to_markdown(comment);
+        let logs = "https://ci.example.com/ns/widget-tenant/pipelinerun/widget-on-pull-request-x7k2p/logs";
+        let (tables, rules) = drawn(&markdown);
+        assert_eq!(rules, 1, "{markdown}");
+        assert_eq!(
+            tables,
+            [rows(&[
+                &["Status", "Duration", "Name"],
+                &["✅ Succeeded", "4 seconds", &format!("[init]({logs}/init)")],
+                &[
+                    "✅ Succeeded",
+                    "12 seconds",
+                    &format!("[clone-repository]({logs}/clone-repository)")
+                ],
+                &[
+                    "✅ Succeeded",
+                    "1 minute 3 seconds",
+                    &format!("[build-container]({logs}/build-container)")
+                ],
+                &[
+                    "✅ Succeeded",
+                    "21 seconds",
+                    &format!("[sast-snyk-check]({logs}/sast-snyk-check)")
+                ],
+            ])],
+            "{markdown}"
+        );
+        assert!(!markdown.contains("\\<"), "{markdown}");
+        assert!(markdown.contains("**Task Statuses:**"), "{markdown}");
+    }
+
+    #[test]
+    fn a_rule_is_a_rule() {
+        assert_eq!(to_markdown("<p>a</p><hr><p>b</p>"), "a\n\n***\n\nb\n\n");
+        assert_eq!(drawn(&to_markdown("Text\n<hr/>\n\nmore")).1, 1);
+        assert_eq!(drawn(&to_markdown("<ul><li><hr></li></ul>")).1, 1);
+    }
+
+    #[test]
+    fn a_table_is_a_markdown_table() {
+        assert_eq!(
+            to_markdown(
+                "<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>"
+            ),
+            "| a | b |\n|---|---|\n| 1 | 2 |\n\n"
+        );
+    }
+
+    #[test]
+    fn a_table_without_a_head_or_full_rows() {
+        let markdown = to_markdown("<table>\n<tr><td>a</td><td>b</td></tr>\n<tr><td>c</td></tr>\n<tr></tr>\n</table>");
+        assert_eq!(
+            drawn(&markdown).0,
+            [rows(&[&["a", "b"], &["c", ""], &["", ""]])],
+            "{markdown}"
+        );
+        let markdown =
+            to_markdown("<table><tbody><tr><td>a</td></tr></tbody><tfoot><tr><td>sum</td></tr></tfoot></table>");
+        assert_eq!(drawn(&markdown).0, [rows(&[&["a"], &["sum"]])], "{markdown}");
+    }
+
+    #[test]
+    fn ends_left_out_end_where_html_ends_them() {
+        let markdown = to_markdown("<table><tr><th>a<th>b<tr><td>1<td>2</table>");
+        assert_eq!(drawn(&markdown).0, [rows(&[&["a", "b"], &["1", "2"]])], "{markdown}");
+    }
+
+    #[test]
+    fn a_cell_keeps_its_inline_markdown() {
+        let markdown = to_markdown(
+            "<table><tr><th>What</th></tr><tr><td><b>bold</b>, <em>it</em>, <code>x</code>, <a href=\"https://e.com/a\">a link</a></td></tr></table>",
+        );
+        assert_eq!(
+            drawn(&markdown).0,
+            [rows(&[&["What"], &["**bold**, *it*, `x`, [a link](https://e.com/a)"]])],
+            "{markdown}"
+        );
+    }
+
+    #[test]
+    fn a_cell_with_blocks_is_one_line() {
+        let markdown = to_markdown(
+            "<table><tr><th>a</th></tr><tr><td><p>one</p><p>two</p><ul><li>three</li><li>four</li></ul><h3>five</h3><pre><code>six</code></pre>seven<br>eight<blockquote>nine</blockquote></td></tr></table>",
+        );
+        assert_eq!(
+            drawn(&markdown).0,
+            [rows(&[&["a"], &["one two three four five `six` seven eight nine"]])],
+            "{markdown}"
+        );
+        // Markdown between the cell's tags, over several lines and paragraphs.
+        let markdown = to_markdown("<table><tr><td>\n\nfirst *line*\nsecond\n\nthird\n\n</td></tr></table>");
+        assert_eq!(
+            drawn(&markdown).0,
+            [rows(&[&["first *line* second third"]])],
+            "{markdown}"
+        );
+    }
+
+    #[test]
+    fn a_pipe_in_a_cell_stays_in_it() {
+        let markdown = to_markdown("<table><tr><td>a | b</td><td><code>c|d</code></td></tr></table>");
+        assert_eq!(drawn(&markdown).0, [rows(&[&["a | b", "`c|d`"]])], "{markdown}");
+        let markdown = to_markdown("<table><tr><td>\n\ne | `f|g` | h\\|i | j\\\\|k\n\n</td></tr></table>");
+        assert_eq!(
+            drawn(&markdown).0,
+            [rows(&[&["e | `f|g` | h|i | j\\|k"]])],
+            "{markdown}"
+        );
+    }
+
+    #[test]
+    fn a_table_in_a_list_stays_in_its_item() {
+        let markdown =
+            to_markdown("<ul><li><table><tr><th>a</th></tr><tr><td>1</td></tr></table></li><li>next</li></ul>");
+        let root = markdown::to_mdast(&markdown, &markdown::ParseOptions::gfm()).expect("Markdown");
+        let Some(Node::List(list)) = root.children().and_then(|children| children.first()) else {
+            panic!("no list: {markdown}");
+        };
+        assert_eq!(list.children.len(), 2, "{markdown}");
+        assert!(
+            matches!(
+                list.children[0].children().and_then(|item| item.first()),
+                Some(Node::Table(_))
+            ),
+            "{markdown}"
+        );
+        assert_eq!(drawn(&markdown).0, [rows(&[&["a"], &["1"]])], "{markdown}");
+    }
+
+    #[test]
+    fn a_block_in_a_list_item_starts_on_its_line() {
+        assert_eq!(to_markdown("<ul><li><p>a</p></li><li>b</li></ul>"), "- a\n  \n- b\n\n");
+    }
+
+    #[test]
+    fn a_table_html_cannot_draw_stays_text() {
+        for html in [
+            // Cells spanning others.
+            "<table><tr><td colspan=\"2\">a</td></tr><tr><td>b</td><td>c</td></tr></table>",
+            "<table><tr><td rowspan=2>a</td></tr></table>",
+            // A table in a table.
+            "<table><tr><td><table><tr><td>a</td></tr></table></td></tr></table>",
+            // Never closed.
+            "<table><tr><td>a</td></tr>",
+            // Text outside the cells, a caption.
+            "<table>loose<tr><td>a</td></tr></table>",
+            "<table><caption>c</caption><tr><td>a</td></tr></table>",
+            // A cell outside a row.
+            "<table><td>a</td></table>",
+        ] {
+            let markdown = to_markdown(html);
+            assert!(drawn(&markdown).0.is_empty(), "{html} drew a table: {markdown}");
+            assert!(markdown.contains("\\<table\\>"), "{html}: {markdown}");
+        }
+        // Markdown outside the cells.
+        let markdown = to_markdown("<table><tr><td>a</td></tr>\n\n*loose*\n\n</table>");
+        assert!(drawn(&markdown).0.is_empty(), "{markdown}");
+        // A cell spanning one is a cell.
+        let markdown = to_markdown("<table><tr><td colspan=\"1\">a</td></tr></table>");
+        assert_eq!(drawn(&markdown).0, [rows(&[&["a"]])], "{markdown}");
+        // A row and a cell outside any table.
+        assert_eq!(
+            to_markdown("<tr><td>a</td></tr>"),
+            "\\<tr\\>\\<td\\>a\\</td\\>\\</tr\\>"
+        );
+    }
+
+    #[test]
+    fn code_or_a_link_left_open_ends_before_a_table() {
+        let markdown = to_markdown("<p><code>x <a href=\"https://e.com\">y<table><tr><td>a</td></tr></table>");
+        assert_eq!(drawn(&markdown).0, [rows(&[&["a"]])], "{markdown}");
+        let markdown = to_markdown("<p><a href=\"https://e.com\">y<table><tr><td>a</td></tr></table>");
+        assert_eq!(markdown, "[y](<https://e.com>)\n\n| a |\n|---|\n\n", "{markdown}");
+    }
+
+    #[test]
+    fn a_cell_opens_and_runs_nothing() {
+        let markdown = to_markdown(
+            "<table><tr><td><img src=x onerror=alert(1)> <a href=\"javascript:alert(1)\">x</a> <script>y</script></td></tr></table>",
+        );
+        assert_eq!(
+            drawn(&markdown).0,
+            [rows(&[&["<img src=x onerror=alert(1)> x <script>y</script>"]])],
+            "{markdown}"
+        );
+    }
+
+    #[test]
+    fn a_huge_table_stays_bounded() {
+        let source = format!(
+            "<table><tr>{}</tr>{}</table>",
+            "<td>a</td>".repeat(5000),
+            "<tr><td>b</td></tr>".repeat(5000)
+        );
+        let markdown = to_markdown(&source);
+        assert!(
+            markdown.len() <= source.len() * MAX_GROWTH + 1024,
+            "{} bytes",
+            markdown.len()
+        );
     }
 
     #[test]

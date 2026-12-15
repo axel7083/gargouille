@@ -656,7 +656,25 @@ fn a_click_on_the_bar_is_the_bars_alone(cx: &mut TestAppContext) {
     assert_eq!(cx.read(|cx| inbox.read(cx).started), 1);
     assert_eq!(opened(&inbox, cx), None, "no row opened behind the room");
     assert_eq!(chosen(&inbox, cx), ["a", "b"]);
-    // A right click opens no row's menu behind it.
+    // A right click on a row out of the bar's way opens its menu; Escape closes it.
+    let a = cx.update(|window, _| window.find("row-a").bounds().center());
+    cx.simulate_mouse_down(a, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(a, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find_by_label("Open a").is_some(), "the row's menu opens");
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.find_all_by_role(gpui_kit::Role::Menu).is_empty(),
+            "Escape closes it"
+        );
+    });
+    // A right click on the bar opens no row's menu behind it.
     for at in [start, gap] {
         cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
         cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());

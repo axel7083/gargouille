@@ -105,6 +105,46 @@ fn items_read_again_are_the_stored_ones_newest_first_once_each() {
     assert_eq!(read(&script), [(3, None), (2, None), (1, None)]);
 }
 
+/// Items stored as read through `connection`, numbered from `first`, the newest last.
+fn store_through(engine: &Engine, connection: &'static str, numbers: std::ops::RangeInclusive<u64>) {
+    block_on(engine.spawn(move |shared| {
+        Box::pin(async move {
+            let ((), _) = shared
+                .store(move |store| {
+                    store.write(|w| {
+                        for number in numbers {
+                            let mut item =
+                                entry(number, Reason::Author, Timestamp(i64::try_from(number).unwrap())).item;
+                            item.connection = connection.into();
+                            w.put_item(&item)?;
+                        }
+                        Ok(())
+                    })
+                })
+                .await?;
+            Ok(())
+        })
+    }))
+    .unwrap();
+}
+
+/// A connection that cannot be read takes none of the others' turn: [`crate::items::MAX`] is
+/// counted per connection, among those read.
+#[test]
+fn a_connection_not_read_leaves_the_others_their_items_and_each_reads_its_newest_few() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let engine = start_idle(&dir, &script);
+    block_on(engine.sync_once()).unwrap();
+    store_through(&engine, "fake", 1..=25);
+    store_through(&engine, "gone", 101..=130);
+
+    block_on(engine.refresh_items((1..=25).chain(101..=130).map(key).collect())).unwrap();
+
+    let read: Vec<u64> = read(&script).into_iter().map(|(number, _)| number).collect();
+    assert_eq!(read, (6..=25).rev().collect::<Vec<_>>());
+}
+
 #[test]
 fn a_quota_spent_stops_its_connections_reads_until_it_resets() {
     let dir = TempDir::new();

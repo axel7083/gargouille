@@ -281,6 +281,42 @@ fn a_done_item_comes_back_when_its_source_changes_it() {
     assert!(!store.read(|r| r.user_state(&key(1))).unwrap().is_done(Timestamp(100)));
 }
 
+/// A read of the item alone may give an older update time than its feed did (a GitHub
+/// notification newer than its subject): the stored version never goes back, so its details stay
+/// current and a done item stays done (#930).
+#[test]
+fn an_items_stored_version_never_goes_back() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| w.put_feed("notifications", "github", &[entry(item(1, 200), Reason::Mention)], true))
+        .unwrap();
+
+    let ((), same) = store
+        .write(|w| w.put_item_read(&item(1, 150), Some("\"e1\""), Timestamp(5)))
+        .unwrap();
+    assert!(same.changes.is_empty(), "only an older update time: nothing changed");
+    let stored = store.read(|r| r.item(&key(1))).unwrap().unwrap();
+    assert_eq!(stored.updated_at, Timestamp(200));
+
+    let mut merged = item(1, 150);
+    merged.state = ItemState::Merged;
+    let ((), moved) = store.write(|w| w.put_item(&merged)).unwrap();
+    assert!(moved.changes.iter().any(|change| change.entity == Entity::Item));
+    let stored = store.read(|r| r.item(&key(1))).unwrap().unwrap();
+    assert_eq!(
+        (stored.state, stored.updated_at),
+        (ItemState::Merged, Timestamp(200)),
+        "its fields move, its version stays"
+    );
+
+    store.write(|w| w.mark_done(&key(1), Timestamp(300))).unwrap();
+    store
+        .write(|w| w.put_feed("notifications", "github", &[entry(item(1, 200), Reason::Mention)], true))
+        .unwrap();
+    assert!(store.read(|r| r.user_state(&key(1))).unwrap().is_done(Timestamp(200)));
+}
+
 #[test]
 fn the_users_verdict_is_kept_and_can_be_cleared() {
     let dir = TempDir::new();

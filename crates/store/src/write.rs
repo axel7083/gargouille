@@ -174,7 +174,10 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// Stores an item from a source (feeds call it; lookups too).
+    /// Stores an item from a source (feeds call it; lookups too). Its stored version
+    /// (`updated_at`) never goes back: one source may say an older time than another said
+    /// (a GitHub notification newer than its subject, read on its own later), and the details
+    /// read at a version and the "done" kept for one stay true until the item really changes.
     ///
     /// # Errors
     ///
@@ -192,11 +195,11 @@ impl<'a> Writer<'a> {
                                 author_is_bot, created_at, updated_at, ext, rev, author_avatar)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
              ON CONFLICT (key) DO UPDATE SET connection = ?4, item_type = ?5, title = ?8, state = ?9, url = ?10,
-               author = ?11, author_is_bot = ?12, created_at = ?13, updated_at = ?14, ext = ?15, rev = ?16,
-               author_avatar = ?17
+               author = ?11, author_is_bot = ?12, created_at = ?13, updated_at = MAX(items.updated_at, ?14),
+               ext = ?15, rev = ?16, author_avatar = ?17
              WHERE (items.connection, items.item_type, items.title, items.state, items.url, items.author,
                     items.author_is_bot, items.created_at, items.updated_at, items.ext, items.author_avatar)
-                IS NOT (?4, ?5, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?17)",
+                IS NOT (?4, ?5, ?8, ?9, ?10, ?11, ?12, ?13, MAX(items.updated_at, ?14), ?15, ?17)",
             params![
                 key,
                 item.key.kind(),

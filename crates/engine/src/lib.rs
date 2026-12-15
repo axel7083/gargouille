@@ -1036,7 +1036,7 @@ impl Engine {
 
     /// Reads `keys` again from their sources, conditionally on what each one's previous read
     /// gave ([`Connector::item`]): the stored ones only, each once, the newest first, a few at
-    /// most; connections whose quota is spent or low are left alone. What changed is stored and
+    /// most of each connection; connections whose quota is spent or low are left alone. What changed is stored and
     /// published. A session's linked items are read so when its turn ends.
     pub fn refresh_items(&self, keys: Vec<ItemKey>) -> Handle<()> {
         self.spawn(move |shared| {

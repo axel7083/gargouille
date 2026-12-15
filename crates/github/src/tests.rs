@@ -2601,20 +2601,65 @@ fn a_pull_request_read_again_gives_its_item_and_etag_when_changed() {
 #[test]
 fn an_issue_read_again_is_asked_of_the_issues_endpoint_with_its_etag() {
     let (connector, read, _) = connector();
+    let key = ItemKey::issue("github", "github.com", "acme/widget", 7);
+    read.on(Method::Get, "/repos/acme/widget/issues/7", status(304));
+
+    let fetched = block_on(connector.item(&key, Some(&Validator("W/\"i1\"".to_owned())))).unwrap();
+
+    assert_eq!(fetched, Fetched::Unchanged);
+    assert_eq!(read.sent()[0].etag.as_deref(), Some("W/\"i1\""));
+
     read.on(
         Method::Get,
         "/repos/acme/widget/issues/7",
         ok(fixture!("issue-7.json"), &[("etag", "W/\"i2\"")]),
     );
-    let key = ItemKey::issue("github", "github.com", "acme/widget", 7);
+    let Fetched::Fresh { value, validator } =
+        block_on(connector.item(&key, Some(&Validator("W/\"i1\"".to_owned())))).unwrap()
+    else {
+        panic!("a 200 is a fresh item");
+    };
+    assert_eq!((value.key, value.state), (key, ItemState::Closed));
+    assert_eq!(validator, Some(Validator("W/\"i2\"".to_owned())));
+}
 
-    let Fetched::Fresh { value, validator } = block_on(connector.item(&key, None)).unwrap() else {
+/// The issue endpoint's `ETag` says nothing of the pull request's: an issue number that is a pull
+/// request's is read from `/pulls` unconditionally, and the item is the pull request.
+#[test]
+fn an_issue_number_read_again_that_is_a_pull_request_reads_the_pull_unconditionally() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/issues/12",
+        ok(fixture!("issue-12-is-a-pull.json"), &[("etag", "\"i12\"")]),
+    )
+    .on(
+        Method::Get,
+        "/repos/acme/widget/pulls/12",
+        ok(fixture!("pull-12.json"), &[("etag", "\"p12\"")]),
+    );
+    let key = ItemKey::issue("github", "github.com", "acme/widget", 12);
+
+    let Fetched::Fresh { value, validator } =
+        block_on(connector.item(&key, Some(&Validator("\"i0\"".to_owned())))).unwrap()
+    else {
         panic!("a 200 is a fresh item");
     };
 
-    assert_eq!((value.key, value.state), (key, ItemState::Closed));
-    assert_eq!(validator, Some(Validator("W/\"i2\"".to_owned())));
-    assert_eq!(read.sent()[0].etag, None, "nothing to be conditional on");
+    assert_eq!(value.key, pull(12));
+    assert_eq!(validator, Some(Validator("\"p12\"".to_owned())));
+    let sent: Vec<_> = read
+        .sent()
+        .into_iter()
+        .map(|request| (request.path, request.etag))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            ("/repos/acme/widget/issues/12".to_owned(), Some("\"i0\"".to_owned())),
+            ("/repos/acme/widget/pulls/12".to_owned(), None),
+        ]
+    );
 }
 
 #[test]

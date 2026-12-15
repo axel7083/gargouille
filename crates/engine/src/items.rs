@@ -4,11 +4,11 @@
 //! Each read gives the source the validator the previous one stored ([`Connector::item`]): an
 //! unchanged item costs one conditional request (none of GitHub's quota) and writes only when it
 //! was confirmed. A changed one is stored and published; its details, read at its previous update
-//! time, are stale from then on. Only stored items are read, each once, [`MAX`] at most, the
-//! newest first; one connection's one after another (the connections at the same time). A
-//! connection whose quota is spent or low is left alone, as the background details reads leave it
-//! ([`details::may_read`]); one that runs out of quota pauses them both, and one that cannot be
-//! reached or refuses the token ends its batch.
+//! time, are stale from then on. Only stored items are read, each once, the newest first, [`MAX`]
+//! at most of each connection read; one connection's one after another (the connections at the
+//! same time). A connection whose quota is spent or low is left alone, as the background details
+//! reads leave it ([`details::may_read`]); one that runs out of quota pauses them both, and one
+//! that cannot be reached or refuses the token ends its batch.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -23,7 +23,7 @@ use crate::{Error, Result, Shared, details};
 /// An item to read again, with the validator its previous read gave.
 type ToRead = (Item, Option<Validator>);
 
-/// Items read again at once, at most.
+/// Items of one connection read again at once, at most.
 pub(crate) const MAX: usize = details::MAX_PER_ROUND;
 
 /// Session `key`'s turn ended: the items linked to it (the ones it was started about included)
@@ -49,7 +49,7 @@ pub(crate) fn turn_ended(shared: &Arc<Shared>, key: SessionKey) {
 
 /// Reads `keys` again from their sources, conditionally: see the module's documentation.
 pub(crate) async fn refresh(shared: &Shared, keys: Vec<ItemKey>) {
-    if crate::ready(shared).await.is_err() {
+    if keys.is_empty() || crate::ready(shared).await.is_err() {
         return;
     }
     let now = Instant::now();
@@ -67,7 +67,9 @@ pub(crate) async fn refresh(shared: &Shared, keys: Vec<ItemKey>) {
             .iter_mut()
             .find(|(_, items)| items[0].0.connection == item.connection)
         {
-            items.push((item, validator));
+            if items.len() < MAX {
+                items.push((item, validator));
+            }
             continue;
         }
         if skipped.contains(&item.connection) {
@@ -94,7 +96,7 @@ pub(crate) async fn refresh(shared: &Shared, keys: Vec<ItemKey>) {
     .await;
 }
 
-/// The stored ones of `keys`, each once with its validator, [`MAX`] at most, the newest first.
+/// The stored ones of `keys`, each once with its validator, the newest first.
 fn stored(r: &gargouille_store::Reader<'_>, keys: Vec<ItemKey>) -> gargouille_store::Result<Vec<ToRead>> {
     let mut seen = HashSet::new();
     let mut stored = Vec::new();
@@ -107,7 +109,6 @@ fn stored(r: &gargouille_store::Reader<'_>, keys: Vec<ItemKey>) -> gargouille_st
         }
     }
     stored.sort_by_key(|(item, _)| std::cmp::Reverse(item.updated_at));
-    stored.truncate(MAX);
     Ok(stored)
 }
 

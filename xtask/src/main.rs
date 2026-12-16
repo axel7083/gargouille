@@ -12,6 +12,8 @@
 //! - `flatpak`: the Flatpak, built, linted, installed for the user and run (Linux).
 //! - `flatpak-repo <command>`: the release workflow's steps for the signed Flatpak repository:
 //!   pull the published one, add and sign a build, bundle it, verify it, write the site's files.
+//! - `install [--uninstall]`: a native build on a developer's Linux desktop: the release binary in
+//!   `~/.local/bin`, the desktop entry and the icon under the XDG data directory (docs/packaging.md).
 //! - `package [--profile P] [--features F] [--formats F]`: the app's package for this OS (macOS,
 //!   Windows).
 //! - `smoke [cargo build arguments | --packaged [--profile P] [--features F]]`: the app prints its
@@ -31,6 +33,7 @@
 
 mod flatpak;
 mod flatpak_repo;
+mod install;
 mod package;
 mod record_agent;
 mod release;
@@ -60,6 +63,7 @@ commands:
   visual [--container] [--shard k/n] [cargo test arguments] | visual --prune
   flatpak
   flatpak-repo pull | add | bundle | verify | site …
+  install [--uninstall]
   package [--profile P] [--features F] [--formats F]
   smoke [cargo build arguments | --packaged [--profile P] [--features F]]
   update-e2e
@@ -83,6 +87,7 @@ fn main() -> ExitCode {
         ["visual", cargo_args @ ..] => visual::visual(cargo_args),
         ["flatpak"] => flatpak::flatpak(),
         ["flatpak-repo", args @ ..] => flatpak_repo::flatpak_repo(args),
+        ["install", args @ ..] => install::install(args),
         ["package", args @ ..] => package::Build::parse(args)
             .and_then(|build| package::package(&build))
             .map(drop),

@@ -200,15 +200,7 @@ fn details_not_read_yet_are_read_before_they_are_given() {
 #[test]
 fn the_items_context_holds_no_more_than_its_cap() {
     let dir = TempDir::new();
-    let long = "a long line of the description. ".repeat(4_000);
-    let details = vec![
-        Section::Description(long.clone()),
-        Section::Discussion(Discussion {
-            comments: (1..=30).map(|n| comment(n, &long)).collect(),
-            total: Some(30),
-        }),
-    ];
-    let (engine, _) = engine(&dir, &["--embedded-context"], Some(details), None);
+    let (engine, _) = engine(&dir, &["--embedded-context"], Some(long_details()), None);
     let session = start(&engine, &dir);
 
     let context = block_on(engine.item_context(session, vec![key(1), key(2)])).unwrap();
@@ -470,18 +462,25 @@ fn review_comments_start_a_session_as_its_first_message() {
     block_on(engine.close_session(session)).unwrap();
 }
 
+/// Details long enough to hit every per-section and per-item cap (a description over 8 KiB and
+/// more than 10 comments over 2 KiB each, ~29 KiB rendered per item), without ballooning into
+/// megabytes of JSON and FTS5 indexing that can exceed `DETAILS_WAIT` on slower CI runners (#865).
+fn long_details() -> Vec<Section> {
+    let description = "a long line of the description. ".repeat(320);
+    let comment_body = "a long line of the description. ".repeat(80);
+    vec![
+        Section::Description(description),
+        Section::Discussion(Discussion {
+            comments: (1..=12).map(|n| comment(n, &comment_body)).collect(),
+            total: Some(12),
+        }),
+    ]
+}
+
 /// An engine whose source has items `numbers`, each with a long description and discussion,
 /// and the fake agent taking embedded context, recording its prompts in the returned file.
 fn engine_of_long_items(dir: &TempDir, numbers: &[u64]) -> (Engine, Arc<Script>, std::path::PathBuf) {
-    let long = "a long line of the description. ".repeat(4_000);
-    let details = vec![
-        Section::Description(long.clone()),
-        Section::Discussion(Discussion {
-            comments: (1..=30).map(|n| comment(n, &long)).collect(),
-            total: Some(30),
-        }),
-    ];
-    engine_of_items(dir, numbers, details)
+    engine_of_items(dir, numbers, long_details())
 }
 
 /// An engine whose source has items `numbers`, each with `details`, and the fake agent taking

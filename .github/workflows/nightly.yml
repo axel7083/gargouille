@@ -1,7 +1,7 @@
 # What is too slow to wait for on every pull request, run on main every night and on demand:
 # Windows and macOS, the packaged apps, the update end-to-end test, the Flatpak, cargo-deny and
 # the link check. A failure opens (or comments on) one issue labelled `nightly-failure`.
-# ci.yml keeps the fast Linux checks. docs/testing.md
+# ci.yml keeps the fast Linux checks. docs/testing/levels.md
 name: Nightly
 
 on:

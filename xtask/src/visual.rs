@@ -1,5 +1,5 @@
 //! `cargo xtask visual` and `cargo xtask bless`: golden images of the component stories
-//! (docs/testing.md).
+//! (docs/testing/visual.md).
 
 use std::fs;
 use std::path::{Path, PathBuf};

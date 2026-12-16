@@ -9,6 +9,7 @@ use std::process::Command;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use cargo_metadata::MetadataCommand;
+use etcetera::BaseStrategy as _;
 
 use crate::flatpak::APP_ID;
 
@@ -29,13 +30,8 @@ struct Paths {
 }
 
 impl Paths {
-    /// From `XDG_DATA_HOME` (when absolute, as the specification says) or `<home>/.local/share`;
-    /// the binary is in `<home>/.local/bin`.
-    fn new(home: &Path, xdg_data_home: Option<&Path>) -> Self {
-        let data = match xdg_data_home {
-            Some(dir) if dir.is_absolute() => dir.to_path_buf(),
-            _ => home.join(".local/share"),
-        };
+    /// Under `data` (the XDG data directory); the binary is in `<home>/.local/bin`.
+    fn new(home: &Path, data: &Path) -> Self {
         let desktop_dir = data.join("applications");
         let icons_dir = data.join("icons/hicolor");
         Self {
@@ -47,17 +43,11 @@ impl Paths {
         }
     }
 
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "the XDG base directories are the platform's contract, not app configuration"
-    )]
+    /// The user's home and XDG data directory, as `etcetera` finds them (`XDG_DATA_HOME`,
+    /// else `~/.local/share`), like the app does.
     fn from_environment() -> Result<Self> {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .filter(|home| home.is_absolute())
-            .context("HOME is not set to an absolute path")?;
-        let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
-        Ok(Self::new(&home, data.as_deref()))
+        let strategy = etcetera::choose_base_strategy().context("cannot find the home directory")?;
+        Ok(Self::new(strategy.home_dir(), &strategy.data_dir()))
     }
 
     fn files(&self) -> [&Path; 3] {
@@ -108,14 +98,18 @@ fn install_files(paths: &Paths, root: &Path, built: &Path) -> Result<()> {
     for path in paths.files() {
         create_parent(path)?;
     }
-    // Remove first: replacing a running binary in place fails ("text file busy"), unlinking works.
-    match fs::remove_file(&paths.binary) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            return Err(error).with_context(|| format!("replacing {}", paths.binary.display()));
-        }
-        _ => {}
+    // Copied beside, then renamed over: a failed copy keeps the old binary, and replacing a
+    // running one works (unlike writing into it).
+    let staged = paths.binary.with_file_name(format!(".{BINARY}.new"));
+    let swap = fs::copy(built, &staged)
+        .with_context(|| format!("copying {}", built.display()))
+        .and_then(|_| {
+            fs::rename(&staged, &paths.binary).with_context(|| format!("replacing {}", paths.binary.display()))
+        });
+    if let Err(error) = swap {
+        let _ = fs::remove_file(&staged);
+        return Err(error);
     }
-    fs::copy(built, &paths.binary).with_context(|| format!("copying {}", built.display()))?;
     fs::write(&paths.desktop, entry).with_context(|| format!("writing {}", paths.desktop.display()))?;
     fs::copy(root.join(ICON), &paths.icon).with_context(|| format!("copying {ICON}"))?;
     for path in paths.files() {
@@ -161,25 +155,37 @@ fn with_exec(entry: &str, binary: &Path) -> Result<String> {
     Ok(lines.join("\n") + "\n")
 }
 
-/// An `Exec` argument: quoted with `"` when it holds a character the specification reserves,
-/// with `"`, `` ` ``, `$` and `\` escaped (and `%` doubled).
+/// An `Exec` argument, in two passes as the Desktop Entry specification reads it back: `Exec`'s
+/// quoting (in double quotes, a backslash before `"`, `` ` ``, `$` and `\`, when the argument
+/// holds a reserved character; `%` doubled), then a string value's escaping (backslash, newline,
+/// tab and carriage return).
 fn quote_exec(argument: &str) -> String {
-    const RESERVED: &str = " \t\n\"'\\><~|&;$*?#()`";
+    const RESERVED: &str = " \t\n\r\"'\\><~|&;$*?#()`";
     let argument = argument.replace('%', "%%");
-    if !argument.chars().any(|c| RESERVED.contains(c)) {
-        return argument;
-    }
-    let mut quoted = String::from("\"");
-    for c in argument.chars() {
-        if "\"`$\\".contains(c) {
-            quoted.push('\\');
-            // The desktop file's own string escaping doubles the backslash again.
-            quoted.push('\\');
+    let mut exec = String::new();
+    if argument.chars().any(|c| RESERVED.contains(c)) {
+        exec.push('"');
+        for c in argument.chars() {
+            if "\"`$\\".contains(c) {
+                exec.push('\\');
+            }
+            exec.push(c);
         }
-        quoted.push(c);
+        exec.push('"');
+    } else {
+        exec = argument;
     }
-    quoted.push('"');
-    quoted
+    let mut value = String::with_capacity(exec.len());
+    for c in exec.chars() {
+        match c {
+            '\\' => value.push_str("\\\\"),
+            '\n' => value.push_str("\\n"),
+            '\t' => value.push_str("\\t"),
+            '\r' => value.push_str("\\r"),
+            c => value.push(c),
+        }
+    }
+    value
 }
 
 /// Refreshes the desktop and icon caches with the tools that exist; their failure never fails
@@ -187,7 +193,11 @@ fn quote_exec(argument: &str) -> String {
 fn refresh_caches(paths: &Paths) {
     let tools: [(&str, &Path, &[&str]); 2] = [
         ("update-desktop-database", &paths.desktop_dir, &[]),
-        ("gtk-update-icon-cache", &paths.icons_dir, &["--force", "--quiet"]),
+        (
+            "gtk-update-icon-cache",
+            &paths.icons_dir,
+            &["--force", "--quiet", "--ignore-theme-index"],
+        ),
     ];
     for (tool, directory, flags) in tools {
         if !directory.is_dir() {
@@ -196,7 +206,8 @@ fn refresh_caches(paths: &Paths) {
         match Command::new(tool).args(flags).arg(directory).status() {
             Ok(status) if status.success() => println!("refreshed with {tool}"),
             Ok(status) => println!("{tool} failed ({status}), skipped"),
-            Err(_) => println!("{tool} not found, skipped"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => println!("{tool} not found, skipped"),
+            Err(error) => println!("{tool} could not start ({error}), skipped"),
         }
     }
 }
@@ -224,8 +235,8 @@ mod tests {
     }
 
     #[test]
-    fn the_data_directory_defaults_to_local_share() {
-        let paths = Paths::new(Path::new("/home/me"), None);
+    fn the_files_go_under_the_data_directory() {
+        let paths = Paths::new(Path::new("/home/me"), Path::new("/home/me/.local/share"));
         assert_eq!(paths.binary, Path::new("/home/me/.local/bin/gargouille"));
         assert_eq!(
             paths.desktop,
@@ -238,20 +249,14 @@ mod tests {
     }
 
     #[test]
-    fn xdg_data_home_moves_the_data_but_not_the_binary() {
-        let paths = Paths::new(Path::new("/home/me"), Some(Path::new("/data")));
+    fn another_data_directory_moves_the_data_but_not_the_binary() {
+        let paths = Paths::new(Path::new("/home/me"), Path::new("/data"));
         assert_eq!(paths.binary, Path::new("/home/me/.local/bin/gargouille"));
         assert_eq!(
             paths.desktop,
             Path::new("/data/applications/dev.gargouille.Gargouille.desktop")
         );
         assert!(paths.icon.starts_with("/data/icons/hicolor/512x512/apps"));
-    }
-
-    #[test]
-    fn a_relative_xdg_data_home_is_ignored() {
-        let paths = Paths::new(Path::new("/home/me"), Some(Path::new("data")));
-        assert!(paths.desktop.starts_with("/home/me/.local/share/applications"));
     }
 
     #[test]
@@ -268,6 +273,38 @@ mod tests {
     fn exec_with_a_space_is_quoted() {
         let out = with_exec("Exec=gargouille\n", Path::new("/home/me x/bin/gargouille")).unwrap();
         assert_eq!(out, "Exec=\"/home/me x/bin/gargouille\"\n");
+    }
+
+    #[test]
+    fn exec_escapes_in_two_passes() {
+        let exec = |path: &str| with_exec("Exec=x\n", Path::new(path)).unwrap();
+        // Exec's quoting (`\\` before `\`), then the string's escaping (each backslash doubled).
+        assert_eq!(exec("/a\\b"), "Exec=\"/a\\\\\\\\b\"\n");
+        assert_eq!(exec("/a\"b"), "Exec=\"/a\\\\\"b\"\n");
+        assert_eq!(exec("/a$b"), "Exec=\"/a\\\\$b\"\n");
+        assert_eq!(exec("/a`b"), "Exec=\"/a\\\\`b\"\n");
+        assert_eq!(exec("/a%b"), "Exec=/a%%b\n");
+        // Never a raw control character: the entry stays one line per key.
+        assert_eq!(exec("/a\tb"), "Exec=\"/a\\tb\"\n");
+        assert_eq!(exec("/a\nb"), "Exec=\"/a\\nb\"\n");
+        assert_eq!(exec("/a\rb"), "Exec=\"/a\\rb\"\n");
+    }
+
+    #[test]
+    fn a_failed_copy_keeps_the_installed_binary() {
+        let home = TempDir::new("keep");
+        let root = TempDir::new("keep-root");
+        fs::create_dir_all(root.0.join("flatpak")).unwrap();
+        fs::create_dir_all(root.0.join("assets/icon")).unwrap();
+        fs::write(root.0.join(DESKTOP_ENTRY), "Exec=gargouille\n").unwrap();
+        fs::write(root.0.join(ICON), b"png").unwrap();
+        let paths = Paths::new(&home.0, &home.0.join(".local/share"));
+        fs::create_dir_all(paths.binary.parent().unwrap()).unwrap();
+        fs::write(&paths.binary, b"old").unwrap();
+        assert!(install_files(&paths, &root.0, &root.0.join("missing")).is_err());
+        assert_eq!(fs::read(&paths.binary).unwrap(), b"old");
+        let left: Vec<_> = fs::read_dir(paths.binary.parent().unwrap()).unwrap().collect();
+        assert_eq!(left.len(), 1, "no temporary file is left behind");
     }
 
     #[test]
@@ -294,7 +331,7 @@ mod tests {
         let built = root.0.join("gargouille");
         fs::write(&built, b"binary").unwrap();
 
-        let paths = Paths::new(&home.0, None);
+        let paths = Paths::new(&home.0, &home.0.join(".local/share"));
         install_files(&paths, &root.0, &built).unwrap();
         // Again: replaces what is there.
         install_files(&paths, &root.0, &built).unwrap();

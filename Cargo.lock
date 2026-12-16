@@ -10278,6 +10278,7 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "cargo_metadata",
+ "etcetera",
  "gargouille-agent",
  "minisign-verify",
  "regex",

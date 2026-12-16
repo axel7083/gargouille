@@ -47,6 +47,24 @@ access: a test fails if the manifest asks for either.
 installs a binary compiled beforehand. Releases ship it from [our own
 repository](#the-flatpak-repository) instead.
 
+## A native install (developers)
+
+Linux ships as a Flatpak; for a developer's own desktop, `cargo xtask install` installs a native
+build like any other app (Linux only, elsewhere it says so):
+
+```sh
+cargo xtask install              # release build, then install
+cargo xtask install --uninstall  # remove what it installed
+```
+
+It copies `target/release/gargouille` to `~/.local/bin/gargouille`, the Flatpak's desktop entry
+(`flatpak/dev.gargouille.Gargouille.desktop`, with `Exec=` set to that binary's absolute path) to
+`$XDG_DATA_HOME/applications/` and the icon to `$XDG_DATA_HOME/icons/hicolor/512x512/apps/`
+(`XDG_DATA_HOME` defaults to `~/.local/share`), then refreshes the desktop and icon caches with
+`update-desktop-database` and `gtk-update-icon-cache` when they exist, and lists what it
+installed. The app uses the same data directory and keyring as `cargo run`. There is no updater:
+run it again after pulling. `~/.local/bin` must be on `PATH` to start it from a terminal.
+
 ## The Flatpak repository
 
 Each release adds its Flatpak to an OSTree repository served by this repository's GitHub Pages

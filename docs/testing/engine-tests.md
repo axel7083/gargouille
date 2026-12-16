@@ -1,0 +1,19 @@
+# Engine tests
+
+What the engine tests check through the [fake agent](fake-agent.md): sessions, the items a session is given, the store. The engine's tests configure it in a temporary `agents.toml` and find the binary next to their own, so they need a workspace build (`cargo test --workspace`).
+
+## Sessions
+
+- Through the engine, the config options set are set again on the agent's next session, in its order, from the same store; sessions are stored with their transcript (in order, chunks grown into their message, tool calls patched, a v2 patch leaving a compaction's status and a usage's cost as they were, `null` clearing the cost) and its changes published; the system prompt goes with the session or before the first prompt, once, even across a resume; after a restart, sessions are detached and resume with the same directories and system prompt; an agent that cannot resume leaves history; sub-agents stored under their parent with their own transcript, usage and requests, the agent speaking only for its session and the children it announced (a request about another dismissed, another session's id never taken), a child cancelled only while it allows it and never prompted, closed, resumed or deleted, its activity forgotten by a close or a resume of its parent until told again, deleted with its parent; closing and deleting with and without the agent's support; the agent's sessions listed page by page and imported; every agent process started ended (its pid file, `/proc`); a prompt with an image and a link sent and stored, the image read back on demand; one the agent does not take refused, neither sent nor stored, claiming no system prompt; the system prompt before a prompt starting with an image.
+
+## What a session is given about items
+
+- What a session is given about items (`crates/engine/src/tests/context.rs`, the fake agent recording its prompts): each item's link then the item embedded when the agent advertises embedded context, only the links otherwise (an item not stored left out), the forge's text fenced (a description closing its fence defanged), the 10 most recent comments with how many came before, details not read yet read first, and when the source never answers, one wait for every item together (not one each), the items going with what is stored; an item whose page is not a clean web URL (a newline in it) not given; a session not running still given the links; every item's text within the cap; an agent's system prompt from `agents.toml` before the first prompt's text, one given at the start winning.
+- The rendering itself (`agents::context`): fields, reviews and names fenced (a name unable to end its quotes), cuts said, parts over the bound left out and said, no text for an item whose head does not fit.
+- The app: nothing else sent while the first message waits for its items, what is written meanwhile kept in the field (`crates/gargouille/tests/ui.rs`).
+
+## Store and background work
+
+- The store's tests check that a prompt's payloads are stored once per content, gone with their last block, and never read with a transcript.
+- Background work through the engine: the latest list stored per session, a tool call and a terminal cancelled through it (a sub-agent's through its tree's agent), confirmed and stored, a terminal's output read on demand, a close stopping what was listed, a wake-up's follow-up stored, an agent speaking v1 refused; the writer folding a terminal's output into one record holding no more than the store keeps, and only the latest list.
+- The store's: the list kept apart from not reported, a tool call's capabilities patched, terminals as entries patched with their output apart, only its last 256 KiB kept (one large chunk too), windows never reading it, the queries' plans, background work forgotten with a session's activity, a database at the fifth migration.

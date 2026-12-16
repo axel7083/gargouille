@@ -44,7 +44,7 @@ cargo xtask check-ui
 ```
 
 CI ([`ci.yml`](.github/workflows/ci.yml)) runs on every pull request, on Linux only, to keep it
-short: clippy and the tests with every feature, the [visual tests](docs/testing.md), the smoke
+short: clippy and the tests with every feature, the [visual tests](docs/testing/visual.md), the smoke
 test, formatting, spelling ([typos](https://github.com/crate-ci/typos)), workflow analysis
 ([zizmor](https://docs.zizmor.sh)) and rustdoc with `-D warnings`. The rest runs on `main` every
 night and on demand ([`nightly.yml`](.github/workflows/nightly.yml)): clippy and the tests on
@@ -73,7 +73,7 @@ on every change to `main` and weekly; both report in Security → Code scanning.
 Actions are official or widely maintained, and pinned by commit SHA with the version as a comment.
 Renovate bumps both.
 
-A change to a component's look updates its golden images: see [docs/testing.md](docs/testing.md).
+A change to a component's look updates its golden images: see [docs/testing/visual.md](docs/testing/visual.md).
 
 ## Rules for a change
 

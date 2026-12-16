@@ -1,5 +1,5 @@
 //! `cargo xtask smoke`: the real app starts and opens its window; with `--packaged`, the app
-//! installed from its package (docs/testing.md).
+//! installed from its package (docs/testing/levels.md).
 
 use std::io::{BufRead as _, BufReader};
 use std::path::PathBuf;

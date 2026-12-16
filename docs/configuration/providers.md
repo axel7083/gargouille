@@ -1,0 +1,84 @@
+# `providers.toml`
+
+```toml
+version = 1
+
+[[provider]]
+id = "company"                        # names its key in the keychain too
+name = "Company LiteLLM"
+url = "https://litellm.example.com"   # without /v1: given with it, it is taken off
+forms = ["openai", "anthropic"]       # what the last test found
+```
+
+A provider's key is in the system keychain (account `provider/<id>`), never in the file; a
+provider without a key (a local Ollama) is fine. Its URL is given with or without a trailing `/v1`
+(and `/`), and stored without: requests add `/v1/models`. A key goes over HTTPS only, or to this
+machine (`localhost`, `127.0.0.1`, `::1`); a provider without a key may be plain HTTP anywhere.
+
+The forms are not chosen: a test asks the provider for its models in each form, and the forms it
+answers are recorded. OpenAI's form is `GET {url}/v1/models` with `Authorization: Bearer <key>`;
+Anthropic's is the same URL with `x-api-key: <key>` and `anthropic-version: 2023-06-01`, every
+page followed. One URL may answer both with other models in each (a company LiteLLM), so the two
+are kept apart. A form the test could not ask (the provider unreachable, rate limited) stays as it
+was recorded. The models are not in the file: they are what the test answers.
+
+Keys and forms this version does not know are logged and left out. A file without a `version`
+stops the app from starting, as the other files do.
+
+## `[models]`: the model of Gargouille's own calls
+
+```toml
+[models]
+default = { provider = "company", model = "claude-haiku-5-5", form = "anthropic" }
+brief = { provider = "ollama", model = "qwen3:8b", max_tokens = 2000 }   # optional, per role
+```
+
+Gargouille calls a model for its own work: an item's `brief`, a `suggestion` of what to do, the
+`next_prompt` offered after an agent's turn. Each role takes its own model, or `default`; a role
+with neither has its calls off, and so are all of them without `[models]`: Gargouille works
+without, and agent sessions never depend on it (they reach their model by their own sign-in or
+their `provider`). An optional table of version 1: a file without it reads as before, and an older
+Gargouille leaves it out with a warning. It is in `providers.toml` rather than a file of its own
+because a model is always a provider's: the two are read and checked together (a model naming a
+provider the file does not have is logged and its calls are off, so removing a provider never stops
+the file from loading). A role whose own model is left out (an unknown provider or form) is off:
+its calls never go to `default` instead, which may be another provider (a paid one, for a role
+kept on this machine).
+
+Settings → AI providers writes `default` (its Model select, among the models each tested provider
+lists; None removes it), in place: the rest of the file stays, and the briefs and the inbox's
+sorting follow at once, without a restart. A role's own entry is only written by hand, and the page
+says when the briefs take it rather than `default`. Removing a provider in Settings removes the
+`[models]` entries naming it too (the dialog says when the briefs and suggestions go off with it),
+so that a provider added later under the same id does not take them on.
+
+With a `brief` model, the open items that need you get a brief: what it is about now, why it is
+yours, the actions worth a click (only what the item's source offers: never a comment or a review
+in your name), and where it belongs. The item's text goes to that model, with what its users wrote
+marked as data rather than instructions. An item is briefed again only when it changes, at most 4
+a round and 200 a day; without a `brief` model (nor `default`), the rules alone say why an item is
+there, and nothing is sent. With briefs, the inbox is sorted by the agent: Needs you, For your
+information, Dismissed (what a brief says needs nothing of you, and what Gargouille's rules ruled
+out: subscribed threads, bots, closed items; an (i) beside the group says how many the rules put
+there), Done; an item you move by hand stays where you put it.
+
+An entry names its `provider` (an id above) and its `model` (as the provider lists it in that
+form). `form` (`"openai"` or `"anthropic"`) says which of the provider's forms to ask in; without
+it, the first one recorded (OpenAI's when it speaks both: say `form` for a model only one form
+lists). `max_tokens` bounds an answer in Anthropic's form (4096 when not said; OpenAI's form is
+sent without one, as its compatible servers do not agree on the field). A role, a key or a form
+this version does not know is logged and left out; an entry without a provider or a model, or with
+a `max_tokens` that is not a positive number, stops the file from loading.
+
+A call asks for one JSON value matching a schema, and checks what comes back against it. In
+OpenAI's form (`POST {url}/v1/chat/completions`, a bearer key) it asks with a strict JSON schema
+(`response_format`), then in JSON mode, then with the schema in the prompt, each time the provider
+refuses the former (400, 422); in Anthropic's (`POST {url}/v1/messages`, `x-api-key`,
+`anthropic-version: 2023-06-01`), with the schema as the output format (`output_config.format`),
+then in the prompt. A 400 in that last mode is the request's own error (an unknown model, too
+long a prompt): the call fails. An answer that does not match is asked again once, with what was wrong. A rate
+limit (429), a provider failing (5xx) or out of reach is tried again (three tries, waiting 1 s then
+2 s, or what `Retry-After` asks up to 30 s); an attempt taking more than 120 s, a key refused, a
+model declining are not. Every attempt is recorded in the database with its tokens, how it ended
+and its cost, computed once from the model's price known then (none known: no cost); the key is
+never in an error nor in the database.

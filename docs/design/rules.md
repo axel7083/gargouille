@@ -1,0 +1,28 @@
+# Rules
+
+Part of the [design system](../design.md): the rules every component follows, with what enforces each.
+
+| Rule | Enforced by |
+|---|---|
+| Colours come from theme roles (`cx.theme().border`); no `px`, `rems` or raw colour outside the tokens | clippy `disallowed-methods` |
+| Sizes come from the tokens, never from numbered helpers (`p_4`, `gap_2`, `w_64`, `text_sm`, `rounded_md`) | `cargo xtask check-ui` |
+| The app uses gpui-kit's components only through `gargouille-ui` | `cargo xtask check-ui`; the app's files not moved yet are listed in `xtask/src/ui_check.rs`, exempt from this rule and the one above until they move |
+| Code is drawn in the user's code font (`code_font(cx)`, `Label::code`), never `.typography(Typography::Mono)`, which keeps the bundled family | `cargo xtask check-ui` |
+| Every component renders with an element id, an accessibility role and, when it has a name, a label: the interaction tests find elements by them | review, interaction tests |
+| Every container and control takes a caller's style (`Styled`): sizing, flex and margins land on its root, as shadcn's `class` does, without a wrapper | review |
+| What shows on hover also shows on keyboard focus, and a disabled interaction drops its role and cursor | review, interaction tests |
+| A control disabled for a reason carries it: on the control (its tooltip and description: `Composer::send_blocked`, `SessionSetting::disabled`) when what it waits for is in sight nearby (the composer's status), in its row's description (`Item::description`, a disabled `Select`) otherwise. Keeping it a tab stop while disabled waits on gpui-kit, [#723](https://github.com/axel7083/gargouille/issues/723) | review, interaction tests |
+| A control a click activates is a tab stop that Enter and Space activate, with gpui-kit's focus ring when the keyboard focused it (`keyboard::tab_stop`, `keyboard::activates`). A list is one tab stop, arrows move within (WAI-ARIA listbox pattern): a `ListBox`, the selected option highlighted while it has the keyboard | review, interaction tests |
+| Every component has stories for its variants, sizes and states; the visual tests compare each with a reviewed image, light and dark | test `every_component_has_a_story`, `cargo xtask visual` (a missing or orphan image fails) |
+| A list's scrollbar takes no room: it is drawn over its rows' end, which keep its reach (`ScrollbarWidth::Reach`) clear, so the rows reach the list's edge, the same room on both sides, and nothing moves as it shows or hides. The conversation's scrollbar is still gpui-kit's message scroller's own ([#815](https://github.com/axel7083/gargouille/issues/815)) | tests `rows_reach_the_lists_edge_whether_it_scrolls_or_not`, `a_rows_last_column_is_clear_of_where_the_scrollbar_is_caught`, `a_rows_shortcut_is_clear_of_where_the_scrollbar_is_caught`; stories `list-box-scrollbar*` |
+| Components know no source by name: a source is data (`SourceIdentity`) given by its crate, so a new source needs no change here | review |
+| Every string a user sees comes from `locales/ui.yml` | interaction test `every_label_comes_from_the_translations` |
+| An item's kind and state become a picture in one place: `ItemIcon`; its state becomes a word in one place: `StateTag` | review |
+| A component showing an item takes its key and reads its entity from the `ItemDirectory` (`live::snapshot`) while it draws, so a change of the item redraws every view showing it and no other; items found in text come from the one `ReferenceResolver` | review, test `live` |
+| Every Markdown is a `Markdown`, so a reference reads the same in a conversation, a description and a comment | review |
+| Every hover is a `HoverCard`, and an item's is its `ItemCard` | review |
+| A part of a conversation that folds (`Trace`, `TraceLine`) keeps its own state from `default_open`, so a long conversation needs no state of its owner's | interaction test `turns` |
+| A component's words come from its owner (a `…Labels` struct, counts as functions so each language says them its own way); the kit holds no sentence of its own | review |
+| What opens (a popover, a menu, a dialog, a hanging list) gives the focus back when it closes, by a key, a click or a choice: to what had it when it opened, or, when a choice removed that or opened something else, to what its owner names (`SearchListState::dismiss_to`, `AlertDialog::after_confirm_focus`) | kit window tests |
+| A platform's difference is the kit's: the app opens and draws a window the same way everywhere, with no `cfg` of its own for how it looks (`TitleBar::window_options`, `TitleBarMode::for_window`), and the stories can draw every platform's look on Linux. | review, `title-bar-*` stories |
+| What stands in for something gpui or gpui-kit lacks (a copied metric, a footer drawn again, a state inferred from the focus) has a local issue, linked from its code, saying what to remove once they have it ([#770](https://github.com/axel7083/gargouille/issues/770), [#773](https://github.com/axel7083/gargouille/issues/773), [#788](https://github.com/axel7083/gargouille/issues/788)). Before an upstream issue is drafted, gpui's own repository ([zed-industries/gpui](https://github.com/zed-industries/gpui)) is checked for a fix | review |

@@ -27,7 +27,7 @@
 //!   and the Flatpak's metainfo `<releases>` (docs/releasing.md).
 //! - `record-agent --out <file> --scenario <name> [--folder <dir>] [--resume <id>] -- <agent
 //!   command>`: a session with an agent (new, or resumed), driven from the terminal and recorded
-//!   for the replay in tests (docs/testing.md).
+//!   for the replay in tests (docs/testing/agent-recordings.md).
 
 mod flatpak;
 mod flatpak_repo;

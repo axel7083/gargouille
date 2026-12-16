@@ -1,5 +1,5 @@
 //! `cargo xtask record-agent`: a session with a real agent, recorded for the replay in tests
-//! (docs/testing.md). Run by hand, with the developer's own login; never in CI.
+//! (docs/testing/agent-recordings.md). Run by hand, with the developer's own login; never in CI.
 
 use std::path::PathBuf;
 

@@ -1,0 +1,53 @@
+# Items, images and people shown in text
+
+Read this to work on live item chips and references in text, Markdown images, or `@` mentions. Views see them through the [bridge](bridge.md).
+
+- **Items shown in text are live** (`state::LiveItems`, behind `gargouille-ui`'s `live::Directory`
+  and `live::References`, set when the engine starts and taken away with it): the bridge makes
+  one `Entity<ItemSnapshot>` per item of the inbox's rows and replaces a changed one's snapshot
+  in the update the rows change in, so a pull request merged changes in its inbox row, a chip in
+  a conversation and an `@` suggestion in the same frame. Components look entities up while they
+  draw and never make one: an item the inbox does not hold stays text, and shows once the bridge
+  learns it. Opening one opens its tab; its menu is the inbox row's (Open, Mark done or not, through
+  the engine); an `@` suggests the items whose reference or title holds what is typed, as the
+  inbox groups them, 20 at most. References are found on one context (`Engine::reference_context`:
+  the connections' hosts, the containers of the items known) read on the engine's threads, again
+  only in a batch that touched items, feeds or connections; a GitHub `#12` is the candidate
+  Gargouille knows. Every reference the app writes (an inbox row, a tab, a chip, an `@`
+  suggestion put in the composer, a linked item, a session's title) is written by its source
+  (`Engine::reference`), never in a notation of the app's own, so it reads back as the same
+  item. The resolver's revision changes when the context or the items known change (every
+  window is drawn again, so texts are marked again), and comes from one counter, so an engine
+  started again (a connection added) never repeats one.
+
+- **Images in text are read by the engine, decoded by the app** (#908, #942).
+  `Engine::image(url, home, asked)` reads an image a Markdown names in the background. One
+  policy decides what is read unasked (`images::reads_unasked`): a forge attachment (GitHub's
+  `user-attachments`, a GitLab upload) is, through the connection whose attachment it is,
+  with its token on its own host only (each source kind knows its attachments' URLs,
+  normalised, `Connector::attachment`; the engine knows no forge URL); any other only once
+  the user activates it (`ImageOutcome::AskFirst` until then: agents' and people's text never
+  makes the app send a request where its author chooses), through the one shared client
+  without credentials (`Http::anywhere`: public addresses only, names resolved too, redirects
+  included). HTTPS, 10 MB, PNG/JPEG/GIF/WebP by their bytes, never SVG; kept in memory and in
+  the cache directory (`images`), bounded, an attachment under its connection (gone with it at
+  the next start), another image for a day; a failure not asked again for five minutes. The
+  app's loader (`images`) decodes it off the UI thread within a budget (every frame counted)
+  and keeps it decoded, bounded, never letting go of an image drawn since the last one came.
+
+- **People to mention** (what follows an `@` in a comment): `Engine::people(item, text)` asks
+  `Connector::people` through the first connection of the item's kind and host that may be
+  asked, never stored. Asked as the user types: one at a time per connection, never taking an
+  item read's slot; a call whose handle is dropped (a text typed past) stops, never asked if it
+  was still waiting its turn. A rate limit met passes the connection's people searches by
+  (`Asking::People`, apart from a search's: GitHub answers it through GraphQL). GitHub asks one
+  GraphQL request, the repository's `mentionableUsers` then a `type:user` search (an error on
+  the repository alone keeps the users); GitLab the project's `members/all` and `/users?search=`
+  together (the members alone when the instance keeps its users to admins), bots left out; Jira
+  who can be assigned the ticket and `/user/search` together (`query` on Cloud, `username` on
+  Server). Each person once, the item's own people first, with the text that mentions them in a
+  comment (`Person::mention`: `@login`, Jira's `[~accountid:…]` turned into a mention node in
+  Cloud's document, `[~name]` on Server). The item panel's comment editor asks it once the user
+  pauses after an `@` (250 ms), a searching row under the people already seen, who are mentioned
+  as their kind says (`SourceKind::person`, `Engine::known_person`: `@login` on GitHub and
+  GitLab; none on Jira, whose discussions name people by display name).

@@ -1,0 +1,13 @@
+# LLM providers and briefs (the pure crates)
+
+Read this to work on `gargouille-llm` (provider tests and model calls) or `gargouille-brief` (rules, prompt, guard). The engine's use of them: [briefs and model calls](engine-briefs.md).
+
+## `gargouille-llm`
+
+- LLM providers: [`providers.toml`](../configuration.md#providerstoml) (`ProvidersConfig`; read, and edited in place by `ProvidersFile`: comments, order and unknown keys kept), a provider's base URL stored without `/v1` (`normalize_url`), its key's keychain account (`account`: `provider/<id>`; `ApiKey` never prints), and a test per API form (`probe`, `ApiForm`): OpenAI's (`GET /v1/models`, a bearer key) and Anthropic's (`x-api-key`, `anthropic-version`, every page), each its own result and models (`ProviderTest`, `FormTest`), through `gargouille-source`'s `Transport` (`Connect`: `HttpConnect` in the app, recorded answers in tests).
+- Model calls (`complete`, `Call`): a prompt (`Prompt`) to a model in either form, for one JSON value matching a schema (`Schema`), checked here (`validate`: the subset structured outputs take) whatever the provider promises: OpenAI's `POST /v1/chat/completions` with a strict `json_schema` `response_format`, then JSON mode, then the schema in the prompt; Anthropic's `POST /v1/messages` with `output_config.format`, then the schema in the prompt (`Mode`); a provider refusing a mode (400, 422) is asked in the next; an invalid answer asked again once with what was wrong; 429, 5xx and an unreachable provider tried again (3 tries, 1 s then 2 s, or a `Retry-After` up to 30 s); a timeout per attempt (the engine's timer, `Clock`), a refused key, a model's refusal not; every attempt told (`Attempt`, `Outcome`, tokens in and out) and the key never in an error (`CallError`).
+- The model of each role (`Role`: brief, suggestion, next prompt) is `providers.toml`'s `[models]` (`Models`, `ModelChoice`), with a default.
+
+## `gargouille-brief`
+
+- Briefs, without I/O (#30 §10): `rules` (deterministic, from the source's data: a review asked of the user, their approval reset by a push, changes asked on their change, failed checks, conflicts, their change ready to merge, waiting on its reviewers; each with its group and the offered actions it suggests), the model call's `prompt` (the item's text with the forge's users' words fenced as untrusted, what the rules found, the actions offered by id: never a comment or a review, nor a merge the merge box says the user cannot do) and `schema` (the action ids limited to those offered), the `guard` on its answer (the schema checked again, texts made plain and cut, ids mapped back to the offered actions, at most 3, one primary), the `fingerprint` of what a brief is asked from, and what the user does with one (`Outcome`).

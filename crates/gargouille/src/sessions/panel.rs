@@ -782,12 +782,12 @@ impl SessionPanel {
         cx.notify();
     }
 
-    /// Sends what the user wrote in the composer, `prompt`, with what they attached: on the
-    /// session's start, with the items its agent reads ([`SessionPanel::reads`], and those the
-    /// message mentions) as an item's first message gives them ([`Engine::items_prompt`]). The
-    /// composer is told it was taken (`accept`). While an attachment cannot go, Send is blocked
-    /// ([`SessionPanel::with_attachments`]); should one reach here, the message is refused, said
-    /// why, and left in the field.
+    /// Sends what the user wrote in the composer, `prompt`, with what they attached: on a
+    /// pre-drafts session's start, with the items its agent reads ([`SessionPanel::reads`], and
+    /// those the message mentions) via [`Engine::item_context`], so the message stays what the
+    /// user wrote with the item chips. The composer is told it was taken (`accept`). While an
+    /// attachment cannot go, Send is blocked ([`SessionPanel::with_attachments`]); should one
+    /// reach here, the message is refused, said why, and left in the field.
     fn send_written(
         &mut self,
         composer: &Entity<ComposerState>,
@@ -822,7 +822,7 @@ impl SessionPanel {
             self.dispatch(message, window, cx);
             return;
         }
-        let context = self.engine.items_prompt(self.model.read(cx).key(), items);
+        let context = self.engine.item_context(self.model.read(cx).key(), items);
         self.prepare(message, without_failing(context), window, cx);
     }
 

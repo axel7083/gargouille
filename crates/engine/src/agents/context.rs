@@ -14,10 +14,14 @@
 //! 32 KiB, and all the items of a prompt together [`MAX_CONTEXT_BYTES`], the first ones first:
 //! what does not fit is left out and said so, and an item with less than 1 KiB left, or whose
 //! head (what it is, and that its fenced text is data) does not fit, goes as its link alone,
-//! said in a last text naming them. Items chosen together ([`items_prompt`]) share the room
+//! said in a last text naming them. Items chosen together ([`session_context`]) share the room
 //! fairly instead: each a share of what is left, [`MAX_ITEMS_EMBEDDED`] texts at most. An
 //! item's page must be a clean web URL ([`is_web_url`]: no whitespace or control character), or
 //! the item is not given at all.
+//!
+//! A session started with a first message about items gets them from its start instead
+//! ([`session_context`]): their texts in its system prompt, shared fairly as above, and their
+//! links in the first message (its chips), which then holds nothing but what the user gave.
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -101,46 +105,80 @@ pub(crate) async fn item_context(
     session: SessionKey,
     items: Vec<ItemKey>,
 ) -> Result<Vec<PromptContent>> {
-    let mut given = give(shared, session, items, Budget::FirstFirst).await;
+    let embeds = embeds(shared, session).await;
+    let mut given = give(shared, embeds, items, Budget::FirstFirst).await;
     if let Some(note) = note(&given.left_out, &[]) {
         given.blocks.push(PromptContent::Text(note));
     }
     Ok(given.blocks)
 }
 
-/// The first prompt of a session about several `items` (chosen together, the inbox's selection):
-/// a text naming those given (as their sources write them, in order), each one's link, and its
-/// text in a fair share of the context ([`MAX_ITEMS_EMBEDDED`] texts at most: only their details
-/// are read); a last text names the items whose text was left out, and those that could not be
-/// read.
-pub(crate) async fn items_prompt(
-    shared: &Shared,
-    session: SessionKey,
-    items: Vec<ItemKey>,
-) -> Result<Vec<PromptContent>> {
-    let given = give(shared, session, items, Budget::Fair).await;
-    let intro = format!(
-        "This session is about {} items, chosen together: {}. Each one's page follows, and what \
-         its source says of it while there is room.",
-        given.references.len(),
-        given.references.join(", "),
-    );
-    let note = note(&given.left_out, &given.unreadable);
-    Ok(std::iter::once(PromptContent::Text(intro))
-        .chain(given.blocks)
-        .chain(note.map(PromptContent::Text))
-        .collect())
+/// What a session about `items` (chosen together: the inbox's selection, those its first message
+/// mentions) is given from its start, before its agent runs: the text of its system prompt (made
+/// with [`super::instructions::system_prompt`]) and the links its first message shows them as.
+pub(crate) struct SessionContext {
+    /// What the session is about: the items named, then each one's text in a fair share of the
+    /// context ([`MAX_ITEMS_EMBEDDED`] texts at most), then those left out or not read, named.
+    pub(crate) text: String,
+    /// A link to each item given, in order: the chips of the first message.
+    pub(crate) links: Vec<PromptContent>,
 }
 
-/// What `items` give session `session`'s agent, the room shared as `budget` says.
-async fn give(shared: &Shared, session: SessionKey, items: Vec<ItemKey>, budget: Budget) -> Given {
-    let embeds = match super::prompt_support(shared, session).await {
+/// What a session about `items` is given ([`SessionContext`]), read before its agent starts: no
+/// session needed. The items' texts go as Markdown in the system prompt (or, for an agent taking
+/// none, before the first prompt's text), whatever the agent takes in a prompt; only their
+/// details are read, a few at a time, [`DETAILS_WAIT`] at most for all. `None` when no item could
+/// be given or named.
+pub(crate) async fn session_context(shared: &Shared, items: Vec<ItemKey>) -> Option<SessionContext> {
+    let given = give(shared, true, items, Budget::Fair).await;
+    if given.references.is_empty() && given.unreadable.is_empty() {
+        return None;
+    }
+    let mut parts = vec!["# What this session is about".to_owned()];
+    match given.references.as_slice() {
+        [] => {}
+        [one] => parts.push(format!(
+            "This session is about {one}: the user's messages show it as a chip. What its source says \
+             of it follows."
+        )),
+        several => parts.push(format!(
+            "This session is about {} items, chosen together: {}. The user's messages show them as \
+             chips. What each one's source says of it follows, while there is room.",
+            several.len(),
+            several.join(", "),
+        )),
+    }
+    let mut links = Vec::with_capacity(given.references.len());
+    for block in given.blocks {
+        match block {
+            PromptContent::Resource {
+                body: ResourceBody::Text(item),
+                ..
+            } => parts.push(item.trim_end().to_owned()),
+            link @ PromptContent::ResourceLink { .. } => links.push(link),
+            _ => {}
+        }
+    }
+    parts.extend(note(&given.left_out, &given.unreadable));
+    Some(SessionContext {
+        text: parts.join("\n\n"),
+        links,
+    })
+}
+
+/// Whether session `session`'s agent takes embedded context: not when it does not run.
+async fn embeds(shared: &Shared, session: SessionKey) -> bool {
+    match super::prompt_support(shared, session).await {
         Ok(support) => support.embedded_context,
         Err(error) => {
             tracing::debug!(%session, "the items go as links: {error}");
             false
         }
-    };
+    }
+}
+
+/// What `items` give, their texts too when `embeds`, the room shared as `budget` says.
+async fn give(shared: &Shared, embeds: bool, items: Vec<ItemKey>, budget: Budget) -> Given {
     let mut views = Vec::new();
     let mut unreadable = Vec::new();
     for key in items {

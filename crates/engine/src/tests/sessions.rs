@@ -272,13 +272,14 @@ fn the_system_prompt_goes_with_the_session_when_the_agent_takes_one() {
     let engine = engine_in(&dir, &["--system-prompt"]);
     let key = start(&engine, &dir, with_prompt("Be brief."));
 
+    let expected = crate::agents::instructions::system_prompt(true, Some("Be brief."), None).unwrap();
     assert_eq!(
         said(&engine, key, "setup"),
-        "system prompt: Be brief.; directories: []; resumes: 0"
+        format!("system prompt: {expected}; directories: []; resumes: 0")
     );
     assert_eq!(prompts(&engine, key), ["setup", "prompts"]);
     let session = transcript(&engine, key);
-    assert_eq!(session.system_prompt.as_deref(), Some("Be brief."));
+    assert_eq!(session.system_prompt.as_deref(), Some(expected.as_str()));
     assert_eq!(session.summary.system_prompt_sent, Some(SystemPromptSent::Acp));
     block_on(engine.close_session(key)).unwrap();
 }
@@ -297,14 +298,9 @@ fn without_a_system_prompt_capability_it_goes_before_the_first_prompt_once_even_
             "system prompt: none; directories: []; resumes: 0"
         );
     }
-    assert_eq!(
-        prompts(&engine, key),
-        [
-            "Instructions for this session:\n\nBe brief.\n\n---\n\nsetup",
-            "setup",
-            "prompts"
-        ]
-    );
+    let expected = crate::agents::instructions::system_prompt(false, Some("Be brief."), None).unwrap();
+    let instructed = format!("Instructions for this session:\n\n{expected}\n\n---\n\nsetup");
+    assert_eq!(prompts(&engine, key), [instructed.as_str(), "setup", "prompts"]);
     assert_eq!(summary(&engine, key).system_prompt_sent, Some(SystemPromptSent::Prompt));
     // The transcript has the user's words only.
     let first = transcript(&engine, key).entries.into_iter().next().unwrap().entry;
@@ -318,13 +314,7 @@ fn without_a_system_prompt_capability_it_goes_before_the_first_prompt_once_even_
     );
     assert_eq!(
         prompts(&engine, key),
-        [
-            "Instructions for this session:\n\nBe brief.\n\n---\n\nsetup",
-            "setup",
-            "prompts",
-            "setup",
-            "prompts"
-        ]
+        [instructed.as_str(), "setup", "prompts", "setup", "prompts"]
     );
     block_on(engine.close_session(key)).unwrap();
 }
@@ -365,9 +355,10 @@ fn after_a_restart_sessions_are_detached_and_resume_with_their_system_prompt_and
     block_on(engine2.resume_session(key)).unwrap();
     assert_eq!(summary(&engine2, key).status, SessionStatus::Open);
     let directories = serde_json::to_string(&directories).unwrap();
+    let expected = crate::agents::instructions::system_prompt(true, Some("Be brief."), None).unwrap();
     assert_eq!(
         said(&engine2, key, "setup"),
-        format!("system prompt: Be brief.; directories: {directories}; resumes: 1")
+        format!("system prompt: {expected}; directories: {directories}; resumes: 1")
     );
     // The transcript goes on from where it was.
     assert_eq!(transcript(&engine2, key).entries.len(), before + 2);
@@ -803,8 +794,15 @@ fn a_draft_session_is_started_by_its_first_message() {
             _ => None,
         })
         .unwrap();
-    assert!(said.starts_with("hello there"), "{said}");
-    assert!(said.contains("acme/widget#7"), "the items with it: {said}");
+    assert_eq!(said, "hello there", "the transcript keeps the user's words");
+    assert!(
+        transcript
+            .system_prompt
+            .as_deref()
+            .is_some_and(|prompt| prompt.contains("acme/widget#7")),
+        "the items in the session's system prompt: {:?}",
+        transcript.system_prompt
+    );
 }
 
 /// A session its first message starts is not listed until its starter keeps it: nothing acts

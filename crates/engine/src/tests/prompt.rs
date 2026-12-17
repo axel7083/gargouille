@@ -156,10 +156,7 @@ fn a_prompt_the_agent_does_not_take_is_refused_unsent_unstored_and_marks_no_syst
     assert_eq!(summary.system_prompt_sent, None);
     // The system prompt goes with the first prompt sent; the refused one never arrived.
     block_on(engine.prompt_text(key, "hello".into())).unwrap();
-    assert_eq!(
-        prompts(&engine, key),
-        ["Instructions for this session:\n\nBe brief.\n\n---\n\nhello", "prompts"]
-    );
+    assert_eq!(prompts(&engine, key), [instructed("hello"), "prompts".to_owned()]);
     block_on(engine.close_session(key)).unwrap();
 }
 
@@ -173,9 +170,13 @@ fn the_system_prompt_goes_before_a_prompt_starting_with_an_image() {
 
     // The instructions are a block of their own, before the image (the fake agent says a
     // prompt's text blocks one after the other); the next prompt goes without them.
+    let expected = crate::agents::instructions::system_prompt(false, Some("Be brief."), None).unwrap();
     assert_eq!(
         prompts(&engine, key),
-        ["Instructions for this session:\n\nBe brief.what is it?", "prompts"]
+        [
+            format!("Instructions for this session:\n\n{expected}what is it?"),
+            "prompts".to_owned()
+        ]
     );
     let summary = block_on(engine.session(key)).unwrap().unwrap().summary;
     assert_eq!(summary.system_prompt_sent, Some(SystemPromptSent::Prompt));
@@ -189,7 +190,8 @@ fn the_system_prompt_goes_before_a_prompt_starting_with_an_image() {
 
 /// The instructions before `words`, as sent to an agent taking no system prompt.
 fn instructed(words: &str) -> String {
-    format!("Instructions for this session:\n\nBe brief.\n\n---\n\n{words}")
+    let expected = crate::agents::instructions::system_prompt(false, Some("Be brief."), None).unwrap();
+    format!("Instructions for this session:\n\n{expected}\n\n---\n\n{words}")
 }
 
 fn system_prompt_sent(engine: &Engine, key: SessionKey) -> Option<SystemPromptSent> {

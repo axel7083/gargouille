@@ -13585,11 +13585,14 @@ fn a_mention_stays_an_item_when_the_session_does_not_start(cx: &mut TestAppConte
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent, ["look at https://example.com/acme/widget/pull/3"]);
+    let transcript = futures::executor::block_on(engine(cx, &workspace).session(key))
+        .unwrap()
+        .unwrap();
+    let system_prompt = transcript.system_prompt.as_deref().unwrap_or_default();
     assert!(
-        sent[0].contains("This session is about 1 items"),
-        "the item went: {}",
-        sent[0]
+        system_prompt.contains("This session is about acme/widget#3"),
+        "the item went in the system prompt: {system_prompt}"
     );
 }
 
@@ -21119,15 +21122,41 @@ fn items_chosen_together_open_a_draft_reading_them_and_its_first_message_starts_
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    let first = &sent[0];
-    assert!(first.starts_with("what do they share?"), "{first}");
-    assert!(first.contains("This session is about 2 items"), "{first}");
+    assert_eq!(sent, ["what do they share?"]);
+    let transcript = futures::executor::block_on(engine(cx, &workspace).session(session))
+        .unwrap()
+        .unwrap();
+    let system_prompt = transcript.system_prompt.as_deref().unwrap_or_default();
     assert!(
-        first.contains("acme/widget#3") && first.contains("acme/widget#1"),
-        "{first}"
+        system_prompt.contains("This session is about 2 items"),
+        "{system_prompt}"
     );
-    assert!(!first.contains("acme/widget#2"), "left out: {first}");
+    assert!(
+        system_prompt.contains("acme/widget#3") && system_prompt.contains("acme/widget#1"),
+        "{system_prompt}"
+    );
+    assert!(!system_prompt.contains("acme/widget#2"), "left out: {system_prompt}");
+    let chips: Vec<&str> = transcript
+        .entries
+        .iter()
+        .find_map(|entry| match &entry.entry {
+            gargouille_model::agent::Entry::Message {
+                role: gargouille_model::agent::MessageRole::User,
+                content,
+                ..
+            } => Some(
+                content
+                    .iter()
+                    .filter_map(|block| match block {
+                        gargouille_model::agent::PromptBlock::ResourceLink { name, .. } => Some(name.as_str()),
+                        _ => None,
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .unwrap_or_default();
+    assert_eq!(chips, ["acme/widget#3", "acme/widget#1"]);
     wait_until(cx, window, |window, _| {
         window.try_find("session-start").is_none() && window.try_find("session-conversation").is_some()
     });

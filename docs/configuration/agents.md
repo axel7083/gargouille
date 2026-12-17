@@ -89,12 +89,19 @@ why; Gargouille never falls back to the agent's own sign-in, which would send th
 another account than the one chosen. A provider agents use cannot be removed: choose another way
 for them first.
 
-An agent's `system_prompt` (an optional key of version 1, like `provider`: an older Gargouille
-leaves it out with a warning; blank is none) goes with each session it starts, unless the session
-is started with its own: as ACP's `systemPrompt` when the agent advertises it, else before the
-text of the session's first prompt, set apart under "Instructions for this session:", once (even
-across a resume). Gargouille trusts it: it is the user's own text. Changing an agent in the
-settings keeps it.
+Each session's system prompt carries Gargouille's own instructions (to plan with the agent's todo
+or task list and keep it current, and to write issue, PR, MR and ticket references bare so
+Gargouille turns them into items), followed by the session's own system prompt (when given at its
+start, else the agent's `system_prompt` in `agents.toml`), followed by what the session's first
+message is about (the items' pages and bounded Markdown from their sources, the forge's text
+fenced as untrusted). An agent's `system_prompt` (an optional key of version 1, like `provider`:
+an older Gargouille leaves it out with a warning; blank is none) is trusted as the user's own
+text, and changing an agent in the settings keeps it. The system prompt goes as ACP's
+`systemPrompt` (`append`) when the agent advertises `sessionCapabilities.systemPrompt`, else
+before the text of the session's first prompt, set apart under "Instructions for this session:",
+once (even across a resume; a plain session with no custom system prompt or items leaves its first
+prompt untouched). The first message itself stays what the user wrote, with the items as links
+(their chips).
 
 A session about an item gives its agent the item with its first message, and each item the
 conversation's start kept (and those the message mentions): a resource link to the item's page,

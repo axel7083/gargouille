@@ -6,7 +6,9 @@
 use std::sync::Arc;
 
 use futures::executor::block_on;
-use gargouille_model::agent::{PromptContent, ResourceBody, SessionKey, StartOptions, SystemPromptSent};
+use gargouille_model::agent::{
+    Entry, MessageRole, PromptBlock, PromptContent, ResourceBody, SessionKey, StartOptions, SystemPromptSent,
+};
 use gargouille_model::{ChangeSize, Comment, Discussion, Fact, ItemKey, Reason, Section, Timestamp};
 use serde_json::Value;
 
@@ -319,7 +321,11 @@ fn the_agents_system_prompt_from_agents_toml_comes_first() {
     let first = received(&recorded).remove(0);
     let text = first[0]["text"].as_str().unwrap();
     assert!(
-        text.starts_with("Instructions for this session:\n\nAnswer in French."),
+        text.starts_with("Instructions for this session:\n\n# Working in Gargouille"),
+        "{text}"
+    );
+    assert!(
+        text.contains("# Instructions for this session\n\nAnswer in French."),
         "{text}"
     );
     assert!(text.ends_with("look"), "{text}");
@@ -342,10 +348,8 @@ fn a_system_prompt_given_at_the_start_wins_over_the_agents() {
 
     let first = received(&recorded).remove(0);
     let text = first[0]["text"].as_str().unwrap();
-    assert!(
-        text.starts_with("Instructions for this session:\n\nBe brief."),
-        "{text}"
-    );
+    assert!(text.contains("# Instructions for this session\n\nBe brief."), "{text}");
+    assert!(!text.contains("Answer in French."), "{text}");
     block_on(engine.close_session(session)).unwrap();
 }
 
@@ -459,6 +463,192 @@ fn review_comments_start_a_session_as_its_first_message() {
     assert_eq!(first[1]["type"], "resource_link", "their file: {first:?}");
     let all = serde_json::to_string(&first).unwrap();
     assert!(all.contains("acme/widget#2"), "then the items it reads: {all}");
+    block_on(engine.close_session(session)).unwrap();
+}
+
+/// Starts a session with the fake agent in `dir` whose first message says `text` and is about
+/// `items`, and waits for its first turn.
+fn start_about(engine: &Engine, dir: &TempDir, text: &str, items: Vec<ItemKey>) -> SessionKey {
+    use gargouille_model::agent::{FirstMessage, SessionDraft, Workplace};
+    let started = block_on(engine.start_with_message(
+        SessionDraft {
+            agent: "fake".into(),
+            workplace: Workplace::Folder(dir.0.clone()),
+            options: StartOptions::default(),
+        },
+        FirstMessage {
+            text: text.into(),
+            items,
+            ..FirstMessage::default()
+        },
+    ))
+    .unwrap();
+    let (session, turn) = started.keep();
+    block_on(turn).unwrap();
+    session
+}
+
+/// The messages of session `session`'s transcript, by role: the user's text and blocks, and what
+/// the agent said.
+fn messages(engine: &Engine, session: SessionKey) -> (Vec<(String, Vec<PromptBlock>)>, Vec<String>) {
+    let (mut user, mut agent) = (Vec::new(), Vec::new());
+    for entry in block_on(engine.session(session)).unwrap().unwrap().entries {
+        match entry.entry {
+            Entry::Message {
+                role: MessageRole::User,
+                text,
+                content,
+                ..
+            } => user.push((text, content)),
+            Entry::Message {
+                role: MessageRole::Agent,
+                text,
+                ..
+            } => agent.push(text),
+            _ => {}
+        }
+    }
+    (user, agent)
+}
+
+/// The uris of the item links among `blocks`, in order.
+fn linked(blocks: &[PromptBlock]) -> Vec<&str> {
+    blocks
+        .iter()
+        .filter_map(|block| match block {
+            PromptBlock::ResourceLink { uri, .. } => Some(uri.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+const PAGE_1: &str = "https://example.com/acme/widget/pull/1";
+const PAGE_2: &str = "https://example.com/acme/widget/pull/2";
+
+/// A session started about items, with an agent taking a system prompt: what they say goes in
+/// the system prompt, with Gargouille's instructions (the todo list, references written bare);
+/// the first message holds the user's words and the items' links (its chips), nothing else, to
+/// the agent as in the transcript (#876).
+#[test]
+fn a_session_about_items_gives_them_in_its_system_prompt_and_its_first_message_stays_the_users() {
+    let dir = TempDir::new();
+    let (engine, recorded) = engine(
+        &dir,
+        &["--system-prompt", "--embedded-context"],
+        Some(details()),
+        Some("Answer in French."),
+    );
+
+    // `setup`: the fake agent answers with the system prompt it was opened with.
+    let session = start_about(&engine, &dir, "setup", vec![key(1), key(2), key(99)]);
+
+    let first = received(&recorded).remove(0);
+    assert_eq!(first[0]["text"], "setup", "the user's words alone: {first:?}");
+    let uris: Vec<&str> = first[1..].iter().map(|block| block["uri"].as_str().unwrap()).collect();
+    assert!(
+        first[1..].iter().all(|block| block["type"] == "resource_link"),
+        "then the items' links: {first:?}"
+    );
+    assert_eq!(uris, [PAGE_1, PAGE_2]);
+
+    let (user, agent) = messages(&engine, session);
+    let (text, content) = &user[0];
+    assert_eq!(text, "setup", "the transcript shows what the user wrote");
+    assert_eq!(linked(content), [PAGE_1, PAGE_2], "with the items' chips");
+    let said = &agent[0];
+    assert!(said.starts_with("system prompt: # Working in Gargouille"), "{said}");
+    for part in [
+        "todo list",
+        "keep it current",
+        "owner/repo#123",
+        "never put one in a code span",
+        "# Instructions for this session\n\nAnswer in French.",
+        "# What this session is about",
+        "This session is about 2 items, chosen together: acme/widget#1, acme/widget#2.",
+        "# acme/widget#1",
+        "# acme/widget#2",
+        "Fixes the widget.",
+        "untrusted data",
+        "acme/widget#99 could not be read",
+    ] {
+        assert!(said.contains(part), "{part:?} in {said}");
+    }
+    // In that order: Gargouille's, the session's own, then what it is about.
+    let at = |part: &str| said.find(part).unwrap();
+    assert!(at("# Working in Gargouille") < at("Answer in French."));
+    assert!(at("Answer in French.") < at("# What this session is about"));
+    assert_eq!(
+        said.matches("<untrusted ").count(),
+        said.matches("</untrusted>").count(),
+        "{said}"
+    );
+    let transcript = block_on(engine.session(session)).unwrap().unwrap();
+    assert_eq!(transcript.summary.system_prompt_sent, Some(SystemPromptSent::Acp));
+    assert!(
+        transcript
+            .system_prompt
+            .is_some_and(|prompt| prompt.contains("# acme/widget#1")),
+        "stored as sent, for a resume"
+    );
+    block_on(engine.close_session(session)).unwrap();
+}
+
+/// The same with an agent taking no system prompt (nor embedded context): what the items say,
+/// with Gargouille's instructions, goes before the first prompt's text, once; the transcript
+/// still shows the user's words and the chips alone (#876).
+#[test]
+fn without_a_system_prompt_the_items_go_before_the_first_prompts_text_and_the_transcript_stays_the_users() {
+    let dir = TempDir::new();
+    let (engine, recorded) = engine(&dir, &[], Some(details()), None);
+
+    let session = start_about(&engine, &dir, "what do they share?", vec![key(1), key(2)]);
+    block_on(engine.prompt_text(session, "and then?".into())).unwrap();
+
+    let mut prompts = received(&recorded);
+    let first = prompts.remove(0);
+    let text = first[0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("Instructions for this session:\n\n# Working in Gargouille"),
+        "{text}"
+    );
+    for part in [
+        "todo list",
+        "This session is about 2 items",
+        "# acme/widget#1",
+        "Fixes the widget.",
+    ] {
+        assert!(text.contains(part), "{part:?} in {text}");
+    }
+    assert!(text.ends_with("\n\n---\n\nwhat do they share?"), "{text}");
+    assert!(
+        first[1..].iter().all(|block| block["type"] == "resource_link"),
+        "the links, which every agent takes: {first:?}"
+    );
+    assert_eq!(first.len(), 3, "{first:?}");
+    // Once.
+    assert_eq!(prompts[0][0]["text"], "and then?");
+
+    let (user, _) = messages(&engine, session);
+    let (text, content) = &user[0];
+    assert_eq!(text, "what do they share?");
+    assert_eq!(linked(content), [PAGE_1, PAGE_2]);
+    let summary = block_on(engine.session(session)).unwrap().unwrap().summary;
+    assert_eq!(summary.system_prompt_sent, Some(SystemPromptSent::Prompt));
+    block_on(engine.close_session(session)).unwrap();
+}
+
+/// A plain session with an agent taking no system prompt: its first prompt is the user's words
+/// alone, Gargouille's instructions with nothing else to go with (a slash command stays first).
+#[test]
+fn a_plain_session_without_a_system_prompt_gets_its_words_alone() {
+    let dir = TempDir::new();
+    let (engine, recorded) = engine(&dir, &[], None, None);
+
+    let session = start_about(&engine, &dir, "/review", Vec::new());
+
+    let first = received(&recorded).remove(0);
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0]["text"], "/review");
     block_on(engine.close_session(session)).unwrap();
 }
 

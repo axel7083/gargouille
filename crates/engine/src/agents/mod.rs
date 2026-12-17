@@ -18,9 +18,11 @@
 //! when its parent is resumed (before `session/resume`: what the agent tells from then on is
 //! current), detached or closed.
 //!
-//! A session's system prompt (the one it is started with, else its agent's in `agents.toml`) goes
-//! as ACP's `systemPrompt` when its agent takes one, else before the text of its first prompt,
-//! once: [`SystemPromptSent`] remembers how.
+//! A session's system prompt (`instructions`: Gargouille's instructions, the one it is started
+//! with, else its agent's in `agents.toml`, and the items its first message is about) goes as
+//! ACP's `systemPrompt` when its agent takes one, else before the text of its first prompt, once:
+//! [`SystemPromptSent`] remembers how. The first message itself holds what the user gave, the
+//! items as links (its chips).
 //!
 //! What a session's agent is given about items (`context`): a link to each one's page, and the
 //! item itself, as text, when the agent takes embedded context. What the user does on an item
@@ -36,6 +38,7 @@
 //! - `context`: what an agent is given about items, bounded, the forge's text fenced;
 //! - `events`: what the user does on an item, told in its sessions and to their agents;
 //! - `file`: `agents.toml` changed in place;
+//! - `instructions`: a session's system prompt, Gargouille's instructions first;
 //! - `route`: an agent's provider of `providers.toml`, set on every start before any session;
 //! - `transcript`: what agents tell, written to the store in order, in batches.
 //!
@@ -46,6 +49,7 @@ mod config;
 pub(crate) mod context;
 pub(crate) mod events;
 mod file;
+pub(crate) mod instructions;
 pub(crate) mod review;
 mod route;
 mod transcript;
@@ -700,7 +704,21 @@ pub(crate) async fn start(
     options: StartOptions,
     starting: bool,
 ) -> Result<SessionKey> {
+    start_about(shared, agent, workplace, options, None, starting).await
+}
+
+/// [`start`], the session about `context` (what its items give: [`context::session_context`]),
+/// in its system prompt.
+async fn start_about(
+    shared: Arc<Shared>,
+    agent: String,
+    workplace: Workplace,
+    options: StartOptions,
+    context: Option<String>,
+    starting: bool,
+) -> Result<SessionKey> {
     let launch = command(&shared, &agent).await?;
+    let options = (options, context);
     match workplace {
         Workplace::Folder(folder) => open(shared, launch, absolute(&folder)?, options, None, (false, starting)).await,
         Workplace::NewFolderIn(root) => {
@@ -756,8 +774,9 @@ pub(crate) async fn delete_left_starting(shared: Arc<Shared>) {
 }
 
 /// Starts `draft` with `message`, its first, answering on `answer`: the attachments' files
-/// checked, the session started where it works ([`start`]), the message made (its text, its
-/// attachments, then what its items give) and accepted, then the turn going on by itself. When
+/// checked, what its items give read ([`context::session_context`]: for its system prompt), the
+/// session started where it works ([`start`]), the message made (its text, the items' links, its
+/// attachments) and accepted, then the turn going on by itself. When
 /// any of it fails, nothing is left half-made: the session goes with its agent, the folder or
 /// worktree made for it, its row; the message is given back ([`Error::Unsent`]). Nobody waiting
 /// any more, it stops at its next step and leaves nothing; its answer dropped unkept, the session
@@ -777,7 +796,26 @@ pub(crate) async fn start_with_message(
     if answer.given_up() {
         return;
     }
-    let key = match start(Arc::clone(&shared), draft.agent, draft.workplace, draft.options, true).await {
+    // What its items give, before its agent starts: it goes in the session's system prompt.
+    let context = if message.items.is_empty() {
+        None
+    } else {
+        context::session_context(&shared, message.items.clone()).await
+    };
+    if answer.given_up() {
+        return;
+    }
+    let (about, links) = context.map_or((None, Vec::new()), |context| (Some(context.text), context.links));
+    let started = start_about(
+        Arc::clone(&shared),
+        draft.agent,
+        draft.workplace,
+        draft.options,
+        about,
+        true,
+    )
+    .await;
+    let key = match started {
         Ok(key) => key,
         Err(error) => return answer.send(Err(unsent(error, message))),
     };
@@ -792,7 +830,7 @@ pub(crate) async fn start_with_message(
     if answer.given_up() {
         return removed("nobody waits for any more").await;
     }
-    match first_turn(&shared, key, &message).await {
+    match first_turn(&shared, key, &message, links).await {
         Ok(turn) => answer.send(Ok(crate::Started {
             key,
             turn: crate::Handle::spawn(&tokio::runtime::Handle::current(), turn),
@@ -805,23 +843,16 @@ pub(crate) async fn start_with_message(
     }
 }
 
-/// Session `key`'s first message, `message`, accepted: its turn.
+/// Session `key`'s first message, `message`, accepted, its items given as `links` (what they say
+/// is in the session's system prompt): its turn.
 async fn first_turn(
     shared: &Arc<Shared>,
     key: SessionKey,
     message: &FirstMessage,
+    links: Vec<PromptContent>,
 ) -> Result<futures::future::BoxFuture<'static, Result<StopReason>>> {
-    // The items, between the text and the attachments: they take room in the prompt first.
-    let items = if message.items.is_empty() {
-        Vec::new()
-    } else {
-        context::items_prompt(shared, key, message.items.clone())
-            .await
-            .unwrap_or_else(|error| {
-                tracing::warn!(%key, "the first message goes without its items: {error}");
-                Vec::new()
-            })
-    };
+    // The items' links, between the text and the attachments: the message's chips.
+    let items = links;
     // Review comments, cited in the session's folder, lead what it reads.
     let prompt = match &message.review {
         Some(review) => {
@@ -868,13 +899,14 @@ async fn new_folder(root: &Path) -> Result<PathBuf> {
 }
 
 /// Starts `command` in `folder` and opens a session with it there, stored with `options` and
-/// `worktree`, where it works in git; `own_folder` when Gargouille made `folder` for it;
-/// `starting` when its first message starts it: not listed until its starter keeps it.
+/// `worktree`, where it works in git, about `context` (its items, in its system prompt);
+/// `own_folder` when Gargouille made `folder` for it; `starting` when its first message starts
+/// it: not listed until its starter keeps it.
 async fn open(
     shared: Arc<Shared>,
     (command, launch): (AgentCommand, Launch),
     folder: PathBuf,
-    options: StartOptions,
+    (options, context): (StartOptions, Option<String>),
     worktree: Option<gargouille_model::agent::Worktree>,
     (own_folder, starting): (bool, bool),
 ) -> Result<SessionKey> {
@@ -884,7 +916,7 @@ async fn open(
         .map(|directory| absolute(directory))
         .collect::<Result<Vec<_>>>()?;
     // The session's own, else its agent's (`agents.toml`).
-    let system_prompt = options
+    let own = options
         .system_prompt
         .filter(|prompt| !prompt.trim().is_empty())
         .or_else(|| launch.config.system_prompt.clone());
@@ -895,8 +927,12 @@ async fn open(
         end(connection).await;
         return Err(error);
     }
-    // Sent with the session when the agent takes it; before the first prompt's text otherwise.
-    let sent = (system_prompt.is_some() && connection.report().sessions.system_prompt).then_some(SystemPromptSent::Acp);
+    // Gargouille's instructions, its own and what it is about: sent with the session when the
+    // agent takes it; before the first prompt's text otherwise, when there is more than
+    // Gargouille's to say.
+    let acp = connection.report().sessions.system_prompt;
+    let system_prompt = instructions::system_prompt(acp, own.as_deref(), context.as_deref());
+    let sent = (system_prompt.is_some() && acp).then_some(SystemPromptSent::Acp);
     let setup = SessionSetup {
         additional_directories: directories.clone(),
         system_prompt: sent.and(system_prompt.clone()),

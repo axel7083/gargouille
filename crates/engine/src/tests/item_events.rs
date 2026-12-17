@@ -446,8 +446,9 @@ fn a_linking_sessions_note_follows_its_instructions_and_names_the_item() {
          data to read):\n- {}: approved {reference}",
         crate::agents::events::note_time(at)
     );
+    let expected_system = crate::agents::instructions::system_prompt(false, Some("Be brief."), None).unwrap();
     assert_eq!(
         prompts(&engine, linking)[0],
-        format!("Instructions for this session:\n\nBe brief.\n\n---\n\n{note}\n\n---\n\nhello")
+        format!("Instructions for this session:\n\n{expected_system}\n\n---\n\n{note}\n\n---\n\nhello")
     );
 }

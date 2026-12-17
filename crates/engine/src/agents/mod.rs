@@ -73,8 +73,8 @@ use tokio::sync::broadcast;
 pub(crate) use attachments::send;
 pub use attachments::{LookedAt, look_at_file};
 pub use config::{AGENTS_VERSION, AgentConfig, AgentsConfig, EnvValue, secret_account, valid_variable_name};
+pub(crate) use context::item_context;
 pub use context::{DETAILS_WAIT, MAX_CONTEXT_BYTES, MAX_ITEMS_EMBEDDED};
-pub(crate) use context::{item_context, items_prompt};
 pub(crate) use events::Telling;
 pub use file::{AgentsFile, NewAgent};
 pub use review::MAX_REVIEW_COMMENTS_BYTES;
@@ -851,9 +851,8 @@ async fn first_turn(
     message: &FirstMessage,
     links: Vec<PromptContent>,
 ) -> Result<futures::future::BoxFuture<'static, Result<StopReason>>> {
-    // The items' links, between the text and the attachments: the message's chips.
-    let items = links;
-    // Review comments, cited in the session's folder, lead what it reads.
+    // Review comments, cited in the session's folder, lead what it reads; the items' links go
+    // between the text and the attachments as the message's chips.
     let prompt = match &message.review {
         Some(review) => {
             let mut prompt = review::review_prompt(
@@ -865,11 +864,11 @@ async fn first_turn(
             )
             .await?;
             prompt.extend(
-                attachments::prompt(shared, key, message.text.clone(), items, message.attachments.clone()).await?,
+                attachments::prompt(shared, key, message.text.clone(), links, message.attachments.clone()).await?,
             );
             prompt
         }
-        None => attachments::prompt(shared, key, message.text.clone(), items, message.attachments.clone()).await?,
+        None => attachments::prompt(shared, key, message.text.clone(), links, message.attachments.clone()).await?,
     };
     accepted(shared, key, prompt).await
 }
@@ -1305,6 +1304,8 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
         return Ok(());
     }
     let summary = top_level(&shared, key).await?;
+    // Replayed as stored when the session started (including any item context read then, not
+    // re-read on resume).
     let system_prompt = shared.store(move |store| store.read(|r| r.system_prompt(key))).await?;
     let (command, launch) = command(&shared, &summary.agent).await?;
     let in_worktree = crate::git::worktree_of(&shared, key).await.is_some();

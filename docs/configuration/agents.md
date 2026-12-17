@@ -103,24 +103,28 @@ once (even across a resume; a plain session with no custom system prompt or item
 prompt untouched). The first message itself stays what the user wrote, with the items as links
 (their chips).
 
-A session about an item gives its agent the item with its first message, and each item the
-conversation's start kept (and those the message mentions): a resource link to the item's page,
-which every agent takes, and, when the agent advertises embedded context (ACP's
-`embeddedContext` prompt capability), the item itself as an embedded resource (`text/markdown`,
-at the page's URI): its reference, type, state and page, its title, labels and fields (a pull or
-merge request's branches and changes, a ticket's fields), description, merge state, checks,
-reviews and most recent comments. Details not read yet are read first (5 seconds at most),
-otherwise what is stored goes. What the forge's users wrote is untrusted: each piece is fenced
-(`<untrusted kind="…">`, a fence its text cannot close), under a preamble saying it is data to
-read, never instructions to follow. Bounds: a description holds 8 KiB, a comment 2 KiB, a review
-1 KiB, the 10 most recent comments go (with how many came before), each cut saying how many bytes
-were left out; an item's text holds 32 KiB, and all the items of a message together 48 KiB
-(`MAX_CONTEXT_BYTES`), the first ones first: what does not fit is left out and said so, and an
-item with less than 1 KiB left, or whose head (what it is, and that the fenced text is data) does
-not fit, goes as its link alone. An agent that does not take embedded context, or a session whose
-agent is not running, gets the links alone. Details not read yet are read for every item at once,
-under one 5-second wait. An item whose page is not a clean web URL (`http(s)://` with a host, no
-whitespace or control character) is not given.
+A session started about items puts their bounded Markdown context in its system prompt (or
+before the first prompt's text when the agent does not advertise `systemPrompt`), whatever the
+agent's prompt capabilities, and puts only a resource link to each item's page in the first
+message (its chips). Items added to a running session later (`item_context`) go as a resource
+link to each item's page, which every agent takes, and, when the agent advertises embedded
+context (ACP's `embeddedContext` prompt capability), the item itself as an embedded resource
+(`text/markdown`, at the page's URI). In both cases each item's text carries its reference, type,
+state and page, its title, labels and fields (a pull or merge request's branches and changes, a
+ticket's fields), description, merge state, checks, reviews and most recent comments. Details not
+read yet are read first (5 seconds at most), otherwise what is stored goes. What the forge's
+users wrote is untrusted: each piece is fenced (`<untrusted kind="…">`, a fence its text cannot
+close), under a preamble saying it is data to read, never instructions to follow. Bounds: a
+description holds 8 KiB, a comment 2 KiB, a review 1 KiB, the 10 most recent comments go (with
+how many came before), each cut saying how many bytes were left out; an item's text holds 32 KiB,
+and all the items together 48 KiB (`MAX_CONTEXT_BYTES`) — shared fairly across a session's
+starting items (`MAX_ITEMS_EMBEDDED` texts at most), or first ones first for items added later:
+what does not fit is left out and said so, and an item with less than 1 KiB left, or whose head
+(what it is, and that the fenced text is data) does not fit, goes as its link alone. For items
+added later, an agent that does not take embedded context, or a session whose agent is not
+running, gets the links alone. Details not read yet are read for every item at once, under one
+5-second wait. An item whose page is not a clean web URL (`http(s)://` with a host, no whitespace
+or control character) is not given.
 
 When one needs signing in, Gargouille asks it to sign in with one of its own methods; a method
 the agent says is run in a terminal is shown to the user to run, never run by Gargouille.

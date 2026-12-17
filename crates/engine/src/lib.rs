@@ -1618,13 +1618,13 @@ impl Engine {
     }
 
     /// Starts `draft` with its first message, `message`: a draft costs nothing until then (no
-    /// agent runs, no folder or worktree is made, nothing is stored). The session is started where
-    /// its workplace says, as [`Engine::start_session`] does; then the message goes, as
-    /// [`Engine::send`] sends a text and its attachments, followed by what its items give as a
-    /// session's first message gives them ([`Engine::items_prompt`]). Its attachments' files are
-    /// checked before anything starts. Resolves once the message was checked and its turn began
-    /// (before the agent answers): the session ([`Started`]), to keep, and its first turn, which
-    /// goes on.
+    /// agent runs, no folder or worktree is made, nothing is stored). What its items give is read
+    /// first and placed in the session's system prompt (ACP `systemPrompt` when advertised, else
+    /// before the first prompt's text); the session is started where its workplace says, as
+    /// [`Engine::start_session`] does; then the message goes with the user's text, the items'
+    /// links (its chips) and its attachments. Its attachments' files are checked before anything
+    /// starts. Resolves once the message was checked and its turn began (before the agent
+    /// answers): the session ([`Started`]), to keep, and its first turn, which goes on.
     ///
     /// When the session does not start or the message cannot go (an attachment refused, say),
     /// nothing is left of it: no agent runs, no folder or worktree made for it stays, nothing is
@@ -1828,13 +1828,6 @@ impl Engine {
     /// itself ([`FirstMessage::items`](gargouille_model::agent::FirstMessage::items)).
     pub fn item_context(&self, session: SessionKey, items: Vec<ItemKey>) -> Handle<Vec<PromptContent>> {
         self.spawn(move |shared| Box::pin(async move { agents::item_context(&shared, session, items).await }))
-    }
-
-    /// The first prompt of a session about several `items` chosen together (the inbox's
-    /// selection): a text naming them, then what [`Engine::item_context`] gives of them, within
-    /// the same bounds, saying whose text was left out.
-    pub fn items_prompt(&self, session: SessionKey, items: Vec<ItemKey>) -> Handle<Vec<PromptContent>> {
-        self.spawn(move |shared| Box::pin(async move { agents::items_prompt(&shared, session, items).await }))
     }
 
     /// `comments` the user picked in the review of `item` (whose files, with their patches, are

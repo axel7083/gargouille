@@ -14,7 +14,7 @@
 //! 32 KiB, and all the items of a prompt together [`MAX_CONTEXT_BYTES`], the first ones first:
 //! what does not fit is left out and said so, and an item with less than 1 KiB left, or whose
 //! head (what it is, and that its fenced text is data) does not fit, goes as its link alone,
-//! said in a last text naming them. Items chosen together ([`items_prompt`]) share the room
+//! said in a last text naming them. Items chosen together ([`session_context`]) share the room
 //! fairly instead: each a share of what is left, [`MAX_ITEMS_EMBEDDED`] texts at most. An
 //! item's page must be a clean web URL ([`is_web_url`]: no whitespace or control character), or
 //! the item is not given at all.
@@ -111,31 +111,6 @@ pub(crate) async fn item_context(
         given.blocks.push(PromptContent::Text(note));
     }
     Ok(given.blocks)
-}
-
-/// The first prompt of a session about several `items` (chosen together, the inbox's selection):
-/// a text naming those given (as their sources write them, in order), each one's link, and its
-/// text in a fair share of the context ([`MAX_ITEMS_EMBEDDED`] texts at most: only their details
-/// are read); a last text names the items whose text was left out, and those that could not be
-/// read.
-pub(crate) async fn items_prompt(
-    shared: &Shared,
-    session: SessionKey,
-    items: Vec<ItemKey>,
-) -> Result<Vec<PromptContent>> {
-    let embeds = embeds(shared, session).await;
-    let given = give(shared, embeds, items, Budget::Fair).await;
-    let intro = format!(
-        "This session is about {} items, chosen together: {}. Each one's page follows, and what \
-         its source says of it while there is room.",
-        given.references.len(),
-        given.references.join(", "),
-    );
-    let note = note(&given.left_out, &given.unreadable);
-    Ok(std::iter::once(PromptContent::Text(intro))
-        .chain(given.blocks)
-        .chain(note.map(PromptContent::Text))
-        .collect())
 }
 
 /// What a session about `items` (chosen together: the inbox's selection, those its first message

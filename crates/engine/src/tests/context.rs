@@ -325,7 +325,7 @@ fn the_agents_system_prompt_from_agents_toml_comes_first() {
         "{text}"
     );
     assert!(
-        text.contains("# Instructions for this session\n\nAnswer in French."),
+        text.contains("# The user's instructions\n\nAnswer in French."),
         "{text}"
     );
     assert!(text.ends_with("look"), "{text}");
@@ -348,7 +348,7 @@ fn a_system_prompt_given_at_the_start_wins_over_the_agents() {
 
     let first = received(&recorded).remove(0);
     let text = first[0]["text"].as_str().unwrap();
-    assert!(text.contains("# Instructions for this session\n\nBe brief."), "{text}");
+    assert!(text.contains("# The user's instructions\n\nBe brief."), "{text}");
     assert!(!text.contains("Answer in French."), "{text}");
     block_on(engine.close_session(session)).unwrap();
 }
@@ -562,7 +562,7 @@ fn a_session_about_items_gives_them_in_its_system_prompt_and_its_first_message_s
         "keep it current",
         "owner/repo#123",
         "never put one in a code span",
-        "# Instructions for this session\n\nAnswer in French.",
+        "# The user's instructions\n\nAnswer in French.",
         "# What this session is about",
         "This session is about 2 items, chosen together: acme/widget#1, acme/widget#2.",
         "# acme/widget#1",
@@ -698,32 +698,43 @@ fn engine_of_items(dir: &TempDir, numbers: &[u64], details: Vec<Section>) -> (En
 /// item could not be read.
 #[test]
 fn a_session_about_several_items_is_linked_to_them_and_its_first_prompt_gives_each_a_share() {
-    use gargouille_model::agent::{LinkFound, LinkState};
+    use gargouille_model::agent::{FirstMessage, LinkFound, LinkState, SessionDraft, Workplace};
 
     let dir = TempDir::new();
     // Two digits: their order is the one chosen, not the text's (#2 before #10).
     let numbers = [2, 10, 11, 3, 4];
     let (engine, script, recorded) = engine_of_long_items(&dir, &numbers);
     let unknown = key(99);
-    let mut items: Vec<_> = numbers.iter().copied().map(key).collect();
-    let options = StartOptions {
-        links: items.clone(),
-        ..StartOptions::default()
-    };
-    let session = block_on(engine.start_session("fake".into(), dir.0.clone(), options)).unwrap();
+    let items: Vec<_> = numbers.iter().copied().map(key).collect();
+    let started = block_on(engine.start_with_message(
+        SessionDraft {
+            agent: "fake".into(),
+            workplace: Workplace::Folder(dir.0.clone()),
+            options: StartOptions {
+                links: items.clone(),
+                ..StartOptions::default()
+            },
+        },
+        FirstMessage {
+            text: "compare".into(),
+            items: items.iter().cloned().chain(std::iter::once(unknown)).collect(),
+            ..FirstMessage::default()
+        },
+    ))
+    .unwrap();
+    let (session, turn) = started.keep();
+    block_on(turn).unwrap();
 
-    let links = block_on(engine.session_links(session)).unwrap();
-    assert_eq!(
-        links
-            .iter()
-            .map(|link| (link.item.clone(), link.state, link.found))
-            .collect::<Vec<_>>(),
-        items
-            .iter()
-            .map(|item| (item.clone(), LinkState::Linked, LinkFound::User))
-            .collect::<Vec<_>>(),
-        "in the order chosen"
-    );
+    let links: Vec<_> = block_on(engine.session_links(session))
+        .unwrap()
+        .into_iter()
+        .map(|link| (link.item, link.state, link.found))
+        .collect();
+    let expected_links: Vec<_> = items
+        .iter()
+        .map(|item| (item.clone(), LinkState::Linked, LinkFound::User))
+        .collect();
+    assert_eq!(links, expected_links, "in the order chosen");
     let listed = |engine: &Engine| {
         block_on(engine.sessions())
             .unwrap()
@@ -734,22 +745,18 @@ fn a_session_about_several_items_is_linked_to_them_and_its_first_prompt_gives_ea
     };
     assert_eq!(listed(&engine), items, "the list says what it links, in order");
 
-    items.push(unknown);
-    let prompt = block_on(engine.items_prompt(session, items.clone())).unwrap();
-    block_on(engine.prompt(session, prompt)).unwrap();
     let first = received(&recorded).remove(0);
-    let intro = first[0]["text"].as_str().unwrap();
-    assert!(intro.contains("5 items"), "those given: {intro}");
+    let text = first[0]["text"].as_str().unwrap();
+    assert!(text.contains("5 items"), "those given: {text}");
     let named: Vec<usize> = numbers
         .iter()
         .map(|n| {
-            intro
-                .find(&format!("acme/widget#{n},"))
-                .or_else(|| intro.find(&format!("acme/widget#{n}.")))
+            text.find(&format!("acme/widget#{n},"))
+                .or_else(|| text.find(&format!("acme/widget#{n}.")))
                 .unwrap()
         })
         .collect();
-    assert!(named.windows(2).all(|pair| pair[0] < pair[1]), "in order: {intro}");
+    assert!(named.windows(2).all(|pair| pair[0] < pair[1]), "in order: {text}");
     let page = |n: &u64| format!("https://example.com/acme/widget/pull/{n}");
     let linked: Vec<&str> = first
         .iter()
@@ -761,34 +768,36 @@ fn a_session_about_several_items_is_linked_to_them_and_its_first_prompt_gives_ea
         numbers.iter().map(page).collect::<Vec<_>>(),
         "every item's link"
     );
-    let embedded: Vec<(&str, usize)> = first
+    // Each item's rendered section in the system prompt gets a fair share of MAX_CONTEXT_BYTES.
+    let system_prompt = block_on(engine.session(session))
+        .unwrap()
+        .unwrap()
+        .system_prompt
+        .unwrap();
+    let starts: Vec<usize> = numbers
         .iter()
-        .filter(|block| block["type"] == "resource")
-        .map(|block| (block["resource"]["uri"].as_str().unwrap(), embedded(block).len()))
+        .map(|n| system_prompt.find(&format!("\n\n# acme/widget#{n}\n")).unwrap() + 2)
         .collect();
-    assert_eq!(
-        embedded.iter().map(|(uri, _)| *uri).collect::<Vec<_>>(),
-        numbers.iter().map(page).collect::<Vec<_>>(),
-        "each item's text, none left out"
-    );
+    assert!(starts.windows(2).all(|pair| pair[0] < pair[1]), "sections in order");
+    let note_at = system_prompt.find("\n\nacme/widget#99 could not be read").unwrap();
     let share = MAX_CONTEXT_BYTES / numbers.len();
-    for (uri, len) in &embedded {
+    let lengths: Vec<usize> = starts
+        .iter()
+        .enumerate()
+        .map(|(i, &start)| starts.get(i + 1).map_or(note_at, |next| next - 2) - start)
+        .collect();
+    for (n, len) in numbers.iter().zip(&lengths) {
         assert!(
-            *len <= 2 * share,
-            "{uri} takes {len} bytes of a {share} share: what others left at most"
+            *len >= share / 2 && *len <= 2 * share,
+            "item {n} gets {len} bytes of a {share} share"
         );
-        assert!(*len >= share / 2, "{uri} gets {len} bytes of a {share} share");
     }
-    let total: usize = embedded.iter().map(|(_, len)| len).sum();
-    assert!(total <= MAX_CONTEXT_BYTES, "{total}");
-    let note = first.last().unwrap();
-    assert_eq!(note["type"], "text", "{note}");
-    let note = note["text"].as_str().unwrap();
+    assert!(lengths.iter().sum::<usize>() <= MAX_CONTEXT_BYTES, "{lengths:?}");
+    let note = &system_prompt[note_at..];
     assert!(
-        note.contains("acme/widget#99") && note.contains("could not be read"),
+        note.contains("acme/widget#99") && note.contains("could not be read") && !note.contains("left out"),
         "{note}"
     );
-    assert!(!note.contains("left out"), "nothing left out for size: {note}");
     assert_eq!(script.details_read.lock().unwrap().len(), numbers.len());
 
     // Dismissed: no longer what it links.
@@ -806,18 +815,21 @@ fn more_items_than_the_context_holds_read_only_the_details_given() {
     // Short details: what bounds the texts here is their count, not their size, and the source
     // answers well within `DETAILS_WAIT`.
     let (engine, script, recorded) = engine_of_items(&dir, &numbers, details());
-    let session = start(&engine, &dir);
-
     let items: Vec<_> = numbers.iter().copied().map(key).collect();
-    let prompt = block_on(engine.items_prompt(session, items)).unwrap();
-    block_on(engine.prompt(session, prompt)).unwrap();
+    let session = start_about(&engine, &dir, "compare", items);
+
     let first = received(&recorded).remove(0);
-    let given = first.iter().filter(|block| block["type"] == "resource").count();
-    assert_eq!(given, crate::MAX_ITEMS_EMBEDDED, "as many as the context holds");
     assert_eq!(
         first.iter().filter(|block| block["type"] == "resource_link").count(),
         60
     );
+    let system_prompt = block_on(engine.session(session))
+        .unwrap()
+        .unwrap()
+        .system_prompt
+        .unwrap();
+    let given = system_prompt.matches("\n\n# acme/widget#").count();
+    assert_eq!(given, crate::MAX_ITEMS_EMBEDDED, "as many as the context holds");
     // Only the details of the items given are read, each once.
     let read: Vec<ItemKey> = script
         .details_read
@@ -832,8 +844,10 @@ fn more_items_than_the_context_holds_read_only_the_details_given() {
         "only the details given are read: {read:?}"
     );
     assert_eq!(read.len(), given, "each read once");
-    let note = first.last().unwrap()["text"].as_str().unwrap();
-    assert!(note.contains("acme/widget#60") && note.contains("left out"), "{note}");
-    assert!(!note.contains("acme/widget#1,"), "{note}");
+    assert!(
+        system_prompt.contains("acme/widget#60") && system_prompt.contains("left out"),
+        "{system_prompt}"
+    );
+    assert!(!system_prompt.contains("The text of acme/widget#1,"), "{system_prompt}");
     block_on(engine.close_session(session)).unwrap();
 }

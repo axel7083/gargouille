@@ -17,7 +17,9 @@ use std::sync::Arc;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::highlighter::{HighlightTheme, SyntaxColors};
 use gpui_kit::component::theme::Theme;
-use gpui_kit::{App, Global, Hsla, Pixels, SharedString, Task, TextSystem, font, px, rgb, rgba};
+use gpui_kit::{
+    App, Global, Hsla, Pixels, SharedString, Task, TextRun, TextSystem, WindowTextSystem, font, px, rgb, rgba,
+};
 
 use crate::tokens::{self, Radius};
 
@@ -205,8 +207,9 @@ const MONOSPACE_PROBE: [char; 6] = ['i', 'l', 'M', 'W', '0', '.'];
 /// Whether the installed `family` is monospace: every [`MONOSPACE_PROBE`] character advances the
 /// same width. gpui has no "monospace" flag on a font (its cosmic-text backend reads fontdb's
 /// `monospaced` only to pick fallbacks; Core Text and DirectWrite are not asked), so the advances
-/// decide. A family without one of them (symbols, emoji) is not a code font.
-fn is_monospace(text_system: &TextSystem, family: &str) -> bool {
+/// decide, and they must be the family's own glyphs, each a different one (a family without the
+/// letters draws each with one missing glyph). A family without one of them (symbols, emoji) is not a code font.
+fn is_monospace(text_system: &Arc<TextSystem>, family: &str) -> bool {
     let font_id = text_system.resolve_font(&font(SharedString::from(family.to_owned())));
     let size = px(16.);
     let mut advances = MONOSPACE_PROBE.iter().map(|&character| {
@@ -217,7 +220,35 @@ fn is_monospace(text_system: &TextSystem, family: &str) -> bool {
     let Some(Ok(first)) = advances.next() else {
         return false;
     };
-    advances.all(|advance| advance.is_ok_and(|width| (f32::from(width) - f32::from(first)).abs() < 0.01))
+    if !advances.all(|advance| advance.is_ok_and(|width| (f32::from(width) - f32::from(first)).abs() < 0.01)) {
+        return false;
+    }
+    // The letters are its own and drawn, not one missing glyph for each: DirectWrite gives a
+    // family without them (an emoji or icon font) its missing glyph for every letter, which
+    // advances alike. Shaped, the probe is the family's own glyphs, each a different one.
+    let probe: String = MONOSPACE_PROBE.iter().collect();
+    let run = TextRun {
+        len: probe.len(),
+        font: font(SharedString::from(family.to_owned())),
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = WindowTextSystem::new(text_system.clone()).layout_line(probe.as_str(), size, &[run], None);
+    let mut glyphs = Vec::new();
+    for shaped in &line.runs {
+        if shaped.font_id != font_id {
+            // Drawn by a fallback: the family lacks the letter.
+            return false;
+        }
+        glyphs.extend(shaped.glyphs.iter().map(|glyph| glyph.id));
+    }
+    glyphs.len() == MONOSPACE_PROBE.len() && glyphs.iter().all(|glyph| glyph.0 != 0) && {
+        glyphs.sort_unstable_by_key(|glyph| glyph.0);
+        glyphs.dedup();
+        glyphs.len() == MONOSPACE_PROBE.len()
+    }
 }
 
 /// The installed monospace families, sorted by name, the bundled [`MONO_FAMILY`] among them:
@@ -560,6 +591,17 @@ mod tests {
 
     // That each font loads on the platform's own text system is `tests/fonts.rs`: macOS builds
     // its platform only on the main thread, where no `#[test]` runs.
+
+    #[test]
+    fn a_family_without_the_letters_is_no_code_font() {
+        // As DirectWrite answers for a family without Latin letters (an emoji or icon font):
+        // every letter is the same missing glyph, so they all advance alike.
+        let text_system = Arc::new(TextSystem::new(Arc::new(gpui_kit::NoopTextSystem::new())));
+        assert!(
+            !is_monospace(&text_system, "Segoe MDL2 Assets"),
+            "letters drawn by one glyph are not monospace letters"
+        );
+    }
 
     #[test]
     fn a_rejected_font_is_skipped_and_the_others_still_added() {

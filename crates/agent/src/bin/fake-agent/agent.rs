@@ -1149,13 +1149,10 @@ async fn turn(
     asked: &Asked,
     exits: bool,
 ) -> agent_client_protocol::Result<Option<StopReason>> {
-    let said = match request.prompt.first() {
-        Some(ContentBlock::Text(text)) => command_said(&text.text),
-        _ => None,
-    };
-    let said = match said {
+    let words = users_words(&request.prompt);
+    let said = match command_said(&words) {
         Some(update) => Some(update),
-        None => sign_in_changed(cx, &request, asked)?,
+        None => sign_in_changed(cx, &words, asked)?,
     };
     let Some(update) = said else {
         return scripted_turn(cx, request, asked, exits).await;
@@ -1168,15 +1165,14 @@ async fn turn(
 /// what it says of it.
 fn sign_in_changed(
     cx: &ConnectionTo<Client>,
-    request: &PromptRequest,
+    words: &str,
     asked: &Asked,
 ) -> agent_client_protocol::Result<Option<SessionUpdate>> {
-    match request.prompt.first() {
-        Some(ContentBlock::Text(text)) if text.text == "sign-in-changed" => {
-            let told = asked.auth.tell_update(cx)?;
-            Ok(Some(message(if told { "told" } else { "nothing to tell" }, "msg-1")))
-        }
-        _ => Ok(None),
+    if words == "sign-in-changed" {
+        let told = asked.auth.tell_update(cx)?;
+        Ok(Some(message(if told { "told" } else { "nothing to tell" }, "msg-1")))
+    } else {
+        Ok(None)
     }
 }
 

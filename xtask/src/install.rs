@@ -338,7 +338,10 @@ mod tests {
         assert_eq!(fs::read(&paths.binary).unwrap(), b"binary");
         assert_eq!(fs::read(&paths.icon).unwrap(), b"png");
         let entry = fs::read_to_string(&paths.desktop).unwrap();
-        assert_eq!(entry, format!("[Desktop Entry]\nExec={}\n", paths.binary.display()));
+        assert_eq!(
+            entry,
+            format!("[Desktop Entry]\nExec={}\n", quote_exec(paths.binary.to_str().unwrap()))
+        );
 
         uninstall_files(&paths).unwrap();
         assert!(paths.files().iter().all(|path| !path.exists()));

@@ -224,6 +224,17 @@ enum OpenTab {
     Settings(SettingsTab),
 }
 
+/// The session the active tab shows ([`Shell::active_conversation`]).
+#[derive(Debug, Clone)]
+pub struct ActiveConversation {
+    /// The session.
+    pub key: SessionKey,
+    /// Its model: what it links.
+    pub model: Entity<SessionModel>,
+    /// The items the tab lists by what it is about, not by a link: never linked nor unlinked.
+    pub own: Vec<ItemKey>,
+}
+
 /// The first message of a session being started.
 #[derive(Clone)]
 enum First {
@@ -777,12 +788,21 @@ impl Shell {
         self.tabs.active().and_then(OpenTab::session)
     }
 
-    /// The session the active tab shows and its model, for what acts on the session (linking an
-    /// item from its menu).
+    /// The session the active tab shows, for what acts on the session (linking an item from its
+    /// menu): with the items the tab lists by what it is about (its item and those it links, or
+    /// the item its session is about), which are in it without a link.
     #[must_use]
-    pub fn active_conversation(&self) -> Option<(SessionKey, Entity<SessionModel>)> {
-        let conversation = self.tabs.active().and_then(OpenTab::conversation)?;
-        Some((conversation.key, conversation.model.clone()))
+    pub fn active_conversation(&self, cx: &App) -> Option<ActiveConversation> {
+        let (first, conversation) = match self.tabs.active()? {
+            OpenTab::Item(tab) => (Self::item_first(&tab.key, &tab.model, cx), tab.conversation.as_ref()?),
+            OpenTab::Session(tab) => (Self::session_first(tab), &tab.conversation),
+            OpenTab::Draft(_) | OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_) => return None,
+        };
+        Some(ActiveConversation {
+            key: conversation.key,
+            model: conversation.model.clone(),
+            own: first.into_iter().map(|listed| listed.key).collect(),
+        })
     }
 
     /// The draft the active tab shows, if it shows one.

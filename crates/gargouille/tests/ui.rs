@@ -16171,7 +16171,7 @@ fn an_item_menu_links_the_item_to_the_session_and_then_unlinks_it(cx: &mut TestA
     // The menu is made when it opens: wait until the session model knows the link.
     wait_until(cx, window, |_, cx| {
         let shell = workspace.read(cx).shell().unwrap().read(cx);
-        let (_, model) = shell.active_conversation().unwrap();
+        let model = shell.active_conversation(cx).unwrap().model;
         model
             .read(cx)
             .links()
@@ -21143,6 +21143,54 @@ fn an_item_clicked_in_a_session_tab_about_an_item_shows_in_its_margin_only_when_
     .unwrap();
     click(cx, window, chips[1].clone());
     assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#2".to_owned(), true)));
+}
+
+#[gpui_kit::test]
+fn the_item_a_session_is_about_offers_neither_link_nor_unlink(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![
+        entry(1, Reason::ReviewRequested),
+        entry(2, Reason::Author),
+        entry(3, Reason::Mention),
+    ];
+    *fake.details.lock().unwrap() = Some(linked_details());
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
+    let options = gargouille_model::agent::StartOptions {
+        about: Some(gargouille_model::agent::SessionAbout::Item(key(1))),
+        ..Default::default()
+    };
+    let engine = engine(cx, &workspace);
+    let session = futures::executor::block_on(engine.start_session("fake".into(), dir.0.clone(), options)).unwrap();
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        shell.sessions().read(cx).list().read(cx).summary(session).is_some()
+    });
+    cx.update_window(window, |_, window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().clone();
+        shell.update(cx, |shell, cx| shell.open_session(session, window, cx));
+    })
+    .unwrap();
+    // #2 linked by the user: the margin lists #1, then #2.
+    futures::executor::block_on(engine.link_item(session, key(2))).unwrap();
+    wait_until(cx, window, |window, _| window.try_find(link_id(&key(2))).is_some());
+
+    // #1 is what the session is about, first in its margin: not a link the user made or removes.
+    let about = shown_menu(cx, window, |window, cx| window.right_click(link_id(&key(1)), cx));
+    assert!(!about.iter().any(|entry| entry.contains("this session")), "{about:?}");
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    // #2, linked: it may be unlinked; #3, in the inbox only: it may be linked.
+    let linked = shown_menu(cx, window, |window, cx| window.right_click(link_id(&key(2)), cx));
+    assert!(
+        linked.iter().any(|entry| entry == "Unlink from this session"),
+        "{linked:?}"
+    );
+    let other = shown_menu(cx, window, |window, cx| window.right_click(row_id(3), cx));
+    assert!(other.iter().any(|entry| entry == "Link to this session"), "{other:?}");
 }
 
 /// The row of `key` in a margin's linked list.

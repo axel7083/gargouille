@@ -9,11 +9,10 @@ use gargouille_engine::Engine;
 use gargouille_model::ItemKey;
 use gargouille_model::agent::{LinkState, SessionKey};
 use gargouille_ui::{IconName, Menu, MenuItem};
-use gpui_kit::{App, ClipboardItem, Entity, Global, SharedString, WeakEntity, Window};
+use gpui_kit::{App, ClipboardItem, Global, SharedString, WeakEntity, Window};
 
 use crate::inbox::{Group, move_to, moves, run};
-use crate::shell::Shell;
-use crate::state::SessionModel;
+use crate::shell::{ActiveConversation, Shell};
 use crate::text;
 
 /// The session the user is in (the active tab's), where an item can be linked.
@@ -34,16 +33,17 @@ impl ActiveSession {
     }
 
     /// The session of the active tab and its model, when the tab shows one.
-    fn of(cx: &App) -> Option<(SessionKey, Entity<SessionModel>)> {
+    fn of(cx: &App) -> Option<ActiveConversation> {
         let shell = cx.try_global::<Self>()?.0.upgrade()?;
-        shell.read(cx).active_conversation()
+        shell.read(cx).active_conversation(cx)
     }
 }
 
 /// What a menu offers about linking an item to the session the user is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Linking {
-    /// Not in a session: nothing to link to.
+    /// Not in a session, or the item is one the tab is about (its own item, or the item its
+    /// session is about): nothing to link or unlink.
     None,
     /// In a session that does not link the item.
     Link(SessionKey),
@@ -156,7 +156,10 @@ impl ItemMenu {
     pub fn build(self, cx: &App) -> Menu {
         let linking = match ActiveSession::of(cx) {
             None => Linking::None,
-            Some((session, model)) => {
+            Some(active) if active.own.contains(&self.key) => Linking::None,
+            Some(ActiveConversation {
+                key: session, model, ..
+            }) => {
                 let linked = model
                     .read(cx)
                     .links()

@@ -681,7 +681,7 @@ impl InboxView {
             ItemMenu::new(&engine, menu_key.clone(), move |_, cx| {
                 let _ = view.update(cx, |view, cx| view.select(open.clone(), cx));
             })
-            .place(Some((group, done)), agent)
+            .place(Some(group), done, agent)
             .url(live.web_url(&menu_key))
             .build(cx)
         })

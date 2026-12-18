@@ -16119,6 +16119,79 @@ fn open_menu(window: &Window) -> Vec<String> {
         .collect()
 }
 
+/// Right-clicks the chip of `reference` and chooses `label` in its menu.
+fn choose_in_chip_menu(cx: &mut TestAppContext, window: AnyWindowHandle, reference: &str, label: &str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let (_, chip) = chip_of(window, reference).unwrap();
+        window.right_click(chip, cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| {
+        open_menu(window).iter().any(|item| item == label)
+    });
+    cx.update_window(window, |_, window, cx| {
+        let item = window
+            .find_all_by_role(Role::MenuItem)
+            .into_iter()
+            .find(|item| item.label() == Some(label))
+            .unwrap();
+        window.click(item.path().last().unwrap().clone(), cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| open_menu(window).is_empty());
+}
+
+#[gpui_kit::test]
+fn an_item_menu_links_the_item_to_the_session_and_then_unlinks_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Author)];
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
+    let session = start_in_folder(cx, window, &workspace, &dir.0);
+    send(
+        cx,
+        window,
+        &workspace,
+        session,
+        "Look at https://example.com/acme/widget/pull/2",
+    );
+    wait_until(cx, window, |window, _| chip_of(window, "acme/widget#2").is_some());
+    let linked = |cx: &mut TestAppContext| {
+        let engine = engine(cx, &workspace);
+        futures::executor::block_on(engine.session_links(session))
+            .unwrap()
+            .into_iter()
+            .find(|link| link.item == key(2))
+            .map(|link| link.state)
+    };
+
+    choose_in_chip_menu(cx, window, "acme/widget#2", "Link to this session");
+    // The menu is made when it opens: wait until the session model knows the link.
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let (_, model) = shell.active_conversation().unwrap();
+        model
+            .read(cx)
+            .links()
+            .iter()
+            .any(|link| link.item == key(2) && link.state == gargouille_model::agent::LinkState::Linked)
+    });
+    assert_eq!(
+        linked(cx),
+        Some(gargouille_model::agent::LinkState::Linked),
+        "linked through the engine"
+    );
+
+    choose_in_chip_menu(cx, window, "acme/widget#2", "Unlink from this session");
+    assert_eq!(
+        linked(cx),
+        Some(gargouille_model::agent::LinkState::Dismissed),
+        "unlinked through the engine"
+    );
+}
+
 #[gpui_kit::test]
 fn an_item_named_in_a_conversation_shows_its_state_now_and_opens(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));

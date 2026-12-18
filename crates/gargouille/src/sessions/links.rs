@@ -177,13 +177,12 @@ impl Margin<'_> {
         let (engine, open, menu_key) = (Arc::clone(self.engine), Rc::clone(self.open), key.clone());
         let agent = self.live.agent_sorted();
         let url = self.live.web_url(key);
-        let place = group.map(|group| (group, done));
         let menu = Rc::new(move |_: &mut Window, cx: &mut App| {
             let (open, opened) = (Rc::clone(&open), menu_key.clone());
             ItemMenu::new(&engine, menu_key.clone(), move |window, cx| {
                 open(&opened, window, cx);
             })
-            .place(place, agent)
+            .place(group, done, agent)
             .url(url.clone())
             .build(cx)
         });

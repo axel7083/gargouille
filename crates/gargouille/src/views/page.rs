@@ -554,12 +554,12 @@ impl ViewPage {
             }
             let (on_open, open) = (Rc::clone(&on_open), menu_key.clone());
             // The inbox's group, when it holds the item: a list's item alone is in none (#418).
-            let place = live.place(&menu_key).map(|(group, _)| (group, done));
+            let group = live.place(&menu_key).map(|(group, _)| group);
             // Open opens its tab, as the inbox's does.
             ItemMenu::new(&engine, menu_key.clone(), move |window, cx| {
                 on_open(&open, window, cx);
             })
-            .place(place, agent)
+            .place(group, done, agent)
             .url(live.web_url(&menu_key))
             .build(cx)
         })

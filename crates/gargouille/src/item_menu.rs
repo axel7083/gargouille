@@ -64,15 +64,16 @@ pub enum Entry {
     Unlink(SessionKey),
     /// Moves it to an inbox group.
     MoveTo(Group),
-    /// Marks it done, or not done when it is.
-    Done,
+    /// Marks it done (`false`), or not done (`true`: it is).
+    Done(bool),
 }
 
 /// The entries of an item's menu, in order: Open, Copy link (when it has a page on the web), Link
 /// or Unlink (in a session), then, when the inbox holds it, the moves to the other groups
-/// (`place`: its group, and whether it is marked done), and Mark done.
+/// (`group`: where it is), and Mark done, or not done when `done` (a list's item the inbox does
+/// not hold may be done too).
 #[must_use]
-pub fn entries(has_url: bool, linking: Linking, place: Option<(Group, bool)>) -> Vec<Entry> {
+pub fn entries(has_url: bool, linking: Linking, group: Option<Group>, done: bool) -> Vec<Entry> {
     let mut entries = vec![Entry::Open];
     if has_url {
         entries.push(Entry::CopyLink);
@@ -82,14 +83,14 @@ pub fn entries(has_url: bool, linking: Linking, place: Option<(Group, bool)>) ->
         Linking::Link(session) => entries.push(Entry::Link(session)),
         Linking::Unlink(session) => entries.push(Entry::Unlink(session)),
     }
-    if let Some((group, done)) = place {
+    if let Some(group) = group {
         for to in [Group::NeedsMe, Group::Later] {
             if moves(group, to, done) {
                 entries.push(Entry::MoveTo(to));
             }
         }
     }
-    entries.push(Entry::Done);
+    entries.push(Entry::Done(done));
     entries
 }
 
@@ -100,7 +101,8 @@ pub fn entries(has_url: bool, linking: Linking, place: Option<(Group, bool)>) ->
 pub struct ItemMenu {
     engine: Arc<Engine>,
     key: ItemKey,
-    place: Option<(Group, bool)>,
+    group: Option<Group>,
+    done: bool,
     agent_sorted: bool,
     url: Option<SharedString>,
     open: Opener,
@@ -123,18 +125,21 @@ impl ItemMenu {
         Self {
             engine: Arc::clone(engine),
             key,
-            place: None,
+            group: None,
+            done: false,
             agent_sorted: false,
             url: None,
             open: Rc::new(open),
         }
     }
 
-    /// The inbox's group of the item and whether it is marked done: the item is one the inbox
-    /// holds (a list's item alone is in none, [#418](https://github.com/axel7083/gargouille/issues/418)).
+    /// The inbox's group of the item (`None`: the inbox does not hold it, a list's item alone is
+    /// in none, [#418](https://github.com/axel7083/gargouille/issues/418)), whether it is marked
+    /// done, and whether the inbox is sorted by the agent.
     #[must_use]
-    pub fn place(mut self, place: Option<(Group, bool)>, agent_sorted: bool) -> Self {
-        self.place = place;
+    pub fn place(mut self, group: Option<Group>, done: bool, agent_sorted: bool) -> Self {
+        self.group = group;
+        self.done = done;
         self.agent_sorted = agent_sorted;
         self
     }
@@ -164,12 +169,12 @@ impl ItemMenu {
                 }
             }
         };
-        let wanted = entries(self.url.is_some(), linking, self.place);
+        let wanted = entries(self.url.is_some(), linking, self.group, self.done);
         let mut menu = Menu::new();
         let mut inbox = false;
         for entry in wanted {
             // A line between the item's own actions and the inbox's.
-            if matches!(entry, Entry::MoveTo(_) | Entry::Done) && !inbox {
+            if matches!(entry, Entry::MoveTo(_) | Entry::Done(_)) && !inbox {
                 menu = menu.separator();
                 inbox = true;
             }
@@ -200,7 +205,7 @@ impl ItemMenu {
                 .icon(IconName::Link)
                 .on_click(move |_, window, cx| run(engine.dismiss_link(session, key.clone()), window, cx)),
             Entry::MoveTo(to) => {
-                let done = self.place.is_some_and(|(_, done)| done);
+                let done = self.done;
                 MenuItem::new(to.move_label(self.agent_sorted))
                     .icon(if to == Group::NeedsMe {
                         IconName::Bell
@@ -209,14 +214,11 @@ impl ItemMenu {
                     })
                     .on_click(move |_, window, cx| run(move_to(&engine, key.clone(), to, done), window, cx))
             }
-            Entry::Done => {
-                let done = self.place.is_some_and(|(_, done)| done);
-                MenuItem::new(text(if done { "inbox.not_done" } else { "inbox.done" }))
-                    .icon(IconName::Check)
-                    .on_click(move |_, window, cx| {
-                        run(move_to(&engine, key.clone(), Group::Done, done), window, cx);
-                    })
-            }
+            Entry::Done(done) => MenuItem::new(text(if done { "inbox.not_done" } else { "inbox.done" }))
+                .icon(IconName::Check)
+                .on_click(move |_, window, cx| {
+                    run(move_to(&engine, key.clone(), Group::Done, done), window, cx);
+                }),
         }
     }
 }
@@ -229,19 +231,22 @@ mod tests {
 
     #[test]
     fn an_item_held_by_no_inbox_nor_session_can_only_be_opened_and_marked_done() {
-        assert_eq!(entries(false, Linking::None, None), [Entry::Open, Entry::Done]);
+        assert_eq!(
+            entries(false, Linking::None, None, false),
+            [Entry::Open, Entry::Done(false)]
+        );
     }
 
     #[test]
     fn copy_link_needs_a_page_on_the_web() {
-        assert_eq!(entries(true, Linking::None, None)[1], Entry::CopyLink);
-        assert!(!entries(false, Linking::None, None).contains(&Entry::CopyLink));
+        assert_eq!(entries(true, Linking::None, None, false)[1], Entry::CopyLink);
+        assert!(!entries(false, Linking::None, None, false).contains(&Entry::CopyLink));
     }
 
     #[test]
     fn in_a_session_an_item_is_linked_or_unlinked() {
-        assert!(entries(false, Linking::Link(HERE), None).contains(&Entry::Link(HERE)));
-        let unlinked = entries(false, Linking::Unlink(HERE), None);
+        assert!(entries(false, Linking::Link(HERE), None, false).contains(&Entry::Link(HERE)));
+        let unlinked = entries(false, Linking::Unlink(HERE), None, false);
         assert!(unlinked.contains(&Entry::Unlink(HERE)));
         assert!(!unlinked.contains(&Entry::Link(HERE)));
     }
@@ -249,14 +254,22 @@ mod tests {
     #[test]
     fn the_inbox_moves_come_after_linking_and_only_to_other_groups() {
         assert_eq!(
-            entries(true, Linking::Link(HERE), Some((Group::NeedsMe, false))),
+            entries(true, Linking::Link(HERE), Some(Group::NeedsMe), false),
             [
                 Entry::Open,
                 Entry::CopyLink,
                 Entry::Link(HERE),
                 Entry::MoveTo(Group::Later),
-                Entry::Done
+                Entry::Done(false)
             ]
+        );
+    }
+
+    #[test]
+    fn an_item_marked_done_that_the_inbox_does_not_hold_can_be_marked_not_done() {
+        assert_eq!(
+            entries(false, Linking::None, None, true),
+            [Entry::Open, Entry::Done(true)]
         );
     }
 }

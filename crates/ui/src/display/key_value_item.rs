@@ -4,11 +4,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ClickEvent, ElementId, SharedString, Window};
 
 use crate::forms::NoteLine;
+use crate::overlays::MenuBuilder;
 use crate::tokens::ControlSize;
 use crate::{Button, ButtonVariant, DropdownMenu, IconName, Item, ItemSize, Label, Menu, SecretValue};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 
 /// One name and its value, read on a row of settings: an environment variable, a header. Its
 /// name in the monospace font; under it what it does (`note`) and where it comes from (`origin`,

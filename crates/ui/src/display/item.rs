@@ -10,12 +10,12 @@ use gpui_kit::{
 
 use crate::keyboard;
 use crate::measure::natural_width;
+use crate::overlays::MenuBuilder;
 use crate::overlays::{Drawn, Escape, Tip};
 use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, TypographyExt as _};
 use crate::{ContextMenu, Label, Menu};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 
 /// How an [`Item`] stands out from what is around it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

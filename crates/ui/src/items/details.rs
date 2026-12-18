@@ -13,11 +13,11 @@ use gpui_kit::{
 
 use super::facts::check_icon;
 use super::{CheckState, ItemMark, LinkedItem};
+use crate::overlays::MenuBuilder;
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _};
 use crate::{Avatar, Collapsible, Item, ItemGroup, ItemSize, Label, Menu, TextLink};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 
 /// The head of an item's details: its mark and reference, then its title, who opened it and
 /// when, its labels, and what to do with it. Its state is its mark's colour, said by the mark's

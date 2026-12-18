@@ -14,6 +14,7 @@ use gargouille_model::SourceIdentity;
 use gpui_kit::component::tooltip::Tooltip;
 
 use super::{ChecksStatus, CommentCount, ItemIcon, ItemMark, RelativeTime};
+use crate::overlays::MenuBuilder;
 use crate::tokens::{ActiveDensity as _, ControlSize, Row, Space, Tone, Typography, TypographyExt as _, Width};
 use crate::{
     Avatar, Choice, Icon, IconName, IconSize, Item, ItemSize, ItemVariant, Label, ListOption, Menu, OptionFocus,
@@ -72,7 +73,6 @@ impl Selection {
 }
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 
 /// One item in a list: what it is and where it is from (its mark), its title, then its checks
 /// and comments; under them its author, where it is, why it is there and what the agent made of

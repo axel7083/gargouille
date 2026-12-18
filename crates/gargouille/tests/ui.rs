@@ -3969,8 +3969,11 @@ fn sorted_by_the_agent_the_row_menu_names_the_agents_groups(cx: &mut TestAppCont
         });
         cx.update_window(window, |_, window, _| open_menu(window)).unwrap()
     };
-    assert_eq!(menu_of(cx, 1), ["Open", "Move to For your information", "Mark done"]);
-    assert_eq!(menu_of(cx, 4), ["Open", "Move to Needs you", "Mark done"]);
+    assert_eq!(
+        menu_of(cx, 1),
+        ["Open", "Copy link", "Move to For your information", "Mark done"]
+    );
+    assert_eq!(menu_of(cx, 4), ["Open", "Copy link", "Move to Needs you", "Mark done"]);
 }
 
 #[gpui_kit::test]
@@ -5161,7 +5164,7 @@ fn an_item_moves_between_needs_me_later_and_done_from_its_menu_and_keys(cx: &mut
             .collect();
         !items.is_empty()
     });
-    assert_eq!(items, ["Open", "Move to Later", "Mark done"]);
+    assert_eq!(items, ["Open", "Copy link", "Move to Later", "Mark done"]);
     cx.update_window(window, |_, window, cx| {
         let id = window.find_by_label("Move to Later").path().last().unwrap().clone();
         window.click(id, cx);
@@ -16116,6 +16119,79 @@ fn open_menu(window: &Window) -> Vec<String> {
         .collect()
 }
 
+/// Right-clicks the chip of `reference` and chooses `label` in its menu.
+fn choose_in_chip_menu(cx: &mut TestAppContext, window: AnyWindowHandle, reference: &str, label: &str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let (_, chip) = chip_of(window, reference).unwrap();
+        window.right_click(chip, cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| {
+        open_menu(window).iter().any(|item| item == label)
+    });
+    cx.update_window(window, |_, window, cx| {
+        let item = window
+            .find_all_by_role(Role::MenuItem)
+            .into_iter()
+            .find(|item| item.label() == Some(label))
+            .unwrap();
+        window.click(item.path().last().unwrap().clone(), cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| open_menu(window).is_empty());
+}
+
+#[gpui_kit::test]
+fn an_item_menu_links_the_item_to_the_session_and_then_unlinks_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Author)];
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
+    let session = start_in_folder(cx, window, &workspace, &dir.0);
+    send(
+        cx,
+        window,
+        &workspace,
+        session,
+        "Look at https://example.com/acme/widget/pull/2",
+    );
+    wait_until(cx, window, |window, _| chip_of(window, "acme/widget#2").is_some());
+    let linked = |cx: &mut TestAppContext| {
+        let engine = engine(cx, &workspace);
+        futures::executor::block_on(engine.session_links(session))
+            .unwrap()
+            .into_iter()
+            .find(|link| link.item == key(2))
+            .map(|link| link.state)
+    };
+
+    choose_in_chip_menu(cx, window, "acme/widget#2", "Link to this session");
+    // The menu is made when it opens: wait until the session model knows the link.
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let (_, model) = shell.active_conversation().unwrap();
+        model
+            .read(cx)
+            .links()
+            .iter()
+            .any(|link| link.item == key(2) && link.state == gargouille_model::agent::LinkState::Linked)
+    });
+    assert_eq!(
+        linked(cx),
+        Some(gargouille_model::agent::LinkState::Linked),
+        "linked through the engine"
+    );
+
+    choose_in_chip_menu(cx, window, "acme/widget#2", "Unlink from this session");
+    assert_eq!(
+        linked(cx),
+        Some(gargouille_model::agent::LinkState::Dismissed),
+        "unlinked through the engine"
+    );
+}
+
 #[gpui_kit::test]
 fn an_item_named_in_a_conversation_shows_its_state_now_and_opens(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
@@ -16168,7 +16244,14 @@ fn an_item_named_in_a_conversation_shows_its_state_now_and_opens(cx: &mut TestAp
         // Merged: not for the user, in Done but not marked done; it may move to either group.
         assert_eq!(
             open_menu(window),
-            ["Open", "Move to Needs me", "Move to Later", "Mark done"]
+            [
+                "Open",
+                "Copy link",
+                "Link to this session",
+                "Move to Needs me",
+                "Move to Later",
+                "Mark done"
+            ]
         );
         let item = window
             .find_all_by_role(Role::MenuItem)
@@ -20397,7 +20480,7 @@ fn a_view_row_of_an_item_no_event_brings_offers_no_inbox_move(cx: &mut TestAppCo
     wait_until(cx, window, |window, _| window.try_find(view_row(1)).is_some());
     assert_eq!(
         menu_of(cx, 1),
-        ["Open", "Move to Later", "Mark done"],
+        ["Open", "Copy link", "Move to Later", "Mark done"],
         "in the inbox through its notification"
     );
 
@@ -20406,7 +20489,7 @@ fn a_view_row_of_an_item_no_event_brings_offers_no_inbox_move(cx: &mut TestAppCo
     wait_until(cx, window, |window, _| window.try_find(view_row(10)).is_some());
     assert_eq!(
         menu_of(cx, 10),
-        ["Open", "Mark done"],
+        ["Open", "Copy link", "Mark done"],
         "only on the board: in no inbox group"
     );
 }

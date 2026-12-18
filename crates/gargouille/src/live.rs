@@ -14,7 +14,7 @@ use gargouille_ui::Menu;
 use gargouille_ui::live::{Directory, ItemDirectory, ItemSnapshot, References};
 use gpui_kit::{App, Entity, WeakEntity, Window};
 
-use crate::inbox::item_menu;
+use crate::item_menu::{ActiveSession, ItemMenu};
 use crate::shell::Shell;
 use crate::state::LiveItems;
 
@@ -65,16 +65,18 @@ impl ItemDirectory for AppDirectory {
 
     /// Its menu wherever it is named: "Open" (its tab) always, the inbox's moves when the inbox
     /// holds it (one only linked, or a view's, is in none), as a margin's row has it.
-    fn menu(&self, key: &ItemKey, _window: &mut Window, _cx: &mut App) -> Menu {
-        let (group, done) = self
-            .live
-            .place(key)
-            .map_or((None, false), |(group, done)| (Some(group), done));
+    fn menu(&self, key: &ItemKey, _window: &mut Window, cx: &mut App) -> Menu {
         let (shell, open) = (self.shell.clone(), key.clone());
-        let agent = self.live.agent_sorted();
-        item_menu(&self.engine, key.clone(), group, done, agent, move |window, cx| {
+        ItemMenu::new(&self.engine, key.clone(), move |window, cx| {
             open_in(&shell, &open, window, cx);
         })
+        .place(
+            self.live.place(key).map(|(group, _)| group),
+            self.live.place(key).is_some_and(|(_, done)| done),
+            self.live.agent_sorted(),
+        )
+        .url(self.live.web_url(key))
+        .build(cx)
     }
 
     fn suggest(&self, query: &str, _cx: &mut App) -> Vec<ItemKey> {
@@ -86,9 +88,13 @@ impl ItemDirectory for AppDirectory {
 /// away (`None`: no engine runs).
 pub fn install(running: Option<(Rc<LiveItems>, Arc<Engine>, WeakEntity<Shell>)>, cx: &mut App) {
     if let Some((live, engine, shell)) = running {
+        ActiveSession::install(shell.clone(), cx);
         cx.set_global(Directory(Rc::new(AppDirectory::new(Rc::clone(&live), engine, shell))));
         cx.set_global(References(live));
         return;
+    }
+    if cx.has_global::<ActiveSession>() {
+        cx.remove_global::<ActiveSession>();
     }
     if cx.has_global::<Directory>() {
         cx.remove_global::<Directory>();

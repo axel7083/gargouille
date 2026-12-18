@@ -777,6 +777,14 @@ impl Shell {
         self.tabs.active().and_then(OpenTab::session)
     }
 
+    /// The session the active tab shows and its model, for what acts on the session (linking an
+    /// item from its menu).
+    #[must_use]
+    pub fn active_conversation(&self) -> Option<(SessionKey, Entity<SessionModel>)> {
+        let conversation = self.tabs.active().and_then(OpenTab::conversation)?;
+        Some((conversation.key, conversation.model.clone()))
+    }
+
     /// The draft the active tab shows, if it shows one.
     #[must_use]
     pub fn active_draft(&self) -> Option<&Entity<DraftPanel>> {

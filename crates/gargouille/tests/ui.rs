@@ -3969,8 +3969,11 @@ fn sorted_by_the_agent_the_row_menu_names_the_agents_groups(cx: &mut TestAppCont
         });
         cx.update_window(window, |_, window, _| open_menu(window)).unwrap()
     };
-    assert_eq!(menu_of(cx, 1), ["Open", "Move to For your information", "Mark done"]);
-    assert_eq!(menu_of(cx, 4), ["Open", "Move to Needs you", "Mark done"]);
+    assert_eq!(
+        menu_of(cx, 1),
+        ["Open", "Copy link", "Move to For your information", "Mark done"]
+    );
+    assert_eq!(menu_of(cx, 4), ["Open", "Copy link", "Move to Needs you", "Mark done"]);
 }
 
 #[gpui_kit::test]
@@ -5161,7 +5164,7 @@ fn an_item_moves_between_needs_me_later_and_done_from_its_menu_and_keys(cx: &mut
             .collect();
         !items.is_empty()
     });
-    assert_eq!(items, ["Open", "Move to Later", "Mark done"]);
+    assert_eq!(items, ["Open", "Copy link", "Move to Later", "Mark done"]);
     cx.update_window(window, |_, window, cx| {
         let id = window.find_by_label("Move to Later").path().last().unwrap().clone();
         window.click(id, cx);
@@ -16168,7 +16171,14 @@ fn an_item_named_in_a_conversation_shows_its_state_now_and_opens(cx: &mut TestAp
         // Merged: not for the user, in Done but not marked done; it may move to either group.
         assert_eq!(
             open_menu(window),
-            ["Open", "Move to Needs me", "Move to Later", "Mark done"]
+            [
+                "Open",
+                "Copy link",
+                "Link to this session",
+                "Move to Needs me",
+                "Move to Later",
+                "Mark done"
+            ]
         );
         let item = window
             .find_all_by_role(Role::MenuItem)
@@ -20397,7 +20407,7 @@ fn a_view_row_of_an_item_no_event_brings_offers_no_inbox_move(cx: &mut TestAppCo
     wait_until(cx, window, |window, _| window.try_find(view_row(1)).is_some());
     assert_eq!(
         menu_of(cx, 1),
-        ["Open", "Move to Later", "Mark done"],
+        ["Open", "Copy link", "Move to Later", "Mark done"],
         "in the inbox through its notification"
     );
 
@@ -20406,7 +20416,7 @@ fn a_view_row_of_an_item_no_event_brings_offers_no_inbox_move(cx: &mut TestAppCo
     wait_until(cx, window, |window, _| window.try_find(view_row(10)).is_some());
     assert_eq!(
         menu_of(cx, 10),
-        ["Open", "Mark done"],
+        ["Open", "Copy link", "Mark done"],
         "only on the board: in no inbox group"
     );
 }

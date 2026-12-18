@@ -16,7 +16,7 @@ use gargouille_ui::{
 use gpui_kit::{App, ElementId, Entity, SharedString, Window};
 
 use super::{kind_of, run};
-use crate::inbox::item_menu;
+use crate::item_menu::ItemMenu;
 use crate::state::{LiveItems, SessionModel};
 use crate::text;
 
@@ -176,11 +176,16 @@ impl Margin<'_> {
             .map_or((None, false), |(group, done)| (Some(group), done));
         let (engine, open, menu_key) = (Arc::clone(self.engine), Rc::clone(self.open), key.clone());
         let agent = self.live.agent_sorted();
-        let menu = Rc::new(move |_: &mut Window, _: &mut App| {
+        let url = self.live.web_url(key);
+        let place = group.map(|group| (group, done));
+        let menu = Rc::new(move |_: &mut Window, cx: &mut App| {
             let (open, opened) = (Rc::clone(&open), menu_key.clone());
-            item_menu(&engine, menu_key.clone(), group, done, agent, move |window, cx| {
+            ItemMenu::new(&engine, menu_key.clone(), move |window, cx| {
                 open(&opened, window, cx);
             })
+            .place(place, agent)
+            .url(url.clone())
+            .build(cx)
         });
         let more = Rc::clone(&menu);
         let row = row

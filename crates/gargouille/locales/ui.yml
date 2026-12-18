@@ -682,6 +682,10 @@ item.more:
   en: "More"
 item.copy_link:
   en: "Copy link"
+item.link_to_session:
+  en: "Link to this session"
+item.unlink_from_session:
+  en: "Unlink from this session"
 item.state_of:
   en: "%{state} %{kind}"
 item.kind.issue:

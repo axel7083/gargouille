@@ -1,7 +1,7 @@
 //! The inbox's list, in the Inbox place: the engine's items in groups that fold, by care (Needs
 //! me, Later, Done), as the Agents place groups its sessions; choosing one opens it in a tab
 //! ([`OpenItem`]). Without a connection, its empty state offers to add one ([`AddConnection`]).
-//! An item moves between the groups by hand, from its menu ([`item_menu`]) or with a key on the
+//! An item moves between the groups by hand, from its menu ([`crate::item_menu`]) or with a key on the
 //! row selected ([`MoveToNeedsMe`], [`MoveToLater`], [`ToggleDone`]).
 //!
 //! Several rows are chosen at once with Ctrl/Cmd+click, Shift+click or the keys (the kit's
@@ -18,12 +18,13 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::item_menu::ItemMenu;
 use gargouille_engine::{BriefGroup, Engine, Origin, Search};
 use gargouille_model::{Care, ItemKey, SourceIdentity};
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
     AlertVariant, Button, ButtonVariant, Empty, GroupedList, IconName, InfoTip, Input, InputEvent, InputState, ItemRow,
-    Label, ListBox, ListGroup, Menu, MenuItem, Notification, RelativeTime, push_notification,
+    Label, ListBox, ListGroup, Notification, RelativeTime, push_notification,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -649,6 +650,7 @@ impl InboxView {
             row.done,
             self.agent,
         );
+        let live = Rc::clone(self.bridge.read(cx).live());
         let menu_key = key.clone();
         // A row chosen with others: its menu acts on them all.
         let chosen = self
@@ -671,14 +673,17 @@ impl InboxView {
         .highlighted(selected && keyboard)
         .muted(muted(row, group))
         .on_click(cx.listener(move |view, _, _, cx| view.select(key.clone(), cx)))
-        .context_menu(move |_, _| {
+        .context_menu(move |_, cx| {
             if let Some(chosen) = &chosen {
                 return chosen.menu();
             }
             let (view, open) = (weak.clone(), menu_key.clone());
-            item_menu(&engine, menu_key.clone(), Some(group), done, agent, move |_, cx| {
+            ItemMenu::new(&engine, menu_key.clone(), move |_, cx| {
                 let _ = view.update(cx, |view, cx| view.select(open.clone(), cx));
             })
+            .place(Some((group, done)), agent)
+            .url(live.web_url(&menu_key))
+            .build(cx)
         })
     }
 }
@@ -702,53 +707,16 @@ pub(crate) fn with_facts(item: ItemRow, row: &Row, id: &str) -> ItemRow {
         ))
 }
 
-/// What can be done with `key`, in inbox group `group` (`None`: the inbox does not hold it, a
-/// list's item in a view) and marked done or not (`done`), wherever it is shown: the inbox's row,
-/// a view's, and the item in a text ([`crate::live`]). Open does `open`; the moves to the other
-/// groups, only for an item the inbox holds, named as the inbox names them (sorted by the agent: `agent`), Mark done
-/// and Mark not done go through the engine, their result shown through the bridge.
-pub fn item_menu(
-    engine: &Arc<Engine>,
-    key: ItemKey,
-    group: Option<Group>,
-    done: bool,
-    agent: bool,
-    open: impl Fn(&mut Window, &mut App) + 'static,
-) -> Menu {
-    let mut menu = Menu::new()
-        .item(
-            MenuItem::new(text("inbox.open"))
-                .icon(IconName::PanelRight)
-                .on_click(move |_, window, cx| open(window, cx)),
-        )
-        .separator();
-    for (to, icon) in [(Group::NeedsMe, IconName::Bell), (Group::Later, IconName::Clock)] {
-        if group.is_some_and(|group| moves(group, to, done)) {
-            let (engine, key) = (Arc::clone(engine), key.clone());
-            let label = to.move_label(agent);
-            menu = menu.item(MenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
-                run(move_to(&engine, key.clone(), to, done), window, cx);
-            }));
-        }
-    }
-    let engine = Arc::clone(engine);
-    menu.item(
-        MenuItem::new(text(if done { "inbox.not_done" } else { "inbox.done" }))
-            .icon(IconName::Check)
-            .on_click(move |_, window, cx| run(move_to(&engine, key.clone(), Group::Done, done), window, cx)),
-    )
-}
-
 /// Whether moving an item from `from` (marked done or not: `done`) to `to` changes anything:
 /// Done always does (it marks done, or not done); a group it is in already does not, unless it
 /// is marked done (then it is in no other group).
-fn moves(from: Group, to: Group, done: bool) -> bool {
+pub(crate) fn moves(from: Group, to: Group, done: bool) -> bool {
     to == Group::Done || to != from || done
 }
 
 /// Moves `key` (marked done or not: `done`) to `group` by hand: Needs me and Later take it out of
 /// done; Done marks it done, or not done when it is.
-fn move_to(engine: &Engine, key: ItemKey, group: Group, done: bool) -> gargouille_engine::Handle<()> {
+pub(crate) fn move_to(engine: &Engine, key: ItemKey, group: Group, done: bool) -> gargouille_engine::Handle<()> {
     match group.care() {
         Some(care) => engine.move_to(key, care),
         None if done => engine.reopen(key),
@@ -757,7 +725,7 @@ fn move_to(engine: &Engine, key: ItemKey, group: Group, done: bool) -> gargouill
 }
 
 /// Waits for `call`; tells what went wrong. What it changes shows through the bridge.
-fn run(call: gargouille_engine::Handle<()>, window: &mut Window, cx: &mut App) {
+pub(crate) fn run(call: gargouille_engine::Handle<()>, window: &mut Window, cx: &mut App) {
     // One-shot: it ends with the engine's answer, which the bridge shows; only a failure is told.
     #[allow(
         clippy::disallowed_methods,

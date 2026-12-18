@@ -23,8 +23,9 @@ use gpui_kit::{
     Subscription, TestSupportExt as _, Window, div,
 };
 
-use crate::inbox::{Choice, ChosenItem, Selection, StartWith, item_menu, with_facts};
+use crate::inbox::{Choice, ChosenItem, Selection, StartWith, with_facts};
 use crate::item::ItemPanel;
+use crate::item_menu::ItemMenu;
 use crate::state::{Bridge, ViewItem, ViewModel};
 use crate::text;
 
@@ -547,17 +548,20 @@ impl ViewPage {
             page.select(key.clone(), window, cx);
             cx.notify();
         }))
-        .context_menu(move |_, _| {
+        .context_menu(move |_, cx| {
             if let Some(chosen) = &chosen {
                 return chosen.menu();
             }
             let (on_open, open) = (Rc::clone(&on_open), menu_key.clone());
             // The inbox's group, when it holds the item: a list's item alone is in none (#418).
-            let group = live.place(&menu_key).map(|(group, _)| group);
+            let place = live.place(&menu_key).map(|(group, _)| (group, done));
             // Open opens its tab, as the inbox's does.
-            item_menu(&engine, menu_key.clone(), group, done, agent, move |window, cx| {
+            ItemMenu::new(&engine, menu_key.clone(), move |window, cx| {
                 on_open(&open, window, cx);
             })
+            .place(place, agent)
+            .url(live.web_url(&menu_key))
+            .build(cx)
         })
     }
 

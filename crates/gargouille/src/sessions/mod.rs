@@ -22,13 +22,14 @@ mod session_start;
 mod start;
 mod workplace;
 
+use std::cmp::Reverse;
 use std::sync::Arc;
 
 use gargouille_engine::{AgentFailure, Engine, Error};
 use gargouille_model::agent::{
     BackgroundWork, ConfiguredAgent, SessionKey, SessionState, SessionStatus, StopReason, SubagentState, UnsavedWork,
 };
-use gargouille_model::{ItemKey, ItemState, ItemType, SourceIdentity};
+use gargouille_model::{ItemKey, ItemState, ItemType, SourceIdentity, Timestamp};
 use gargouille_ui::{
     AgentState, AlertDialog, AlertVariant, Dialog, Empty, Field, Form, GroupedList, IconName, Input, InputState,
     ItemMark, ListBox, ListGroup, Menu, MenuItem, Notification, SessionRow as SessionRowView, SessionSetting,
@@ -547,9 +548,7 @@ impl SessionsView {
     }
 
     fn regroup(&mut self, cx: &mut Context<Self>) {
-        let rows = self.list.read(cx).rows();
-        let (done, open): (Vec<usize>, Vec<usize>) = (0..rows.len()).partition(|&at| rows[at].done);
-        self.groups = [open, done];
+        self.groups = order_rows(self.list.read(cx).rows());
     }
 
     fn selected_place(&self, cx: &App) -> Option<(usize, usize)> {
@@ -615,6 +614,32 @@ impl SessionsView {
                 .item(item("session.delete", IconName::Trash, SessionAction::Delete).destructive())
         })
     }
+}
+
+/// How urgent a session's state is in the Agents list: Needs you, then Running, then Idle/other.
+fn state_priority(status: SessionStatus, state: Option<&SessionState>) -> u8 {
+    match (status, state) {
+        (SessionStatus::Open, Some(SessionState::RequiresAction)) => 0,
+        (SessionStatus::Open, Some(SessionState::Running)) => 1,
+        _ => 2,
+    }
+}
+
+/// The sort key of a row in the Agents list: state priority first, then newest created first.
+fn session_order(row: &SessionRow) -> (u8, Reverse<Timestamp>, Reverse<i64>) {
+    (
+        state_priority(row.status, row.state.as_ref()),
+        Reverse(row.created_at),
+        Reverse(row.key.0),
+    )
+}
+
+/// Partitions `rows` into in-progress and done groups, each ordered by [`session_order`].
+fn order_rows(rows: &[SessionRow]) -> [Vec<usize>; 2] {
+    let (mut done, mut open): (Vec<usize>, Vec<usize>) = (0..rows.len()).partition(|&at| rows[at].done);
+    open.sort_by_key(|&at| session_order(&rows[at]));
+    done.sort_by_key(|&at| session_order(&rows[at]));
+    [open, done]
 }
 
 /// The kind an item's key says, before the item is read.
@@ -844,5 +869,73 @@ mod tests {
             "the default, not installed"
         );
         assert_eq!(start_picker_label(&some, Some("b")), "B");
+    }
+
+    fn row(key: i64, status: SessionStatus, state: Option<SessionState>, created_at: i64, done: bool) -> SessionRow {
+        SessionRow {
+            key: SessionKey(key),
+            title: format!("Session {key}").into(),
+            agent: "Fake".into(),
+            agent_id: "fake".into(),
+            folder: "repo".into(),
+            about: None,
+            status,
+            state,
+            unread: false,
+            done,
+            created_at: Timestamp(created_at),
+            linked: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn agents_list_orders_by_state_priority_then_creation_time() {
+        use SessionStatus::{Closed, Detached, Open};
+        let idle = SessionState::Idle {
+            stop_reason: StopReason::EndTurn,
+            error: None,
+        };
+        let failed = SessionState::Idle {
+            stop_reason: StopReason::Error,
+            error: Some(gargouille_model::agent::TurnError {
+                code: -1,
+                message: "boom".into(),
+            }),
+        };
+        // Input order intentionally scrambled (as if updated_at bumped older sessions ahead).
+        let rows = [
+            row(1, Open, Some(idle.clone()), 100, false),
+            row(2, Open, Some(SessionState::Running), 200, false),
+            row(3, Open, Some(SessionState::Running), 300, false),
+            row(4, Open, Some(SessionState::RequiresAction), 150, false),
+            row(5, Open, Some(SessionState::RequiresAction), 250, false),
+            row(6, Detached, None, 400, false),
+            row(7, Closed, None, 350, false),
+            row(8, Open, Some(failed), 250, false),
+            // Done sessions.
+            row(9, Closed, None, 100, true),
+            row(10, Closed, None, 300, true),
+            row(11, Closed, None, 300, true),
+        ];
+
+        let [open, done] = order_rows(&rows);
+        let keys = |group: Vec<usize>| group.into_iter().map(|at| rows[at].key.0).collect::<Vec<_>>();
+
+        assert_eq!(
+            keys(open),
+            vec![
+                // Needs you (newest created first)
+                5, 4, // Running (newest created first)
+                3, 2, // Idle/other (newest created first)
+                6, 7, 8, 1,
+            ]
+        );
+        assert_eq!(
+            keys(done),
+            vec![
+                // Same created_at breaks ties by key descending, then older
+                11, 10, 9,
+            ]
+        );
     }
 }

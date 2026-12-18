@@ -1,0 +1,5 @@
+# Review requests for pull requests opened by someone else: Renovate,
+# Dependabot and outside contributors. GitHub never asks the author of a
+# pull request to review it, and the main ruleset does not require a code
+# owner's approval, so this only requests a review; it blocks nothing.
+* @axel7083

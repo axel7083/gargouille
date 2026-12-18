@@ -7,11 +7,11 @@ use gpui_kit::{AnyElement, App, ClickEvent, ElementId, FontWeight, SharedString,
 
 use super::row::Selection;
 use super::{AgentState, AgentStatus};
+use crate::overlays::MenuBuilder;
 use crate::tokens::{ActiveDensity as _, Row, Space};
 use crate::{Item, ItemSize, Label, ListOption, Menu};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 
 /// One session with an agent in a list: what it is about, its name, what the agent is doing, and
 /// what it said last. An [`Item`] of size `Xs`, an [`option`](Item::option) of its list.

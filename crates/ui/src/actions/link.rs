@@ -5,6 +5,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div};
 
 use crate::keyboard;
+use crate::overlays::MenuBuilder;
 use crate::tokens::{Radius, Typography, TypographyExt as _};
 
 /// A link out of the app: a web page, documentation. Inside the app, use a [`Button`](crate::Button).
@@ -50,7 +51,6 @@ impl Styled for Link {
 }
 
 type ClickHandler = std::rc::Rc<dyn Fn(&gpui_kit::ClickEvent, &mut Window, &mut App)>;
-type MenuBuilder = std::rc::Rc<dyn Fn(&mut Window, &mut App) -> crate::Menu>;
 
 /// Something named in a line of text that leads to it, inside the app: a person, a branch, an
 /// item's reference. In the text's size, its weight a step up; underlined on hover and on

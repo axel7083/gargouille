@@ -9,6 +9,7 @@ use gargouille_model::SourceIdentity;
 
 use super::ItemIcon;
 use crate::assets::source_mark;
+use crate::overlays::MenuBuilder;
 use crate::theme::ActiveSurfaces as _;
 use crate::theme::source_color;
 use crate::tokens::{ControlSize, Row};
@@ -163,7 +164,6 @@ enum Title {
     /// Why there is none ("Not found, or no access"), muted.
     Missing(SharedString),
 }
-type MenuBuilder = std::rc::Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 
 impl LinkedItem {
     /// The item `reference` ("acme/widget#42"), titled `title`.

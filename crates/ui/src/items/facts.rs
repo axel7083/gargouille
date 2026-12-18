@@ -7,6 +7,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, FontWeight, Hsla, Role, SharedString, TestSupportExt as _, Window, div};
 
 use crate::Label;
+use crate::overlays::MenuBuilder;
 use crate::overlays::{Escape, Tip};
 use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, TypographyExt as _};
 
@@ -320,7 +321,6 @@ pub struct CheckRow {
 }
 
 type ClickHandler = std::rc::Rc<dyn Fn(&gpui_kit::ClickEvent, &mut Window, &mut App)>;
-type MenuBuilder = std::rc::Rc<dyn Fn(&mut Window, &mut App) -> crate::Menu>;
 
 /// One step of a check's job, as a segment of its bar.
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -1861,7 +1861,7 @@ fn turn_stories() -> Vec<Story> {
         Story {
             component: "ChoiceCard",
             name: "choice-cards",
-            size: size(rems(32.), rems(19.)),
+            size: size(rems(32.), rems(26.)),
             render: choice_cards,
         },
         Story {
@@ -2343,6 +2343,14 @@ fn choice_cards(_: &mut Window, _: &mut App) -> AnyElement {
                 .key("a"),
         )
         .child(ChoiceCard::new("two", "Comment with the fix").key("b"))
+        .child(
+            ChoiceCard::new(
+                "long",
+                "Backport the fix to every maintained release branch — 1.1, 1.2 and 1.3 — then open one pull \
+                 request per branch, each linked to the original",
+            )
+            .key("c"),
+        )
         .child(ChoiceCard::new("three", "Unit tests").multiple(true).selected(true))
         .child(
             ChoiceCard::new("four", "End-to-end tests")

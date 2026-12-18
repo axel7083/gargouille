@@ -738,9 +738,11 @@ impl RenderOnce for ChoiceCard {
                 card.cursor_pointer().on_click(move |_, window, cx| handler(window, cx))
             })
             .child(mark)
+            // Its text may shrink below its words' width, so that a long label wraps in the card.
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .child(

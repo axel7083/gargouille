@@ -11,12 +11,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gargouille_engine::Engine;
-use gargouille_model::ItemKey;
 use gargouille_model::agent::{
     BackgroundWork, Command, ConfigOption, ConfiguredAgent, SessionAbout, SessionKey, SessionLink, SessionState,
     SessionStatus, SessionSummary, Snapshot, SnapshotPoint, StopReason, SubagentState, SubagentStop, Transcript,
     TranscriptEntry, TurnError, Usage, Window, Worktree,
 };
+use gargouille_model::{ItemKey, Timestamp};
 use gpui_kit::{AppContext as _, Context, SharedString, Task};
 
 use super::git::{DiffPair, DiffRead, files};
@@ -53,6 +53,8 @@ pub struct SessionRow {
     pub unread: bool,
     /// Marked done.
     pub done: bool,
+    /// When it was created.
+    pub created_at: Timestamp,
     /// The items linked to it, by item.
     pub linked: Vec<ItemKey>,
 }
@@ -82,6 +84,7 @@ impl SessionRow {
                 .flatten(),
             unread: summary.unread,
             done: summary.done_at.is_some(),
+            created_at: summary.created_at,
             linked: summary.linked.clone(),
         }
     }

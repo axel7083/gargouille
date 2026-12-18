@@ -13,8 +13,10 @@ use crate::{Result, Shared, fetch};
 /// more first (its handle dropped: the user typed on), then it stops, waiting its turn or asking.
 pub(crate) async fn answer(shared: &Shared, item: ItemKey, text: String, mut answer: Answer<Vec<Person>>) {
     let found = tokio::select! {
-        found = people(shared, item, text) => found,
+        // Check cancellation first: if the handle dropped before our turn arrived, never ask.
+        biased;
         () = answer.given_up_at_last() => return,
+        found = people(shared, item, text) => found,
     };
     answer.send(found);
 }

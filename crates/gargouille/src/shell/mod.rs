@@ -794,7 +794,11 @@ impl Shell {
     #[must_use]
     pub fn active_conversation(&self, cx: &App) -> Option<ActiveConversation> {
         let (first, conversation) = match self.tabs.active()? {
-            OpenTab::Item(tab) => (Self::item_first(&tab.key, &tab.model, cx), tab.conversation.as_ref()?),
+            OpenTab::Item(tab) => {
+                // No session, no work: what it lists is read only for one.
+                let conversation = tab.conversation.as_ref()?;
+                (Self::item_first(&tab.key, &tab.model, cx), conversation)
+            }
             OpenTab::Session(tab) => (Self::session_first(tab), &tab.conversation),
             OpenTab::Draft(_) | OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_) => return None,
         };

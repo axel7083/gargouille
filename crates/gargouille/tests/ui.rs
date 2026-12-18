@@ -21193,6 +21193,43 @@ fn the_item_a_session_is_about_offers_neither_link_nor_unlink(cx: &mut TestAppCo
     assert!(other.iter().any(|entry| entry == "Link to this session"), "{other:?}");
 }
 
+#[gpui_kit::test]
+fn an_item_tabs_own_items_offer_neither_link_nor_unlink_in_its_session(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![
+        entry(1, Reason::ReviewRequested),
+        entry(2, Reason::Author),
+        entry(3, Reason::Mention),
+    ];
+    // #1 links #2 (it fixes it): its tab's margin lists #1, then #2.
+    *fake.details.lock().unwrap() = Some(linked_details());
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(3)).is_some());
+    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
+        .unwrap();
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    write_first_message(cx, window, "hello");
+    wait_until(cx, window, |window, _| {
+        window.try_find("session-panel").is_some() && window.try_find(link_id(&key(2))).is_some()
+    });
+
+    // #1, the tab's item, and #2, which it links: in the session by what the tab is about.
+    for own in [1, 2] {
+        let menu = shown_menu(cx, window, |window, cx| window.right_click(link_id(&key(own)), cx));
+        assert!(
+            !menu.iter().any(|entry| entry.contains("this session")),
+            "#{own}: {menu:?}"
+        );
+    }
+    // #3, in the inbox only: it may be linked.
+    let other = shown_menu(cx, window, |window, cx| window.right_click(row_id(3), cx));
+    assert!(other.iter().any(|entry| entry == "Link to this session"), "{other:?}");
+}
+
 /// The row of `key` in a margin's linked list.
 fn link_id(key: &ItemKey) -> gpui_kit::ElementId {
     gpui_kit::ElementId::Name(format!("link-{key}").into())

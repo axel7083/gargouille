@@ -1,5 +1,11 @@
 //! Starts Gargouille.
 
+// Windows: a graphical program, so that starting it opens no console window (closing that window
+// would end the app). Debug builds keep the console: `cargo run` shows the log. The cost: started
+// from a terminal, a release build prints there only when its output is redirected or piped
+// (docs/packaging.md). The programs it starts are given no console window either
+// (`CREATE_NO_WINDOW`, where the agent and the engine start them). Not the tests: theirs print.
+#![cfg_attr(all(windows, not(debug_assertions), not(test)), windows_subsystem = "windows")]
 // Apple's linker warns that a debug build's `__eh_frame` passes the 16 MB its compact unwind
 // table can point into: unwinding then reads the DWARF tables, which only slows a panic. The
 // warning cannot be avoided short of dropping the compact unwind table (`-no_compact_unwind`,

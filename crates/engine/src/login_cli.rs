@@ -133,12 +133,17 @@ impl FoundLoginCli {
     fn spawn(&self) -> std::io::Result<std::process::Child> {
         let mut tries = 0;
         loop {
-            let spawned = Command::new(&self.path)
+            let mut command = Command::new(&self.path);
+            command
                 .args(&self.cli.token_args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn();
+                .stderr(Stdio::piped());
+            // The app has no console in a release build: without this, Windows opens a console
+            // window for the tool.
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut command, crate::CREATE_NO_WINDOW);
+            let spawned = command.spawn();
             match spawned {
                 Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 10 => {
                     tries += 1;

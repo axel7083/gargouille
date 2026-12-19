@@ -43,6 +43,10 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 # `ReviewDiffState::highlighted_words`: what a review highlights, for its tests.
 gargouille-ui = { workspace = true, features = ["test-support"] }
 
+# Windows: the icon in the executable (build.rs).
+[target.'cfg(windows)'.build-dependencies]
+embed-resource.workspace = true
+
 [lints]
 workspace = true
 
@@ -55,6 +59,7 @@ binaries = [{ path = "gargouille", main = true }]
 [package.metadata.packager.nsis]
 # Per user, without administrator rights: the updater can replace it.
 installer-mode = "currentUser"
+installer-icon = "../../assets/icon/dev.gargouille.Gargouille.ico"
 
 [package.metadata.packager.macos]
 # gpui-kit's minimum.

@@ -25,6 +25,8 @@ base64 = "0.23"
 cargo-packager-updater = { git = "https://github.com/crabnebula-dev/cargo-packager", rev = "71df42d47335461371412a21a2f051d57f95f26d", default-features = false, features = ["rustls-tls"] }
 cargo_metadata = "0.23"
 clap = { version = "4", features = ["derive"] }
+# Windows: compiling the icon into the executable; the version gpui already builds with.
+embed-resource = "3"
 etcetera = "0.11"
 # Exact: gpui-kit pins gpui-pre, and every gpui crate must come from its pins.
 gpui-kit = "=0.13.0"

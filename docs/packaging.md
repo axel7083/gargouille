@@ -154,4 +154,21 @@ downloads on Windows are pinned and checked by hash.
 ## The icon
 
 `assets/icon/dev.gargouille.Gargouille.png` (512×512), the MVP's icon. The Flatpak installs it;
-the macOS and Windows packages still use the platform's default.
+the macOS package still uses the platform's default.
+
+**Windows.** `dev.gargouille.Gargouille.ico`, beside it, is the same image at 16, 20, 24, 32, 40,
+48, 64 and 256 pixels; make it again when the PNG changes. The build script of the `gargouille`
+crate compiles it into `gargouille.exe` as resource 1 (`windows/gargouille.rc`, with
+`embed-resource`, which needs the Windows SDK's resource compiler, as gpui's build does). The
+window, the taskbar, Explorer and the installer's shortcuts all take it from the executable; the
+installer itself has it as `installer-icon`.
+
+## No console window on Windows
+
+A release build of `gargouille.exe` is a graphical program (`windows_subsystem = "windows"`):
+starting it opens no console window. Builds with debug assertions (`cargo run`, the `ci` profile)
+keep the console, where the log is read. The cost, without `unsafe` to attach to the terminal it
+was started from ([decision](decisions/0001-no-unsafe.md)): in a terminal, a release build prints
+(`--version`, `gargouille update`, the log) only when its output is redirected or piped, such as
+`gargouille update | more`, and the shell does not wait for it. The log file is always written
+([diagnostics](configuration/diagnostics.md)).

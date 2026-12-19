@@ -1,0 +1,3 @@
+// Resource 1: the icon gpui gives the window, and the first one, which Explorer shows.
+// Found in assets/icon, which build.rs gives as an include directory.
+1 ICON "dev.gargouille.Gargouille.ico"

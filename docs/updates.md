@@ -76,6 +76,9 @@ gargouille update          # checks for a newer version
 gargouille update --yes    # checks and installs it
 ```
 
+On Windows a release build prints in a terminal only when piped (`gargouille update | more`):
+[no console window](packaging.md#no-console-window-on-windows).
+
 ## The end-to-end test
 
 `cargo xtask update-e2e` (macOS and Windows) builds versions 0.0.1 and 0.0.2 from copies of the

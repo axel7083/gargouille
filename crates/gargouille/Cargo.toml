@@ -43,8 +43,8 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 # `ReviewDiffState::highlighted_words`: what a review highlights, for its tests.
 gargouille-ui = { workspace = true, features = ["test-support"] }
 
-# Windows: the icon in the executable (build.rs).
-[target.'cfg(windows)'.build-dependencies]
+# Windows: the icon in the executable (build.rs, which asks Cargo for the target: on every host).
+[build-dependencies]
 embed-resource.workspace = true
 
 [lints]

@@ -19,6 +19,10 @@ use crate::lock;
 /// How long the agent has to exit by itself once its input is closed, then to end on `SIGTERM`.
 pub(crate) const GRACE: Duration = Duration::from_secs(2);
 
+/// Windows' process creation flag: a console program is started without a console window.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// A running agent and its process tree.
 #[derive(Debug)]
 pub(crate) struct Process {
@@ -39,6 +43,11 @@ impl Process {
             .kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
+        // The app has no console in a release build: without this, Windows opens a console window
+        // for the agent, and closing it ends the agent. The agent's own processes share its
+        // (windowless) console.
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
         let mut child = command.spawn()?;
         let tree = Tree::new(&child);
         let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())

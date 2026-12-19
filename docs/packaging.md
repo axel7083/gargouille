@@ -169,6 +169,18 @@ A release build of `gargouille.exe` is a graphical program (`windows_subsystem =
 starting it opens no console window. Builds with debug assertions (`cargo run`, the `ci` profile)
 keep the console, where the log is read. The cost, without `unsafe` to attach to the terminal it
 was started from ([decision](decisions/0001-no-unsafe.md)): in a terminal, a release build prints
-(`--version`, `gargouille update`, the log) only when its output is redirected or piped, such as
-`gargouille update | more`, and the shell does not wait for it. The log file is always written
+(`--version`, `gargouille update`, the log) only when its output is redirected or piped, and the
+shell does not wait for it. Errors and the log are on stderr, so redirect both:
+`gargouille update 2>&1 | more` (the pipe hides the exit code). The log file is always written
 ([diagnostics](configuration/diagnostics.md)).
+
+The programs the app starts (`git`, `gh`, `glab`, the agents) are console programs: started by a
+program without a console, each would get a console window of its own. They are started with
+`CREATE_NO_WINDOW` (`gargouille-agent`'s `Process::spawn`, `gargouille-engine`'s `Git::command`
+and `LoginCli::spawn`); a new place that starts a program must do the same.
+
+No automated test runs this build: the Windows jobs use the `ci` profile, which keeps the
+console. After a change here, install a release package and check by hand that no console window
+shows when the app starts, syncs and runs an agent.
+
+The uninstaller keeps NSIS's default icon: cargo-packager's template has no setting for it.

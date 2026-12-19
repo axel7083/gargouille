@@ -123,6 +123,11 @@ pub use views::{
     BoardCard, Display, FeedChoice, GroupBy, ViewChoices, ViewDefinition, ViewId, ViewInfo, ViewQuery, ViewRow,
 };
 
+/// Windows' process creation flag: a console program (`git`, a forge's tool) is started without a
+/// console window.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// What the engine needs to start.
 pub struct EngineOptions {
     /// The database file.

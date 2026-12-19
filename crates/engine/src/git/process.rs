@@ -216,6 +216,10 @@ impl Git {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // The app has no console in a release build: without this, Windows opens a console window
+        // for each git.
+        #[cfg(windows)]
+        command.creation_flags(crate::CREATE_NO_WINDOW);
         for name in POINTING_ELSEWHERE {
             command.env_remove(name);
         }

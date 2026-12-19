@@ -9,7 +9,7 @@ use crate::theme::source_color;
 use crate::tokens::{ControlSize, Space};
 
 /// A source's mark, its path in the assets.
-pub(crate) struct Mark(pub(crate) SharedString);
+pub(super) struct Mark(pub(super) SharedString);
 
 impl IconNamed for Mark {
     fn path(self) -> SharedString {

@@ -56,10 +56,8 @@ pub struct Button {
     id: ElementId,
     label: SharedString,
     icon: Icon,
-    /// A brand's mark before the label, instead of an icon.
-    mark: Option<gargouille_model::SourceIdentity>,
-    /// The mark's colour in the theme shown, known once it renders.
-    mark_color: Option<gpui_kit::Hsla>,
+    /// What is drawn before the label instead of an icon, made anew each time it renders.
+    leading: Option<Rc<dyn Fn() -> gpui_kit::AnyElement>>,
     variant: ButtonVariant,
     size: Option<ControlSize>,
     disabled: bool,
@@ -110,8 +108,7 @@ impl Button {
             id: id.into(),
             label: label.into(),
             icon: Icon::None,
-            mark: None,
-            mark_color: None,
+            leading: None,
             variant: ButtonVariant::default(),
             size: None,
             disabled: false,
@@ -143,11 +140,11 @@ impl Button {
         self
     }
 
-    /// A brand's mark before the label ("Sign in with …"), in the brand's own colour. The brand is
-    /// data ([`gargouille_model::SourceIdentity`]): nothing here knows one by name.
+    /// What `leading` makes before the label, in place of an icon: a picture the icon set does
+    /// not have (a brand's mark, an avatar). Made anew each time the button renders.
     #[must_use]
-    pub fn leading_mark(mut self, brand: gargouille_model::SourceIdentity) -> Self {
-        self.mark = Some(brand);
+    pub fn leading<E: IntoElement>(mut self, leading: impl Fn() -> E + 'static) -> Self {
+        self.leading = Some(Rc::new(move || leading().into_any_element()));
         self
     }
 
@@ -334,17 +331,9 @@ impl Button {
                 button.label(label)
             }
         };
-        match (self.icon, self.mark) {
+        match (self.icon, self.leading) {
             (Icon::Alone(icon), _) => button = button.icon(icon),
-            (_, Some(brand)) => {
-                let mark = gpui_kit::component::Icon::new(crate::items::Mark(crate::assets::source_mark(&brand)));
-                // A brand's mark keeps the brand's colour; a disabled button dims it with its label.
-                let mark = match self.mark_color.filter(|_| !self.disabled) {
-                    Some(color) => mark.text_color(color),
-                    None => mark,
-                };
-                button = label(button.icon(mark), self.label);
-            }
+            (_, Some(leading)) => button = label(button.child(leading()), self.label),
             (Icon::None, None) => button = label(button, self.label),
             (Icon::Leading(icon), None) => button = label(button.icon(icon), self.label),
         }
@@ -377,9 +366,8 @@ impl Styled for Button {
 }
 
 impl RenderOnce for Button {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let size = self.size.unwrap_or_else(|| cx.density().size());
-        self.mark_color = self.mark.map(|brand| crate::theme::source_color(&brand, cx));
         self.into_kit(size)
     }
 }

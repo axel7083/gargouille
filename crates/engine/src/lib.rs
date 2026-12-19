@@ -240,7 +240,7 @@ pub enum Error {
     #[error("unknown provider {0:?}")]
     UnknownProvider(String),
     /// A sign-in in the browser gave no key.
-    #[error("sign-in: {0}")]
+    #[error("{0}")]
     SignIn(String),
     /// No model for this role in `providers.toml`'s `[models]`, nor a default: Gargouille's own
     /// calls for it are off (agent sessions are not).

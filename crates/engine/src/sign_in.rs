@@ -6,14 +6,15 @@
 //!
 //! [`SignIn::KeyByPkce`] (OpenRouter's):
 //!
-//! 1. A verifier (32 random bytes), its S256 challenge and a `state`; a listener on `127.0.0.1`,
-//!    any free port.
+//! 1. A verifier (32 random bytes), its S256 challenge and a `state`; a listener on the loopback
+//!    interface (`127.0.0.1` and, where there is one, `[::1]`), any free port.
 //! 2. The user's browser opens [`SignInStarted::url`]; they sign in and approve (they may set
 //!    the key's credit limit and expiry there).
 //! 3. The browser comes back to `http://localhost:<port>/callback?code=…&state=…`; only a request
 //!    with this sign-in's `state` is taken. The code and the verifier are exchanged for a key. A
 //!    user who refuses is not sent back: the wait ends when [`SignInStarted::done`] is dropped,
-//!    or after ten minutes, as long as a code lives.
+//!    or after ten minutes, as long as a code lives. Once a code came, the exchange and the
+//!    storing run to their end whoever still waits.
 //! 4. The key is stored as the provider's (added when there is none at the known URL, replaced
 //!    when there is one), which `providers.toml` records as signed in (`sign_in`).
 
@@ -22,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
-use gargouille_llm::{ApiKey, KnownProvider, NewProvider, SignIn, account};
+use gargouille_llm::{ApiKey, KnownProvider, SignIn, account};
 use gargouille_source::http::{Method, Request};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
@@ -39,8 +40,13 @@ const WAIT: Duration = Duration::from_mins(10);
 /// How long a connection has to send its request.
 const REQUEST_WAIT: Duration = Duration::from_secs(5);
 
-/// How much of a request is read: its first line, with room.
-const REQUEST_BYTES: usize = 8 * 1024;
+/// How much of a request is read: its first line, and the headers a browser sends with it (every
+/// cookie of every `localhost` server, whatever its port). Left unread, they would reset the
+/// connection when it closes, and the browser would show an error for a sign-in that worked.
+const REQUEST_BYTES: usize = 64 * 1024;
+
+/// How many connections are answered at once.
+const MAX_CONNECTIONS: usize = 16;
 
 /// A sign-in, started: the page to open, and what comes of it.
 #[derive(Debug)]
@@ -106,46 +112,69 @@ fn authorize_url(authorize: &str, port: u16, pkce: &Pkce) -> String {
 pub(crate) async fn start(shared: Arc<Shared>, id: String) -> Result<SignInStarted> {
     let known = KnownProvider::by_id(&id).ok_or_else(|| sign_in(format!("{id:?} is not a provider known by name")))?;
     let Some(SignIn::KeyByPkce {
-        authorize, exchange, ..
+        authorize,
+        exchange: exchange_path,
+        ..
     }) = known.sign_in
     else {
         return Err(sign_in(format!("{} has no sign-in: its key is pasted", known.name)));
     };
     let pkce = Pkce::new()?;
-    // IPv4 only would miss a browser resolving `localhost` to `::1` first on a machine without
-    // fallback; the browsers in use try both.
-    let listener = TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .map_err(|error| sign_in(format!("cannot listen on this machine ({error})")))?;
-    let port = listener
-        .local_addr()
-        .map_err(|error| sign_in(error.to_string()))?
-        .port();
-    let url = authorize_url(authorize, port, &pkce);
+    let listeners = Listeners::bind().await?;
+    let url = authorize_url(authorize, listeners.port, &pkce);
     let (mut answer, done): (Answer<String>, _) = Handle::pair();
     tokio::spawn(async move {
-        let finished = tokio::select! {
+        // Given up while the browser is away: nothing was asked of the provider yet.
+        let came = tokio::select! {
             () = answer.given_up_at_last() => return,
-            finished = finish(&shared, known, exchange, &listener, &pkce) => finished,
+            came = tokio::time::timeout(WAIT, callback(&listeners, known.name, &pkce.state)) => came,
         };
+        drop(listeners);
+        // From a code on, to the end whoever still waits: a code is used once, and a key the
+        // provider minted is stored rather than lost half-way (in the keychain without its
+        // provider, or at the provider only).
+        let finished = async {
+            let code = came.map_err(|_| sign_in("the browser did not come back in time"))??;
+            let key = exchange(&shared, known, exchange_path, &code, &pkce.verifier).await?;
+            providers::store_signed_in(Arc::clone(&shared), known, key).await
+        }
+        .await;
         answer.send(finished);
     });
     Ok(SignInStarted { url, done })
 }
 
-/// Waits for the browser, exchanges its code and stores the key: the provider's id.
-async fn finish(
-    shared: &Arc<Shared>,
-    known: &'static KnownProvider,
-    exchange_path: &str,
-    listener: &TcpListener,
-    pkce: &Pkce,
-) -> Result<String> {
-    let code = tokio::time::timeout(WAIT, callback(listener, known.name, &pkce.state))
-        .await
-        .map_err(|_| sign_in("the browser did not come back in time"))??;
-    let key = exchange(shared, known, exchange_path, &code, &pkce.verifier).await?;
-    store(shared, known, key).await
+/// Where the browser comes back: one port on the loopback interface, on IPv4 and, where the
+/// machine has it, on IPv6 (`localhost` is `::1` first for most browsers, and a port taken on
+/// `127.0.0.1` alone would leave `[::1]` to whoever binds it).
+struct Listeners {
+    port: u16,
+    v4: TcpListener,
+    v6: Option<TcpListener>,
+}
+
+impl Listeners {
+    async fn bind() -> Result<Self> {
+        let cannot = |error: std::io::Error| sign_in(format!("cannot listen on this machine ({error})"));
+        let v4 = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(cannot)?;
+        let port = v4.local_addr().map_err(cannot)?.port();
+        // Without IPv6, or with that port taken there, IPv4 alone: browsers fall back to it.
+        let v6 = TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, port)).await.ok();
+        Ok(Self { port, v4, v6 })
+    }
+
+    async fn accept(&self) -> std::io::Result<TcpStream> {
+        let accepted = match &self.v6 {
+            Some(v6) => tokio::select! {
+                accepted = self.v4.accept() => accepted,
+                accepted = v6.accept() => accepted,
+            },
+            None => self.v4.accept().await,
+        };
+        accepted.map(|(stream, _)| stream)
+    }
 }
 
 /// What a request to the listener is.
@@ -166,6 +195,10 @@ fn came(head: &str, state: &str) -> Came {
     let (Some("GET"), Some(target)) = (line.next(), line.next()) else {
         return Came::Other;
     };
+    // Origin-form only (`/callback?…`): `@host/callback` would parse as another host's path.
+    if !target.starts_with('/') {
+        return Came::Other;
+    }
     let Ok(url) = reqwest::Url::parse(&format!("http://localhost{target}")) else {
         return Came::Other;
     };
@@ -218,37 +251,55 @@ async fn respond(stream: &mut TcpStream, status: &str, said: &str) {
     let _ = stream.shutdown().await;
 }
 
-/// Answers the connections to `listener` until the browser comes back: its code.
-async fn callback(listener: &TcpListener, name: &str, state: &str) -> Result<String> {
+/// Answers one connection: what it was. One that says nothing in time (a browser's spare
+/// connection) is left unanswered.
+async fn answer(mut stream: TcpStream, name: String, state: String) -> Came {
+    let Ok(head) = tokio::time::timeout(REQUEST_WAIT, head(&mut stream)).await else {
+        return Came::Other;
+    };
+    let came = came(&head, &state);
+    match &came {
+        Came::Code(_) => {
+            respond(
+                &mut stream,
+                "200 OK",
+                &format!("{name} answered. You can close this tab and go back to Gargouille."),
+            )
+            .await;
+        }
+        Came::Refused(_) => {
+            respond(
+                &mut stream,
+                "400 Bad Request",
+                &format!("{name} gave no code: nothing was changed. You can close this tab."),
+            )
+            .await;
+        }
+        Came::Other => respond(&mut stream, "404 Not Found", "Nothing here.").await,
+    }
+    came
+}
+
+/// Answers the connections to `listeners` until the browser comes back: its code. Each
+/// connection is answered on its own, [`MAX_CONNECTIONS`] at a time: a silent one never holds
+/// the browser's.
+async fn callback(listeners: &Listeners, name: &str, state: &str) -> Result<String> {
+    // Dropped with this future: the connections still open close with the wait.
+    let mut connections = tokio::task::JoinSet::new();
     loop {
-        let (mut stream, _) = listener
-            .accept()
-            .await
-            .map_err(|error| sign_in(format!("cannot listen on this machine ({error})")))?;
-        // A connection that says nothing (a browser's spare one) does not hold the next.
-        let Ok(head) = tokio::time::timeout(REQUEST_WAIT, head(&mut stream)).await else {
-            continue;
-        };
-        match came(&head, state) {
-            Came::Code(code) => {
-                respond(
-                    &mut stream,
-                    "200 OK",
-                    &format!("{name} answered. You can close this tab and go back to Gargouille."),
-                )
-                .await;
-                return Ok(code);
+        tokio::select! {
+            accepted = listeners.accept() => {
+                let stream = accepted.map_err(|error| sign_in(format!("cannot listen on this machine ({error})")))?;
+                // Beyond the bound, a connection is closed unanswered: the browser's own retries.
+                if connections.len() < MAX_CONNECTIONS {
+                    connections.spawn(answer(stream, name.to_owned(), state.to_owned()));
+                }
             }
-            Came::Refused(why) => {
-                respond(
-                    &mut stream,
-                    "400 Bad Request",
-                    &format!("{name} gave no code: nothing was changed. You can close this tab."),
-                )
-                .await;
-                return Err(sign_in(format!("{name} gave no code ({why})")));
-            }
-            Came::Other => respond(&mut stream, "404 Not Found", "Nothing here.").await,
+            Some(answered) = connections.join_next(), if !connections.is_empty() => match answered {
+                Ok(Came::Code(code)) => return Ok(code),
+                Ok(Came::Refused(why)) => return Err(sign_in(format!("{name} gave no code ({why})"))),
+                Ok(Came::Other) | Err(_) => {}
+            },
         }
     }
 }
@@ -277,37 +328,6 @@ async fn exchange(shared: &Shared, known: &KnownProvider, path: &str, code: &str
         return Err(sign_in(format!("{name} answered without a key")));
     }
     Ok(ApiKey::new(exchanged.key))
-}
-
-/// Stores `key` for the provider at `known`'s URL, recorded as signed in: the one configured,
-/// its key replaced, or a new one. Its id.
-async fn store(shared: &Arc<Shared>, known: &'static KnownProvider, key: ApiKey) -> Result<String> {
-    let config = providers::config(shared).await?;
-    if let Some(configured) = config.providers.iter().find(|provider| provider.url == known.url) {
-        let provider = NewProvider {
-            id: configured.id.clone(),
-            name: configured.name.clone(),
-            url: configured.url.clone(),
-            forms: configured.forms.clone(),
-        };
-        providers::edit_signed_in(Arc::clone(shared), provider, key, known.id).await?;
-        return Ok(configured.id.clone());
-    }
-    // Its id may name something else (a gateway the user called so).
-    let taken = |id: &str| config.providers.iter().any(|provider| provider.id == id);
-    // One more candidate than there are providers: one is free.
-    let id = std::iter::once(known.id.to_owned())
-        .chain((2..config.providers.len() + 3).map(|number| format!("{}-{number}", known.id)))
-        .find(|id| !taken(id))
-        .expect("more ids than providers");
-    let provider = NewProvider {
-        id: id.clone(),
-        name: known.name.to_owned(),
-        url: known.url.to_owned(),
-        forms: known.forms.to_vec(),
-    };
-    providers::add_signed_in(Arc::clone(shared), provider, key, known.id).await?;
-    Ok(id)
 }
 
 /// The page where the user manages the key provider `id` signed in for (to revoke it); `None`
@@ -392,6 +412,8 @@ mod tests {
             "GET /callback?code=1 HTTP/1.1\r\n\r\n",
             "GET /callback?code=1&state=s2 HTTP/1.1\r\n\r\n",
             "GET /favicon.ico HTTP/1.1\r\n\r\n",
+            "GET @evil.example/callback?code=1&state=s1 HTTP/1.1\r\n\r\n",
+            "GET http://evil.example/callback?code=1&state=s1 HTTP/1.1\r\n\r\n",
             "GET /callback/x?code=1&state=s1 HTTP/1.1\r\n\r\n",
             "POST /callback?code=1&state=s1 HTTP/1.1\r\n\r\n",
             "",

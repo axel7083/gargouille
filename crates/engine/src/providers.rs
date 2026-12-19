@@ -125,39 +125,69 @@ pub(crate) async fn list(shared: &Shared) -> Result<Vec<ConfiguredProvider>> {
 }
 
 pub(crate) async fn add(shared: Arc<Shared>, provider: NewProvider, key: Option<ApiKey>) -> Result<()> {
-    add_from(shared, provider, key, None).await
+    let _changing = shared.providers_lock.lock().await;
+    add_locked(&shared, provider, key, None).await
 }
 
-/// [`add`], with the key a sign-in to the known provider `sign_in` gave.
-pub(crate) async fn add_signed_in(
+/// Stores `key`, which a sign-in to `known` gave, for the provider at `known`'s URL, recorded as
+/// signed in: the one configured, its key replaced, or a new one. Its id. Found and changed
+/// under one lock: an edit, a removal or another sign-in meanwhile cannot make it lose the key
+/// or add the provider twice.
+pub(crate) async fn store_signed_in(
     shared: Arc<Shared>,
-    provider: NewProvider,
+    known: &'static gargouille_llm::KnownProvider,
     key: ApiKey,
-    sign_in: &'static str,
-) -> Result<()> {
-    add_from(shared, provider, Some(key), Some(sign_in)).await
+) -> Result<String> {
+    let _changing = shared.providers_lock.lock().await;
+    let config = config(&shared).await?;
+    if let Some(configured) = config.providers.iter().find(|provider| provider.url == known.url) {
+        let provider = NewProvider {
+            id: configured.id.clone(),
+            name: configured.name.clone(),
+            url: configured.url.clone(),
+            forms: configured.forms.clone(),
+        };
+        edit_locked(&shared, provider, KeyChange::Replace(key), Some(known.id)).await?;
+        return Ok(configured.id.clone());
+    }
+    // Its id may name something else (a gateway the user called so).
+    let taken = |id: &str| config.providers.iter().any(|provider| provider.id == id);
+    // One more candidate than there are providers: one is free.
+    let id = std::iter::once(known.id.to_owned())
+        .chain((2..config.providers.len() + 3).map(|number| format!("{}-{number}", known.id)))
+        .find(|id| !taken(id))
+        .expect("more ids than providers");
+    let provider = NewProvider {
+        id: id.clone(),
+        name: known.name.to_owned(),
+        url: known.url.to_owned(),
+        forms: known.forms.to_vec(),
+    };
+    add_locked(&shared, provider, Some(key), Some(known.id)).await?;
+    Ok(id)
 }
 
-async fn add_from(
-    shared: Arc<Shared>,
+/// Adds `provider`, [`Shared::providers_lock`] held; `sign_in`: the known provider a sign-in gave
+/// its key for.
+async fn add_locked(
+    shared: &Shared,
     provider: NewProvider,
     key: Option<ApiKey>,
     sign_in: Option<&'static str>,
 ) -> Result<()> {
-    let _changing = shared.providers_lock.lock().await;
     let id = provider.id.clone();
-    let changed = changed(&shared, move |file, _| {
+    let changed = changed(shared, move |file, _| {
         file.add_provider(&provider)?;
         Ok(file.set_sign_in(&provider.id, sign_in)?)
     })
     .await?;
-    bump(&shared, &id);
+    bump(shared, &id);
     // The key first: a provider in the file never misses the key it was added with.
     let key = given(key);
     if let Some(key) = &key {
         shared.tokens.put(&account(&id), key.expose()).await?;
     }
-    if let Err(error) = save(&shared, changed).await {
+    if let Err(error) = save(shared, changed).await {
         if key.is_some() {
             let _ = shared.tokens.remove(&account(&id)).await;
         }
@@ -167,31 +197,23 @@ async fn add_from(
 }
 
 pub(crate) async fn edit(shared: Arc<Shared>, provider: NewProvider, key: KeyChange) -> Result<()> {
-    edit_from(shared, provider, key, None).await
+    let _changing = shared.providers_lock.lock().await;
+    edit_locked(&shared, provider, key, None).await
 }
 
-/// [`edit`], replacing the key with the one a sign-in to the known provider `sign_in` gave.
-pub(crate) async fn edit_signed_in(
-    shared: Arc<Shared>,
-    provider: NewProvider,
-    key: ApiKey,
-    sign_in: &'static str,
-) -> Result<()> {
-    edit_from(shared, provider, KeyChange::Replace(key), Some(sign_in)).await
-}
-
-async fn edit_from(
-    shared: Arc<Shared>,
+/// Edits `provider`, [`Shared::providers_lock`] held; `sign_in`: the known provider a sign-in
+/// gave the new key for.
+async fn edit_locked(
+    shared: &Shared,
     provider: NewProvider,
     key: KeyChange,
     sign_in: Option<&'static str>,
 ) -> Result<()> {
-    let _changing = shared.providers_lock.lock().await;
     let id = provider.id.clone();
     // A key typed, or taken away, is no longer the one a sign-in gave; neither is the key of a
     // provider moved to another URL.
     let keeps_sign_in = matches!(key, KeyChange::Keep);
-    let changed = changed(&shared, move |file, before| {
+    let changed = changed(shared, move |file, before| {
         known(before, &provider.id)?;
         let moved = before
             .provider(&provider.id)
@@ -203,18 +225,18 @@ async fn edit_from(
         Ok(())
     })
     .await?;
-    bump(&shared, &id);
+    bump(shared, &id);
     let key = match key {
-        KeyChange::Keep => return save(&shared, changed).await,
+        KeyChange::Keep => return save(shared, changed).await,
         KeyChange::Replace(key) => given(Some(key)),
         KeyChange::Remove => None,
     };
     // The key first, then the file: a new URL never goes with the old URL's key. When the file
     // cannot be saved, the old key is put back.
     let old = shared.tokens.get(&account(&id)).await?.map(ApiKey::from);
-    set_key(&shared, &id, key.as_ref()).await?;
-    if let Err(error) = save(&shared, changed).await {
-        let _ = set_key(&shared, &id, old.as_ref()).await;
+    set_key(shared, &id, key.as_ref()).await?;
+    if let Err(error) = save(shared, changed).await {
+        let _ = set_key(shared, &id, old.as_ref()).await;
         return Err(error);
     }
     Ok(())

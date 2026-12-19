@@ -35,7 +35,8 @@ the key.
 OpenRouter's is its OAuth flow with PKCE, which gives an app a key the user controls:
 
 1. Gargouille makes a verifier (32 random bytes), its S256 challenge and a `state`, and listens on
-   `127.0.0.1`, any free port, for this one sign-in.
+   the loopback interface (`127.0.0.1` and, where the machine has it, `[::1]`), any free port, for
+   this one sign-in.
 2. It opens `https://openrouter.ai/auth` in the browser, with `callback_url=http://localhost:<port>/callback`,
    the challenge, the `state` and `key_label=Gargouille`. The user signs in and approves; they may
    set the key's credit limit and expiry on that page.
@@ -48,8 +49,9 @@ OpenRouter's is its OAuth flow with PKCE, which gives an app a key the user cont
    `openrouter-2`).
 
 OpenRouter does not send a user who refuses back: the wait ends with Cancel, or after ten
-minutes, as long as a code lives; the listener closes with it. Nothing is stored unless the
-exchange gave a key. The model of Gargouille's own calls is still chosen below, in the Model
+minutes, as long as a code lives; the listener closes with it. Once a code came, the exchange and
+the storing run to their end even if the sign-in is given up meanwhile: a key OpenRouter minted is
+stored rather than lost half-way. Nothing is stored unless the exchange gave a key. The model of Gargouille's own calls is still chosen below, in the Model
 select.
 
 A provider with `sign_in` is shown as signed in: its row has the provider's mark, its dialog edits

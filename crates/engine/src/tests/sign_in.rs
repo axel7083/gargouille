@@ -184,6 +184,26 @@ fn only_a_known_provider_with_a_sign_in_signs_in() {
 }
 
 #[test]
+fn a_connection_that_says_nothing_does_not_hold_the_browsers() {
+    let dir = TempDir::new();
+    let (provider, keys) = (Arc::new(Provider::default()), Arc::new(Keys::default()));
+    exchanged(&provider);
+    let engine = start(&dir, &provider, &keys);
+
+    let sign_in = block_on(engine.sign_in_provider("openrouter".into())).unwrap();
+    let asked = asked(&sign_in);
+    // A browser's spare connection, opened first and silent.
+    let _spare = std::net::TcpStream::connect(("127.0.0.1", asked.port)).unwrap();
+    let before = std::time::Instant::now();
+    assert_eq!(
+        browse(asked.port, &format!("/callback?code=c0de&state={}", asked.state)),
+        "HTTP/1.1 200 OK"
+    );
+    assert_eq!(block_on(sign_in.done).unwrap(), "openrouter");
+    assert!(before.elapsed() < Duration::from_secs(3), "{:?}", before.elapsed());
+}
+
+#[test]
 fn signing_in_again_replaces_the_key_of_the_provider_at_openrouters_url() {
     let dir = TempDir::new();
     let (provider, keys) = (Arc::new(Provider::default()), Arc::new(Keys::default()));

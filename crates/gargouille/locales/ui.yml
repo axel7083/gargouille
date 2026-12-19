@@ -1619,7 +1619,9 @@ settings.provider.sign_in.about:
 settings.provider.sign_in.waiting:
   en: "Waiting for you to approve at %{provider} in your browser…"
 settings.provider.sign_in.failed:
-  en: "%{provider} gave no key: %{error}"
+  en: "Sign-in failed: %{error}"
+settings.provider.sign_in.dismiss:
+  en: Dismiss
 settings.provider.sign_in.again:
   en: Sign in again…
 settings.provider.signed_in:

@@ -90,11 +90,11 @@ fn sign_in_line(settings: &Settings, offered: bool, cx: &App) -> Option<Label> {
             said("settings.provider.sign_in.waiting", known),
         )),
         Some(SigningIn {
-            known,
             state: SignInState::Failed(error),
+            ..
         }) => Some(problem_line(
             "sign-in-problem".into(),
-            rust_i18n::t!("settings.provider.sign_in.failed", provider = known.name, error = error)
+            rust_i18n::t!("settings.provider.sign_in.failed", error = error)
                 .into_owned()
                 .into(),
             cx,
@@ -297,16 +297,22 @@ impl SettingsPageView {
                     eid("sign-in", known.id),
                     rust_i18n::t!("settings.provider.sign_in", provider = known.name).into_owned(),
                 )
-                .leading_mark(brand(known))
+                .leading(move || SourceMark::new(eid("sign-in-mark", known.id), brand(known)))
                 .disabled(waiting.is_some())
                 .loading(waiting == Some(known))
                 .on_click(move |_, _, cx| entity.update(cx, |settings, cx| settings.sign_in_provider(known, cx)))
             })
             .collect();
-        if waiting.is_some() {
+        // Giving the sign-in under way up, or putting away why the last one failed.
+        let put_away = match settings.signing_in().map(|signing_in| &signing_in.state) {
+            Some(SignInState::Waiting { .. }) => Some(("sign-in-cancel", "dialog.cancel")),
+            Some(SignInState::Failed(_)) => Some(("sign-in-dismiss", "settings.provider.sign_in.dismiss")),
+            None => None,
+        };
+        if let Some((id, label)) = put_away {
             let entity = self.settings.clone();
             buttons.push(
-                Button::new("sign-in-cancel", text("dialog.cancel"))
+                Button::new(id, text(label))
                     .variant(ButtonVariant::Ghost)
                     .on_click(move |_, _, cx| entity.update(cx, |settings, cx| settings.cancel_sign_in(cx))),
             );

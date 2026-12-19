@@ -500,11 +500,14 @@ impl Settings {
     pub fn manage_key(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some((engine, _)) = &self.engine else { return };
         let call = engine.provider_key_page(id.to_owned());
-        self.opening_key_page = Some(cx.spawn_in(window, async move |_, cx| {
+        self.opening_key_page = Some(cx.spawn_in(window, async move |settings, cx| {
             let page = call.await;
             let _ = cx.update(|window, cx| match page {
                 Ok(Some(page)) => cx.open_url(&page),
-                Ok(None) => {}
+                // Its key went since it was listed: the row says so once read again.
+                Ok(None) => {
+                    let _ = settings.update(cx, |settings, cx| settings.list_providers(cx));
+                }
                 Err(error) => push_notification(
                     window,
                     cx,
@@ -551,6 +554,8 @@ pub fn confirm_remove_provider(settings: &Entity<Settings>, id: &str, window: &m
     let signed_in = settings
         .read(cx)
         .provider(id)
+        // Without its key, there is nothing to manage there, and no menu entry to point at.
+        .filter(|provider| provider.has_key)
         .and_then(|provider| provider.provider.sign_in.as_deref())
         .and_then(KnownProvider::by_id);
     if let Some(known) = signed_in {
@@ -1153,5 +1158,19 @@ mod tests {
         assert_eq!(why_not(&test), "the key was refused");
         assert_eq!(models(1), "1 model");
         assert_eq!(models(31), "31 models");
+    }
+
+    #[test]
+    fn a_known_providers_mark_never_takes_a_sources() {
+        // Marks are kept by id, the sources' and the providers' together.
+        let sources = [
+            gargouille_github::IDENTITY.id,
+            gargouille_gitlab::IDENTITY.id,
+            gargouille_jira::IDENTITY.id,
+        ];
+        for known in gargouille_engine::KNOWN {
+            assert!(!sources.contains(&known.id), "{}", known.id);
+            assert_eq!(brand(known).id, known.id);
+        }
     }
 }

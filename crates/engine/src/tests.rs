@@ -3070,6 +3070,7 @@ mod item_events;
 mod items;
 mod live;
 mod models;
+
 mod palette;
 mod prompt;
 mod providers;
@@ -3078,6 +3079,7 @@ mod round;
 mod routed;
 mod sessions;
 mod shown;
+mod sign_in;
 mod subagents;
 mod views;
 

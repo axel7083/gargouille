@@ -45,6 +45,9 @@ pub struct ProviderConfig {
     pub url: String,
     /// The API forms the last test found it speaks, in [`ApiForm::ALL`]'s order.
     pub forms: Vec<ApiForm>,
+    /// The known provider ([`crate::KnownProvider`]) the user signed in to for its key
+    /// (`sign_in = "openrouter"`); `None`: its key was typed, or it takes none.
+    pub sign_in: Option<String>,
 }
 
 /// The file as written.
@@ -66,6 +69,7 @@ struct Entry {
     url: String,
     #[serde(default)]
     forms: Vec<String>,
+    sign_in: Option<String>,
     #[serde(flatten)]
     other: toml::Table,
 }
@@ -145,11 +149,25 @@ impl ProvidersConfig {
                     entry.id
                 )
             }));
+            // A sign-in this build does not know (a newer version's), or of another provider than
+            // the one at this URL: the key is then one the user manages by hand.
+            let sign_in = entry.sign_in.filter(|sign_in| {
+                let known = crate::KnownProvider::by_id(sign_in)
+                    .is_some_and(|known| known.sign_in.is_some() && known.url == url);
+                if !known {
+                    warnings.push(format!(
+                        "providers.toml: provider {:?}: `sign_in = {sign_in:?}` is not a sign-in of its URL, left out",
+                        entry.id
+                    ));
+                }
+                known
+            });
             providers.push(ProviderConfig {
                 id: entry.id,
                 name: entry.name,
                 url,
                 forms,
+                sign_in,
             });
         }
         let models = match &file.models {
@@ -219,12 +237,14 @@ mod tests {
                     name: "Company LiteLLM".into(),
                     url: "https://litellm.example.com".into(),
                     forms: vec![ApiForm::OpenAi, ApiForm::Anthropic],
+                    sign_in: None,
                 },
                 ProviderConfig {
                     id: "ollama".into(),
                     name: "Ollama".into(),
                     url: "http://localhost:11434".into(),
                     forms: Vec::new(),
+                    sign_in: None,
                 },
             ]
         );
@@ -296,5 +316,26 @@ mod tests {
     fn a_missing_file_is_no_provider() {
         let config = ProvidersConfig::load(Path::new("/nonexistent/gargouille/providers.toml")).unwrap();
         assert_eq!(config, ProvidersConfig::default());
+    }
+
+    #[test]
+    fn a_sign_in_is_kept_only_for_the_known_provider_at_that_url() {
+        let config = ProvidersConfig::parse(
+            "version = 1\n\n[[provider]]\nid = \"openrouter\"\nname = \"OpenRouter\"\nurl = \"https://openrouter.ai/api\"\n\
+             sign_in = \"openrouter\"\n\n[[provider]]\nid = \"moved\"\nname = \"Moved\"\nurl = \"https://gateway.example.com\"\n\
+             sign_in = \"openrouter\"\n\n[[provider]]\nid = \"newer\"\nname = \"Newer\"\nurl = \"https://openrouter.ai/api\"\n\
+             sign_in = \"someday\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            config
+                .providers
+                .iter()
+                .map(|provider| provider.sign_in.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("openrouter"), None, None]
+        );
+        assert_eq!(config.warnings.len(), 2, "{:?}", config.warnings);
+        assert!(config.warnings[0].contains("\"moved\""), "{:?}", config.warnings);
     }
 }

@@ -308,6 +308,7 @@ mod tests {
             name: "P".into(),
             url: "https://p.example.com".into(),
             forms,
+            sign_in: None,
         };
         let choice = ModelChoice {
             provider: "p".into(),

@@ -125,9 +125,32 @@ pub(crate) async fn list(shared: &Shared) -> Result<Vec<ConfiguredProvider>> {
 }
 
 pub(crate) async fn add(shared: Arc<Shared>, provider: NewProvider, key: Option<ApiKey>) -> Result<()> {
+    add_from(shared, provider, key, None).await
+}
+
+/// [`add`], with the key a sign-in to the known provider `sign_in` gave.
+pub(crate) async fn add_signed_in(
+    shared: Arc<Shared>,
+    provider: NewProvider,
+    key: ApiKey,
+    sign_in: &'static str,
+) -> Result<()> {
+    add_from(shared, provider, Some(key), Some(sign_in)).await
+}
+
+async fn add_from(
+    shared: Arc<Shared>,
+    provider: NewProvider,
+    key: Option<ApiKey>,
+    sign_in: Option<&'static str>,
+) -> Result<()> {
     let _changing = shared.providers_lock.lock().await;
     let id = provider.id.clone();
-    let changed = changed(&shared, move |file, _| Ok(file.add_provider(&provider)?)).await?;
+    let changed = changed(&shared, move |file, _| {
+        file.add_provider(&provider)?;
+        Ok(file.set_sign_in(&provider.id, sign_in)?)
+    })
+    .await?;
     bump(&shared, &id);
     // The key first: a provider in the file never misses the key it was added with.
     let key = given(key);
@@ -144,11 +167,40 @@ pub(crate) async fn add(shared: Arc<Shared>, provider: NewProvider, key: Option<
 }
 
 pub(crate) async fn edit(shared: Arc<Shared>, provider: NewProvider, key: KeyChange) -> Result<()> {
+    edit_from(shared, provider, key, None).await
+}
+
+/// [`edit`], replacing the key with the one a sign-in to the known provider `sign_in` gave.
+pub(crate) async fn edit_signed_in(
+    shared: Arc<Shared>,
+    provider: NewProvider,
+    key: ApiKey,
+    sign_in: &'static str,
+) -> Result<()> {
+    edit_from(shared, provider, KeyChange::Replace(key), Some(sign_in)).await
+}
+
+async fn edit_from(
+    shared: Arc<Shared>,
+    provider: NewProvider,
+    key: KeyChange,
+    sign_in: Option<&'static str>,
+) -> Result<()> {
     let _changing = shared.providers_lock.lock().await;
     let id = provider.id.clone();
+    // A key typed, or taken away, is no longer the one a sign-in gave; neither is the key of a
+    // provider moved to another URL.
+    let keeps_sign_in = matches!(key, KeyChange::Keep);
     let changed = changed(&shared, move |file, before| {
         known(before, &provider.id)?;
-        Ok(file.edit_provider(&provider)?)
+        let moved = before
+            .provider(&provider.id)
+            .is_some_and(|before| gargouille_llm::normalize_url(&provider.url).ok().as_deref() != Some(&before.url));
+        file.edit_provider(&provider)?;
+        if sign_in.is_some() || !keeps_sign_in || moved {
+            file.set_sign_in(&provider.id, sign_in)?;
+        }
+        Ok(())
     })
     .await?;
     bump(&shared, &id);

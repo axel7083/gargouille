@@ -15,6 +15,57 @@ provider without a key (a local Ollama) is fine. Its URL is given with or withou
 (and `/`), and stored without: requests add `/v1/models`. A key goes over HTTPS only, or to this
 machine (`localhost`, `127.0.0.1`, `::1`); a provider without a key may be plain HTTP anywhere.
 
+## Signing in instead of pasting a key
+
+```toml
+[[provider]]
+id = "openrouter"
+name = "OpenRouter"
+url = "https://openrouter.ai/api"
+forms = ["openai"]
+sign_in = "openrouter"   # its key came from signing in to this known provider
+```
+
+Gargouille knows some providers by name (`gargouille-llm`'s `KNOWN`: today OpenRouter): where each
+is, the forms it speaks, its mark, and how a user signs in to it. Settings → AI providers offers a
+"Sign in with …" button, with the provider's mark, for each one that has a sign-in and no key from
+one yet. It runs on this machine only: no client is registered, and no server of Gargouille's sees
+the key.
+
+OpenRouter's is its OAuth flow with PKCE, which gives an app a key the user controls:
+
+1. Gargouille makes a verifier (32 random bytes), its S256 challenge and a `state`, and listens on
+   `127.0.0.1`, any free port, for this one sign-in.
+2. It opens `https://openrouter.ai/auth` in the browser, with `callback_url=http://localhost:<port>/callback`,
+   the challenge, the `state` and `key_label=Gargouille`. The user signs in and approves; they may
+   set the key's credit limit and expiry on that page.
+3. The browser comes back with a code. Only a request to `/callback` carrying this sign-in's
+   `state` is taken; anything else is answered 404. The code and the verifier are exchanged for
+   the key (`POST https://openrouter.ai/api/v1/auth/keys`).
+4. The key goes to the keychain as the provider's (`provider/openrouter`), and the provider to
+   `providers.toml` with `sign_in`. A provider already at that URL keeps its id and name, and its
+   key is replaced; an `openrouter` id naming something else is left alone (the new one is
+   `openrouter-2`).
+
+OpenRouter does not send a user who refuses back: the wait ends with Cancel, or after ten
+minutes, as long as a code lives; the listener closes with it. Nothing is stored unless the
+exchange gave a key. The model of Gargouille's own calls is still chosen below, in the Model
+select.
+
+A provider with `sign_in` is shown as signed in: its row has the provider's mark, its dialog edits
+its name only (its URL and key are the sign-in's), and its menu has "Sign in again…" (a new key
+replaces the old one in the keychain) and "Manage the key at …" in place of "Replace key…".
+`sign_in` is an additive key of version 1: an older Gargouille leaves it out with a warning. It is
+kept only while it names a known provider with a sign-in at the provider's URL, and it is taken
+off when a key is typed over the sign-in's, removed, or the URL changed.
+
+Removing the provider removes its key from the keychain, as for any other. It does not revoke the
+key at OpenRouter, which only its owner can do: "Manage the key at OpenRouter…" opens the key's
+page there (`https://openrouter.ai/keys/<SHA-256 of the key>`; the key itself is never in a URL),
+and the removal's dialog says so. The same holds for the key a second sign-in replaced.
+
+## The forms and the test
+
 The forms are not chosen: a test asks the provider for its models in each form, and the forms it
 answers are recorded. OpenAI's form is `GET {url}/v1/models` with `Authorization: Bearer <key>`;
 Anthropic's is the same URL with `x-api-key: <key>` and `anthropic-version: 2023-06-01`, every

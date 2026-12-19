@@ -55,6 +55,7 @@ mod providers;
 mod review;
 mod round;
 mod search;
+mod sign_in;
 mod sources_file;
 mod sync;
 mod tokens;
@@ -93,8 +94,8 @@ pub use briefs::{BriefText, BriefsStatus, ItemBrief, agent_group};
 pub use config::{SOURCES_VERSION, SourcesConfig};
 pub use gargouille_brief::{Group as BriefGroup, Outcome as BriefOutcome, Rule as BriefRule, Suggested};
 pub use gargouille_llm::{
-    ApiForm, ApiKey, CallError, Connect, FormTest, HttpConnect, ModelChoice, Models, NewProvider, PROVIDERS_VERSION,
-    Prompt, ProviderConfig, ProviderTest, ProvidersConfig, Role, Schema, normalize_url,
+    ApiForm, ApiKey, CallError, Connect, FormTest, HttpConnect, KNOWN, KnownProvider, ModelChoice, Models, NewProvider,
+    PROVIDERS_VERSION, Prompt, ProviderConfig, ProviderTest, ProvidersConfig, Role, Schema, SignIn, normalize_url,
 };
 pub use gargouille_model::agent::AgentFailure;
 /// Finding the items a text names.
@@ -115,6 +116,7 @@ pub use palette::{PALETTE_ITEMS, PALETTE_RECENT, PaletteItem, PaletteMatch, Pale
 pub use providers::{ConfiguredProvider, KeyChange};
 pub use round::{Round, RoundQuery, SessionWindow};
 pub use search::{Filter as SearchFilter, Is as SearchIs, Search, Term as SearchTerm};
+pub use sign_in::SignInStarted;
 pub use sources_file::{NewConnection, NewFeed, SourcesFile};
 pub use tokens::{TokenStore, account};
 /// Why receiving a notification or a change failed: missed some (`Lagged`), or the engine stopped.
@@ -237,6 +239,9 @@ pub enum Error {
     /// No provider with this id in `providers.toml`.
     #[error("unknown provider {0:?}")]
     UnknownProvider(String),
+    /// A sign-in in the browser gave no key.
+    #[error("sign-in: {0}")]
+    SignIn(String),
     /// No model for this role in `providers.toml`'s `[models]`, nor a default: Gargouille's own
     /// calls for it are off (agent sessions are not).
     #[error("no model for {0}: choose one in providers.toml's [models]")]
@@ -1485,6 +1490,22 @@ impl Engine {
     /// with `key`. Nothing is stored or logged.
     pub fn test_new_provider(&self, url: String, key: Option<ApiKey>) -> Handle<ProviderTest> {
         self.spawn(move |shared| Box::pin(providers::test_new(shared, url, key)))
+    }
+
+    /// Starts a sign-in to the provider known by name `known` ([`KnownProvider`]) in the user's
+    /// browser: the page to open, and the provider its key is stored for once they approved.
+    /// Nothing leaves this machine but to that provider: the browser comes back to a listener on
+    /// the loopback interface, closed when the sign-in ends or is given up
+    /// ([`SignInStarted::done`] dropped). [`Error::SignIn`] when `known` has no sign-in.
+    pub fn sign_in_provider(&self, known: String) -> Handle<SignInStarted> {
+        self.spawn(move |shared| Box::pin(sign_in::start(shared, known)))
+    }
+
+    /// The page where the user manages (revokes) the key provider `id` signed in for; `None` when
+    /// its key was typed, or is gone. Removing a provider never revokes its key: only its owner
+    /// can, on that page.
+    pub fn provider_key_page(&self, id: String) -> Handle<Option<String>> {
+        self.spawn(move |shared| Box::pin(async move { sign_in::key_page(&shared, &id).await }))
     }
 
     /// The models of Gargouille's own calls, as `providers.toml`'s `[models]` says. Read anew at

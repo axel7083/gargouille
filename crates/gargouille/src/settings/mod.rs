@@ -201,6 +201,10 @@ pub struct Settings {
     provider_testing: HashMap<String, Task<()>>,
     /// Removing a provider.
     removing_provider: Option<Task<()>>,
+    /// A sign-in to a known provider in the browser, or why the last one gave no key.
+    signing_in: Option<providers::SigningIn>,
+    /// Asking the engine for the page of a signed-in key, to open it.
+    opening_key_page: Option<Task<()>>,
     /// The models of Gargouille's own calls (`providers.toml`'s `[models]`), as the running
     /// engine read them with the providers.
     models: Models,
@@ -252,6 +256,8 @@ impl Settings {
             provider_checks: HashMap::new(),
             provider_testing: HashMap::new(),
             removing_provider: None,
+            signing_in: None,
+            opening_key_page: None,
             models: Models::default(),
             choosing_model: None,
             queued_model: None,
@@ -280,6 +286,9 @@ impl Settings {
         self.provider_testing.clear();
         // A removal the old engine did not finish says nothing: it stopped with it.
         self.removing_provider = None;
+        // A sign-in the old engine listened for ended with it.
+        self.signing_in = None;
+        self.opening_key_page = None;
         self.models = Models::default();
         self.choosing_model = None;
         self.queued_model = None;

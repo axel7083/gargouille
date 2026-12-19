@@ -11,7 +11,9 @@
 //! value matching a schema ([`Schema`]), checked here ([`validate()`]) whatever the provider
 //! promises; every attempt is told ([`Attempt`]) for the store to record. Which model each role
 //! ([`Role`]) calls is in `providers.toml`'s `[models]` ([`Models`]). Generic wire formats only:
-//! OpenAI's chat completions and Anthropic's Messages, nothing of one vendor's beyond them.
+//! OpenAI's chat completions and Anthropic's Messages, nothing of one vendor's beyond them. The
+//! providers known by name ([`KNOWN`]: where each is, its mark, how a user signs in to it) are
+//! data, read by the engine and the app.
 //!
 //! The crate never depends on gpui, and owns no runtime: the engine runs it, and gives its timer
 //! ([`Clock`]).
@@ -19,6 +21,7 @@
 mod call;
 mod config;
 mod file;
+mod known;
 mod models;
 mod probe;
 mod schema;
@@ -30,6 +33,7 @@ pub use call::{
 
 pub use config::{PROVIDERS_VERSION, ProviderConfig, ProvidersConfig};
 pub use file::{NewProvider, ProvidersFile};
+pub use known::{KNOWN, KnownProvider, SignIn};
 pub use models::{ModelChoice, Models, Role};
 pub use probe::{ANTHROPIC_VERSION, Connect, FormTest, HttpConnect, ProviderTest, probe};
 pub use schema::validate;

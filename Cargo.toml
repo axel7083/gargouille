@@ -44,6 +44,7 @@ gargouille-store = { path = "crates/store" }
 gargouille-ui = { path = "crates/ui" }
 gargouille-update = { path = "crates/update", default-features = false }
 futures = "0.3"
+getrandom = "0.4"
 keyring = "4"
 # Parsing and printing the forges' RFC 3339 times; the version gpui-component already uses.
 jiff = { version = "1", default-features = false, features = ["std"] }

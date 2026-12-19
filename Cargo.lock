@@ -2551,6 +2551,8 @@ dependencies = [
  "gargouille-platform",
  "gargouille-source",
  "gargouille-store",
+ "getrandom 0.4.3",
+ "reqwest",
  "rusqlite",
  "rustix",
  "serde",

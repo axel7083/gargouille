@@ -44,6 +44,7 @@ pub use reference::{ItemCard, ItemChip};
 pub use row::ItemRow;
 pub use session::SessionRow;
 pub use settings::{ConfigMenu, ConfigPicker, ContextUsage};
+pub(crate) use source::Mark;
 pub use source::SourceMark;
 pub use start::{ConversationStart, SessionSetting};
 pub use trace::{LineStatus, Marker, Questionnaire, Trace, TraceLine};

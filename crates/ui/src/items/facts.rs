@@ -725,30 +725,39 @@ impl Comment {
             .on_fold
             .as_ref()
             .map(|_| crate::keyboard::tab_stop(&id, window, cx));
-        // The head holds the keys: its Escape hides the cut name's tooltip.
-        let escape = window
-            .use_keyed_state((self.id.clone(), "escape"), cx, |_, _| Escape::default())
-            .read(cx)
-            .clone();
-        escape.frame();
+        // A tab stop, the head holds the keys: its Escape hides the cut name's tooltip.
+        let escape = stop.as_ref().map(|_| {
+            let escape = window
+                .use_keyed_state((self.id.clone(), "escape"), cx, |_, _| Escape::default())
+                .read(cx)
+                .clone();
+            escape.frame();
+            escape
+        });
         let keys = escape.clone();
         let ring = stop.as_ref().is_some_and(|(_, ring)| *ring);
         // Its name gives way to what follows it, kept whole (#883): a bot's long name is cut.
-        let name = |id: ElementId, author: SharedString| {
-            Label::new(author)
-                .id(id)
-                .when(small, |author| author.typography(Typography::Sm))
-                .font_weight(FontWeight::SEMIBOLD)
+        let author = crate::display::CutText::new((self.id.clone(), "author"), self.author.clone());
+        let author = match escape {
+            Some(escape) => author.keyboard(ring, escape),
+            None => author,
         };
-        let author = name((self.id.clone(), "author").into(), self.author.clone());
-        let natural = name((self.id.clone(), "author-natural").into(), self.author.clone());
-        let author = crate::display::CutText::new((self.id.clone(), "author"), self.author)
-            .keyboard(ring, escape)
-            .wrap(author, move |_, _| natural.into_any_element(), window, cx);
+        let author = author.label(
+            |id| {
+                Label::new(self.author.clone())
+                    .id(id)
+                    .when(small, |author| author.typography(Typography::Sm))
+                    .font_weight(FontWeight::SEMIBOLD)
+            },
+            window,
+            cx,
+        );
         let head = div()
             .id(id)
             .test_support()
-            .on_key_down(move |event, window, cx| keys.on_key(event, window, cx))
+            .when_some(keys, |head, keys| {
+                head.on_key_down(move |event, window, cx| keys.on_key(event, window, cx))
+            })
             .flex_1()
             .min_w_0()
             .flex()

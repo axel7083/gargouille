@@ -44,6 +44,7 @@ pub(crate) struct CutText {
     text: SharedString,
     cut: Cut,
     keyboard: Option<(bool, Escape)>,
+    clips_inside: bool,
 }
 
 impl CutText {
@@ -54,7 +55,15 @@ impl CutText {
             text: text.into(),
             cut: Cut::End,
             keyboard: None,
+            clips_inside: false,
         }
+    }
+
+    /// What it wraps cuts its text itself, inside the box that draws its focus ring: its box
+    /// then only gives way, clipping nothing, so the ring drawn outside that box shows whole.
+    pub(crate) fn clips_inside(mut self) -> Self {
+        self.clips_inside = true;
+        self
     }
 
     /// Where it is cut: [`Cut::Middle`] for a reference or a path.
@@ -69,6 +78,24 @@ impl CutText {
     pub(crate) fn keyboard(mut self, on: bool, escape: Escape) -> Self {
         self.keyboard = Some((on, escape));
         self
+    }
+
+    /// The label `build` makes, given its id: shown as `{id}`, and measured, not cut, as
+    /// `({id}, "natural")` only when its text or the rem size changes. See [`CutText::wrap`].
+    pub(crate) fn label<E: IntoElement>(
+        self,
+        build: impl Fn(ElementId) -> E,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let id = self.id.clone();
+        let shown = build(id.clone());
+        self.wrap(
+            shown,
+            |_, _| build((id, "natural").into()).into_any_element(),
+            window,
+            cx,
+        )
     }
 
     /// `element`, which draws the text on one line, in a box that gives way to the room left on
@@ -87,6 +114,7 @@ impl CutText {
             text,
             cut,
             keyboard,
+            clips_inside,
         } = self;
         let whole = measure::natural_width(&id, "cut-natural", &text, natural, window, cx);
         let (on, escape) = keyboard.unwrap_or_else(|| {
@@ -97,7 +125,10 @@ impl CutText {
             (false, escape)
         });
         // A block: what it holds takes its width, and its text, one line, the cut it inherits.
-        let line = cut.apply(div().id((id.clone(), "cut")).test_support()).child(element);
+        // What clips inside keeps its focus ring, drawn outside it: this box then clips nothing.
+        let line = div().id((id.clone(), "cut")).test_support();
+        let line = if clips_inside { line.min_w_0() } else { cut.apply(line) };
+        let line = line.child(element);
         Tip::new(id, text, escape)
             .when_narrower_than(whole)
             .keyboard(on)

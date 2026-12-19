@@ -740,8 +740,8 @@ impl RenderOnce for ReviewMark {
 }
 
 /// A reviewer's row title: the name, which gives way (#883), its note, then its state, kept
-/// whole.
-#[derive(IntoElement)]
+/// whole. Cut, its row says it whole in its tooltip ([`Item::title_tip`]).
+#[derive(Clone, IntoElement)]
 struct ReviewerTitle {
     id: ElementId,
     name: SharedString,
@@ -751,21 +751,14 @@ struct ReviewerTitle {
 }
 
 impl RenderOnce for ReviewerTitle {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let id = self.id;
-        let label = |id: ElementId, name: SharedString| {
-            Label::new(name)
-                .id(id)
-                .typography(Typography::Sm)
-                .font_weight(FontWeight::MEDIUM)
-        };
-        let natural = label((id.clone(), "name-natural").into(), self.name.clone());
-        let name = crate::display::CutText::new((id.clone(), "name"), self.name.clone()).wrap(
-            label((id.clone(), "name").into(), self.name),
-            move |_, _| natural.into_any_element(),
-            window,
-            cx,
-        );
+        let name = Label::new(self.name)
+            .id((id.clone(), "name"))
+            .typography(Typography::Sm)
+            .font_weight(FontWeight::MEDIUM)
+            .min_w_0()
+            .truncate();
         div()
             .flex_1()
             .min_w_0()
@@ -796,18 +789,31 @@ impl From<Reviewer> for Item {
             None => avatar,
         };
         let name: SharedString = format!("{}, {}", reviewer.name, reviewer.state_label).into();
-        let title = div().flex_1().min_w_0().flex().child(ReviewerTitle {
+        // Cut, the row says the name whole in its tooltip (said in its name too), on hover and
+        // while the keyboard is on it.
+        let whole = reviewer.name.clone();
+        let title = ReviewerTitle {
             id: id.clone(),
             name: reviewer.name,
             note: reviewer.note,
             state: reviewer.state,
             state_label: reviewer.state_label,
-        });
+        };
+        // The same title, not cut and under another id: what its tooltip measures it against.
+        let natural = {
+            let title = ReviewerTitle {
+                id: (id.clone(), "natural").into(),
+                ..title.clone()
+            };
+            move |_: &mut Window, _: &mut App| title.clone().into_any_element()
+        };
+        let title = div().flex_1().min_w_0().flex().child(title);
         let mut item = Item::new(id)
             .size(ItemSize::Xs)
             .label(name)
             .media(avatar)
-            .title_element(title);
+            .title_element(title)
+            .title_tip(whole, natural, false);
         for action in reviewer.actions {
             item = item.action(action);
         }

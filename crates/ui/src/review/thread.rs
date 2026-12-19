@@ -328,25 +328,27 @@ impl ReviewThread {
     /// it, kept whole (#883); whole in its tooltip while cut, to the keyboard on the head too.
     fn head_author(
         &self,
-        author: SharedString,
+        author: &SharedString,
         keyboard: bool,
-        escape: crate::overlays::Escape,
+        escape: Option<crate::overlays::Escape>,
         window: &mut Window,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
-        let label = |id: ElementId| {
-            Label::new(author.clone())
-                .id(id)
-                .typography(Typography::Sm)
-                .font_weight(FontWeight::SEMIBOLD)
+        let cut = crate::display::CutText::new(child(&self.id, "head-author"), author.clone());
+        let cut = match escape {
+            Some(escape) => cut.keyboard(keyboard, escape),
+            None => cut,
         };
-        let (shown, natural) = (
-            label(child(&self.id, "head-author")),
-            label(child(&self.id, "head-author-natural")),
-        );
-        crate::display::CutText::new(child(&self.id, "head-author"), author)
-            .keyboard(keyboard, escape)
-            .wrap(shown, move |_, _| natural.into_any_element(), window, cx)
+        cut.label(
+            |id| {
+                Label::new(author.clone())
+                    .id(id)
+                    .typography(Typography::Sm)
+                    .font_weight(FontWeight::SEMIBOLD)
+            },
+            window,
+            cx,
+        )
     }
 
     /// Its head: a chevron, then folded who and what and how many replies, open how many
@@ -364,20 +366,25 @@ impl ReviewThread {
         // A tab stop with a handler: a click, Enter or Space (gpui's click) folds or opens it.
         let stop = self.on_toggle.as_ref().map(|_| keyboard::tab_stop(&id, window, cx));
         let ring = stop.as_ref().is_some_and(|(_, ring)| *ring);
-        // The head holds the keys: its Escape hides the cut name's tooltip.
-        let escape = window
-            .use_keyed_state((id.clone(), "escape"), cx, |_, _| crate::overlays::Escape::default())
-            .read(cx)
-            .clone();
-        escape.frame();
+        // A tab stop, the head holds the keys: its Escape hides the cut name's tooltip.
+        let escape = stop.as_ref().map(|_| {
+            let escape = window
+                .use_keyed_state((id.clone(), "escape"), cx, |_, _| crate::overlays::Escape::default())
+                .read(cx)
+                .clone();
+            escape.frame();
+            escape
+        });
         let keys = escape.clone();
         let author = author
             .filter(|_| collapsed)
-            .map(|author| self.head_author(author, ring, escape, window, cx));
+            .map(|author| self.head_author(&author, ring, escape, window, cx));
         let head = div()
             .id(id.clone())
             .test_support()
-            .on_key_down(move |event, window, cx| keys.on_key(event, window, cx))
+            .when_some(keys, |head, keys| {
+                head.on_key_down(move |event, window, cx| keys.on_key(event, window, cx))
+            })
             .role(Role::Button)
             .aria_label(said)
             .aria_expanded(!collapsed)

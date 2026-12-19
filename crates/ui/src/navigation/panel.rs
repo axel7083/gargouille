@@ -123,11 +123,8 @@ impl RenderOnce for PanelHeader {
         });
         let show = self.show_actions || within.contains_focused(window, cx);
         // Its title gives way to its count, status and actions, which keep their room (#883).
-        let title = |id: ElementId| Label::new(self.title.clone()).id(id).font_weight(FontWeight::SEMIBOLD);
-        let natural = title((self.id.clone(), "title-natural").into());
-        let title = crate::display::CutText::new((self.id.clone(), "title"), self.title.clone()).wrap(
-            title((self.id.clone(), "title").into()),
-            move |_, _| natural.into_any_element(),
+        let title = crate::display::CutText::new((self.id.clone(), "title"), self.title.clone()).label(
+            |id| Label::new(self.title.clone()).id(id).font_weight(FontWeight::SEMIBOLD),
             window,
             cx,
         );

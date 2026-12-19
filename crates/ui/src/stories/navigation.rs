@@ -174,13 +174,13 @@ pub(super) fn stories() -> Vec<Story> {
             size: size(rems(30.), rems(7.)),
             render: panel_header_status,
         },
-        // The pointer resting on the collapse button: its tooltip says its keys.
         Story {
             component: "PanelHeader",
             name: "panel-header-long-title",
             size: size(rems(24.), rems(4.)),
             render: panel_header_long_title,
         },
+        // The pointer resting on the collapse button: its tooltip says its keys.
         Story {
             component: "PanelHeader",
             name: "panel-header-collapse-shortcut",
@@ -812,7 +812,6 @@ fn panel_headers(_: &mut Window, _: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-/// Briefs being written: the spinner after the count shows at rest, when the actions do not.
 /// A panel titled longer than its width (a view named after a repository): the title gives way,
 /// cut at its end, and its count and actions keep their room.
 fn panel_header_long_title(_: &mut Window, _: &mut App) -> AnyElement {
@@ -834,6 +833,7 @@ fn panel_header_long_title(_: &mut Window, _: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// Briefs being written: the spinner after the count shows at rest, when the actions do not.
 fn panel_header_status(_: &mut Window, _: &mut App) -> AnyElement {
     let header = |id: &'static str, show: bool| {
         PanelHeader::new(id, "Inbox")

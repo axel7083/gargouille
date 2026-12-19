@@ -547,11 +547,9 @@ impl RenderOnce for DocumentHead {
             .enumerate()
             .map(|(index, (mark, text))| {
                 let part = ElementId::Name(format!("{id}-part-{index}").into());
-                let label = Label::secondary(text.clone()).id((part.clone(), "text"));
-                let natural = Label::secondary(text.clone()).id((part.clone(), "natural"));
-                let label = crate::display::CutText::new(part.clone(), text.clone())
+                let label = crate::display::CutText::new((part.clone(), "text"), text.clone())
                     .cut(Cut::Middle)
-                    .wrap(label, move |_, _| natural.into_any_element(), window, cx);
+                    .label(|id| Label::secondary(text.clone()).id(id), window, cx);
                 div()
                     .id(part)
                     .test_support()

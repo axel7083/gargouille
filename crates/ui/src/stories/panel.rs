@@ -51,6 +51,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: text_links,
         },
         Story {
+            component: "TextLink",
+            name: "text-link-cut-focused",
+            size: size(rems(24.), rems(9.)),
+            render: text_link_cut_focused,
+        },
+        Story {
             component: "ItemHeader",
             name: "item-headers",
             size: size(rems(32.), rems(22.)),
@@ -347,6 +353,38 @@ fn text_links(_: &mut Window, _: &mut App) -> AnyElement {
         .child(branch("tl-branch", "1.3.x"))
         .child(Label::secondary("from"))
         .child(branch("tl-from", "update-1.3.x-files"))
+        .into_any_element()
+}
+
+/// A link that gives way to the tool after it ([`TextLink::cut`]), focused from the keyboard: its
+/// ring shows whole around it, short or cut, and cut, its tooltip says it whole.
+fn text_link_cut_focused(_: &mut Window, _: &mut App) -> AnyElement {
+    let row = |[id, open]: [&'static str; 2], reference: &'static str| {
+        div()
+            .w(Width::Side)
+            .flex()
+            .items_center()
+            .gap(Space::Sm)
+            .child(
+                TextLink::new(id, reference)
+                    .cut(crate::Cut::Middle)
+                    .on_click(|_, _, _| {})
+                    .show_focus(true),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .child(tool(open, IconName::ExternalLink, "Open in browser")),
+            )
+    };
+    column()
+        .gap(Space::Lg)
+        .child(row(["tl-short", "tl-short-open"], "acme/infra!88"))
+        .child(row(
+            ["tl-long", "tl-long-open"],
+            "podman-desktop/extension-kubernetes-dashboard#1633",
+        ))
         .into_any_element()
 }
 

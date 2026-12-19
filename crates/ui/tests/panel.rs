@@ -1469,3 +1469,43 @@ fn a_long_title_or_name_gives_way_to_what_follows_it(cx: &mut TestAppContext) {
         assert!(name.right() <= state.left(), "the name ends before the state");
     });
 }
+
+/// A reviewer with a long name in its list, as narrow as a side panel: one a click opens, so
+/// the list's keys reach it.
+struct LongReviewer;
+
+impl Render for LongReviewer {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(gargouille_ui::tokens::Width::Side)
+            // Away from the window's corner, where the pointer rests: not hovered.
+            .mt(gargouille_ui::tokens::Space::Xxl)
+            .child(
+                ItemGroup::new("reviewers", "Reviewers").item(
+                    gargouille_ui::Reviewer::new(
+                        "reviewer",
+                        LONG_AUTHOR,
+                        gargouille_ui::ReviewState::Approved,
+                        "approved",
+                    )
+                    .on_click(|_, _, _| {}),
+                ),
+            )
+    }
+}
+
+#[gpui_kit::test]
+fn the_keyboard_on_a_cut_reviewer_shows_its_name_whole_until_escape(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| LongReviewer);
+    assert!(!tip_shows(cx, "reviewer-title-tip"), "no tooltip at rest");
+    tab(cx);
+    // A key: the keys of the list are on the row.
+    gargouille_ui::test_support::press(cx, "home");
+    assert!(
+        tip_shows(cx, "reviewer-title-tip"),
+        "the keyboard on the cut reviewer shows the name whole"
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(!tip_shows(cx, "reviewer-title-tip"), "Escape hides it");
+}

@@ -68,6 +68,7 @@ pub struct TextLink {
     step: Typography,
     mono: bool,
     cut: Option<crate::Cut>,
+    show_focus: bool,
     on_click: Option<ClickHandler>,
     menu: Option<MenuBuilder>,
 }
@@ -83,6 +84,7 @@ impl TextLink {
             step: Typography::Sm,
             mono: false,
             cut: None,
+            show_focus: false,
             on_click: None,
             menu: None,
         }
@@ -94,6 +96,13 @@ impl TextLink {
     #[must_use]
     pub fn cut(mut self, cut: crate::Cut) -> Self {
         self.cut = Some(cut);
+        self
+    }
+
+    /// Shows it as the keyboard's focus does, its ring and, cut, its tooltip: for a story.
+    #[must_use]
+    pub fn show_focus(mut self, show: bool) -> Self {
+        self.show_focus = show;
         self
     }
 
@@ -142,7 +151,7 @@ impl RenderOnce for TextLink {
         let foreground = cx.theme().foreground;
         let on_click = self.on_click;
         let stop = on_click.as_ref().map(|_| keyboard::tab_stop(&self.id, window, cx));
-        let ring = stop.as_ref().is_some_and(|(_, ring)| *ring);
+        let ring = self.show_focus || stop.as_ref().is_some_and(|(_, ring)| *ring);
         // Cut, its tooltip shows to the keyboard on it, until Escape, which the link holds.
         let escape = self.cut.map(|_| {
             let escape = window
@@ -182,7 +191,12 @@ impl RenderOnce for TextLink {
                     }
                 })
             })
-            .child(self.text.clone())
+            // Cut, its text is clipped inside it, not around it: its focus ring, drawn outside
+            // it, shows whole.
+            .map(|link| match self.cut {
+                Some(cut) => link.child(cut.apply(div()).child(self.text.clone())),
+                None => link.child(self.text.clone()),
+            })
             .refine_style(&style);
         let link = match self.menu {
             Some(menu) => crate::ContextMenu::new((self.id.clone(), "menu"), name, link, move |window, cx| {
@@ -197,6 +211,7 @@ impl RenderOnce for TextLink {
         let (id, text, typography, mono) = (self.id, self.text, self.step, self.mono);
         crate::display::CutText::new(id.clone(), text.clone())
             .cut(cut)
+            .clips_inside()
             .keyboard(ring, escape)
             .wrap(
                 link,

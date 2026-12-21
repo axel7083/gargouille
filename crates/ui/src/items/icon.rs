@@ -41,7 +41,7 @@ impl ItemIcon {
     }
 
     fn name(&self) -> IconName {
-        let change = matches!(self.item_type, ItemType::PullRequest | ItemType::MergeRequest);
+        let change = is_change(self.item_type);
         match (change, self.item_type, self.state) {
             (true, _, ItemState::Merged) => IconName::GitMerge,
             (true, _, ItemState::Closed) => IconName::GitPullRequestClosed,
@@ -100,8 +100,23 @@ enum StateLook {
     Quiet,
 }
 
+/// Whether an item of `item_type` is a change (a pull or merge request): closed, it was turned
+/// down, not set aside. Every type is named, so a new one has to choose a side.
+fn is_change(item_type: ItemType) -> bool {
+    match item_type {
+        ItemType::PullRequest | ItemType::MergeRequest => true,
+        ItemType::Issue
+        | ItemType::Ticket
+        | ItemType::Discussion
+        | ItemType::Advisory
+        | ItemType::Release
+        | ItemType::Milestone
+        | ItemType::Commit => false,
+    }
+}
+
 fn state_look(item_type: ItemType, state: ItemState) -> StateLook {
-    let change = matches!(item_type, ItemType::PullRequest | ItemType::MergeRequest);
+    let change = is_change(item_type);
     match state {
         ItemState::Open => StateLook::Open,
         ItemState::Merged | ItemState::Done => StateLook::Done,
@@ -173,11 +188,14 @@ mod tests {
 
     const CHANGES: [ItemType; 2] = [ItemType::PullRequest, ItemType::MergeRequest];
     /// Everything that isn't a change: closed, it was set aside, not turned down.
-    const ISSUES: [ItemType; 4] = [
+    const ISSUES: [ItemType; 7] = [
         ItemType::Issue,
         ItemType::Ticket,
         ItemType::Discussion,
         ItemType::Advisory,
+        ItemType::Release,
+        ItemType::Milestone,
+        ItemType::Commit,
     ];
 
     #[test]

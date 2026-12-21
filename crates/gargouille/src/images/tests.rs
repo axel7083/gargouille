@@ -1,12 +1,12 @@
-//! Decoding within bounds, and keeping images decoded without reading one on screen again.
+//! Decoding within bounds at the size drawn, and keeping pixels without ever failing for room.
 
 use std::sync::Arc;
 
-use gargouille_engine::ImageFormat;
+use gargouille_engine::{ImageFormat, ImageProblem};
 use gargouille_ui::ImageLoad;
 use gpui_kit::{EntityId, RenderImage};
 
-use super::{DECODED_IMAGE, MAX_FRAMES, Read, Slots, decode};
+use super::{DECODED_ANIMATION, DECODED_BYTES, MAX_FRAMES, Outcome, Slots, decode, level, measure, weight};
 
 /// A GIF on a `width`×`height` canvas, of `frames` frames of one pixel each: a few bytes each,
 /// a whole canvas each decoded.
@@ -42,8 +42,8 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-/// A PNG's signature and header saying `width`×`height`, and no pixels: what a decoder reads
-/// before it allocates.
+/// A PNG's signature, header saying `width`×`height` and the start of its pixels, none there:
+/// what a decoder reads before it allocates.
 fn png_header(width: u32, height: u32) -> Vec<u8> {
     let mut chunk = b"IHDR".to_vec();
     chunk.extend_from_slice(&width.to_be_bytes());
@@ -53,40 +53,101 @@ fn png_header(width: u32, height: u32) -> Vec<u8> {
     bytes.extend_from_slice(&13_u32.to_be_bytes());
     bytes.extend_from_slice(&chunk);
     bytes.extend_from_slice(&crc32(&chunk).to_be_bytes());
+    bytes.extend_from_slice(&1_u32.to_be_bytes());
+    bytes.extend_from_slice(b"IDAT");
     bytes
 }
 
 #[test]
 fn an_animation_is_decoded_within_its_budget_every_frame_counted() {
     // 1024×1024: 4 MB a frame decoded.
-    let within = DECODED_IMAGE / (1024 * 1024 * 4);
-    let frames = decode(ImageFormat::Gif, &gif(1024, 1024, within)).expect("within the budget");
+    let within = DECODED_ANIMATION / (1024 * 1024 * 4);
+    let frames = decode(ImageFormat::Gif, &gif(1024, 1024, within), 1024).expect("within the budget");
     assert_eq!(frames.len(), within);
     assert_eq!(
-        decode(ImageFormat::Gif, &gif(1024, 1024, within + 1)).err(),
-        Some("too large decoded"),
+        decode(ImageFormat::Gif, &gif(1024, 1024, within + 1), 1024).err(),
+        Some(ImageProblem::TooLarge),
         "one frame more goes past it: refused"
     );
     assert!(
-        decode(ImageFormat::Gif, &gif(1, 1, MAX_FRAMES + 1)).is_err(),
+        decode(ImageFormat::Gif, &gif(1, 1, MAX_FRAMES + 1), 1).is_err(),
         "too many frames"
     );
+    let small = decode(ImageFormat::Gif, &gif(64, 32, 3), 16).expect("decodes");
+    assert_eq!(small.len(), 3);
+    assert!(small.iter().all(|frame| frame.buffer().dimensions() == (16, 8)));
     assert_eq!(
-        decode(ImageFormat::Gif, &gif(1, 1, 3)).map(|frames| frames.len()),
-        Ok(3)
+        std::time::Duration::from(small[0].delay()).as_millis(),
+        100,
+        "its pace kept"
     );
 }
 
 #[test]
-fn an_image_too_large_decoded_is_refused_by_its_size_before_it_is_decoded() {
-    // 9000×9000: 324 MB decoded, from a header alone.
-    assert!(decode(ImageFormat::Png, &png_header(9000, 9000)).is_err());
-    assert!(decode(ImageFormat::Gif, &gif(20_000, 20_000, 1)).is_err());
+fn an_image_too_large_is_refused_by_its_header_and_says_so() {
+    let png = |width, height| measure(ImageFormat::Png, &png_header(width, height));
+    // 9000×9000: 324 MB decoded.
+    assert_eq!(png(9000, 9000), Err(ImageProblem::TooLarge));
+    assert_eq!(png(20_000, 10), Err(ImageProblem::TooLarge));
+    assert_eq!(
+        measure(ImageFormat::Gif, &gif(20_000, 20_000, 1)),
+        Err(ImageProblem::TooLarge)
+    );
+    assert_eq!(png(7680, 4320), Ok((7680, 4320)), "an 8K screenshot");
+    assert_eq!(
+        measure(ImageFormat::Png, b"\x89PNG\r\n\x1a\n"),
+        Err(ImageProblem::NotDrawn)
+    );
 }
 
-/// A decoded image of `side`×`side` pixels: `side * side * 4` bytes.
-fn image(side: u32) -> Arc<RenderImage> {
-    let pixels = image::RgbaImage::new(side, side);
+/// A PNG of `width`×`height` black pixels.
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(width, height)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("a PNG");
+    bytes.into_inner()
+}
+
+#[test]
+fn an_image_is_decoded_at_the_size_it_draws_at() {
+    let decoded = |width| {
+        let frames = decode(ImageFormat::Png, &png(640, 352), width).expect("decodes");
+        frames[0].buffer().dimensions()
+    };
+    assert_eq!(decoded(80), (80, 44));
+    assert_eq!(decoded(640), (640, 352));
+    assert_eq!(decoded(2000), (640, 352), "never larger than it is");
+}
+
+#[test]
+fn what_is_transparent_lends_no_colour_to_an_edge() {
+    // White beside transparent black.
+    let mut pixels = image::RgbaImage::new(4, 1);
+    for x in 1..4 {
+        pixels.put_pixel(x, 0, image::Rgba([255, 255, 255, 255]));
+    }
+    let small = super::shrunk(pixels, 2);
+    assert!(small.get_pixel(0, 0)[3] < 255);
+    assert!(small.pixels().all(|pixel| pixel[0] >= 250), "{small:?}");
+}
+
+#[test]
+fn a_level_covers_what_is_drawn_and_no_more_than_twice() {
+    assert_eq!(level(5120, 58), 80);
+    assert_eq!(level(5120, 1520), 2560);
+    assert_eq!(level(5120, 5120), 5120);
+    assert_eq!(level(100, 400), 100, "its own at most");
+    assert_eq!(level(1, 0), 1);
+    for drawn in 1..3000 {
+        let level = level(3000, drawn);
+        assert!(level >= drawn && level < drawn * 2 + 2, "{drawn}: {level}");
+    }
+}
+
+/// A decoded image of `width`×`height` pixels.
+fn image(width: u32, height: u32) -> Arc<RenderImage> {
+    let pixels = image::RgbaImage::new(width, height);
     Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
 }
 
@@ -94,81 +155,107 @@ fn view(id: u64) -> EntityId {
     EntityId::from(id)
 }
 
-/// Draws `url` in `view`, and when it is to be read, settles it with `read`.
-fn draw(slots: &mut Slots, url: &str, read: impl FnOnce() -> Read) -> ImageLoad {
-    let now = slots.now(url, view(1));
-    if now.read {
-        slots.settle(url, read());
-        return slots.now(url, view(1)).load;
+/// `slots` with `urls` read, each of `size`, `bound` bytes of pixels kept.
+fn read(urls: &[&str], size: (u32, u32), bound: usize) -> Slots {
+    let mut slots = Slots {
+        bound,
+        ..Slots::default()
+    };
+    for url in urls {
+        assert!(matches!(slots.now(url, view(1)), (ImageLoad::Loading(_), true)));
+        assert!(!slots.now(url, view(1)).1, "read once");
+        assert_eq!(slots.settle(url, &Outcome::Got(size)).views, [view(1)]);
     }
-    now.load
+    slots
 }
 
 #[test]
-fn an_image_larger_than_the_room_fails_once_and_is_not_read_again() {
-    let mut slots = Slots {
-        bound: 100 * 100 * 4,
-        ..Slots::default()
-    };
-    assert!(matches!(
-        draw(&mut slots, "big", || Read::Image(image(200))),
-        ImageLoad::Failed
-    ));
-    // Drawn again: failed, not read again (no loop).
-    let now = slots.now("big", view(1));
-    assert!(matches!(now.load, ImageLoad::Failed) && !now.read);
-    assert_eq!(slots.weight, 0);
+fn a_tables_large_screenshots_all_show_together() {
+    // As #997 has them: eight of 5120×2816, 58 MB each at their own size, here each as wide as a
+    // reading column at 200 %.
+    let urls = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let mut slots = read(&urls, (5120, 2816), DECODED_BYTES);
+    for url in urls {
+        let (_, decode) = slots.pixels(url, 1520, view(1));
+        let width = decode.expect("to decode");
+        slots.settle_pixels(url, Outcome::Got(image(width, width * 2816 / 5120)));
+    }
+    for url in urls {
+        let (pixels, decode) = slots.pixels(url, 1520, view(1));
+        assert!(pixels.is_some() && decode.is_none(), "{url}");
+    }
+    assert!(slots.weight <= DECODED_BYTES);
 }
 
 #[test]
-fn an_image_on_screen_is_never_let_go_to_make_room() {
+fn past_the_room_what_is_on_screen_stays_and_what_is_not_goes_then_comes_back() {
     // Room for two images of 10×10.
-    let mut slots = Slots {
-        bound: 2 * 10 * 10 * 4,
-        ..Slots::default()
-    };
-    assert!(matches!(
-        draw(&mut slots, "a", || Read::Image(image(10))),
-        ImageLoad::Loaded(_)
-    ));
-    assert!(matches!(
-        draw(&mut slots, "b", || Read::Image(image(10))),
-        ImageLoad::Loaded(_)
-    ));
-    // A frame draws both, and asks for a third: no room beside them.
-    let _ = slots.now("a", view(1));
-    let _ = slots.now("b", view(1));
-    let third = slots.now("c", view(1));
-    assert!(third.read);
-    let settled = slots.settle("c", Read::Image(image(10)));
-    assert!(settled.dropped.is_empty(), "neither image on screen is let go");
-    assert!(
-        matches!(slots.now("c", view(1)).load, ImageLoad::Failed),
-        "the third fails"
+    let mut slots = read(&["a", "b", "c", "d"], (10, 10), 2 * 10 * 10 * 4);
+    for url in ["a", "b"] {
+        assert_eq!(slots.pixels(url, 10, view(1)).1, Some(10));
+        slots.settle_pixels(url, Outcome::Got(image(10, 10)));
+    }
+    // A frame draws both, and a third: all three are on screen, none fails.
+    for url in ["a", "b", "c"] {
+        let _ = slots.pixels(url, 10, view(1));
+    }
+    let settled = slots.settle_pixels("c", Outcome::Got(image(10, 10)));
+    assert!(settled.dropped.is_empty(), "none on screen is let go");
+    // Scrolled: only `c` and `d` are drawn since.
+    for url in ["c", "d"] {
+        let _ = slots.pixels(url, 10, view(2));
+    }
+    let settled = slots.settle_pixels("d", Outcome::Got(image(10, 10)));
+    assert_eq!(settled.dropped.len(), 2, "`a` and `b` go");
+    assert_eq!(
+        settled.views,
+        [view(2), view(1)],
+        "their view draws again, if it shows them"
     );
-    assert!(matches!(slots.now("a", view(1)).load, ImageLoad::Loaded(_)));
-    assert!(matches!(slots.now("b", view(1)).load, ImageLoad::Loaded(_)));
-
-    // Scrolled: only `b` is drawn since; `d` takes `a`'s room.
-    slots.settle("e", Read::Failed);
-    let _ = slots.now("b", view(1));
-    assert!(slots.now("d", view(1)).read);
-    let settled = slots.settle("d", Read::Image(image(10)));
-    assert_eq!(settled.dropped.len(), 1, "`a`, not drawn since, goes");
-    assert!(matches!(slots.now("b", view(1)).load, ImageLoad::Loaded(_)));
-    assert!(matches!(slots.now("d", view(1)).load, ImageLoad::Loaded(_)));
+    assert_eq!(slots.weight, 2 * 10 * 10 * 4);
+    // Scrolled back: laid out as before, decoded again.
+    assert!(matches!(slots.now("a", view(1)), (ImageLoad::Ready(_), false)));
+    let (pixels, decode) = slots.pixels("a", 10, view(1));
+    assert!(pixels.is_none() && decode == Some(10));
 }
 
 #[test]
-fn an_image_waiting_to_be_asked_shows_its_alt_text_and_is_not_read_again() {
+fn drawn_larger_it_is_decoded_again_its_pixels_there_meanwhile() {
+    let mut slots = read(&["a"], (1000, 500), DECODED_BYTES);
+    assert_eq!(slots.pixels("a", 100, view(1)).1, Some(125));
+    // Another view while it is decoded: it waits too, nothing more is decoded.
+    assert_eq!(slots.pixels("a", 900, view(2)).1, None);
+    let settled = slots.settle_pixels("a", Outcome::Got(image(125, 63)));
+    assert_eq!(settled.views, [view(1), view(2)]);
+    let (pixels, decode) = slots.pixels("a", 900, view(2));
+    assert!(pixels.is_some());
+    assert_eq!(decode, Some(1000));
+    let settled = slots.settle_pixels("a", Outcome::Got(image(1000, 500)));
+    assert_eq!(settled.dropped.len(), 1, "the smaller one goes");
+    let (pixels, decode) = slots.pixels("a", 100, view(1));
+    assert_eq!(pixels.map(|pixels| weight(&pixels)), Some(1000 * 500 * 4));
+    assert_eq!(decode, None, "enough for the smaller");
+    assert_eq!(slots.weight, 1000 * 500 * 4);
+}
+
+#[test]
+fn one_that_fails_says_why_and_is_not_read_again() {
+    for problem in [
+        ImageProblem::TooLarge,
+        ImageProblem::NotDrawn,
+        ImageProblem::Unavailable,
+    ] {
+        let mut slots = Slots::default();
+        let _ = slots.now("a", view(1));
+        slots.settle("a", &Outcome::Failed(problem));
+        assert_eq!(slots.now("a", view(1)), (ImageLoad::Failed(super::why(problem)), false));
+    }
+}
+
+#[test]
+fn an_image_waiting_to_be_asked_says_so_and_is_not_read_again() {
     let mut slots = Slots::default();
-    assert!(matches!(
-        draw(&mut slots, "other", || Read::AskFirst),
-        ImageLoad::Failed
-    ));
-    let now = slots.now("other", view(1));
-    assert!(
-        matches!(now.load, ImageLoad::Failed) && !now.read,
-        "drawn again: not read unasked"
-    );
+    let _ = slots.now("other", view(1));
+    slots.settle("other", &Outcome::AskFirst);
+    assert!(matches!(slots.now("other", view(1)), (ImageLoad::Waiting(_), false)));
 }

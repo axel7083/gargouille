@@ -259,7 +259,7 @@ fn failed(failure: Failure, key: Option<&ApiKey>) -> FormTest {
         Error::Other(message) => FormTest::Unexpected {
             message: redact(&message, key),
         },
-        Error::Unsupported => FormTest::Unexpected {
+        Error::Unsupported | Error::TooLarge(_) => FormTest::Unexpected {
             message: error.to_string(),
         },
     }

@@ -505,7 +505,7 @@ impl Asking<'_, '_> {
                     ),
                 }
             }
-            Error::Unsupported => {
+            Error::Unsupported | Error::TooLarge(_) => {
                 let message = error.to_string();
                 (
                     Outcome::Failed,

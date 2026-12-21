@@ -788,7 +788,7 @@ async fn read_body(mut response: reqwest::Response, max_body: Option<usize>) -> 
     let Some(max_body) = max_body else {
         return Ok(response.bytes().await.map_err(unreachable)?.to_vec());
     };
-    let too_large = || Error::Other(format!("the answer is larger than {max_body} bytes"));
+    let too_large = || Error::TooLarge(max_body);
     if response
         .content_length()
         .is_some_and(|length| usize::try_from(length).map_or(true, |length| length > max_body))
@@ -819,6 +819,7 @@ fn error_kind(error: &Error) -> &'static str {
         Error::Unauthorized(_) => "unauthorized",
         Error::NotFound => "not_found",
         Error::Unsupported => "unsupported",
+        Error::TooLarge(_) => "too_large",
         Error::Other(_) => "other",
     }
 }
@@ -1357,7 +1358,7 @@ mod tests {
         let http = Http::build(reqwest::Url::parse(&server.origin).unwrap(), None, false).unwrap();
         let answer = send_bounded(&http, 10);
         assert!(
-            matches!(answer, Err(Error::Other(ref message)) if message.contains("larger than 10 bytes")),
+            matches!(answer, Err(Error::TooLarge(10))),
             "{:?}",
             answer.map(|answer| answer.body.len())
         );
@@ -1373,7 +1374,7 @@ mod tests {
         let http = Http::build(reqwest::Url::parse(&server.origin).unwrap(), None, false).unwrap();
         let answer = send_bounded(&http, 1000);
         assert!(
-            matches!(answer, Err(Error::Other(ref message)) if message.contains("larger than 1000 bytes")),
+            matches!(answer, Err(Error::TooLarge(1000))),
             "{:?}",
             answer.map(|answer| answer.body.len())
         );

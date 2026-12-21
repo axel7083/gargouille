@@ -108,7 +108,7 @@ pub use gargouille_store::{
 pub use git::clones::{CLONE_DEPTH, CLONE_FOLDERS, CLONES_FRESH, default_clone_roots};
 pub use git::{GitOptions, REPOSITORIES_FRESH};
 pub use handle::Handle;
-pub use images::{IMAGE_RETRY, Image, ImageFormat, ImageOutcome, MAX_IMAGE};
+pub use images::{IMAGE_RETRY, Image, ImageFormat, ImageOutcome, ImageProblem, MAX_IMAGE};
 pub use inbox::{InboxList, InboxQuery, InboxRow, ItemView};
 pub use live::DetailsWatch;
 pub use login_cli::{FoundLoginCli, LoginCliError, LoginClis};
@@ -303,6 +303,14 @@ pub enum Error {
         what: String,
         /// The most it reads, in bytes.
         limit: u64,
+    },
+    /// An image can't be had ([`Engine::image`]). It names neither its URL nor a credential.
+    #[error("{why}")]
+    Image {
+        /// The kind of problem, for the user.
+        problem: ImageProblem,
+        /// What happened, for the log.
+        why: String,
     },
     /// A line comment without text is not kept.
     #[error("a line comment needs a text")]
@@ -1311,7 +1319,7 @@ impl Engine {
     /// and host asked first, `home` the item the text is about), asked or not; any other only
     /// once asked, without credentials, never on this machine or a private network
     /// ([`ImageOutcome::AskFirst`] until then). HTTPS only, [`MAX_IMAGE`] at most, a PNG, JPEG,
-    /// GIF or WebP (never SVG); undecoded. An error, which names neither the URL nor a
+    /// GIF or WebP (never SVG); undecoded. An [`Error::Image`], which names neither the URL nor a
     /// credential, when it can't be had; not asked again for a while then.
     pub fn image(&self, url: String, home: Option<ItemKey>, asked: bool) -> Handle<ImageOutcome> {
         self.spawn(move |shared| {
@@ -1321,7 +1329,10 @@ impl Engine {
                     .images
                     .get(&url, &connectors, asked, Timestamp::now())
                     .await
-                    .map_err(|why| Error::Source(gargouille_source::Error::Other(why.0)))
+                    .map_err(|refused| Error::Image {
+                        problem: refused.problem,
+                        why: refused.why,
+                    })
             })
         })
     }

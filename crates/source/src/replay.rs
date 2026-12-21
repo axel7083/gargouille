@@ -147,9 +147,7 @@ impl Transport for Replay {
             match response {
                 // As over HTTP ([`crate::http::Http`]): a body larger than the request allows.
                 Ok(response) => match max_body {
-                    Some(max_body) if response.body.len() > max_body => Err(crate::Error::Other(format!(
-                        "the answer is larger than {max_body} bytes"
-                    ))),
+                    Some(max_body) if response.body.len() > max_body => Err(crate::Error::TooLarge(max_body)),
                     // As over HTTP: a redirect handed back to a caller that asked.
                     _ if redirect_back && response.redirect().is_some() => Ok(response),
                     _ => check(response),
@@ -235,7 +233,7 @@ mod tests {
             .on(Method::Get, "/big", ok(&"x".repeat(100), &[]));
         let answer = futures::executor::block_on(replay.send(Request::get("/big").max_body(10)));
         assert!(
-            matches!(answer, Err(crate::Error::Other(_))),
+            matches!(answer, Err(crate::Error::TooLarge(10))),
             "{:?}",
             answer.map(|answer| answer.body.len())
         );

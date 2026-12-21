@@ -8,6 +8,16 @@ menu.settings:
   en: Settings…
 menu.side_panel:
   en: Hide or Show the Side Panel
+image.loading:
+  en: Loading image
+image.ask:
+  en: "On another site: click to load"
+image.too_large:
+  en: Too large to show
+image.not_drawn:
+  en: Not an image Gargouille can show
+image.unavailable:
+  en: "Couldn't load"
 engine.failed:
   en: Gargouille could not start
 engine.restarted_over_busy:

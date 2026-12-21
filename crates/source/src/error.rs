@@ -21,6 +21,10 @@ pub enum Error {
     /// The item does not exist, or the user cannot see it.
     #[error("not found")]
     NotFound,
+    /// The answer is larger than its request allows, in bytes
+    /// ([`max_body`](crate::http::Request::max_body)): not read, or not to its end.
+    #[error("the answer is larger than {0} bytes")]
+    TooLarge(usize),
     /// The source answered something unexpected.
     #[error("{0}")]
     Other(String),

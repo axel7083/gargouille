@@ -141,7 +141,8 @@ impl Button {
     }
 
     /// What `leading` makes before the label, in place of an icon: a picture the icon set does
-    /// not have (a brand's mark, an avatar). Made anew each time the button renders.
+    /// not have (a brand's mark, an avatar). Made anew each time the button renders; a spinner
+    /// replaces it while [`loading`](Self::loading).
     #[must_use]
     pub fn leading<E: IntoElement>(mut self, leading: impl Fn() -> E + 'static) -> Self {
         self.leading = Some(Rc::new(move || leading().into_any_element()));
@@ -333,9 +334,20 @@ impl Button {
         };
         match (self.icon, self.leading) {
             (Icon::Alone(icon), _) => button = button.icon(icon),
-            (_, Some(leading)) => button = label(button.child(leading()), self.label),
-            (Icon::None, None) => button = label(button, self.label),
-            (Icon::Leading(icon), None) => button = label(button.icon(icon), self.label),
+            // gpui-kit draws its label after its children: the label is a child too, after it.
+            // A spinner takes its place while loading, as it takes an icon's.
+            (_, Some(leading)) if !self.loading => {
+                let label = match self.cut_middle {
+                    Some(width) => Cut::Middle
+                        .apply(div().max_w(width))
+                        .child(self.label)
+                        .into_any_element(),
+                    None => self.label.into_any_element(),
+                };
+                button = button.child(leading()).child(label);
+            }
+            (Icon::None, _) => button = label(button, self.label),
+            (Icon::Leading(icon), _) => button = label(button.icon(icon), self.label),
         }
         match (tooltip, &self.shortcut) {
             (Some(tooltip), Some(Shortcut { action, context })) => {

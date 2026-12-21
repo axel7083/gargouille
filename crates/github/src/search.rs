@@ -15,7 +15,7 @@ use gargouille_source::http::{Request, Response};
 use gargouille_source::{Error, FeedConfig, FeedState, Poll, PollReport, Result};
 use serde::Deserialize;
 
-use crate::{GitHubConnector, KIND, api};
+use crate::{GitHubConnector, KIND, api, notifications};
 
 /// The feed's kind id.
 pub(crate) const FEED: &str = "issue_search";
@@ -45,6 +45,8 @@ struct Hit {
     number: u64,
     title: String,
     state: String,
+    /// Why an issue was closed.
+    state_reason: Option<String>,
     html_url: String,
     /// `https://api.github.com/repos/<owner>/<repo>`.
     repository_url: String,
@@ -270,7 +272,7 @@ fn item(connector: &GitHubConnector, path: &str, hit: Hit) -> Item {
     let state = if merged {
         ItemState::Merged
     } else if hit.state == "closed" {
-        ItemState::Closed
+        notifications::closed(item_type, hit.state_reason.as_deref())
     } else if hit.draft.unwrap_or(false) {
         ItemState::Draft
     } else {

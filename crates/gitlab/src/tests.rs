@@ -88,7 +88,7 @@ fn todos_list_merge_requests_and_issues_with_their_reason() {
             (
                 "gitlab:gitlab.example.com/acme/tools/cli#7".to_owned(),
                 ItemType::Issue,
-                ItemState::Closed,
+                ItemState::Done,
                 Some(Reason::Mention),
                 Some("502")
             ),
@@ -1686,6 +1686,19 @@ fn a_merge_request_is_read_by_its_key() {
 }
 
 #[test]
+fn a_merge_request_closed_unmerged_is_closed() {
+    let (connector, read, _) = connector();
+    let closed = fixture!("merge-request-12-item.json").replace("\"opened\"", "\"closed\"");
+    read.on(
+        Method::Get,
+        "/projects/acme%2Ftools%2Fcli/merge_requests/12",
+        ok(&closed, &[]),
+    );
+
+    assert_eq!(look_up(&connector, request(12))[0].state, ItemState::Closed);
+}
+
+#[test]
 fn an_issue_is_read_by_its_key() {
     let (connector, read, _) = connector();
     read.on(
@@ -1701,7 +1714,7 @@ fn an_issue_is_read_by_its_key() {
     assert_eq!(found[0].key, key);
     assert_eq!(
         (found[0].item_type, found[0].state, found[0].title.as_str()),
-        (ItemType::Issue, ItemState::Closed, "Uploads time out")
+        (ItemType::Issue, ItemState::Done, "Uploads time out")
     );
 }
 
@@ -1769,7 +1782,7 @@ fn an_issue_read_again_is_asked_of_the_issues_endpoint() {
         panic!("a 200 is a fresh item");
     };
 
-    assert_eq!((value.key, value.state), (key, ItemState::Closed));
+    assert_eq!((value.key, value.state), (key, ItemState::Done));
     assert_eq!(validator, None, "no ETag answered, none kept");
 }
 

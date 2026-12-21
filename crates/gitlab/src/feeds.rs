@@ -279,6 +279,9 @@ pub(crate) fn item(connector: &GitLabConnector, item_type: ItemType, project: &s
     };
     let state = match target.state.as_str() {
         "merged" => ItemState::Merged,
+        // GitLab's state says no more than closed: an issue closed is done. A merge request closed
+        // was not merged.
+        "closed" if item_type == ItemType::Issue => ItemState::Done,
         "closed" => ItemState::Closed,
         "opened" if target.draft => ItemState::Draft,
         "opened" => ItemState::Open,

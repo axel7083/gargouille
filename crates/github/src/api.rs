@@ -56,6 +56,8 @@ pub(crate) struct Repository {
 pub(crate) struct Issue {
     pub title: String,
     pub state: String,
+    /// Why an issue was closed ([`closed`](crate::notifications::closed)); a pull request has none.
+    pub state_reason: Option<String>,
     pub html_url: String,
     pub user: Option<User>,
     pub created_at: Option<String>,

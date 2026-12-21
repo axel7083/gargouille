@@ -4,7 +4,7 @@
     "pageInfo": { "hasNextPage": false, "endCursor": null },
     "nodes": [
       { "fieldValueByName": { "name": "Done", "color": "PURPLE" },
-        "content": { "__typename": "Issue", "number": 7, "title": "Crash on start", "state": "CLOSED",
+        "content": { "__typename": "Issue", "number": 7, "title": "Crash on start", "state": "CLOSED", "stateReason": "COMPLETED",
           "url": "https://github.com/acme/widget/issues/7", "updatedAt": "2026-11-29T10:00:00Z",
           "author": { "login": "renovate", "__typename": "Bot" }, "repository": { "nameWithOwner": "acme/widget" },
           "labels": { "nodes": [] }, "assignees": { "nodes": [] } } }

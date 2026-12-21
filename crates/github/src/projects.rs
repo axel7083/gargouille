@@ -5,7 +5,7 @@ use gargouille_source::http::{Method, Request};
 use gargouille_source::{Error, FeedConfig, FeedState, Poll, PollReport, Result};
 use serde::Deserialize;
 
-use crate::{GitHubConnector, KIND};
+use crate::{GitHubConnector, KIND, notifications};
 
 /// A Project (v2): `owner = "acme"`, `number = 7`, optionally `status_field = "Status"`.
 pub(crate) const FEED: &str = "project";
@@ -28,7 +28,7 @@ const QUERY: &str = "query($owner: String!, $number: Int!, $status: String!, $af
             }
             content {
               __typename
-              ... on Issue { number title state url createdAt updatedAt author { login avatarUrl __typename }
+              ... on Issue { number title state stateReason url createdAt updatedAt author { login avatarUrl __typename }
                 repository { nameWithOwner } labels(first: 20) { nodes { name color } }
                 assignees(first: 10) { nodes { login } } }
               ... on PullRequest { number title state isDraft url createdAt updatedAt author { login avatarUrl __typename }
@@ -114,6 +114,8 @@ struct Content {
     number: Option<u64>,
     title: Option<String>,
     state: Option<String>,
+    /// Why an issue was closed.
+    state_reason: Option<String>,
     #[serde(default)]
     is_draft: bool,
     url: Option<String>,
@@ -246,7 +248,7 @@ fn entry(connector: &GitHubConnector, me: &str, card: Card, position: Option<u32
     };
     let state = match content.state.as_deref() {
         Some("MERGED") => ItemState::Merged,
-        Some("CLOSED") => ItemState::Closed,
+        Some("CLOSED") => notifications::closed(item_type, content.state_reason.as_deref()),
         Some("OPEN") if content.is_draft => ItemState::Draft,
         Some("OPEN") => ItemState::Open,
         _ => ItemState::Unknown,

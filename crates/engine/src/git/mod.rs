@@ -377,13 +377,7 @@ pub(crate) async fn turn_starts(shared: &Shared, key: SessionKey) -> Turn {
         tracing::warn!(%key, "cannot mark where the session starts: {error}");
     }
     let remote_refs = match &worktree {
-        Some(worktree) => match repo::remote_refs(&shared.git.git, &worktree.path).await {
-            Ok(refs) => Some(refs),
-            Err(error) => {
-                tracing::warn!(%key, "cannot read the worktree's remote-tracking refs: {error}");
-                None
-            }
-        },
+        Some(worktree) => remote_refs(shared, key, worktree).await,
         None => None,
     };
     Turn {
@@ -391,6 +385,51 @@ pub(crate) async fn turn_starts(shared: &Shared, key: SessionKey) -> Turn {
         remote_refs,
         turning,
     }
+}
+
+/// The remote-tracking refs of `worktree`, session `key`'s; a failure is logged.
+async fn remote_refs(shared: &Shared, key: SessionKey, worktree: &Worktree) -> Option<BTreeMap<String, String>> {
+    repo::remote_refs(&shared.git.git, &worktree.path)
+        .await
+        .inspect_err(|error| tracing::warn!(%key, "cannot read the worktree's remote-tracking refs: {error}"))
+        .ok()
+}
+
+/// What a follow-up's end compares with: the session's worktree, and its remote-tracking refs
+/// when it started. Not those of the work before: the clone's other worktrees share them, and
+/// what their sessions pushed meanwhile is not this one's.
+pub(crate) struct Before {
+    worktree: Worktree,
+    remote_refs: BTreeMap<String, String>,
+}
+
+/// Session `key`'s agent starts a follow-up of its own: what its end compares with, when it works
+/// in a worktree.
+pub(crate) async fn before(shared: &Shared, key: SessionKey) -> Option<Before> {
+    let worktree = worktree_of(shared, key).await?;
+    let remote_refs = remote_refs(shared, key, &worktree).await?;
+    Some(Before { worktree, remote_refs })
+}
+
+/// Session `key`'s follow-up ended (what it told written): the pull or merge requests it opened
+/// or pushed offered for linking, as at a turn's end ([`turn_ended`]): in the background, this
+/// returning once it holds the session's lock. Nothing for a session deleted meanwhile.
+pub(crate) async fn follow_up_ended(shared: &Arc<Shared>, key: SessionKey, before: Option<Before>) {
+    match shared.store(move |store| store.read(|r| r.session(key))).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return,
+        Err(error) => {
+            tracing::warn!(%key, "cannot read the session: {error}");
+            return;
+        }
+    }
+    let held = shared.git.lock(key).lock_owned().await;
+    let shared = Arc::clone(shared);
+    tokio::spawn(async move {
+        let _held = held;
+        let pushed_from = before.as_ref().map(|before| (&before.worktree, &before.remote_refs));
+        offer_links(&shared, key, pushed_from).await;
+    });
 }
 
 /// Session `key`'s turn ended (its agent idle; what it told written): its worktree snapshotted,
@@ -414,40 +453,47 @@ pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn
                 tracing::warn!(%key, "cannot snapshot the worktree: {error}");
             }
         }
-        // What the session knows already uses up none of the turn's few.
-        let known = links::known(&shared, key).await.unwrap_or_else(|error| {
-            tracing::warn!(%key, "cannot read the session's links: {error}");
-            std::collections::HashSet::new()
-        });
-        let mut found: Vec<(ItemKey, LinkFound)> = links::in_tool_calls(&shared, key, &known)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::warn!(%key, "cannot read the turn's tool calls: {error}");
-                Vec::new()
-            })
-            .into_iter()
-            .map(|item| (item, LinkFound::ToolCall))
-            .collect();
-        if let (Some(worktree), Some(before)) = (&worktree, &turn.remote_refs)
-            && found.len() < links::OFFERED
-        {
-            for item in links::pushed(&shared, worktree, before, &known).await {
-                if found.len() >= links::OFFERED {
-                    break;
-                }
-                if !known.contains(&item) && !found.iter().any(|(listed, _)| *listed == item) {
-                    found.push((item, LinkFound::Pushed));
-                }
+        offer_links(&shared, key, worktree.as_ref().zip(turn.remote_refs.as_ref())).await;
+    });
+}
+
+/// Offers for linking the pull or merge requests session `key`'s agent named in its tool calls
+/// since the user's last message, and those of the branches pushed from a worktree since its
+/// remote-tracking refs were as given (`pushed_from`), the session's lock held.
+async fn offer_links(shared: &Shared, key: SessionKey, pushed_from: Option<(&Worktree, &BTreeMap<String, String>)>) {
+    // What the session knows already uses up none of these few.
+    let known = links::known(shared, key).await.unwrap_or_else(|error| {
+        tracing::warn!(%key, "cannot read the session's links: {error}");
+        std::collections::HashSet::new()
+    });
+    let mut found: Vec<(ItemKey, LinkFound)> = links::in_tool_calls(shared, key, &known)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%key, "cannot read the turn's tool calls: {error}");
+            Vec::new()
+        })
+        .into_iter()
+        .map(|item| (item, LinkFound::ToolCall))
+        .collect();
+    if let Some((worktree, before)) = pushed_from
+        && found.len() < links::OFFERED
+    {
+        for item in links::pushed(shared, worktree, before, &known).await {
+            if found.len() >= links::OFFERED {
+                break;
+            }
+            if !known.contains(&item) && !found.iter().any(|(listed, _)| *listed == item) {
+                found.push((item, LinkFound::Pushed));
             }
         }
-        if found.is_empty() {
-            return;
-        }
-        let now = Timestamp::now();
-        if let Err(error) = crate::agents::written(&shared, move |w| w.suggest_links(key, &found, now)).await {
-            tracing::warn!(%key, "cannot offer what the turn opened or pushed: {error}");
-        }
-    });
+    }
+    if found.is_empty() {
+        return;
+    }
+    let now = Timestamp::now();
+    if let Err(error) = crate::agents::written(shared, move |w| w.suggest_links(key, &found, now)).await {
+        tracing::warn!(%key, "cannot offer what the agent opened or pushed: {error}");
+    }
 }
 
 /// What the agent of a session working in a worktree tells about it, followed so that its

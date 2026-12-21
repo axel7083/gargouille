@@ -53,6 +53,7 @@ pub(crate) mod instructions;
 pub(crate) mod review;
 mod route;
 mod transcript;
+mod work;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -110,6 +111,8 @@ struct Running {
     /// Its agent as configured when it started, and its secrets' revision then: compared with
     /// `agents.toml` and the revision now, whether it runs with old settings.
     launch: Launch,
+    /// When its agent works, whoever asked it to.
+    work: Arc<work::Work>,
 }
 
 /// What an agent was started with: its configuration, and the revision of its secrets' values
@@ -131,6 +134,12 @@ impl Sessions {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<SessionKey, Running>> {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether `session`'s agent works on its own, what its end compares with read.
+    #[cfg(test)]
+    pub(crate) fn follows_up(&self, session: SessionKey) -> bool {
+        self.running(session).is_some_and(|running| running.work.follows_up())
     }
 
     /// How many sessions run.
@@ -322,6 +331,8 @@ struct Own {
     /// What it tells of its session followed for background snapshots, when the session works in
     /// a worktree.
     watcher: Option<crate::git::Watcher>,
+    /// What it tells of its session followed for its follow-ups.
+    follower: Option<work::Follower>,
 }
 
 /// A sub-agent, as its agent announced it.
@@ -459,11 +470,11 @@ impl Publish {
     /// ([`Update::Background`]), right after it; refused, the announcement writes nothing, its
     /// list included.
     fn speak(&self, own: &mut Own, speaker: &SessionId, key: SessionKey, mut update: Update) {
-        // What the agent's own session tells, published, is followed for background snapshots.
-        let watcher = own
-            .watcher
-            .as_ref()
-            .filter(|_| own.session.as_ref().is_some_and(|(root, _)| root == speaker));
+        // What the agent's own session tells, published, is followed: for background snapshots,
+        // and for its follow-ups.
+        let is_own = own.session.as_ref().is_some_and(|(root, _)| root == speaker);
+        let watcher = own.watcher.as_ref().filter(|_| is_own);
+        let follower = own.follower.as_ref().filter(|_| is_own);
         if let Update::Subagent(announced) = &update
             && let Some(why) = own.refuses(speaker, &announced.child)
         {
@@ -473,6 +484,9 @@ impl Publish {
         }
         if let Some(watcher) = watcher {
             watcher.observed(&update);
+        }
+        if let Some(follower) = follower {
+            follower.observed(&update);
         }
         let Update::Subagent(announced) = &mut update else {
             return self.publish(Some(key), update);
@@ -568,14 +582,21 @@ impl Publish {
     }
 
     /// The agent's session is `session`, stored as `key`: what was held about it is published,
-    /// the rest refused. What it tells of it is followed by `watcher`, when given.
-    fn own(&self, session: &SessionId, key: SessionKey, watcher: Option<crate::git::Watcher>) {
+    /// the rest refused. What it tells of it is followed by `watcher` and `follower`, when given.
+    fn own(
+        &self,
+        session: &SessionId,
+        key: SessionKey,
+        watcher: Option<crate::git::Watcher>,
+        follower: Option<work::Follower>,
+    ) {
         let mut own = self.lock();
         if own.session.is_some() {
             return;
         }
         own.session = Some((session.clone(), key));
         own.watcher = watcher;
+        own.follower = follower;
         for event in std::mem::take(&mut own.held) {
             self.route(&mut own, event);
         }
@@ -980,12 +1001,14 @@ async fn open(
             return Err(error);
         }
     };
+    let work = work::Work::new(&shared, key);
     publish.own(
         &session,
         key,
         in_worktree.then(|| crate::git::Watcher::new(&shared, key)),
+        Some(work::Follower::new(Arc::clone(&work))),
     );
-    register(&shared, key, connection, (agent, session), launch);
+    register(&shared, key, connection, (agent, session), launch, work);
     Ok(key)
 }
 
@@ -997,6 +1020,7 @@ fn register(
     connection: Arc<Connection>,
     (agent, agent_session): (String, SessionId),
     launch: Launch,
+    work: Arc<work::Work>,
 ) {
     let generation = shared.sessions.generation.fetch_add(1, Ordering::Relaxed);
     let ended = connection.ended();
@@ -1008,6 +1032,7 @@ fn register(
             agent_session,
             generation,
             launch,
+            work,
         },
     );
     if let Some(replaced) = replaced {
@@ -1150,8 +1175,10 @@ pub(crate) async fn accepted(
     let running = running(shared, key).await?;
     let support = running.connection.report().prompt;
     support.accepts(&prompt)?;
+    // What the agent did on its own until now ends there; from now on, it is this turn's.
+    let prompted = running.work.prompted().await;
     // Once the previous turn's end is done in git (its snapshot, its links, which read the
-    // user's last message: this one is queued after).
+    // user's last message: this one is queued after), or the follow-up's.
     let turn = crate::git::turn_starts(shared, key).await;
     let telling = shared.telling.hold().await;
     // The events queued so far, written: read with what goes before the prompt.
@@ -1177,6 +1204,8 @@ pub(crate) async fn accepted(
             .connection
             .prompt(&running.agent_session, sent.as_deref().unwrap_or(&prompt))
             .await;
+        // What the agent does from now on is a follow-up, with its own end.
+        drop(prompted);
         if let Ok(stop) = &stop {
             delivered(&shared, key, *stop, instructed, events.last().map(|event| event.seq)).await;
         }
@@ -1186,7 +1215,7 @@ pub(crate) async fn accepted(
         crate::git::turn_ended(&shared, key, turn).await;
         // Whatever it ended with, the session's own item and the items linked to it read again,
         // in the background: what its agent did to them shows.
-        crate::items::turn_ended(&shared, key);
+        crate::items::work_ended(&shared, key);
         Ok(stop?)
     }))
 }
@@ -1310,10 +1339,12 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
     let (command, launch) = command(&shared, &summary.agent).await?;
     let in_worktree = crate::git::worktree_of(&shared, key).await.is_some();
     let (connection, publish) = spawn(&shared, &command, &summary.folder).await?;
+    let work = work::Work::new(&shared, key);
     publish.own(
         &summary.agent_session,
         key,
         in_worktree.then(|| crate::git::Watcher::new(&shared, key)),
+        Some(work::Follower::new(Arc::clone(&work))),
     );
     let supports = connection.report().sessions;
     if !supports.resume {
@@ -1372,7 +1403,14 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
         end(connection).await;
         return Err(error);
     }
-    register(&shared, key, connection, (summary.agent, summary.agent_session), launch);
+    register(
+        &shared,
+        key,
+        connection,
+        (summary.agent, summary.agent_session),
+        launch,
+        work,
+    );
     Ok(())
 }
 
@@ -1685,7 +1723,7 @@ mod tests {
             held_cap,
             own: Mutex::default(),
         });
-        publish.own(&SessionId(root.into()), SessionKey(1), None);
+        publish.own(&SessionId(root.into()), SessionKey(1), None, None);
         (publish, received, transcripts, dir)
     }
 

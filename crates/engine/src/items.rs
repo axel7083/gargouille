@@ -1,6 +1,6 @@
-//! Items read again on their own (#925): when a session's turn ends, the item it is about and the
-//! items linked to it, so that what its agent did to them (merged, labelled, closed) shows in its
-//! margin and the inbox.
+//! Items read again on their own (#925): once a session's agent worked (its turn ended, or a
+//! follow-up of its own), the item the session is about and the items linked to it, so that what
+//! the agent did to them (merged, labelled, closed) shows in its margin and the inbox.
 //!
 //! Each read gives the source the validator the previous one stored ([`Connector::item`]): an
 //! unchanged item costs one conditional request (none of GitHub's quota) and writes only when it
@@ -27,9 +27,9 @@ type ToRead = (Item, Option<Validator>);
 /// Items of one connection read again at once, at most.
 pub(crate) const MAX: usize = details::MAX_PER_ROUND;
 
-/// Session `key`'s turn ended: the item it is about and the items linked to it are read again,
-/// in the background.
-pub(crate) fn turn_ended(shared: &Arc<Shared>, key: SessionKey) {
+/// Session `key`'s agent worked and is done (a turn, or a follow-up of its own): the item the
+/// session is about and the items linked to it are read again, in the background.
+pub(crate) fn work_ended(shared: &Arc<Shared>, key: SessionKey) {
     let shared = Arc::clone(shared);
     tokio::spawn(async move {
         let (about, linked) = match shared.store(move |store| store.read(|r| session_items(r, key))).await {

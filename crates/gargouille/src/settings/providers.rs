@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gargouille_engine::{
-    ApiForm, ApiKey, ConfiguredProvider, Engine, FormTest, KeyChange, ModelChoice, NewProvider, ProviderTest, Role,
-    normalize_url,
+    ApiForm, ApiKey, ConfiguredProvider, Engine, FormTest, KeyChange, KnownProvider, ModelChoice, NewProvider,
+    ProviderTest, Role, normalize_url,
 };
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
@@ -438,6 +438,85 @@ impl Settings {
         }
     }
 
+    /// The sign-in under way, or why the last one gave no key.
+    pub(super) fn signing_in(&self) -> Option<&SigningIn> {
+        self.signing_in.as_ref()
+    }
+
+    /// The provider whose key a sign-in to `known` gave, if the keychain still holds it.
+    pub(super) fn signed_in(&self, known: &KnownProvider) -> Option<&ConfiguredProvider> {
+        self.providers
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .iter()
+            .find(|configured| configured.has_key && configured.provider.sign_in.as_deref() == Some(known.id))
+    }
+
+    /// Signs in to `known`: the engine listens on this machine, the browser opens the provider's
+    /// page, and the key it gives once the user approved is stored as a provider's. A sign-in
+    /// already under way is replaced (its listener closes).
+    pub fn sign_in_provider(&mut self, known: &'static KnownProvider, cx: &mut Context<Self>) {
+        let Some((engine, _)) = &self.engine else { return };
+        let start = engine.sign_in_provider(known.id.to_owned());
+        let task = cx.spawn(async move |settings, cx| {
+            let signed_in = async {
+                let sign_in = start.await?;
+                // Kept while the browser is away: dropping it closes the listener.
+                let _ = settings.update(cx, |_, cx| cx.open_url(&sign_in.url));
+                sign_in.done.await
+            }
+            .await;
+            let _ = settings.update(cx, |settings, cx| {
+                match signed_in {
+                    Ok(id) => {
+                        settings.signing_in = None;
+                        settings.provider_saved(&id, None, cx);
+                    }
+                    Err(error) => {
+                        settings.signing_in = Some(SigningIn {
+                            known,
+                            state: SignInState::Failed(error.to_string().into()),
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self.signing_in = Some(SigningIn {
+            known,
+            state: SignInState::Waiting { _task: task },
+        });
+        cx.notify();
+    }
+
+    /// Gives the sign-in under way up, and forgets why the last one failed.
+    pub fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
+        self.signing_in = None;
+        cx.notify();
+    }
+
+    /// Opens the page where the user manages (revokes) the key provider `id` signed in for.
+    pub fn manage_key(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((engine, _)) = &self.engine else { return };
+        let call = engine.provider_key_page(id.to_owned());
+        self.opening_key_page = Some(cx.spawn_in(window, async move |settings, cx| {
+            let page = call.await;
+            let _ = cx.update(|window, cx| match page {
+                Ok(Some(page)) => cx.open_url(&page),
+                // Its key went since it was listed: the row says so once read again.
+                Ok(None) => {
+                    let _ = settings.update(cx, |settings, cx| settings.list_providers(cx));
+                }
+                Err(error) => push_notification(
+                    window,
+                    cx,
+                    Notification::new(AlertVariant::Destructive, error.to_string()),
+                ),
+            });
+        }));
+    }
+
     /// Removes provider `id`, and its key, through the engine.
     fn remove_provider(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some((engine, _)) = &self.engine else { return };
@@ -470,16 +549,27 @@ pub fn confirm_remove_provider(settings: &Entity<Settings>, id: &str, window: &m
         .read(cx)
         .provider(id)
         .map_or_else(|| id.to_owned(), |provider| provider.provider.name.clone());
-    let description: SharedString = if settings.read(cx).briefs_off_without(id) {
-        format!(
-            "{} {}",
-            text("settings.provider.remove.description"),
-            text("settings.provider.remove.briefs")
-        )
-        .into()
-    } else {
-        text("settings.provider.remove.description")
-    };
+    let mut description = text("settings.provider.remove.description").to_string();
+    // Removing it here never revokes a key its provider minted: only its owner can, there.
+    let signed_in = settings
+        .read(cx)
+        .provider(id)
+        // Without its key, there is nothing to manage there, and no menu entry to point at.
+        .filter(|provider| provider.has_key)
+        .and_then(|provider| provider.provider.sign_in.as_deref())
+        .and_then(KnownProvider::by_id);
+    if let Some(known) = signed_in {
+        description.push(' ');
+        description.push_str(&rust_i18n::t!(
+            "settings.provider.remove.signed_in",
+            provider = known.name
+        ));
+    }
+    if settings.read(cx).briefs_off_without(id) {
+        description.push(' ');
+        description.push_str(&text("settings.provider.remove.briefs"));
+    }
+    let description: SharedString = description.into();
     let (settings, id) = (settings.downgrade(), id.to_owned());
     open_alert_dialog(window, cx, move |_, _| {
         let (settings, id) = (settings.clone(), id.clone());
@@ -496,6 +586,37 @@ pub fn confirm_remove_provider(settings: &Entity<Settings>, id: &str, window: &m
     });
 }
 
+/// A sign-in to a known provider in the browser.
+pub(crate) struct SigningIn {
+    /// The provider signed in to.
+    pub(super) known: &'static KnownProvider,
+    /// Where it stands.
+    pub(super) state: SignInState,
+}
+
+/// Where a sign-in stands.
+pub(crate) enum SignInState {
+    /// The browser is at the provider's page.
+    Waiting {
+        /// Held: dropping it gives the sign-in up.
+        _task: Task<()>,
+    },
+    /// It gave no key: why.
+    Failed(SharedString),
+}
+
+/// How `known` looks, for what draws a mark.
+pub(super) fn brand(known: &KnownProvider) -> gargouille_model::SourceIdentity {
+    gargouille_model::SourceIdentity {
+        id: known.id,
+        name: known.name,
+        mark: known.mark,
+        color_light: known.color_light,
+        color_dark: known.color_dark,
+        reactions: &[],
+    }
+}
+
 // Adding and editing a provider.
 
 /// What the dialog is for.
@@ -508,6 +629,9 @@ enum Mode {
         url: String,
         forms: Vec<ApiForm>,
         has_key: bool,
+        /// The known provider its key was signed in for: its URL and key are the sign-in's, only
+        /// its name is the user's.
+        signed_in: Option<&'static KnownProvider>,
     },
 }
 
@@ -771,6 +895,12 @@ pub fn edit_provider(settings: &Entity<Settings>, id: &str, focus: Focus, window
         url: provider.provider.url.clone(),
         forms: provider.provider.forms.clone(),
         has_key: provider.has_key,
+        signed_in: provider
+            .provider
+            .sign_in
+            .as_deref()
+            .and_then(KnownProvider::by_id)
+            .filter(|_| provider.has_key),
     };
     open_form(settings, mode, focus, window, cx);
 }
@@ -913,10 +1043,43 @@ fn test_part(form: &Entity<ProviderForm>, state: &ProviderForm, cx: &App) -> Any
         .into_any_element()
 }
 
+/// The fields of a provider the user signed in to: its name. Its URL and its key are the
+/// sign-in's.
+fn signed_in_form(state: &ProviderForm, known: &KnownProvider, cx: &App) -> AnyElement {
+    column()
+        .gap(Space::Lg)
+        .child(
+            Field::new("provider-name-field", text("settings.provider.name"))
+                .error(state.name_error.clone())
+                .control(Input::new(
+                    "provider-name-input",
+                    &state.name,
+                    text("settings.provider.name"),
+                )),
+        )
+        .child(
+            Label::secondary(rust_i18n::t!("settings.provider.signed_in.about", provider = known.name).into_owned())
+                .id("provider-signed-in"),
+        )
+        .children(state.error.clone().map(|error| {
+            Label::new(error)
+                .id("provider-error")
+                .typography(Typography::Sm)
+                .text_color(cx.colors().danger)
+        }))
+        .into_any_element()
+}
+
 /// The dialog's fields.
 fn render_form(form: &Entity<ProviderForm>, cx: &App) -> AnyElement {
     let state = form.read(cx);
     let has_key = matches!(state.mode, Mode::Edit { has_key: true, .. });
+    if let Mode::Edit {
+        signed_in: Some(known), ..
+    } = &state.mode
+    {
+        return signed_in_form(state, known, cx);
+    }
     column()
         .gap(Space::Lg)
         .child(
@@ -995,5 +1158,19 @@ mod tests {
         assert_eq!(why_not(&test), "the key was refused");
         assert_eq!(models(1), "1 model");
         assert_eq!(models(31), "31 models");
+    }
+
+    #[test]
+    fn a_known_providers_mark_never_takes_a_sources() {
+        // Marks are kept by id, the sources' and the providers' together.
+        let sources = [
+            gargouille_github::IDENTITY.id,
+            gargouille_gitlab::IDENTITY.id,
+            gargouille_jira::IDENTITY.id,
+        ];
+        for known in gargouille_engine::KNOWN {
+            assert!(!sources.contains(&known.id), "{}", known.id);
+            assert_eq!(brand(known).id, known.id);
+        }
     }
 }

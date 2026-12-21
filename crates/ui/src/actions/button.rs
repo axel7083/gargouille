@@ -56,6 +56,8 @@ pub struct Button {
     id: ElementId,
     label: SharedString,
     icon: Icon,
+    /// What is drawn before the label instead of an icon, made anew each time it renders.
+    leading: Option<Rc<dyn Fn() -> gpui_kit::AnyElement>>,
     variant: ButtonVariant,
     size: Option<ControlSize>,
     disabled: bool,
@@ -106,6 +108,7 @@ impl Button {
             id: id.into(),
             label: label.into(),
             icon: Icon::None,
+            leading: None,
             variant: ButtonVariant::default(),
             size: None,
             disabled: false,
@@ -134,6 +137,15 @@ impl Button {
     #[must_use]
     pub fn leading_icon(mut self, icon: IconName) -> Self {
         self.icon = Icon::Leading(icon);
+        self
+    }
+
+    /// What `leading` makes before the label, in place of an icon: a picture the icon set does
+    /// not have (a brand's mark, an avatar). Made anew each time the button renders; a spinner
+    /// replaces it while [`loading`](Self::loading).
+    #[must_use]
+    pub fn leading<E: IntoElement>(mut self, leading: impl Fn() -> E + 'static) -> Self {
+        self.leading = Some(Rc::new(move || leading().into_any_element()));
         self
     }
 
@@ -320,10 +332,22 @@ impl Button {
                 button.label(label)
             }
         };
-        match self.icon {
-            Icon::None => button = label(button, self.label),
-            Icon::Leading(icon) => button = label(button.icon(icon), self.label),
-            Icon::Alone(icon) => button = button.icon(icon),
+        match (self.icon, self.leading) {
+            (Icon::Alone(icon), _) => button = button.icon(icon),
+            // gpui-kit draws its label after its children: the label is a child too, after it.
+            // A spinner takes its place while loading, as it takes an icon's.
+            (_, Some(leading)) if !self.loading => {
+                let label = match self.cut_middle {
+                    Some(width) => Cut::Middle
+                        .apply(div().max_w(width))
+                        .child(self.label)
+                        .into_any_element(),
+                    None => self.label.into_any_element(),
+                };
+                button = button.child(leading()).child(label);
+            }
+            (Icon::None, _) => button = label(button, self.label),
+            (Icon::Leading(icon), _) => button = label(button.icon(icon), self.label),
         }
         match (tooltip, &self.shortcut) {
             (Some(tooltip), Some(Shortcut { action, context })) => {

@@ -115,6 +115,21 @@ impl ProvidersFile {
         })
     }
 
+    /// Records that provider `id`'s key comes from signing in to the known provider `sign_in`
+    /// (none: it is typed).
+    ///
+    /// # Errors
+    ///
+    /// When there is no such provider, or the file would not load with the change.
+    pub fn set_sign_in(&mut self, id: &str, sign_in: Option<&str>) -> Result<()> {
+        self.change(id, |table| match sign_in {
+            Some(sign_in) => set(table, "sign_in", sign_in.into()),
+            None => {
+                table.remove("sign_in");
+            }
+        })
+    }
+
     /// Records the API forms provider `id` speaks, as a test found.
     ///
     /// # Errors

@@ -12,6 +12,8 @@ publish.workspace = true
 # The `Authorization: Basic` header Gargouille's git gets a token in.
 base64.workspace = true
 futures.workspace = true
+# The verifier and the state of a sign-in in the browser (OpenRouter's OAuth): the system's random bytes.
+getrandom.workspace = true
 gargouille-agent.workspace = true
 gargouille-brief.workspace = true
 gargouille-llm.workspace = true
@@ -19,13 +21,16 @@ gargouille-model.workspace = true
 gargouille-platform.workspace = true
 gargouille-source.workspace = true
 gargouille-store.workspace = true
+# Its `Url`: the page a sign-in opens, and what the browser comes back with (already in the graph).
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # People's pictures kept under their content's hash: a changed one is a new file.
 sha2.workspace = true
 thiserror.workspace = true
 # `process`, `io-util`, `fs`: git as a subprocess, what it answers bounded, a temporary index.
-tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
+# `net`: the loopback listener a sign-in in the browser comes back to.
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 toml.workspace = true
 toml_edit.workspace = true
 tracing.workspace = true

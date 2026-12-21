@@ -1612,6 +1612,26 @@ settings.provider.add.open:
   en: Add a provider…
 settings.provider.add.title:
   en: Add an AI provider
+settings.provider.sign_in:
+  en: "Sign in with %{provider}"
+settings.provider.sign_in.about:
+  en: Signing in opens the provider's page in your browser. The key it gives goes straight to the system keychain; you set its limits there.
+settings.provider.sign_in.waiting:
+  en: "Waiting for you to approve at %{provider} in your browser…"
+settings.provider.sign_in.failed:
+  en: "Sign-in failed: %{error}"
+settings.provider.sign_in.dismiss:
+  en: Dismiss
+settings.provider.sign_in.again:
+  en: Sign in again…
+settings.provider.signed_in:
+  en: signed in
+settings.provider.signed_in.about:
+  en: "You signed in with %{provider}: its address and its key are the sign-in's. To change the key, sign in again from the provider's menu."
+settings.provider.key.manage:
+  en: "Manage the key at %{provider}…"
+settings.provider.remove.signed_in:
+  en: "The key stays valid at %{provider} until you delete it there: “Manage the key at %{provider}…”, in this provider's menu, opens its page."
 settings.provider.add.description:
   en: "An endpoint serving models: a LiteLLM, OpenRouter, Ollama…"
 settings.provider.edit.open:

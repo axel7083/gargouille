@@ -863,7 +863,13 @@ impl Transport for FakeProvider {
                     check(response)
                 });
             }
-            "http://localhost:11434" if anthropic => answer_status(404),
+            // OpenRouter: a key for the browser's code, then its models with that key.
+            "https://openrouter.ai/api" if request.path == "/v1/auth/keys" => {
+                answer_ok(&format!(r#"{{"key":"{FAKE_KEY}","user_id":null}}"#), &[])
+            }
+            "http://localhost:11434" | "https://openrouter.ai/api" if anthropic => answer_status(404),
+            "https://openrouter.ai/api" if !self.authorized => answer_status(401),
+            "https://openrouter.ai/api" => answer_ok(r#"{"data":[{"id":"x/small"},{"id":"x/large"}]}"#, &[]),
             "http://localhost:11434" => answer_ok(r#"{"data":[{"id":"small"}]}"#, &[]),
             _ => {
                 return Box::pin(async { Err(gargouille_source::Error::Unreachable("nothing listens there".into())) });
@@ -10578,6 +10584,118 @@ fn the_ai_providers_list_their_api_forms_with_the_models_a_test_found(cx: &mut T
         );
         assert_eq!(said(window, "provider-used-acme").as_deref(), Some("Not used"));
         assert!(window.try_find("providers-none").is_none());
+    })
+    .unwrap();
+}
+
+/// The browser coming back from the page `url` opened, as OpenRouter sends it: to the callback
+/// on this machine, with a code and the state it was given.
+fn come_back_from(url: &str) {
+    use std::io::{Read as _, Write as _};
+
+    let after = |start: &str| {
+        let rest = &url[url.find(start).unwrap_or_else(|| panic!("no {start} in {url}")) + start.len()..];
+        rest.split(['&', '%']).next().unwrap().to_owned()
+    };
+    let (port, state): (u16, String) = (after("localhost%3A").parse().unwrap(), after("&state="));
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .write_all(format!("GET /callback?code=c0de&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes())
+        .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
+}
+
+#[gpui_kit::test]
+fn signing_in_with_openrouter_opens_its_page_and_adds_the_provider_with_its_key(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, SOURCES);
+    let vault = Arc::clone(&setup.vault);
+    let (window, _) = open_settings(cx, setup);
+    open_providers(cx, window);
+    wait_until(cx, window, |window, _| window.try_find("providers-none").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find("sign-in-openrouter").label(),
+            Some("Sign in with OpenRouter")
+        );
+        assert!(window.try_find("sign-in-cancel").is_none());
+        assert!(window.try_find("sign-in-about").is_some());
+    })
+    .unwrap();
+
+    click(cx, window, "sign-in-openrouter");
+    wait_until(cx, window, |window, _| window.try_find("sign-in-waiting").is_some());
+    let url = loop {
+        if let Some(url) = cx.opened_url() {
+            break url;
+        }
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(
+        url.starts_with("https://openrouter.ai/auth?callback_url=http%3A%2F%2Flocalhost%3A"),
+        "{url}"
+    );
+    assert!(url.contains("&code_challenge_method=S256&"), "{url}");
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("sign-in-openrouter").disabled(), Some(true));
+        assert!(window.try_find("sign-in-cancel").is_some());
+    })
+    .unwrap();
+
+    come_back_from(&url);
+    // The provider is listed and tested with the key OpenRouter gave.
+    wait_until(cx, window, |window, _| {
+        window.try_find(provider_row("openrouter")).is_some() && provider_about(window, "openrouter").contains("models")
+    });
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find(provider_row("openrouter")).label(), Some("OpenRouter"));
+        assert_eq!(
+            provider_about(window, "openrouter"),
+            "openrouter.ai/api · OpenAI API, 2 models · signed in"
+        );
+        // Its mark, not the server icon; and nothing left to sign in to.
+        assert_eq!(window.find("provider-mark-openrouter").label(), Some("OpenRouter"));
+        assert!(window.try_find("sign-in-waiting").is_none());
+        assert!(window.try_find("sign-in-cancel").is_none());
+        assert!(window.try_find("sign-in-openrouter").is_none());
+        assert!(window.try_find("sign-in-about").is_none());
+    })
+    .unwrap();
+
+    // Its address and key are the sign-in's: only its name is edited.
+    click(cx, window, provider_row("openrouter"));
+    wait_until(cx, window, |window, _| window.try_find("provider-name-input").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("provider-signed-in").is_some());
+        assert!(window.try_find("provider-url-input").is_none());
+        assert!(window.try_find("provider-key-input").is_none());
+    })
+    .unwrap();
+    assert_eq!(
+        futures::executor::block_on(vault.get("provider/openrouter"))
+            .unwrap()
+            .as_deref(),
+        Some(FAKE_KEY)
+    );
+}
+
+#[gpui_kit::test]
+fn a_sign_in_with_openrouter_can_be_given_up(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    open_providers(cx, window);
+    wait_until(cx, window, |window, _| window.try_find("providers-none").is_some());
+    click(cx, window, "sign-in-openrouter");
+    wait_until(cx, window, |window, _| window.try_find("sign-in-cancel").is_some());
+    click(cx, window, "sign-in-cancel");
+    wait_until(cx, window, |window, _| window.try_find("sign-in-about").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("sign-in-cancel").is_none());
+        assert_ne!(window.find("sign-in-openrouter").disabled(), Some(true));
+        assert!(window.try_find("providers-none").is_some());
     })
     .unwrap();
 }

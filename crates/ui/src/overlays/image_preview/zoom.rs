@@ -56,6 +56,11 @@ impl Sizes {
             .min(1.)
     }
 
+    /// Whether an image drawn at `scale` is no larger than fitted.
+    fn fits(self, scale: f32) -> bool {
+        scale <= self.fit() + SAME
+    }
+
     /// The scale `zoom` draws at.
     pub(super) fn scale(self, zoom: Zoom) -> f32 {
         match zoom {
@@ -71,8 +76,12 @@ impl Sizes {
     }
 
     /// `placed` with its offset kept where the image covers its room: along a side it fits in, it
-    /// is centred; along another, its edge goes no further than the room's.
+    /// is centred; along another, its edge goes no further than the room's. Once the room has
+    /// grown to fit it, it is [`Zoom::Fit`] again.
     pub(super) fn kept(self, placed: Placed) -> Placed {
+        if matches!(placed.zoom, Zoom::Scale(scale) if self.fits(scale)) {
+            return Placed::default();
+        }
         let drawn = self.drawn(placed.zoom);
         let along = |offset: Pixels, drawn: Pixels, room: Pixels| {
             let reach = ((drawn - room) / 2.).max(Pixels::ZERO);
@@ -88,11 +97,11 @@ impl Sizes {
     }
 
     /// `placed` drawn at `scale`, what is `at` (from the room's centre) staying there. Fitted or
-    /// smaller, it is [`Zoom::Fit`] again.
+    /// smaller, it is [`Zoom::Fit`] again, as it stays in no room at all.
     pub(super) fn zoomed(self, placed: Placed, scale: f32, at: Point<Pixels>) -> Placed {
         let before = self.scale(placed.zoom);
         let after = scale.clamp(self.fit(), MAX);
-        if after <= self.fit() + SAME {
+        if self.fits(after) || before <= 0. {
             return Placed::default();
         }
         let grown = after / before;
@@ -202,8 +211,19 @@ mod tests {
     }
 
     #[test]
-    fn a_scale_smaller_than_a_grown_room_fits_is_fitted() {
-        let sizes = shot(1280., 800.);
-        assert!((sizes.scale(Zoom::Scale(0.5)) - 1.).abs() < SAME);
+    fn an_image_its_grown_room_fits_is_fitted_again() {
+        let zoomed = shot(640., 400.).zoomed(Placed::default(), 0.75, at(50., 0.));
+        assert_eq!(zoomed.zoom, Zoom::Scale(0.75));
+        assert_eq!(shot(800., 500.).kept(zoomed).zoom, Zoom::Scale(0.75), "still larger");
+        assert_eq!(shot(1280., 800.).kept(zoomed), Placed::default());
+        assert_eq!(shot(960., 600.).kept(zoomed), Placed::default(), "exactly as large");
+    }
+
+    #[test]
+    fn an_image_with_no_room_stays_fitted() {
+        for sizes in [shot(0., 0.), shot(640., 0.)] {
+            let placed = sizes.zoomed(Placed::default(), 1., Point::default());
+            assert_eq!(placed, Placed::default(), "no offset that is no number");
+        }
     }
 }

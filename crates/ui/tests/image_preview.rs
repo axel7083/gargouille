@@ -511,3 +511,34 @@ fn the_preview_follows_the_window(cx: &mut TestAppContext) {
     );
     assert!(is_at_the_middle(103, cx), "a narrower strip is centred again");
 }
+
+#[gpui_kit::test]
+fn a_zoomed_image_the_window_grows_to_fit_is_fitted(cx: &mut TestAppContext) {
+    let (_, cx) = shots(1, 0, cx);
+    let window = cx.update(|window, _| window.viewport_size());
+    let resize = |cx: &mut VisualTestContext, by: f32| {
+        cx.simulate_resize(window.map(|side| side * by));
+        settle(cx);
+    };
+    resize(cx, 0.5);
+    let fitted = image_at(cx);
+    press(cx, "+");
+    assert!(image_at(cx).size.width > fitted.size.width);
+    resize(cx, 2.);
+    // Fitted for good, not only for as long as the window is large.
+    resize(cx, 0.5);
+    assert_eq!(image_at(cx), fitted);
+}
+
+#[gpui_kit::test]
+fn the_image_shown_is_asked_for_once_a_frame(cx: &mut TestAppContext) {
+    let (seen, cx) = shots(3, 1, cx);
+    seen.drawn.borrow_mut().clear();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.render_frame(cx);
+    });
+    let drawn = seen.drawn.borrow().clone();
+    let times = |index| drawn.iter().filter(|drawn| **drawn == index).count();
+    assert_eq!(times(1), times(0), "the one shown and its thumbnail: {drawn:?}");
+}

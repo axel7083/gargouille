@@ -797,8 +797,9 @@ impl ImagePreview {
     }
 
     /// The thumbnails, over the foot of the room, on nothing of their own: at most a reading
-    /// column wide, the one shown kept at their middle. Only those in sight draw their image.
-    fn strip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// column wide, the one shown (`shown`, as it is now) kept at their middle. Only those in sight
+    /// draw their image.
+    fn strip(&mut self, shown: &ImageLoad, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let rem = window.rem_size();
         let slot = slot_width(window);
         let count = self.images.len();
@@ -828,7 +829,14 @@ impl ImagePreview {
             .map(|(index, image)| {
                 let start = along(index) - scrolled;
                 let in_sight = start + slot > Pixels::ZERO && start < width;
-                let load = in_sight.then(|| (image.load)(window, cx));
+                // The one shown was asked for already.
+                let load = in_sight.then(|| {
+                    if index == self.at {
+                        shown.clone()
+                    } else {
+                        (image.load)(window, cx)
+                    }
+                });
                 Self::thumbnail(index, image, load, index == self.at, slot, &this, cx)
             })
             .collect();
@@ -907,7 +915,7 @@ impl Render for ImagePreview {
                 self.step(Some(self.at + 1), false, window, cx).into_any_element(),
             ]
         });
-        let strip = several.then(|| self.strip(window, cx).into_any_element());
+        let strip = several.then(|| self.strip(&load, window, cx).into_any_element());
         let stage = self.stage.clone();
         div()
             .id("image-preview")

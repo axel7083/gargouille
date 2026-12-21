@@ -284,6 +284,21 @@ impl OpenTab {
         }
     }
 
+    /// The item it shows, for the inbox to select: the item chosen in its margin, else its own
+    /// (an item's tab its item, a session's the item it is about).
+    fn shown_item(&self) -> Option<&ItemKey> {
+        match self {
+            Self::Item(tab) => Some(tab.page.chosen.as_ref().map_or(&tab.key, |chosen| &chosen.key)),
+            Self::Session(tab) => tab
+                .page
+                .chosen
+                .as_ref()
+                .map(|chosen| &chosen.key)
+                .or(tab.home.as_ref().map(|(key, _)| key)),
+            Self::Draft(_) | Self::View(_) | Self::Review(_) | Self::Settings(_) => None,
+        }
+    }
+
     /// The conversation it shows, if it shows one: a session's, an item's.
     fn conversation(&self) -> Option<&Conversation> {
         match self {
@@ -746,10 +761,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<FocusHandle> {
         self.open_item(key.clone(), window, cx);
-        let composer = self.item_tab(key).map(|tab| match &tab.conversation {
-            Some(conversation) => conversation.panel.read(cx).composer().clone(),
-            None => tab.start.composer.clone(),
-        })?;
+        // In front now: its own tab, or the tab of the session that covers it.
+        let composer = match self.tabs.active()? {
+            OpenTab::Item(tab) => match &tab.conversation {
+                Some(conversation) => conversation.panel.read(cx).composer().clone(),
+                None => tab.start.composer.clone(),
+            },
+            OpenTab::Session(tab) => tab.conversation.panel.read(cx).composer().clone(),
+            OpenTab::Draft(_) | OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_) => return None,
+        };
         Some(composer.read(cx).input().read(cx).focus_handle(cx))
     }
 
@@ -985,16 +1005,40 @@ impl Shell {
         input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
     }
 
-    /// Opens `key` in a tab, or brings its tab forward when it is open. Its conversation shows
-    /// in the reading column: the latest session about it, or where one starts. It is kept as
-    /// opened lately, first among the palette's items with nothing typed.
+    /// Opens `key` where it leads: an item a session covers without being about it (started
+    /// with it among others, linked to it) leads to that session, the latest, where it shows,
+    /// the item chosen in its margin (#947); otherwise its tab ([`Shell::open_item_tab`]). Its
+    /// tab showing a conversation already, that tab.
     pub fn open_item(&mut self, key: ItemKey, window: &mut Window, cx: &mut Context<Self>) {
-        // Kept as opened lately, for the palette (one-shot): unless it is the tab in front already.
-        if self.tabs.active().and_then(OpenTab::item) != Some(&key) {
+        let talking = self.item_tab(&key).is_some_and(|tab| tab.conversation.is_some());
+        let covering = if talking { None } else { self.covering(&key, cx) };
+        let Some(session) = covering else {
+            self.open_item_tab(key, window, cx);
+            return;
+        };
+        self.opened_lately(&key, cx);
+        self.show_session(session, window, cx);
+        self.choose(&key, window, cx);
+    }
+
+    /// Keeps `key` as opened lately, first among the palette's items with nothing typed
+    /// (one-shot): unless the tab in front shows it already.
+    fn opened_lately(&self, key: &ItemKey, cx: &App) {
+        if self.tabs.active().and_then(OpenTab::shown_item) != Some(key) {
             drop(self.bridge.read(cx).engine().item_opened(key.clone()));
         }
+    }
+
+    /// Opens `key` in its own tab, or brings its tab forward when it is open: what asks for its
+    /// tab (its menu's "Open", its row's tab in a margin). Its conversation shows in the
+    /// reading column: the latest session about it, or where one starts. It is kept as opened
+    /// lately.
+    pub fn open_item_tab(&mut self, key: ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+        self.opened_lately(&key, cx);
         if let Some(index) = self.tabs.find(|tab| tab.item() == Some(&key)) {
             self.activate(index, cx);
+            // The item itself shows again, not a linked one chosen in its margin.
+            self.choose(&key, window, cx);
             return;
         }
         let model = self.bridge.update(cx, |bridge, cx| bridge.open(key.clone(), cx));
@@ -1094,6 +1138,16 @@ impl Shell {
             OpenTab::Item(tab) if &tab.key == key => Some(tab.as_mut()),
             _ => None,
         })
+    }
+
+    /// The session item `key` leads to without a tab of its own: the latest linked to it, when
+    /// none is about it (a session about it shows in its tab).
+    fn covering(&self, key: &ItemKey, cx: &App) -> Option<SessionKey> {
+        let sessions = self.bridge.read(cx).sessions().read(cx);
+        if sessions.latest_about(key).is_some() {
+            return None;
+        }
+        sessions.latest_linking(key)
     }
 
     /// Shows in item `key`'s tab the latest session about it, when it shows none.
@@ -1370,7 +1424,7 @@ impl Shell {
             // Its item's tab, where a session about it starts as it says (its repository
             // preselected): the comments are its first message.
             let item = review.item.clone();
-            self.open_item(item.clone(), window, cx);
+            self.open_item_tab(item.clone(), window, cx);
             self.start_item_session(&item, First::Review(review), window, cx);
         }
     }
@@ -1430,7 +1484,7 @@ impl Shell {
             self.open_session(key, window, cx);
             return;
         };
-        self.open_item(item.clone(), window, cx);
+        self.open_item_tab(item.clone(), window, cx);
         if self.item_tab(&item).is_some_and(|tab| tab.conversation.is_none()) {
             let conversation = self.conversation(key, None, window, cx);
             if let Some(tab) = self.item_tab(&item) {
@@ -1470,8 +1524,9 @@ impl Shell {
             cx.subscribe_in(&details, window, |shell, _, OpenSession(key), window, cx| {
                 shell.open_session(*key, window, cx);
             }),
+            // What its panel opens (the pull request it pushed): the item's tab, asked for.
             cx.subscribe_in(&panel, window, |shell, _, OpenItem(key), window, cx| {
-                shell.open_item(key.clone(), window, cx);
+                shell.open_item_tab(key.clone(), window, cx);
             }),
         ];
         // Its tab shows the session as it is now; a session deleted closes its tab, or leaves
@@ -1628,8 +1683,8 @@ impl Shell {
         if let Some(page) = self.tabs.active_mut().and_then(OpenTab::page_mut) {
             page.chosen = chosen;
         }
-        self.show_panels(cx);
-        cx.notify();
+        // A session's tab: the inbox selects the item chosen.
+        self.follow_active(cx);
     }
 
     /// Shows `key` where it was clicked (a chip in a conversation, a reference): in the active
@@ -1749,9 +1804,10 @@ impl Shell {
         self.follow_active(cx);
     }
 
-    /// The list selects what the active tab shows.
+    /// The list selects what the active tab shows: one item at most, a session's tab the item
+    /// chosen in its margin (never every item it links).
     fn follow_active(&mut self, cx: &mut Context<Self>) {
-        let item = self.tabs.active().and_then(OpenTab::item).cloned();
+        let item = self.tabs.active().and_then(OpenTab::shown_item).cloned();
         let session = self.tabs.active().and_then(OpenTab::session);
         let view = self.tabs.active().and_then(OpenTab::view).cloned();
         self.inbox.update(cx, |inbox, cx| inbox.set_selected(item, cx));
@@ -2433,7 +2489,7 @@ impl Shell {
                     let _ = choosing.update(cx, |shell, cx| shell.choose(key, window, cx));
                 }),
                 Rc::new(move |key, window, cx| {
-                    let _ = opening.update(cx, |shell, cx| shell.open_item(key.clone(), window, cx));
+                    let _ = opening.update(cx, |shell, cx| shell.open_item_tab(key.clone(), window, cx));
                 }),
             )
         };
@@ -2454,9 +2510,9 @@ impl Shell {
             shown.conversation.map(|conversation| &conversation.model),
             cx,
         );
-        let also_in = shown
-            .own
-            .and_then(|(key, _)| self.also_in(key, shown.conversation.map(|conversation| conversation.key), cx));
+        // The other sessions of the item shown: the one chosen, else the tab's own.
+        let also_in =
+            chosen_key.and_then(|key| self.also_in(key, shown.conversation.map(|conversation| conversation.key), cx));
         // A list holding only the item shown under it would repeat it: no top part then. Not
         // while another item is shown (chosen, then no longer linked): its list is the way back.
         let repeats_only_its_item = shown.own.is_some_and(|(own, _)| {

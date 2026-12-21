@@ -43,9 +43,9 @@ impl AppDirectory {
     }
 }
 
-/// Opens `key` in `shell`'s tab: the inbox's own way ([`Shell::open_item`]).
+/// Opens `key` in `shell`'s tab, its own ([`Shell::open_item_tab`]): its menu's "Open".
 fn open_in(shell: &WeakEntity<Shell>, key: &ItemKey, window: &mut Window, cx: &mut App) {
-    let _ = shell.update(cx, |shell, cx| shell.open_item(key.clone(), window, cx));
+    let _ = shell.update(cx, |shell, cx| shell.open_item_tab(key.clone(), window, cx));
 }
 
 impl ItemDirectory for AppDirectory {

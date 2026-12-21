@@ -184,6 +184,13 @@ impl SessionList {
             .map(|row| row.key)
     }
 
+    /// The session that covers item `item` without being about it: the latest linked to it
+    /// (started with it among others, or it was linked to it later).
+    #[must_use]
+    pub fn latest_linking(&self, item: &ItemKey) -> Option<SessionKey> {
+        self.linking(item, None).next().map(|row| row.key)
+    }
+
     /// The sessions linked to item `item`, but `besides` (the one its tab shows): those started
     /// with it among others, those it was linked to; in the list's order.
     pub fn linking<'a>(

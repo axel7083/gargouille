@@ -322,6 +322,8 @@ tabs.label:
   en: Open tabs
 tabs.close:
   en: "Close %{tab}"
+tabs.tip.about:
+  en: "%{item} · %{status}"
 tabs.menu.close:
   en: Close
 tabs.menu.close_others:

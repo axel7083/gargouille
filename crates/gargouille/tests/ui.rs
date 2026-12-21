@@ -6993,7 +6993,11 @@ fn a_click_on_what_a_session_about_an_item_asks_opens_the_items_tab(cx: &mut Tes
 
     click_posted(cx);
     wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
-    assert_eq!(tabs(cx, window), [("acme/widget#1".to_owned(), true)], "the item's tab");
+    assert_eq!(
+        tabs(cx, window),
+        [("Work on acme/widget#1".to_owned(), true)],
+        "the item's tab"
+    );
     let active = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session());
     assert_eq!(active, Some(key), "showing the session");
 }
@@ -12304,10 +12308,59 @@ fn an_item_tab_says_its_conversations_agent_works(cx: &mut TestAppContext) {
     write_first_message(cx, window, "wait");
     session_starts(cx, window);
     tab_says(cx, window, 0, Some("Working"));
-    assert_eq!(tabs(cx, window), [("acme/widget#1".to_owned(), true)], "the item's tab");
+    assert_eq!(
+        tabs(cx, window),
+        [("Work on acme/widget#1".to_owned(), true)],
+        "the item's tab, named after its session"
+    );
     let key = cx
         .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
         .unwrap();
+    let panel = session_panel(cx, &workspace, key);
+    cx.update(|cx| panel.update(cx, |panel, cx| panel.cancel(cx)));
+    tab_says(cx, window, 0, None);
+}
+
+#[gpui_kit::test]
+fn an_item_tab_is_named_after_its_session_which_it_follows(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
+        .unwrap();
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    // No session yet: the item's reference.
+    assert_eq!(tabs(cx, window), [("acme/widget#1".to_owned(), true)]);
+
+    write_first_message(cx, window, "wait");
+    session_starts(cx, window);
+    tab_says(cx, window, 0, Some("Working"));
+    let key = cx
+        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .unwrap();
+    // Renamed, the tab follows, as the sessions list does.
+    let engine = engine(cx, &workspace);
+    futures::executor::block_on(engine.rename_session(key, Some("Cache the reader".into()))).unwrap();
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find("tabs-tab-0")
+            .and_then(|tab| tab.label().map(str::to_owned))
+            .as_deref()
+            == Some("Cache the reader")
+    });
+    let close = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find("tabs-close-0").label().map(str::to_owned)
+        })
+        .unwrap();
+    assert_eq!(close.as_deref(), Some("Close Cache the reader"));
+
     let panel = session_panel(cx, &workspace, key);
     cx.update(|cx| panel.update(cx, |panel, cx| panel.cancel(cx)));
     tab_says(cx, window, 0, None);
@@ -12745,7 +12798,7 @@ fn an_item_starts_a_session_about_it(cx: &mut TestAppContext) {
             .first()
             .is_some_and(|row| row.title == "Work on acme/widget#1")
     });
-    assert_eq!(tabs(cx, window), [("acme/widget#1".to_owned(), true)]);
+    assert_eq!(tabs(cx, window), [("Work on acme/widget#1".to_owned(), true)]);
     assert_eq!(place(cx, window), ["place-inbox"], "the place stays");
     cx.update_window(window, |_, window, _| {
         assert!(in_margin(window, &"item-header".into()), "the item in the margin");
@@ -17547,7 +17600,7 @@ fn the_first_message_starts_a_session_and_the_item_stays_in_the_margin(cx: &mut 
     wait_until(cx, window, |window, _| painted(window).contains("Hello, world"));
     assert_eq!(
         tabs(cx, window),
-        [("acme/widget#1".to_owned(), true)],
+        [("Work on acme/widget#1".to_owned(), true)],
         "in the item's tab"
     );
     let session = cx
@@ -20231,7 +20284,7 @@ fn picked_review_comments_go_to_the_items_session_whose_tab_comes_forward(cx: &m
         workspace.read(cx).shell().unwrap().read(cx).active_session() == Some(session)
     });
     assert!(
-        tabs(cx, window).contains(&("acme/widget#1".to_owned(), true)),
+        tabs(cx, window).contains(&("Work on acme/widget#1".to_owned(), true)),
         "the item's tab"
     );
 }
@@ -21352,7 +21405,7 @@ fn an_item_two_sessions_cover_leads_to_the_latest_even_in_another_items_tab(cx: 
     );
     assert_eq!(
         tabs(cx, window),
-        [("acme/widget#1".to_owned(), true)],
+        [("Work on acme/widget#1".to_owned(), true)],
         "the latest shows in its item's tab"
     );
 
@@ -21362,7 +21415,7 @@ fn an_item_two_sessions_cover_leads_to_the_latest_even_in_another_items_tab(cx: 
         (Some(latest), vec![1], vec![1], vec![third]),
         "item 1: its own session, in its tab"
     );
-    assert_eq!(tabs(cx, window), [("acme/widget#1".to_owned(), true)]);
+    assert_eq!(tabs(cx, window), [("Work on acme/widget#1".to_owned(), true)]);
 }
 
 /// Chooses the inbox's rows `numbers` (the first clicked, the others toggled) and starts a

@@ -64,7 +64,12 @@ impl RenderOnce for ItemCard {
                             .flex_1()
                             .truncate(),
                     )
-                    .child(StateTag::new((self.id.clone(), "state"), item.state, item.state_label)),
+                    .child(StateTag::new(
+                        (self.id.clone(), "state"),
+                        item.item_type,
+                        item.state,
+                        item.state_label,
+                    )),
             )
             .child(
                 Label::new(item.title)

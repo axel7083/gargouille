@@ -41,13 +41,14 @@ impl ItemIcon {
     }
 
     fn name(&self) -> IconName {
-        let change = matches!(self.item_type, ItemType::PullRequest | ItemType::MergeRequest);
+        let change = is_change(self.item_type);
         match (change, self.item_type, self.state) {
             (true, _, ItemState::Merged) => IconName::GitMerge,
             (true, _, ItemState::Closed) => IconName::GitPullRequestClosed,
             (true, _, ItemState::Draft) => IconName::GitPullRequestDraft,
             (true, ..) => IconName::GitPullRequest,
-            (false, ItemType::Ticket, ItemState::Closed | ItemState::Done) => IconName::TicketCheck,
+            (false, ItemType::Ticket, ItemState::Done) => IconName::TicketCheck,
+            (false, ItemType::Ticket, ItemState::Closed) => IconName::TicketSlash,
             (false, ItemType::Ticket, _) => IconName::Ticket,
             (false, _, ItemState::Closed) => IconName::CircleSlash,
             (false, _, ItemState::Done) => IconName::CircleCheckBig,
@@ -59,7 +60,7 @@ impl ItemIcon {
 
 impl RenderOnce for ItemIcon {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let icon = Icon::new(self.name()).text_color(state_color(self.state, cx));
+        let icon = Icon::new(self.name()).text_color(state_color(self.item_type, self.state, cx));
         match self.label {
             Some((id, label)) => named(id, label, icon),
             None => icon.into_any_element(),
@@ -84,14 +85,54 @@ pub(crate) fn named(id: ElementId, label: SharedString, picture: impl IntoElemen
         .into_any_element()
 }
 
-/// The colour of an item's state, as GitHub and GitLab draw it.
-fn state_color(state: ItemState, cx: &App) -> Hsla {
-    let theme = cx.theme();
+/// How an item's state reads, as the forges draw it: the one place an item's kind and state
+/// become a colour, for its picture and its word alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StateLook {
+    /// Still open: green.
+    Open,
+    /// Merged, or closed as done: purple.
+    Done,
+    /// A change closed unmerged, turned down: red.
+    Rejected,
+    /// Nothing to act on: a draft, an unknown state, an issue or ticket closed without being
+    /// done (not planned, a duplicate). Grey.
+    Quiet,
+}
+
+/// Whether an item of `item_type` is a change (a pull or merge request): closed, it was turned
+/// down, not set aside. Every type is named, so a new one has to choose a side.
+fn is_change(item_type: ItemType) -> bool {
+    match item_type {
+        ItemType::PullRequest | ItemType::MergeRequest => true,
+        ItemType::Issue
+        | ItemType::Ticket
+        | ItemType::Discussion
+        | ItemType::Advisory
+        | ItemType::Release
+        | ItemType::Milestone
+        | ItemType::Commit => false,
+    }
+}
+
+fn state_look(item_type: ItemType, state: ItemState) -> StateLook {
+    let change = is_change(item_type);
     match state {
-        ItemState::Open => theme.success,
-        ItemState::Merged | ItemState::Done => Tone::Done.color(cx),
-        ItemState::Closed => theme.danger,
-        ItemState::Draft | ItemState::Unknown => theme.muted_foreground,
+        ItemState::Open => StateLook::Open,
+        ItemState::Merged | ItemState::Done => StateLook::Done,
+        ItemState::Closed if change => StateLook::Rejected,
+        ItemState::Closed | ItemState::Draft | ItemState::Unknown => StateLook::Quiet,
+    }
+}
+
+/// The colour of an item's state, as GitHub and GitLab draw it.
+fn state_color(item_type: ItemType, state: ItemState, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    match state_look(item_type, state) {
+        StateLook::Open => theme.success,
+        StateLook::Done => Tone::Done.color(cx),
+        StateLook::Rejected => theme.danger,
+        StateLook::Quiet => theme.muted_foreground,
     }
 }
 
@@ -99,15 +140,23 @@ fn state_color(state: ItemState, cx: &App) -> Hsla {
 #[derive(Debug, IntoElement)]
 pub struct StateTag {
     id: ElementId,
+    item_type: ItemType,
     state: ItemState,
     label: SharedString,
 }
 
 impl StateTag {
-    /// `state`, saying `label` (its translation).
-    pub fn new(id: impl Into<ElementId>, state: ItemState, label: impl Into<SharedString>) -> Self {
+    /// The `state` of an item of `item_type`, saying `label` (its translation). The type
+    /// matters: a change closed unmerged is red, an issue closed without being done is grey.
+    pub fn new(
+        id: impl Into<ElementId>,
+        item_type: ItemType,
+        state: ItemState,
+        label: impl Into<SharedString>,
+    ) -> Self {
         Self {
             id: id.into(),
+            item_type,
             state,
             label: label.into(),
         }
@@ -117,11 +166,11 @@ impl StateTag {
 impl RenderOnce for StateTag {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         // Outlined, in the colours of the forges: quiet enough to sit on a busy row.
-        let tag = match self.state {
-            ItemState::Open => Tag::success(),
-            ItemState::Merged | ItemState::Done => Tag::color(ColorName::Purple),
-            ItemState::Closed => Tag::danger(),
-            ItemState::Draft | ItemState::Unknown => Tag::secondary(),
+        let tag = match state_look(self.item_type, self.state) {
+            StateLook::Open => Tag::success(),
+            StateLook::Done => Tag::color(ColorName::Purple),
+            StateLook::Rejected => Tag::danger(),
+            StateLook::Quiet => Tag::secondary(),
         };
         div()
             .id(self.id.clone())
@@ -130,5 +179,67 @@ impl RenderOnce for StateTag {
             .aria_label(self.label.clone())
             .flex()
             .child(tag.outline().small().child(self.label))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CHANGES: [ItemType; 2] = [ItemType::PullRequest, ItemType::MergeRequest];
+    /// Everything that isn't a change: closed, it was set aside, not turned down.
+    const ISSUES: [ItemType; 7] = [
+        ItemType::Issue,
+        ItemType::Ticket,
+        ItemType::Discussion,
+        ItemType::Advisory,
+        ItemType::Release,
+        ItemType::Milestone,
+        ItemType::Commit,
+    ];
+
+    #[test]
+    fn a_change_closed_unmerged_is_rejected() {
+        for item_type in CHANGES {
+            assert_eq!(
+                state_look(item_type, ItemState::Closed),
+                StateLook::Rejected,
+                "{item_type:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_issue_closed_without_being_done_is_quiet() {
+        for item_type in ISSUES {
+            assert_eq!(
+                state_look(item_type, ItemState::Closed),
+                StateLook::Quiet,
+                "{item_type:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_other_states_read_the_same_for_every_type() {
+        for item_type in CHANGES.into_iter().chain(ISSUES) {
+            assert_eq!(state_look(item_type, ItemState::Open), StateLook::Open);
+            assert_eq!(state_look(item_type, ItemState::Merged), StateLook::Done);
+            assert_eq!(state_look(item_type, ItemState::Done), StateLook::Done);
+            assert_eq!(state_look(item_type, ItemState::Draft), StateLook::Quiet);
+            assert_eq!(state_look(item_type, ItemState::Unknown), StateLook::Quiet);
+        }
+    }
+
+    #[test]
+    fn a_ticket_closed_without_being_done_is_slashed_not_checked() {
+        assert_eq!(
+            ItemIcon::new(ItemType::Ticket, ItemState::Closed).name(),
+            IconName::TicketSlash
+        );
+        assert_eq!(
+            ItemIcon::new(ItemType::Ticket, ItemState::Done).name(),
+            IconName::TicketCheck
+        );
     }
 }

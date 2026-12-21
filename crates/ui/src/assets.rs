@@ -45,6 +45,8 @@ icon_assets!(
         SquarePlus,
         Ticket,
         TicketCheck,
+        // A ticket closed without being done, as an issue closed as not planned is slashed.
+        TicketSlash,
         // Renaming something: a session, a view.
         Pencil,
         // Ending a session for good (closing it, not stopping a turn).

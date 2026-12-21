@@ -1,5 +1,6 @@
-//! Items read again on their own (#925): when a session's turn ends, the items linked to it, so
-//! that what its agent did to them (merged, labelled, closed) shows in its margin and the inbox.
+//! Items read again on their own (#925): when a session's turn ends, the item it is about and the
+//! items linked to it, so that what its agent did to them (merged, labelled, closed) shows in its
+//! margin and the inbox.
 //!
 //! Each read gives the source the validator the previous one stored ([`Connector::item`]): an
 //! unchanged item costs one conditional request (none of GitHub's quota) and writes only when it
@@ -14,7 +15,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
-use gargouille_model::agent::{LinkState, SessionKey};
+use gargouille_model::agent::{LinkState, SessionAbout, SessionKey};
 use gargouille_model::{Item, ItemKey, Timestamp};
 use gargouille_source::{Connector, Error as SourceError, Fetched, Validator};
 
@@ -26,25 +27,35 @@ type ToRead = (Item, Option<Validator>);
 /// Items of one connection read again at once, at most.
 pub(crate) const MAX: usize = details::MAX_PER_ROUND;
 
-/// Session `key`'s turn ended: the items linked to it (the ones it was started about included)
-/// are read again, in the background.
+/// Session `key`'s turn ended: the item it is about and the items linked to it are read again,
+/// in the background.
 pub(crate) fn turn_ended(shared: &Arc<Shared>, key: SessionKey) {
     let shared = Arc::clone(shared);
     tokio::spawn(async move {
-        let links = match shared.store(move |store| store.read(|r| r.session_links(key))).await {
-            Ok(links) => links,
+        let items = match shared.store(move |store| store.read(|r| session_items(r, key))).await {
+            Ok(items) => items,
             Err(error) => {
-                tracing::warn!("cannot list a session's linked items: {error}");
+                tracing::warn!("cannot list a session's items: {error}");
                 return;
             }
         };
-        let linked = links
-            .into_iter()
-            .filter(|link| link.state == LinkState::Linked)
-            .map(|link| link.item)
-            .collect();
-        refresh(&shared, linked).await;
+        refresh(&shared, items).await;
     });
+}
+
+/// The items of session `key`: the one it is about (kept in the session, not among its links),
+/// then those linked to it.
+fn session_items(r: &gargouille_store::Reader<'_>, key: SessionKey) -> gargouille_store::Result<Vec<ItemKey>> {
+    let about = r
+        .session(key)?
+        .and_then(|session| session.about)
+        .map(|SessionAbout::Item(item)| item);
+    let linked = r
+        .session_links(key)?
+        .into_iter()
+        .filter(|link| link.state == LinkState::Linked)
+        .map(|link| link.item);
+    Ok(about.into_iter().chain(linked).collect())
 }
 
 /// Reads `keys` again from their sources, conditionally: see the module's documentation.

@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use futures::executor::block_on;
+use gargouille_model::agent::{SessionAbout, StartOptions};
 use gargouille_model::{ItemKey, ItemState, Reason, Timestamp};
 use gargouille_source::{Error as SourceError, Fetched, Validator};
 
@@ -92,6 +93,36 @@ fn a_turn_end_reads_each_stored_linked_item_again_with_its_validator_without_wai
         read(&script),
         [(1, Some("W/\"v1\"".to_owned())), (2, None)],
         "1 is the newest now"
+    );
+}
+
+/// The item a session is about is kept in the session, not among its links: it is read again
+/// too.
+#[test]
+fn a_turn_end_reads_the_item_its_session_is_about_again() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let engine = start_with_fake_agent_for(&dir, &[], &script, None);
+    store_items(&script, &engine, 2);
+    eventually(|| block_on(engine.item(key(2))).unwrap().is_some());
+    let options = StartOptions {
+        about: Some(SessionAbout::Item(key(1))),
+        ..StartOptions::default()
+    };
+    let session = block_on(engine.start_session("fake".into(), dir.0.clone(), options)).unwrap();
+    block_on(engine.link_items(session, vec![key(2)])).unwrap();
+    // Newest first: 2 (unchanged), then 1, merged by the agent during the turn.
+    script.items.lock().unwrap().push_back(Ok(Fetched::Unchanged));
+    script.items.lock().unwrap().push_back(Ok(merged(1, 200, "W/\"v1\"")));
+
+    block_on(engine.prompt_text(session, "merge it".into())).unwrap();
+
+    eventually(|| state(&engine, 1) == ItemState::Merged);
+    eventually(|| script.items_read.lock().unwrap().len() == 2);
+    assert_eq!(
+        read(&script),
+        [(2, None), (1, None)],
+        "the one it is about with the linked one"
     );
 }
 

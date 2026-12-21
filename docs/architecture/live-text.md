@@ -31,9 +31,13 @@ Read this to work on live item chips and references in text, Markdown images, or
   without credentials (`Http::anywhere`: public addresses only, names resolved too, redirects
   included). HTTPS, 10 MB, PNG/JPEG/GIF/WebP by their bytes, never SVG; kept in memory and in
   the cache directory (`images`), bounded, an attachment under its connection (gone with it at
-  the next start), another image for a day; a failure not asked again for five minutes. The
-  app's loader (`images`) decodes it off the UI thread within a budget (every frame counted)
-  and keeps it decoded, bounded, never letting go of an image drawn since the last one came.
+  the next start), another image for a day; a failure not asked again for five minutes, its
+  kind (`ImageProblem`: too large, not drawn, unavailable) kept for the user. The app's loader
+  (`images`) works in two steps: the size from the header, which lays the text out; then the
+  pixels, only when the kit draws the image on screen or a screen away (`ImageLoader::pixels`),
+  decoded off the UI thread, one at a time, at the size drawn (its own halved while that
+  covers it), and again when drawn larger. Those kept are bounded: the least recently drawn let
+  go and come back when drawn, those on screen stay; room is never why an image fails.
 
 - **People to mention** (what follows an `@` in a comment): `Engine::people(item, text)` asks
   `Connector::people` through the first connection of the item's kind and host that may be

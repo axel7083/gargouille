@@ -115,6 +115,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: markdown_images_margin,
         },
         Story {
+            component: "Markdown",
+            name: "markdown-images-not-shown",
+            size: size(rems(56.), rems(36.)),
+            render: markdown_images_not_shown,
+        },
+        Story {
             component: "Label",
             name: "labels",
             size: size(rems(24.), rems(9.)),
@@ -654,20 +660,37 @@ fn markdown_table_margin(_: &mut Window, cx: &mut App) -> AnyElement {
 }
 
 /// The images of the stories: the sample screenshot (192 × 128), decoded once; an address
-/// ending in `loading` loads for ever, one ending in `missing` fails. Nothing is fetched.
+/// ending in `loading` loads for ever, one in `missing` or `too-large` fails, one in `elsewhere`
+/// waits to be asked for. Nothing is fetched.
 #[derive(Default)]
 struct SampleImages {
     shot: std::sync::Mutex<Option<std::sync::Arc<gpui_kit::RenderImage>>>,
 }
 
 impl crate::ImageLoader for SampleImages {
-    fn image(&self, url: &gpui_kit::SharedUri, _: &mut Window, cx: &mut App) -> crate::ImageLoad {
+    fn image(&self, url: &gpui_kit::SharedUri, _: &mut Window, _: &mut App) -> crate::ImageLoad {
         if url.ends_with("loading") {
-            return crate::ImageLoad::Loading;
+            return crate::ImageLoad::Loading("Loading image".into());
         }
         if url.ends_with("missing") {
-            return crate::ImageLoad::Failed;
+            return crate::ImageLoad::Failed("Couldn't load".into());
         }
+        if url.ends_with("too-large") {
+            return crate::ImageLoad::Failed("Too large to show".into());
+        }
+        if url.ends_with("elsewhere") {
+            return crate::ImageLoad::Waiting("On another site: click to load".into());
+        }
+        crate::ImageLoad::Ready(gpui_kit::size(192.into(), 128.into()))
+    }
+
+    fn pixels(
+        &self,
+        _: &gpui_kit::SharedUri,
+        _: gpui_kit::Size<gpui_kit::DevicePixels>,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Option<std::sync::Arc<gpui_kit::RenderImage>> {
         let mut shot = self.shot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let image = shot.get_or_insert_with(|| {
             gpui_kit::Image::from_bytes(
@@ -677,7 +700,7 @@ impl crate::ImageLoader for SampleImages {
             .to_image_data(cx.svg_renderer())
             .expect("the sample screenshot")
         });
-        crate::ImageLoad::Loaded(image.clone())
+        Some(image.clone())
     }
 
     fn open(&self, _: &gpui_kit::SharedUri, _: &mut Window, _: &mut App) {}
@@ -697,6 +720,33 @@ The same panel at 100%, where it fits, and the build ![build passing](https://ci
 
 ![A recording of the overflow, loading](https://github.com/user-attachments/assets/recording-loading) and ![A recording that can't be had](https://github.com/user-attachments/assets/missing)
 "#;
+
+/// Images that don't show, and why: alone, with and without alt text, in the room their author
+/// gave, in a table's cells and among words; one waiting to be asked for.
+const IMAGES_NOT_SHOWN: &str = r#"![The panel at 200%](https://github.com/user-attachments/assets/too-large)
+
+![](https://github.com/user-attachments/assets/missing)
+
+<img width="288" height="120" alt="The clear button past the panel's edge" src="https://github.com/user-attachments/assets/missing" />
+
+![A chart of the build times](https://example.com/elsewhere)
+
+| | Light | Dark |
+|---|---|---|
+| Before | ![](https://github.com/user-attachments/assets/panel-100) | ![](https://github.com/user-attachments/assets/loading) |
+| After | ![](https://github.com/user-attachments/assets/too-large) | ![The panel, dark](https://github.com/user-attachments/assets/missing) |
+
+Same here ![a recording of the overflow](https://github.com/user-attachments/assets/missing) and ![the build](https://example.com/elsewhere) among words.
+"#;
+
+/// Images that don't show, in a reading column.
+fn markdown_images_not_shown(_: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    div()
+        .w(Width::Reading)
+        .child(Markdown::new("images", IMAGES_NOT_SHOWN).images(std::sync::Arc::new(SampleImages::default())))
+        .into_any_element()
+}
 
 /// A text's images in their states, in a reading column.
 fn markdown_images(_: &mut Window, cx: &mut App) -> AnyElement {

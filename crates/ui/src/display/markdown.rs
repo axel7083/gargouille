@@ -96,7 +96,9 @@ impl Markdown {
     /// of images alone (or an image alone on its line) as a block, each as wide as it is or as
     /// its `width` and `height` say, never wider than the column, its alt text muted until it
     /// comes; one among words at most a line tall, its alt link until it comes; each keeps its
-    /// aspect, and is named by its alt text. Without a loader, an image is its alt text.
+    /// aspect, and is named by its alt text. One that can't be had, or waits to be asked for,
+    /// shows an icon and the loader's words saying why. Its pixels are asked for near the screen
+    /// only, for the size it draws at. Without a loader, an image is its alt text.
     #[must_use]
     pub fn images(mut self, loader: Arc<dyn ImageLoader>) -> Self {
         self.images = Some(Images(loader));
@@ -129,7 +131,7 @@ impl RenderOnce for Markdown {
             images.is_some(),
         );
         let cache = window.use_keyed_state((self.id.clone(), "marked"), cx, |_, _| None::<Marked>);
-        // Marked again when an image among words came since: it shows instead of its alt text.
+        // Marked again when an image among words came or failed since: it draws otherwise.
         let asked = cache
             .read(cx)
             .as_ref()
@@ -140,7 +142,7 @@ impl RenderOnce for Markdown {
             (None, Some(_)) => true,
             (Some(loader), Some(asked)) => asked
                 .iter()
-                .all(|(url, loaded)| image::has_come(loader.as_ref(), url, window, cx) == *loaded),
+                .all(|(url, among)| image::among(loader.as_ref(), url, window, cx) == *among),
         };
         let cached = cache
             .read(cx)
@@ -224,7 +226,7 @@ impl RenderOnce for Markdown {
 }
 
 /// `text` cut around its folds (`depth` of them around it already) and marked: its pieces, and
-/// the images among words `images` was asked about, with whether they had come.
+/// the images among words `images` was asked about, with how each drew.
 fn cut_and_mark(
     text: &str,
     depth: u8,
@@ -232,7 +234,7 @@ fn cut_and_mark(
     images: Option<&dyn ImageLoader>,
     window: &mut Window,
     cx: &mut App,
-) -> (Vec<Piece>, Vec<(String, bool)>) {
+) -> (Vec<Piece>, Vec<(String, image::Among)>) {
     let parts = if depth < MAX_DETAILS {
         split_details(text)
     } else {
@@ -255,13 +257,13 @@ fn cut_and_mark(
                 let source = html::to_markdown(&text);
                 Piece::Text(match images {
                     Some(loader) => {
-                        // Whether each image among words has come, asked once and kept.
-                        let mut has_come = |url: &str| {
-                            let come = image::has_come(loader, url, window, cx);
-                            asked.push((url.to_owned(), come));
-                            come
+                        // How each image among words draws, asked once and kept.
+                        let mut among = |url: &str| {
+                            let among = image::among(loader, url, window, cx);
+                            asked.push((url.to_owned(), among.clone()));
+                            among
                         };
-                        mark_references(&source, find, Some(&mut has_come))
+                        mark_references(&source, find, Some(&mut among))
                     }
                     None => mark_references(&source, find, None),
                 })
@@ -544,8 +546,8 @@ fn strip_tags(html: &str) -> String {
 struct Marked {
     key: (SharedString, Option<ItemKey>, u64, bool),
     pieces: Vec<Piece>,
-    /// The images among words it asked about, and whether they had come.
-    loaded: Vec<(String, bool)>,
+    /// The images among words it asked about, and how each drew.
+    loaded: Vec<(String, image::Among)>,
 }
 
 /// A part of a [`Markdown`], ready to draw.
@@ -589,15 +591,16 @@ struct Image {
 }
 
 /// `source` with every item it names in its text made a link to [`SCHEME`] and the item's key,
-/// and every image made its alt text, unless `images` draw (it says whether the image at a URL
-/// has come): then an image on the web, not in a link, stays (a reference written inline); one
+/// and every image made its alt text, unless `images` draw (it says how the image at a URL draws
+/// among words): then an image on the web, not in a link, stays (a reference written inline); one
 /// alone on a line of a paragraph becomes a paragraph of its own, a block; one among words stays
-/// once it has come, its alt text until then, so it wraps as words do. Code, raw HTML and links
+/// once it has come, its alt text until then, so it wraps as words do, after an image named by
+/// why (its icon) when it can't be had. Code, raw HTML and links
 /// the author wrote keep their text; a bare link to an item (an autolink) becomes the item.
 fn mark_references(
     source: &str,
     find: impl Fn(&str) -> Vec<(Range<usize>, ItemKey)>,
-    mut images: Option<&mut dyn FnMut(&str) -> bool>,
+    mut images: Option<&mut dyn FnMut(&str) -> image::Among>,
 ) -> SharedString {
     // Read as the view reads it (no raw HTML): what this skips, the view must not draw either.
     let options = view_options();
@@ -634,21 +637,35 @@ fn mark_references(
             Rewrite::Image(image) => {
                 if image.linked
                     && opens(&image.url)
-                    && let Some(loaded) = images.as_deref_mut()
+                    && let Some(among) = images.as_deref_mut()
                 {
                     let written = image.written.as_deref().unwrap_or(&source[range.clone()]);
                     if let Some(next) = block_image(source, &range, end, &image, written, &mut marked) {
                         end = next;
                         continue;
                     }
-                    if loaded(&image.url) {
-                        unbang(&mut marked);
-                        marked.push_str(written);
-                        end = range.end;
-                        continue;
+                    match among(&image.url) {
+                        image::Among::Image => {
+                            unbang(&mut marked);
+                            marked.push_str(written);
+                        }
+                        image::Among::Words(words) => alt_text(&image, &words, &mut marked),
+                        image::Among::Noted(why) => {
+                            if fits_brackets(&image.url) {
+                                unbang(&mut marked);
+                                marked.push_str("![");
+                                marked.push_str(&escape(&why));
+                                marked.push_str("](<");
+                                marked.push_str(&image.url);
+                                marked.push_str(">)");
+                            }
+                            alt_text(&image, &why, &mut marked);
+                        }
                     }
+                    end = range.end;
+                    continue;
                 }
-                alt_text(&image, &mut marked);
+                alt_text(&image, &image.url, &mut marked);
             }
         }
         end = range.end;
@@ -657,11 +674,11 @@ fn mark_references(
     marked.into()
 }
 
-/// Writes `image` as its alt text after `marked`: a link to it when it may open and is not in a
+/// Writes `image` as its alt text (`instead` without one) after `marked`: a link to it when it may open and is not in a
 /// link already.
-fn alt_text(image: &Image, marked: &mut String) {
+fn alt_text(image: &Image, instead: &str, marked: &mut String) {
     let text = if image.alt.trim().is_empty() {
-        image.url.as_str()
+        instead
     } else {
         image.alt.as_str()
     };
@@ -1101,10 +1118,40 @@ mod tests {
         );
     }
 
-    /// `text` marked with a loader that has every image (`come`) or none.
+    /// `text` marked with a loader that has every image (`come`), or is loading each.
     fn with_loader(text: &str, come: bool) -> String {
-        let mut has_come = |_: &str| come;
-        mark_references(text, find, Some(&mut has_come)).to_string()
+        marked_as(
+            text,
+            &if come {
+                image::Among::Image
+            } else {
+                image::Among::Words("Loading".into())
+            },
+        )
+    }
+
+    /// `text` marked, every image among words drawing as `among`.
+    fn marked_as(text: &str, among: &image::Among) -> String {
+        let mut says = |_: &str| among.clone();
+        mark_references(text, find, Some(&mut says)).to_string()
+    }
+
+    #[test]
+    fn an_image_among_words_that_cant_be_had_is_its_icon_then_its_alt_link() {
+        let failed = image::Among::Noted("Too large".into());
+        assert_eq!(
+            marked_as("Before ![a badge](https://ci.example/b.svg) after", &failed),
+            "Before ![Too large](<https://ci.example/b.svg>)[a badge](<https://ci.example/b.svg>) after"
+        );
+        assert_eq!(
+            marked_as("| ![](https://ci.example/b.svg) |\n|---|", &failed),
+            "| ![Too large](<https://ci.example/b.svg>)[Too large](<https://ci.example/b.svg>) |\n|---|",
+            "without alt text, why: never its address"
+        );
+        assert_eq!(
+            with_loader("| ![](https://ci.example/b.svg) |\n|---|", false),
+            "| [Loading](<https://ci.example/b.svg>) |\n|---|"
+        );
     }
 
     #[test]

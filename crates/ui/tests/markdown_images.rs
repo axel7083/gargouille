@@ -1,6 +1,7 @@
 //! A Markdown's images, drawn through a loader its owner gives: the image once it is here, as
 //! wide as it is or as its author asked and never wider than its column, its aspect kept; its
-//! alt text, muted, while it loads or when it can't be had; a link the loader opens; and, with no
+//! alt text, muted, while it loads, with an icon and why when it can't be had; its pixels asked for
+//! only near the screen, for the size it draws at; a link the loader opens; and, with no
 //! loader, its alt text as before. Nothing is fetched: the loader here is a fake, its images a
 //! sample file.
 
@@ -13,7 +14,8 @@ use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    App, Bounds, Context, Entity, Pixels, RenderImage, Role, SharedUri, TestAppContext, VisualTestContext, Window, div,
+    App, Bounds, Context, DevicePixels, Entity, Pixels, RenderImage, Role, SharedUri, Size, TestAppContext,
+    VisualTestContext, Window, div,
 };
 
 /// The sample screenshot: 192 × 128.
@@ -26,6 +28,10 @@ const URL: &str = "https://github.com/user-attachments/assets/shot";
 #[derive(Default)]
 struct Fake {
     images: Mutex<HashMap<String, ImageLoad>>,
+    /// The pixels of every image that is ready, once here.
+    pixels: Mutex<Option<Arc<RenderImage>>>,
+    /// The pixels asked for: the image, and the size on the screen.
+    drawn: Mutex<Vec<(String, (i32, i32))>>,
     asked: Mutex<Vec<String>>,
     opened: Mutex<Vec<String>>,
 }
@@ -48,7 +54,21 @@ impl ImageLoader for Fake {
             .expect("images")
             .get(url.as_ref())
             .cloned()
-            .unwrap_or(ImageLoad::Loading)
+            .unwrap_or(ImageLoad::Loading("Loading image".into()))
+    }
+
+    fn pixels(
+        &self,
+        url: &SharedUri,
+        size: Size<DevicePixels>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Option<Arc<RenderImage>> {
+        self.drawn
+            .lock()
+            .expect("drawn")
+            .push((url.to_string(), (size.width.into(), size.height.into())));
+        self.pixels.lock().expect("pixels").clone()
     }
 
     fn open(&self, url: &SharedUri, _: &mut Window, _: &mut App) {
@@ -77,7 +97,9 @@ impl Render for Text {
 /// The sample screenshot arrives at [`URL`]: the loader draws the window again, as a real one
 /// does.
 fn arrives(fake: &Fake, view: &Entity<Text>, cx: &mut VisualTestContext) {
-    fake.set(URL, ImageLoad::Loaded(shot(cx)));
+    let shot = shot(cx);
+    fake.set(URL, ImageLoad::Ready(shot.size(0)));
+    *fake.pixels.lock().expect("pixels") = Some(shot);
     view.update(cx, |_, cx| cx.notify());
 }
 
@@ -310,9 +332,9 @@ fn while_it_loads_a_block_keeps_the_room_its_author_gave(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-fn an_image_that_cant_be_had_is_its_alt_text(cx: &mut TestAppContext) {
+fn an_image_that_cant_be_had_says_why_beside_its_alt_text(cx: &mut TestAppContext) {
     let fake = Arc::new(Fake::default());
-    fake.set(URL, ImageLoad::Failed);
+    fake.set(URL, ImageLoad::Failed("Too large to show".into()));
     let (_, cx) = open(
         &format!("![The overflowing button]({URL})"),
         Width::Reading,
@@ -321,9 +343,87 @@ fn an_image_that_cant_be_had_is_its_alt_text(cx: &mut TestAppContext) {
     );
     cx.update(|window, cx| {
         window.render_frame(cx);
-        assert!(painted(window).iter().any(|text| text == "The overflowing button"));
+        let painted = painted(window);
+        for said in ["The overflowing button", "Too large to show"] {
+            assert!(painted.iter().any(|text| text == said), "{said}: {painted:?}");
+        }
+        assert_eq!(
+            window.find_all_by_role(Role::Link)[0].label(),
+            Some("The overflowing button · Too large to show")
+        );
     });
-    assert_eq!(images(cx), []);
+}
+
+#[gpui_kit::test]
+fn an_image_that_does_not_show_never_shows_its_address(cx: &mut TestAppContext) {
+    for load in [
+        ImageLoad::Loading("In words".into()),
+        ImageLoad::Waiting("In words".into()),
+        ImageLoad::Failed("In words".into()),
+    ] {
+        // Alone, among words, and in a table's cell.
+        for text in [
+            format!("![]({URL})"),
+            format!("See ![]({URL}) here"),
+            format!("| | Light |\n|---|---|\n| After | ![]({URL}) |"),
+        ] {
+            let fake = Arc::new(Fake::default());
+            fake.set(URL, load.clone());
+            let (_, cx) = open(&text, Width::Reading, Some(fake), &mut *cx);
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                let painted = painted(window).join(" ");
+                assert!(painted.contains("In words"), "{load:?}, {text}: {painted}");
+                assert!(!painted.contains("github.com"), "{load:?}, {text}: {painted}");
+                let icons = window.find_all_by_role(Role::Image);
+                let noted = !matches!(load, ImageLoad::Loading(_));
+                if !text.starts_with('!') {
+                    assert_eq!(icons.len(), usize::from(noted), "{load:?}, {text}");
+                }
+            });
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn its_pixels_are_asked_for_the_size_it_draws_at(cx: &mut TestAppContext) {
+    let fake = Arc::new(Fake::default());
+    // A 5K screenshot in a narrow column.
+    fake.set(URL, ImageLoad::Ready(gpui_kit::size(5120.into(), 2816.into())));
+    let (_, cx) = open(&format!("![a]({URL})"), Width::RowBrief, Some(fake.clone()), cx);
+    let scale = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.scale_factor()
+    });
+    let shown = images(cx);
+    assert_eq!(size(shown[0].1), (120., 66.), "laid out before its pixels are here");
+    let drawn = fake.drawn.lock().expect("drawn").clone();
+    #[expect(clippy::cast_possible_truncation, reason = "a small size")]
+    let on_screen = ((120. * scale).ceil() as i32, (66. * scale).ceil() as i32);
+    assert!(
+        !drawn.is_empty() && drawn.iter().all(|asked| *asked == (URL.to_owned(), on_screen)),
+        "{drawn:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn an_image_far_below_the_screen_is_laid_out_and_its_pixels_not_asked_for(cx: &mut TestAppContext) {
+    let fake = Arc::new(Fake::default());
+    let far = "https://github.com/user-attachments/assets/far";
+    for url in [URL, far] {
+        fake.set(url, ImageLoad::Ready(gpui_kit::size(192.into(), 128.into())));
+    }
+    let between = "A paragraph.\n\n".repeat(400);
+    let (_, cx) = open(
+        &format!("![near]({URL})\n\n{between}![far]({far})"),
+        Width::Reading,
+        Some(fake.clone()),
+        cx,
+    );
+    assert_eq!(images(cx).len(), 2, "both laid out");
+    let drawn = fake.drawn.lock().expect("drawn").clone();
+    assert!(drawn.iter().any(|(url, _)| url == URL));
+    assert!(!drawn.iter().any(|(url, _)| url == far));
 }
 
 #[gpui_kit::test]
@@ -399,7 +499,7 @@ fn an_image_off_the_web_is_never_asked_for(cx: &mut TestAppContext) {
 /// failed in a column `width` wide.
 fn failed_edges(text: &str, width: Width, cx: &mut TestAppContext) -> (Pixels, Pixels) {
     let fake = Arc::new(Fake::default());
-    fake.set(URL, ImageLoad::Failed);
+    fake.set(URL, ImageLoad::Failed("Too large to show".into()));
     let (_, cx) = open(text, width, Some(fake), cx);
     cx.update(|window, cx| {
         window.render_frame(cx);
@@ -445,7 +545,7 @@ fn a_box_that_is_no_picture_keeps_no_room(cx: &mut TestAppContext) {
         "height=\"3e38\"",
     ] {
         let fake = Arc::new(Fake::default());
-        fake.set(URL, ImageLoad::Failed);
+        fake.set(URL, ImageLoad::Failed("Too large to show".into()));
         let (_, cx) = open(
             &format!("<img {hints} alt=\"a\" src=\"{URL}\">"),
             Width::Reading,
@@ -455,7 +555,7 @@ fn a_box_that_is_no_picture_keeps_no_room(cx: &mut TestAppContext) {
         cx.update(|window, cx| {
             window.render_frame(cx);
             let link = window.find_all_by_role(Role::Link)[0].bounds();
-            assert!(link.size.height < gpui_kit::Pixels::from(40.), "{hints}: {link:?}");
+            assert!(link.size.height < gpui_kit::Pixels::from(64.), "{hints}: {link:?}");
         });
     }
 }

@@ -19874,8 +19874,8 @@ fn an_items_head_shows_its_authors_picture_once_kept(cx: &mut TestAppContext) {
 }
 
 /// The images in an item's description and comments (#936): an attachment of the connection
-/// draws once read, its alt text until then; one on another host stays its alt text until it is
-/// activated, then draws in place; one that can't be had stays its alt text (#942).
+/// draws once read, its alt text until then; one on another host is its alt text, saying so,
+/// until it is activated, then draws in place; one that can't be had says so (#942).
 #[gpui_kit::test]
 fn an_items_description_and_comments_draw_their_images(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
@@ -19899,10 +19899,10 @@ fn an_items_description_and_comments_draw_their_images(cx: &mut TestAppContext) 
             total: Some(1),
         }),
     ]);
-    fake.attachments
-        .lock()
-        .unwrap()
-        .insert("https://example.com/attachments/shot.png".into(), PICTURE.to_vec());
+    fake.attachments.lock().unwrap().extend([
+        ("https://example.com/attachments/shot.png".into(), PICTURE.to_vec()),
+        ("https://example.com/attachments/gone.png".into(), b"a page".to_vec()),
+    ]);
     fake.pictures
         .lock()
         .unwrap()
@@ -19933,10 +19933,14 @@ fn an_items_description_and_comments_draw_their_images(cx: &mut TestAppContext) 
                 painted.iter().any(|text| text == "A missing one"),
                 "can't be had: its alt text"
             );
+            assert!(
+                painted.iter().any(|text| text == "Not an image Gargouille can show"),
+                "and that it can't: {painted:?}"
+            );
             window
                 .find_all_by_role(Role::Link)
                 .iter()
-                .find(|link| link.label() == Some("Grace's screenshot"))
+                .find(|link| link.label() == Some("Grace's screenshot · On another site: click to load"))
                 .and_then(|link| link.path().last().cloned())
                 .expect("a link to it")
         })
@@ -19944,6 +19948,48 @@ fn an_items_description_and_comments_draw_their_images(cx: &mut TestAppContext) 
     // Activated: read, and drawn in place.
     click(cx, window, link);
     wait_until(cx, window, move |window, _| drawn(window, "Grace's screenshot"));
+}
+
+/// Large screenshots in a description's table, as pull request 997 had them, all draw, each
+/// decoded at the size it draws at: they weigh far less than at their own.
+#[gpui_kit::test]
+fn a_table_of_large_screenshots_draws_them_all(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    let mut shot = std::io::Cursor::new(Vec::new());
+    image::GrayImage::new(1280, 704)
+        .write_to(&mut shot, image::ImageFormat::Png)
+        .unwrap();
+    let url = |at: usize| format!("https://example.com/attachments/shot-{at}.png");
+    let rows = (0..4)
+        .map(|row| format!("| {row} | ![]({}) | ![]({}) |", url(row * 2), url(row * 2 + 1)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    *fake.details.lock().unwrap() = Some(vec![Section::Description(format!(
+        "| | Light | Dark |\n|---|---|---|\n{rows}"
+    ))]);
+    for at in 0..8 {
+        fake.attachments.lock().unwrap().insert(url(at), shot.get_ref().clone());
+    }
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |_, cx| {
+        let images = &cx.global::<gargouille::images::Images>().0;
+        images.decoded().0 == 8
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let painted = painted_texts(window).join(" ");
+        assert!(
+            !painted.contains("Too large") && !painted.contains("https://"),
+            "{painted}"
+        );
+        // Each a line tall in its cell: all eight weigh less than one at its own size (3.6 MB).
+        let weight = cx.global::<gargouille::images::Images>().0.decoded().1;
+        assert!(weight < 1024 * 1024, "{weight}");
+    })
+    .unwrap();
 }
 
 /// The texts painted in `window`.

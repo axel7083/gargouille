@@ -149,13 +149,40 @@ pub enum ImageOutcome {
     AskFirst,
 }
 
-/// Why an image can't be had, in words that name neither its URL nor a credential.
+/// What kind of problem keeps an image from showing: what the user is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageProblem {
+    /// It is larger than the app takes ([`MAX_IMAGE`]).
+    TooLarge,
+    /// It is no image, or none the app draws (an SVG).
+    NotDrawn,
+    /// It could not be read: not found, not allowed, no network.
+    Unavailable,
+}
+
+/// Why an image can't be had: its kind, and words for the log that name neither its URL nor a
+/// credential.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Refused(pub(crate) String);
+pub(crate) struct Refused {
+    pub(crate) problem: ImageProblem,
+    pub(crate) why: String,
+}
 
 impl Refused {
+    /// It could not be read.
     fn new(why: impl Into<String>) -> Self {
-        Self(why.into())
+        Self {
+            problem: ImageProblem::Unavailable,
+            why: why.into(),
+        }
+    }
+
+    /// It is none the app draws.
+    fn not_drawn(why: impl Into<String>) -> Self {
+        Self {
+            problem: ImageProblem::NotDrawn,
+            why: why.into(),
+        }
     }
 }
 
@@ -186,8 +213,8 @@ pub(crate) struct Images {
     max_bytes: u64,
     memory_bytes: usize,
     memory: Mutex<Memory>,
-    /// When each image that could not be had failed, by its key ([`key`]).
-    failed: Mutex<HashMap<String, Timestamp>>,
+    /// When each image that could not be had failed, and of what, by its key ([`key`]).
+    failed: Mutex<HashMap<String, (Timestamp, ImageProblem)>>,
     /// The images being read, by key, with who waits for each besides its reader.
     reading: Mutex<HashMap<String, Vec<Waiter>>>,
     permits: tokio::sync::Semaphore,
@@ -329,9 +356,12 @@ impl Images {
         }
         {
             let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
-            failed.retain(|_, at| now.0.saturating_sub(at.0) < retry_after());
-            if failed.contains_key(&key) {
-                return Err(Refused::new("failed a moment ago"));
+            failed.retain(|_, (at, _)| now.0.saturating_sub(at.0) < retry_after());
+            if let Some((_, problem)) = failed.get(&key) {
+                return Err(Refused {
+                    problem: *problem,
+                    why: "failed a moment ago".to_owned(),
+                });
             }
         }
         let waiting = {
@@ -359,11 +389,11 @@ impl Images {
             Ok(None) => {}
             Err(why) => {
                 // The URL may name its owner: it is left out.
-                tracing::debug!("an image could not be had: {}", why.0);
+                tracing::debug!("an image could not be had: {}", why.why);
                 self.failed
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .insert(key.clone(), now);
+                    .insert(key.clone(), (now, why.problem));
             }
         }
         let outcome = outcome.map(|kept| kept.map_or(ImageOutcome::AskFirst, |kept| ImageOutcome::Image(kept.image)));
@@ -465,7 +495,13 @@ impl Images {
 }
 
 fn refused(error: &gargouille_source::Error) -> Refused {
-    Refused(error.to_string())
+    Refused {
+        problem: match error {
+            gargouille_source::Error::TooLarge(_) => ImageProblem::TooLarge,
+            _ => ImageProblem::Unavailable,
+        },
+        why: error.to_string(),
+    }
 }
 
 /// The format of `response`'s image, or why it is none the app takes: its `Content-Type` (when
@@ -479,14 +515,14 @@ pub(crate) fn checked(response: &Response) -> Result<ImageFormat, Refused> {
             .trim()
             .to_ascii_lowercase();
         if mime.starts_with("image/svg") {
-            return Err(Refused::new("SVG is not taken"));
+            return Err(Refused::not_drawn("SVG is not taken"));
         }
         let bytes = matches!(mime.as_str(), "application/octet-stream" | "binary/octet-stream");
         if !mime.starts_with("image/") && !bytes {
-            return Err(Refused::new("not an image"));
+            return Err(Refused::not_drawn("not an image"));
         }
     }
-    ImageFormat::of(&response.body).ok_or_else(|| Refused::new("not an image the app draws"))
+    ImageFormat::of(&response.body).ok_or_else(|| Refused::not_drawn("not an image the app draws"))
 }
 
 /// The image kept in `file` (an `attachment`'s or not), used now; `None` when there is none, or

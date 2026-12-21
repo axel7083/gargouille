@@ -7,33 +7,45 @@
 //! ([`ImageOutcome::AskFirst`]: the engine's one policy). Activating an image that is here opens
 //! it in the browser.
 //!
-//! Each is decoded here off the UI thread, within [`DECODED_IMAGE`] (every frame of an animation
-//! counted, refused past it before it is all decoded), and kept decoded, [`DECODED_BYTES`] at
-//! most. The view that asked is drawn again once one has come or failed, as gpui's assets do. To
-//! make room, only images not drawn since the last one came are let go: an image on screen is
-//! never dropped to be read again at once; one that does not fit beside them fails (for
-//! [`IMAGE_RETRY`]).
+//! **Two steps.** Once read, an image's size is known from its header: enough to lay the text
+//! out. Its pixels are decoded only when the kit draws it, on screen or a screen away, off the UI
+//! thread, one at a time, and kept at the size it is drawn at (`level`), not its own: a page of
+//! 5K screenshots weighs what it shows. Drawn larger later (a wider window, a preview), it is
+//! decoded again, the pixels there drawn meanwhile.
+//!
+//! **What is kept decoded** weighs [`DECODED_BYTES`]. To make room, the images drawn least
+//! recently let their pixels go, and are decoded again when next drawn; those drawn since the
+//! last one came stay, even past the bound, which what a screen shows does not reach. Room is
+//! never why an image fails: what fails is one that can't be read or is too large by itself
+//! (`DECODED_STILL`, `DECODED_ANIMATION`), and it says so.
 //!
 //! [`install`] sets the global when an engine starts, and takes it away before the next one (or
 //! when none starts): it holds the engine, which stops only once nothing holds it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use gargouille_engine::{Engine, IMAGE_RETRY, ImageFormat, ImageOutcome};
+use gargouille_engine::{Engine, Error, IMAGE_RETRY, Image, ImageFormat, ImageOutcome, ImageProblem};
 use gargouille_model::ItemKey;
 use gargouille_ui::{ImageLoad, ImageLoader};
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, EntityId, Global, RenderImage, SharedUri, Window};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, DevicePixels, EntityId, Global, RenderImage, SharedString, SharedUri, Size,
+    Window, size,
+};
+use image::metadata::Orientation;
 use image::{AnimationDecoder as _, ImageDecoder as _};
 
-/// What the images kept decoded may weigh together, at most (bytes).
+/// What the images kept decoded may weigh together (bytes), but for those on screen.
 pub const DECODED_BYTES: usize = 256 * 1024 * 1024;
 
-/// What one image may weigh decoded, every frame together, at most (bytes): a 4K screenshot is
-/// about 33 MB. Well under [`DECODED_BYTES`], so one always fits.
-pub const DECODED_IMAGE: usize = 64 * 1024 * 1024;
+/// What a still image may weigh decoded at its own size, at most (bytes): an 8K screenshot is
+/// 127 MiB. One is decoded at a time, then kept at the size it is drawn at.
+const DECODED_STILL: usize = 128 * 1024 * 1024;
+
+/// What an animation may weigh decoded at its own size, every frame together, at most (bytes).
+const DECODED_ANIMATION: usize = 64 * 1024 * 1024;
 
 /// The longest side of an image decoded, in pixels.
 const MAX_SIDE: u32 = 16_384;
@@ -72,6 +84,9 @@ pub fn install(engine: Option<Arc<Engine>>, cx: &mut App) {
 pub struct AppImages {
     engine: Arc<Engine>,
     slots: Mutex<Slots>,
+    /// Held while an image is decoded: one at a time, so that what they weigh at their own size
+    /// never adds up.
+    decoding: futures::lock::Mutex<()>,
 }
 
 impl std::fmt::Debug for AppImages {
@@ -80,14 +95,20 @@ impl std::fmt::Debug for AppImages {
     }
 }
 
-/// The images by URL, what they weigh decoded, and which were drawn since the last one came.
+/// The images by URL, and what their pixels weigh.
 struct Slots {
     by_url: HashMap<String, Slot>,
     weight: usize,
-    /// Bumped each time an image comes: an image drawn since (stamped with the current one) is
-    /// taken as on screen.
+    /// The images the user asked for: read again without asking, when their pixels are needed
+    /// again and the engine no longer has their bytes.
+    asked: HashSet<String>,
+    /// Bumped as the first image is drawn after pixels came: the window draws every image it
+    /// shows in a frame, so one stamped with an earlier epoch is no longer on screen. However
+    /// many come between two frames, what the last frame drew keeps the current one.
     epoch: u64,
-    /// Bumped each time an image is drawn: the least recently drawn go first.
+    /// Pixels came since an image was last drawn.
+    came: bool,
+    /// Bumped each time an image is drawn: the least recently drawn let go first.
     clock: u64,
     /// What they may weigh together.
     bound: usize,
@@ -98,7 +119,9 @@ impl Default for Slots {
         Self {
             by_url: HashMap::new(),
             weight: 0,
+            asked: HashSet::new(),
             epoch: 0,
+            came: false,
             clock: 0,
             bound: DECODED_BYTES,
         }
@@ -108,13 +131,32 @@ impl Default for Slots {
 enum Slot {
     /// Being read: the views to draw again once it has come or failed, and the windows to, when
     /// the user asked for it (before any view drew it loading).
-    Loading(Vec<EntityId>, Vec<AnyWindowHandle>),
-    /// Here, decoded: when it was last drawn (epoch, clock).
-    Loaded(Arc<RenderImage>, u64, u64),
-    /// It can't be had: not asked again for [`IMAGE_RETRY`].
-    Failed(Instant),
+    Reading(Vec<EntityId>, Vec<AnyWindowHandle>),
+    /// Here.
+    Here(Here),
+    /// It can't be had, and why: not asked again for [`IMAGE_RETRY`].
+    Failed(Instant, ImageProblem),
     /// On another host than a connection's: its alt text until the user asks for it.
     AskFirst,
+}
+
+/// An image that was read.
+struct Here {
+    /// Its own size, in pixels.
+    size: (u32, u32),
+    /// Its pixels, while kept.
+    pixels: Option<Pixels>,
+    /// The views waiting for pixels being decoded.
+    decoding: Option<Vec<EntityId>>,
+}
+
+/// An image's pixels, kept.
+struct Pixels {
+    image: Arc<RenderImage>,
+    /// How wide they are.
+    width: u32,
+    /// When it was last drawn: the epoch, the clock, and the view.
+    drawn: (u64, u64, EntityId),
 }
 
 /// What a decoded image weighs.
@@ -124,41 +166,68 @@ fn weight(image: &RenderImage) -> usize {
         .sum()
 }
 
-/// What drawing an image found: what to draw, and whether to read it (asked by the user or not).
-#[derive(Debug)]
-struct Now {
-    load: ImageLoad,
-    read: bool,
+/// How wide an image `own` pixels wide is kept to draw `drawn` pixels wide: its own width halved
+/// for as long as it covers what is drawn, as a GPU's mipmaps are. So a window resized does not
+/// decode it again at each step, and it is never shrunk by more than half as it is drawn.
+fn level(own: u32, drawn: u32) -> u32 {
+    let mut width = own;
+    while width > 1 && width.div_ceil(2) >= drawn {
+        width = width.div_ceil(2);
+    }
+    width
 }
 
 impl Slots {
-    /// The image at `url` now, drawn by `view`; when it is to be read, `view` waits for it.
-    fn now(&mut self, url: &str, view: EntityId) -> Now {
-        self.clock += 1;
-        let (epoch, clock) = (self.epoch, self.clock);
+    /// The image at `url` now, drawn by `view`, and whether it is to be read: `view` then waits
+    /// for it.
+    fn now(&mut self, url: &str, view: EntityId) -> (ImageLoad, bool) {
         let load = match self.by_url.get_mut(url) {
-            Some(Slot::Loaded(image, drawn, used)) => {
-                (*drawn, *used) = (epoch, clock);
-                ImageLoad::Loaded(Arc::clone(image))
+            Some(Slot::Here(here)) => ImageLoad::Ready(size(side(here.size.0), side(here.size.1))),
+            Some(Slot::Failed(at, problem)) if at.elapsed() < IMAGE_RETRY => ImageLoad::Failed(why(*problem)),
+            Some(Slot::AskFirst) => ImageLoad::Waiting(rust_i18n::t!("image.ask").into_owned().into()),
+            Some(Slot::Reading(views, _)) => {
+                wait(views, view);
+                loading()
             }
-            Some(Slot::Failed(at)) if at.elapsed() < IMAGE_RETRY => ImageLoad::Failed,
-            Some(Slot::AskFirst) => ImageLoad::Failed,
-            Some(Slot::Loading(views, _)) => {
-                if !views.contains(&view) {
-                    views.push(view);
-                }
-                ImageLoad::Loading
-            }
-            Some(Slot::Failed(_)) | None => {
+            Some(Slot::Failed(..)) | None => {
                 self.by_url
-                    .insert(url.to_owned(), Slot::Loading(vec![view], Vec::new()));
-                return Now {
-                    load: ImageLoad::Loading,
-                    read: true,
-                };
+                    .insert(url.to_owned(), Slot::Reading(vec![view], Vec::new()));
+                return (loading(), true);
             }
         };
-        Now { load, read: false }
+        (load, false)
+    }
+
+    /// The pixels kept of the image at `url`, which `view` draws `drawn` pixels wide, and how
+    /// wide it is to be decoded, when those are too few (or none): `view` then waits for them.
+    fn pixels(&mut self, url: &str, drawn: u32, view: EntityId) -> (Option<Arc<RenderImage>>, Option<u32>) {
+        self.clock += 1;
+        if std::mem::take(&mut self.came) {
+            self.epoch += 1;
+        }
+        let stamp = (self.epoch, self.clock, view);
+        let Some(Slot::Here(here)) = self.by_url.get_mut(url) else {
+            return (None, None);
+        };
+        let wanted = level(here.size.0, drawn);
+        let kept = here.pixels.as_mut().map(|pixels| {
+            pixels.drawn = stamp;
+            (Arc::clone(&pixels.image), pixels.width)
+        });
+        let enough = kept.as_ref().is_some_and(|(_, width)| *width >= wanted);
+        let decode = match &mut here.decoding {
+            _ if enough => None,
+            // Still too few once they come: asked again then, as the view is drawn again.
+            Some(views) => {
+                wait(views, view);
+                None
+            }
+            None => {
+                here.decoding = Some(vec![view]);
+                Some(wanted)
+            }
+        };
+        (kept.map(|(image, _)| image), decode)
     }
 
     /// The user asked for the image at `url`, in `window`: whether it is to be read now (it was
@@ -167,83 +236,175 @@ impl Slots {
         if !matches!(self.by_url.get(url), Some(Slot::AskFirst)) {
             return false;
         }
+        self.asked.insert(url.to_owned());
         self.by_url
-            .insert(url.to_owned(), Slot::Loading(Vec::new(), vec![window]));
+            .insert(url.to_owned(), Slot::Reading(Vec::new(), vec![window]));
         true
     }
 
-    /// Keeps what reading `url` gave: the views and windows that waited for it, and the images
-    /// let go (to take off the GPU). An image that does not fit beside those drawn since the last
-    /// one came fails.
-    fn settle(&mut self, url: &str, read: Read) -> Settled {
-        let mut dropped = Vec::new();
-        let slot = match read {
-            Read::Image(image) if self.make_room(url, weight(&image), &mut dropped) => {
-                self.weight += weight(&image);
-                Slot::Loaded(image, self.epoch, self.clock)
-            }
-            Read::Image(_) | Read::Failed => Slot::Failed(Instant::now()),
-            Read::AskFirst => Slot::AskFirst,
+    /// Keeps what reading `url` gave, its size: what waited for it.
+    fn settle(&mut self, url: &str, read: &Outcome<(u32, u32)>) -> Settled {
+        let slot = match *read {
+            Outcome::Got(size) => Slot::Here(Here {
+                size,
+                pixels: None,
+                decoding: None,
+            }),
+            Outcome::Failed(problem) => Slot::Failed(Instant::now(), problem),
+            Outcome::AskFirst => Slot::AskFirst,
         };
-        self.epoch += 1;
-        let (views, windows) = match self.by_url.insert(url.to_owned(), slot) {
-            Some(Slot::Loading(views, windows)) => (views, windows),
-            Some(Slot::Loaded(previous, ..)) => {
-                self.weight -= weight(&previous);
-                (Vec::new(), Vec::new())
-            }
-            _ => (Vec::new(), Vec::new()),
-        };
-        Settled {
-            views,
-            windows,
-            dropped,
+        match self.by_url.insert(url.to_owned(), slot) {
+            Some(Slot::Reading(views, windows)) => Settled {
+                views,
+                windows,
+                dropped: Vec::new(),
+            },
+            _ => Settled::default(),
         }
     }
 
-    /// Lets go of the least recently drawn images not drawn since the last one came (never
-    /// `url`'s) until `needed` more fits; whether it does. Nothing is let go when it can't.
-    fn make_room(&mut self, url: &str, needed: usize, dropped: &mut Vec<Arc<RenderImage>>) -> bool {
-        let mut candidates: Vec<(u64, String, usize)> = self
+    /// Keeps the pixels decoding `url` gave: the views that waited for them, and what was let
+    /// go, replaced or to make room (to take off the GPU), its views drawn again in case one
+    /// still shows it.
+    fn settle_pixels(&mut self, url: &str, decoded: Outcome<Arc<RenderImage>>) -> Settled {
+        let mut settled = Settled::default();
+        let Some(Slot::Here(here)) = self.by_url.get_mut(url) else {
+            return settled;
+        };
+        settled.views = here.decoding.take().unwrap_or_default();
+        let previous = here.pixels.take();
+        if let Some(previous) = &previous {
+            self.weight -= weight(&previous.image);
+            wait(&mut settled.views, previous.drawn.2);
+            settled.dropped.push(Arc::clone(&previous.image));
+        }
+        match decoded {
+            Outcome::Got(image) => {
+                let (needed, width) = (weight(&image), unsigned(image.size(0).width));
+                self.make_room(needed, &mut settled);
+                let view = previous
+                    .map(|previous| previous.drawn.2)
+                    .or_else(|| settled.views.first().copied());
+                if let (Some(Slot::Here(here)), Some(view)) = (self.by_url.get_mut(url), view) {
+                    self.weight += needed;
+                    here.pixels = Some(Pixels {
+                        image,
+                        width,
+                        drawn: (self.epoch, self.clock, view),
+                    });
+                }
+            }
+            Outcome::Failed(problem) => {
+                self.by_url
+                    .insert(url.to_owned(), Slot::Failed(Instant::now(), problem));
+            }
+            Outcome::AskFirst => {
+                self.by_url.insert(url.to_owned(), Slot::AskFirst);
+            }
+        }
+        self.came = true;
+        settled
+    }
+
+    /// Lets the pixels of the images drawn least recently go until `needed` more fit, or only
+    /// those drawn since the last ones came are left.
+    fn make_room(&mut self, needed: usize, settled: &mut Settled) {
+        if self.weight + needed <= self.bound {
+            return;
+        }
+        let mut candidates: Vec<(u64, String)> = self
             .by_url
             .iter()
-            .filter_map(|(at, slot)| match slot {
-                Slot::Loaded(image, drawn, used) if *drawn < self.epoch && at != url => {
-                    Some((*used, at.clone(), weight(image)))
+            .filter_map(|(url, slot)| match slot {
+                Slot::Here(Here { pixels: Some(kept), .. }) if kept.drawn.0 < self.epoch => {
+                    Some((kept.drawn.1, url.clone()))
                 }
                 _ => None,
             })
             .collect();
-        let free = candidates.iter().map(|(_, _, weight)| weight).sum::<usize>();
-        if self.weight.saturating_sub(free) + needed > self.bound {
-            return false;
-        }
         candidates.sort();
-        for (_, at, _) in candidates {
+        for (_, url) in candidates {
             if self.weight + needed <= self.bound {
                 break;
             }
-            if let Some(Slot::Loaded(image, ..)) = self.by_url.remove(&at) {
-                self.weight -= weight(&image);
-                dropped.push(image);
+            if let Some(Slot::Here(here)) = self.by_url.get_mut(&url)
+                && let Some(gone) = here.pixels.take()
+            {
+                self.weight -= weight(&gone.image);
+                wait(&mut settled.views, gone.drawn.2);
+                settled.dropped.push(gone.image);
             }
         }
-        true
     }
 }
 
-/// What reading an image gave.
-enum Read {
-    Image(Arc<RenderImage>),
-    Failed,
+/// Adds `view` to those waiting, once.
+fn wait(views: &mut Vec<EntityId>, view: EntityId) {
+    if !views.contains(&view) {
+        views.push(view);
+    }
+}
+
+/// An image being read.
+fn loading() -> ImageLoad {
+    ImageLoad::Loading(rust_i18n::t!("image.loading").into_owned().into())
+}
+
+/// What the user is told of `problem`.
+fn why(problem: ImageProblem) -> SharedString {
+    match problem {
+        ImageProblem::TooLarge => rust_i18n::t!("image.too_large"),
+        ImageProblem::NotDrawn => rust_i18n::t!("image.not_drawn"),
+        ImageProblem::Unavailable => rust_i18n::t!("image.unavailable"),
+    }
+    .into_owned()
+    .into()
+}
+
+/// A side of an image for the kit: [`MAX_SIDE`] at most.
+fn side(pixels: u32) -> DevicePixels {
+    i32::try_from(pixels).unwrap_or(i32::MAX).into()
+}
+
+/// A side in pixels, none below zero.
+fn unsigned(pixels: DevicePixels) -> u32 {
+    u32::try_from(i32::from(pixels)).unwrap_or(0)
+}
+
+/// What reading an image, or decoding one, gave.
+enum Outcome<T> {
+    Got(T),
+    Failed(ImageProblem),
     AskFirst,
 }
 
-/// What settling a read leaves to do.
+impl<T> From<Result<T, ImageProblem>> for Outcome<T> {
+    fn from(result: Result<T, ImageProblem>) -> Self {
+        result.map_or_else(Self::Failed, Self::Got)
+    }
+}
+
+/// What settling an image leaves to do.
+#[derive(Default)]
 struct Settled {
     views: Vec<EntityId>,
     windows: Vec<AnyWindowHandle>,
     dropped: Vec<Arc<RenderImage>>,
+}
+
+impl Settled {
+    /// Draws again who waited, and takes what was let go off the GPU.
+    fn apply(self, cx: &mut App) {
+        for view in self.views {
+            cx.notify(view);
+        }
+        for window in self.windows {
+            let _ = window.update(cx, |_, window, _| window.refresh());
+        }
+        for image in self.dropped {
+            cx.drop_image(image, None);
+        }
+    }
 }
 
 impl AppImages {
@@ -251,122 +412,263 @@ impl AppImages {
         Self {
             engine,
             slots: Mutex::default(),
+            decoding: futures::lock::Mutex::default(),
         }
+    }
+
+    /// How many images have their pixels kept, and what those weigh together, in bytes.
+    #[must_use]
+    pub fn decoded(&self) -> (usize, usize) {
+        let slots = self.slots();
+        let kept = |slot: &&Slot| matches!(slot, Slot::Here(Here { pixels: Some(_), .. }));
+        (slots.by_url.values().filter(kept).count(), slots.weight)
     }
 
     fn slots(&self) -> std::sync::MutexGuard<'_, Slots> {
         self.slots.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Reads the image at `url` (about `home`, `asked` by the user or not) in the background,
-    /// decodes it off the UI thread, then keeps it and draws again who waited.
-    fn read(self: &Arc<Self>, url: String, home: Option<ItemKey>, asked: bool, cx: &mut App) {
-        let reading = self.engine.image(url.clone(), home, asked);
+    /// The engine's image at `url` (about `home`), asked for by the user if they ever did.
+    fn bytes(&self, url: &str, home: Option<ItemKey>) -> gargouille_engine::Handle<ImageOutcome> {
+        let asked = self.slots().asked.contains(url);
+        self.engine.image(url.to_owned(), home, asked)
+    }
+
+    /// Reads the image at `url` (about `home`) in the background, for its size, then draws again
+    /// who waited.
+    fn read(self: &Arc<Self>, url: String, home: Option<ItemKey>, cx: &mut App) {
+        let reading = self.bytes(&url, home);
         let images = Arc::clone(self);
         #[allow(clippy::disallowed_methods, reason = "one-shot read; it settles its slot either way")]
         cx.spawn(async move |cx| {
             let read = cx
                 .background_spawn(async move {
-                    match reading.await {
-                        Ok(ImageOutcome::Image(image)) => decode(image.format, &image.bytes)
-                            .map_or(Read::Failed, |frames| Read::Image(Arc::new(RenderImage::new(frames)))),
-                        Ok(ImageOutcome::AskFirst) => Read::AskFirst,
-                        Err(_) => Read::Failed,
+                    match outcome(reading.await) {
+                        Outcome::Got(image) => measure(image.format, &image.bytes).into(),
+                        Outcome::Failed(problem) => Outcome::Failed(problem),
+                        Outcome::AskFirst => Outcome::AskFirst,
                     }
                 })
                 .await;
-            let settled = images.slots().settle(&url, read);
-            cx.update(|cx| {
-                for view in settled.views {
-                    cx.notify(view);
-                }
-                for window in settled.windows {
-                    let _ = window.update(cx, |_, window, _| window.refresh());
-                }
-                for image in settled.dropped {
-                    cx.drop_image(image, None);
-                }
-            });
+            let settled = images.slots().settle(&url, &read);
+            cx.update(|cx| settled.apply(cx));
+        })
+        .detach();
+    }
+
+    /// Decodes the image at `url`, which was read, off the UI thread, `width` pixels wide, then
+    /// draws again who waited. Its bytes are the engine's, kept in memory or on disk.
+    fn decode(self: &Arc<Self>, url: String, home: Option<ItemKey>, width: u32, cx: &mut App) {
+        let reading = self.bytes(&url, home);
+        let images = Arc::clone(self);
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "one-shot decode; it settles its slot either way"
+        )]
+        cx.spawn(async move |cx| {
+            let alone = Arc::clone(&images);
+            let decoded = cx
+                .background_spawn(async move {
+                    match outcome(reading.await) {
+                        Outcome::Got(image) => {
+                            let _guard = alone.decoding.lock().await;
+                            decode(image.format, &image.bytes, width)
+                                .map(|frames| Arc::new(RenderImage::new(frames)))
+                                .into()
+                        }
+                        Outcome::Failed(problem) => Outcome::Failed(problem),
+                        Outcome::AskFirst => Outcome::AskFirst,
+                    }
+                })
+                .await;
+            let settled = images.slots().settle_pixels(&url, decoded);
+            cx.update(|cx| settled.apply(cx));
         })
         .detach();
     }
 }
 
-/// Decodes an image of `format` within [`DECODED_IMAGE`] and [`MAX_SIDE`]: its frames, in the
-/// GPU's order (BGRA). Refused before it is decoded when its size says it is too large, and as
-/// soon as its frames together go past it; an animation of more than [`MAX_FRAMES`] too.
-fn decode(format: ImageFormat, bytes: &[u8]) -> Result<Vec<image::Frame>, &'static str> {
+/// What the engine's answer gives.
+fn outcome(read: Result<ImageOutcome, Error>) -> Outcome<Image> {
+    match read {
+        Ok(ImageOutcome::Image(image)) => Outcome::Got(image),
+        Ok(ImageOutcome::AskFirst) => Outcome::AskFirst,
+        Err(Error::Image { problem, .. }) => Outcome::Failed(problem),
+        Err(_) => Outcome::Failed(ImageProblem::Unavailable),
+    }
+}
+
+/// The bounds of a decoder: [`MAX_SIDE`], and `weight` allocated at most.
+fn limits(weight: usize) -> image::Limits {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(DECODED_IMAGE as u64);
-    let invalid = |_| "not an image that decodes";
+    limits.max_alloc = Some(weight as u64);
+    limits
+}
+
+/// Why a decoder refused an image.
+#[expect(clippy::needless_pass_by_value, reason = "given to `map_err`")]
+fn refused(error: image::ImageError) -> ImageProblem {
+    match error {
+        image::ImageError::Limits(_) => ImageProblem::TooLarge,
+        _ => ImageProblem::NotDrawn,
+    }
+}
+
+/// A still image's decoder.
+fn still_decoder(format: image::ImageFormat, bytes: &[u8]) -> Result<impl image::ImageDecoder + '_, ImageProblem> {
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(limits(DECODED_STILL));
+    reader.into_decoder().map_err(refused)
+}
+
+fn gif_decoder(bytes: &[u8]) -> Result<image::codecs::gif::GifDecoder<Cursor<&[u8]>>, ImageProblem> {
+    let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).map_err(refused)?;
+    decoder.set_limits(limits(DECODED_ANIMATION)).map_err(refused)?;
+    Ok(decoder)
+}
+
+fn webp_decoder(bytes: &[u8]) -> Result<image::codecs::webp::WebPDecoder<Cursor<&[u8]>>, ImageProblem> {
+    let mut decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).map_err(refused)?;
+    let weight = if decoder.has_animation() {
+        DECODED_ANIMATION
+    } else {
+        DECODED_STILL
+    };
+    decoder.set_limits(limits(weight)).map_err(refused)?;
+    Ok(decoder)
+}
+
+/// The size an image of `format` draws at, its orientation applied, from its header alone;
+/// refused when it is too large to decode.
+fn measure(format: ImageFormat, bytes: &[u8]) -> Result<(u32, u32), ImageProblem> {
     match format {
-        ImageFormat::Png | ImageFormat::Jpeg => {
-            let format = match format {
-                ImageFormat::Png => image::ImageFormat::Png,
-                _ => image::ImageFormat::Jpeg,
-            };
-            let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
-            reader.limits(limits);
-            still(reader.into_decoder().map_err(invalid)?)
-        }
+        ImageFormat::Png => measure_still(still_decoder(image::ImageFormat::Png, bytes)?),
+        ImageFormat::Jpeg => measure_still(still_decoder(image::ImageFormat::Jpeg, bytes)?),
         ImageFormat::Gif => {
-            let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).map_err(invalid)?;
-            decoder.set_limits(limits).map_err(|_| "too large")?;
-            let canvas = frame_weight(decoder.dimensions())?;
-            frames(decoder.into_frames(), canvas)
+            let size = gif_decoder(bytes)?.dimensions();
+            frame_weight(size, DECODED_ANIMATION).map(|_| size)
         }
         ImageFormat::Webp => {
-            let mut decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).map_err(invalid)?;
-            decoder.set_limits(limits).map_err(|_| "too large")?;
+            let decoder = webp_decoder(bytes)?;
             if decoder.has_animation() {
-                let _ = decoder.set_background_color(image::Rgba([0, 0, 0, 0]));
-                let canvas = frame_weight(decoder.dimensions())?;
-                frames(decoder.into_frames(), canvas)
+                let size = decoder.dimensions();
+                frame_weight(size, DECODED_ANIMATION).map(|_| size)
             } else {
-                still(decoder)
+                measure_still(decoder)
             }
         }
     }
 }
 
-/// What one frame of `dimensions` weighs decoded (RGBA); refused past [`DECODED_IMAGE`].
-fn frame_weight((width, height): (u32, u32)) -> Result<usize, &'static str> {
-    let weight = usize::try_from(u64::from(width) * u64::from(height) * 4).map_err(|_| "too large")?;
-    if weight == 0 || weight > DECODED_IMAGE || width > MAX_SIDE || height > MAX_SIDE {
-        return Err("too large");
+fn measure_still(mut decoder: impl image::ImageDecoder) -> Result<(u32, u32), ImageProblem> {
+    let (width, height) = decoder.dimensions();
+    frame_weight((width, height), DECODED_STILL)?;
+    Ok(match decoder.orientation().map_err(refused)? {
+        Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH => {
+            (height, width)
+        }
+        _ => (width, height),
+    })
+}
+
+/// Decodes an image of `format`, shrunk to `width` pixels wide when wider: its frames, in the
+/// GPU's order (BGRA). Refused before it is decoded when its size says it is too large, and as
+/// soon as an animation's frames together go past [`DECODED_ANIMATION`] or [`MAX_FRAMES`].
+fn decode(format: ImageFormat, bytes: &[u8], width: u32) -> Result<Vec<image::Frame>, ImageProblem> {
+    match format {
+        ImageFormat::Png => still(still_decoder(image::ImageFormat::Png, bytes)?, width),
+        ImageFormat::Jpeg => still(still_decoder(image::ImageFormat::Jpeg, bytes)?, width),
+        ImageFormat::Gif => {
+            let decoder = gif_decoder(bytes)?;
+            let canvas = frame_weight(decoder.dimensions(), DECODED_ANIMATION)?;
+            frames(decoder.into_frames(), canvas, width)
+        }
+        ImageFormat::Webp => {
+            let mut decoder = webp_decoder(bytes)?;
+            if decoder.has_animation() {
+                let _ = decoder.set_background_color(image::Rgba([0, 0, 0, 0]));
+                let canvas = frame_weight(decoder.dimensions(), DECODED_ANIMATION)?;
+                frames(decoder.into_frames(), canvas, width)
+            } else {
+                still(decoder, width)
+            }
+        }
+    }
+}
+
+/// What one frame of `size` weighs decoded (RGBA); refused past `most`.
+fn frame_weight((width, height): (u32, u32), most: usize) -> Result<usize, ImageProblem> {
+    let weight = usize::try_from(u64::from(width) * u64::from(height) * 4).map_err(|_| ImageProblem::TooLarge)?;
+    if weight == 0 {
+        return Err(ImageProblem::NotDrawn);
+    }
+    if weight > most || width > MAX_SIDE || height > MAX_SIDE {
+        return Err(ImageProblem::TooLarge);
     }
     Ok(weight)
 }
 
-/// A still image's one frame, its orientation applied.
-fn still(mut decoder: impl image::ImageDecoder) -> Result<Vec<image::Frame>, &'static str> {
-    frame_weight(decoder.dimensions())?;
-    let orientation = decoder.orientation().map_err(|_| "not an image that decodes")?;
-    let mut still = image::DynamicImage::from_decoder(decoder).map_err(|_| "not an image that decodes")?;
+/// A still image's one frame, its orientation applied, `width` pixels wide at most.
+fn still(mut decoder: impl image::ImageDecoder, width: u32) -> Result<Vec<image::Frame>, ImageProblem> {
+    frame_weight(decoder.dimensions(), DECODED_STILL)?;
+    let orientation = decoder.orientation().map_err(refused)?;
+    let mut still = image::DynamicImage::from_decoder(decoder).map_err(refused)?;
     still.apply_orientation(orientation);
-    let mut pixels = still.into_rgba8();
+    let mut pixels = shrunk(still.into_rgba8(), width);
     to_bgra(&mut pixels);
     Ok(vec![image::Frame::new(pixels)])
 }
 
-/// An animation's frames, each `canvas` bytes decoded: refused as soon as the next would go past
-/// [`DECODED_IMAGE`] or [`MAX_FRAMES`].
-fn frames(decoded: image::Frames<'_>, canvas: usize) -> Result<Vec<image::Frame>, &'static str> {
+/// An animation's frames, each `canvas` bytes decoded, `width` pixels wide at most: refused as
+/// soon as the next would go past [`DECODED_ANIMATION`] or [`MAX_FRAMES`].
+fn frames(decoded: image::Frames<'_>, canvas: usize, width: u32) -> Result<Vec<image::Frame>, ImageProblem> {
     let mut frames = Vec::new();
     for frame in decoded {
-        if frames.len() >= MAX_FRAMES || (frames.len() + 1).saturating_mul(canvas) > DECODED_IMAGE {
-            return Err("too large decoded");
+        if frames.len() >= MAX_FRAMES || (frames.len() + 1).saturating_mul(canvas) > DECODED_ANIMATION {
+            return Err(ImageProblem::TooLarge);
         }
-        let mut frame = frame.map_err(|_| "not an image that decodes")?;
-        to_bgra(frame.buffer_mut());
-        frames.push(frame);
+        let frame = frame.map_err(refused)?;
+        let delay = frame.delay();
+        let mut pixels = shrunk(frame.into_buffer(), width);
+        to_bgra(&mut pixels);
+        frames.push(image::Frame::from_parts(pixels, 0, 0, delay));
     }
     if frames.is_empty() {
-        return Err("no frame");
+        return Err(ImageProblem::NotDrawn);
     }
     Ok(frames)
+}
+
+/// `pixels` shrunk to `width` when wider, its aspect kept.
+fn shrunk(mut pixels: image::RgbaImage, width: u32) -> image::RgbaImage {
+    let (own, tall) = pixels.dimensions();
+    if own <= width {
+        return pixels;
+    }
+    let height = (u64::from(tall) * u64::from(width)).div_ceil(u64::from(own));
+    let height = u32::try_from(height).unwrap_or(tall);
+    // Averaged by how much each pixel shows, so what is transparent lends no colour to an edge.
+    let clear = pixels.pixels().any(|pixel| pixel[3] != u8::MAX);
+    if clear {
+        for pixel in pixels.pixels_mut() {
+            let alpha = u16::from(pixel[3]);
+            for channel in &mut pixel.0[..3] {
+                *channel = u8::try_from(u16::from(*channel) * alpha / 255).unwrap_or(u8::MAX);
+            }
+        }
+    }
+    let mut small = image::imageops::resize(&pixels, width, height, image::imageops::FilterType::Triangle);
+    if clear {
+        for pixel in small.pixels_mut() {
+            let alpha = u16::from(pixel[3]).max(1);
+            for channel in &mut pixel.0[..3] {
+                *channel = u8::try_from(u16::from(*channel) * 255 / alpha).unwrap_or(u8::MAX);
+            }
+        }
+    }
+    small
 }
 
 /// RGBA to the GPU's BGRA.
@@ -384,18 +686,33 @@ struct Loader {
 
 impl ImageLoader for Loader {
     fn image(&self, url: &SharedUri, window: &mut Window, cx: &mut App) -> ImageLoad {
-        let now = self.images.slots().now(url, window.current_view());
-        if now.read {
-            self.images.read(url.to_string(), self.home.clone(), false, cx);
+        let (load, read) = self.images.slots().now(url, window.current_view());
+        if read {
+            self.images.read(url.to_string(), self.home.clone(), cx);
         }
-        now.load
+        load
+    }
+
+    fn pixels(
+        &self,
+        url: &SharedUri,
+        size: Size<DevicePixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Arc<RenderImage>> {
+        let drawn = unsigned(size.width);
+        let (pixels, decode) = self.images.slots().pixels(url, drawn, window.current_view());
+        if let Some(width) = decode {
+            self.images.decode(url.to_string(), self.home.clone(), width, cx);
+        }
+        pixels
     }
 
     /// Asked for while it waits to be: read, in place. Otherwise opened in the browser.
     fn open(&self, url: &SharedUri, window: &mut Window, cx: &mut App) {
         let asked = self.images.slots().ask(url, window.window_handle());
         if asked {
-            self.images.read(url.to_string(), self.home.clone(), true, cx);
+            self.images.read(url.to_string(), self.home.clone(), cx);
         } else {
             cx.open_url(url);
         }

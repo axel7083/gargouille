@@ -106,7 +106,7 @@ impl Fixture {
         match runtime().block_on(images.get(url, &self.connectors(), asked, Timestamp(now))) {
             Ok(ImageOutcome::Image(image)) => Ok(image.format),
             Ok(ImageOutcome::AskFirst) => Err("ask first".to_owned()),
-            Err(why) => Err(why.0),
+            Err(refused) => Err(format!("{:?}: {}", refused.problem, refused.why)),
         }
     }
 
@@ -235,7 +235,12 @@ fn an_image_larger_than_the_cap_is_refused() {
     fixture.anywhere.replay.on(Method::Get, "/large.png", large);
 
     let refused = fixture.get(&images, "https://cdn.example/large.png", 0).unwrap_err();
-    assert!(refused.contains("larger than"), "{refused}");
+    assert!(
+        refused.contains("larger than") && refused.contains("TooLarge"),
+        "{refused}"
+    );
+    let again = fixture.get(&images, "https://cdn.example/large.png", 1).unwrap_err();
+    assert!(again.contains("TooLarge"), "not read again, why kept: {again}");
     assert_eq!(fixture.anywhere.replay.sent()[0].max_body, Some(MAX_IMAGE));
     assert_eq!(fixture.kept_files(), 0);
 }
@@ -268,7 +273,8 @@ fn what_is_no_image_the_app_draws_is_refused() {
     for (path, answer) in answers {
         fixture.anywhere.replay.on(Method::Get, path, answer);
         let url = format!("https://cdn.example{path}");
-        assert!(fixture.get(&images, &url, 0).is_err(), "{path}");
+        let refused = fixture.get(&images, &url, 0).unwrap_err();
+        assert!(refused.contains("NotDrawn"), "{path}: {refused}");
     }
     assert_eq!(fixture.kept_files(), 0);
     // Without a type, or with a parameter, the bytes say.

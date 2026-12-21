@@ -16505,7 +16505,16 @@ fn a_markdown_plan_names_items_as_the_agents_messages_do(cx: &mut TestAppContext
     wait_with_clock(cx, window, |window, _| {
         chip_in(window, "session-text-", "acme/widget#7")
     });
-    assert_eq!(*fake.looked_up.lock().unwrap(), [key(7)], "read once");
+    // The session's own item, #1, is read again at each turn's end besides.
+    let named: Vec<ItemKey> = fake
+        .looked_up
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|looked_up| **looked_up != key(1))
+        .cloned()
+        .collect();
+    assert_eq!(named, [key(7)], "read once");
 }
 
 #[gpui_kit::test]

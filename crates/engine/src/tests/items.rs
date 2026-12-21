@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use futures::executor::block_on;
+use gargouille_model::agent::{SessionAbout, StartOptions};
 use gargouille_model::{ItemKey, ItemState, Reason, Timestamp};
 use gargouille_source::{Error as SourceError, Fetched, Validator};
 
@@ -93,6 +94,62 @@ fn a_turn_end_reads_each_stored_linked_item_again_with_its_validator_without_wai
         [(1, Some("W/\"v1\"".to_owned())), (2, None)],
         "1 is the newest now"
     );
+}
+
+/// The item a session is about is kept in the session, not among its links: it is read again
+/// too.
+#[test]
+fn a_turn_end_reads_the_item_its_session_is_about_again() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let engine = start_with_fake_agent_for(&dir, &[], &script, None);
+    store_items(&script, &engine, 2);
+    eventually(|| block_on(engine.item(key(2))).unwrap().is_some());
+    let options = StartOptions {
+        about: Some(SessionAbout::Item(key(1))),
+        ..StartOptions::default()
+    };
+    let session = block_on(engine.start_session("fake".into(), dir.0.clone(), options)).unwrap();
+    block_on(engine.link_items(session, vec![key(2)])).unwrap();
+    // 1 first, merged by the agent during the turn; then 2, unchanged.
+    script.items.lock().unwrap().push_back(Ok(merged(1, 200, "W/\"v1\"")));
+    script.items.lock().unwrap().push_back(Ok(Fetched::Unchanged));
+
+    block_on(engine.prompt_text(session, "merge it".into())).unwrap();
+
+    eventually(|| state(&engine, 1) == ItemState::Merged);
+    eventually(|| script.items_read.lock().unwrap().len() == 2);
+    assert_eq!(
+        read(&script),
+        [(1, None), (2, None)],
+        "the one it is about first, then the linked one"
+    );
+}
+
+/// The cap on each connection never leaves out the item a session is about, however old.
+#[test]
+fn the_item_a_session_is_about_is_read_first_within_the_cap() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let engine = start_with_fake_agent_for(&dir, &[], &script, None);
+    let count = u64::try_from(crate::items::MAX).unwrap() + 1;
+    store_items(&script, &engine, count);
+    eventually(|| block_on(engine.item(key(count))).unwrap().is_some());
+    let options = StartOptions {
+        about: Some(SessionAbout::Item(key(1))),
+        ..StartOptions::default()
+    };
+    let session = block_on(engine.start_session("fake".into(), dir.0.clone(), options)).unwrap();
+    // 1 is the oldest; the others, newer, fill the cap.
+    block_on(engine.link_items(session, (2..=count).map(key).collect())).unwrap();
+
+    block_on(engine.prompt_text(session, "hello".into())).unwrap();
+
+    eventually(|| script.items_read.lock().unwrap().len() == crate::items::MAX);
+    let read = read(&script);
+    assert_eq!(read[0], (1, None), "the one it is about first");
+    assert_eq!(read[1], (count, None), "then the newest");
+    assert!(!read.contains(&(2, None)), "the oldest linked one waits");
 }
 
 #[test]

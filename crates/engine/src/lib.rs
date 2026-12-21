@@ -1103,7 +1103,7 @@ impl Engine {
     pub fn refresh_items(&self, keys: Vec<ItemKey>) -> Handle<()> {
         self.spawn(move |shared| {
             Box::pin(async move {
-                items::refresh(&shared, keys).await;
+                items::refresh(&shared, None, keys).await;
                 Ok(())
             })
         })

@@ -90,8 +90,9 @@ another account than the one chosen. A provider agents use cannot be removed: ch
 for them first.
 
 Each session's system prompt carries Gargouille's own instructions (to plan with the agent's todo
-or task list and keep it current, and to write issue, PR, MR and ticket references bare so
-Gargouille turns them into items), followed by the session's own system prompt (when given at its
+or task list and keep it current, to write issue, PR, MR and ticket references bare, with their
+forge's sign, so Gargouille turns them into items, and to number anything else, such as findings,
+without `#` or `!`), followed by the session's own system prompt (when given at its
 start, else the agent's `system_prompt` in `agents.toml`), followed by what the session's first
 message is about (the items' pages and bounded Markdown from their sources, the forge's text
 fenced as untrusted). An agent's `system_prompt` (an optional key of version 1, like `provider`:

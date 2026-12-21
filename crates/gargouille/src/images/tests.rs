@@ -220,6 +220,42 @@ fn past_the_room_what_is_on_screen_stays_and_what_is_not_goes_then_comes_back() 
 }
 
 #[test]
+fn several_that_come_between_two_frames_let_none_on_screen_go() {
+    // Room for one image of 10×10; four are on screen.
+    let urls = ["a", "b", "c", "d"];
+    let mut slots = read(&urls, (10, 10), 10 * 10 * 4);
+    let frame = |slots: &mut Slots| -> Vec<&str> {
+        let decode = |url: &&str| slots.pixels(url, 10, view(1)).1.is_some();
+        urls.into_iter().filter(decode).collect()
+    };
+    assert_eq!(frame(&mut slots), urls);
+    // Two come, a frame, then the two others, none drawn in between.
+    for burst in [["a", "b"], ["c", "d"]] {
+        for url in burst {
+            let settled = slots.settle_pixels(url, Outcome::Got(image(10, 10)));
+            assert!(settled.dropped.is_empty(), "{url} lets one on screen go");
+        }
+        assert!(frame(&mut slots).is_empty(), "none decoded again");
+    }
+    assert_eq!(slots.weight, 4 * 10 * 10 * 4);
+}
+
+#[test]
+fn a_view_showing_a_smaller_one_draws_the_larger_that_replaces_it() {
+    let mut slots = read(&["a"], (1000, 500), DECODED_BYTES);
+    let _ = slots.pixels("a", 100, view(1));
+    slots.settle_pixels("a", Outcome::Got(image(125, 63)));
+    let _ = slots.pixels("a", 100, view(1));
+    // Another view asks for more: both draw what comes.
+    let (_, decode) = slots.pixels("a", 900, view(2));
+    assert_eq!(decode, Some(1000));
+    // The first draws once more meanwhile.
+    let _ = slots.pixels("a", 100, view(1));
+    let settled = slots.settle_pixels("a", Outcome::Got(image(1000, 500)));
+    assert_eq!(settled.views, [view(2), view(1)]);
+}
+
+#[test]
 fn drawn_larger_it_is_decoded_again_its_pixels_there_meanwhile() {
     let mut slots = read(&["a"], (1000, 500), DECODED_BYTES);
     assert_eq!(slots.pixels("a", 100, view(1)).1, Some(125));
@@ -258,4 +294,20 @@ fn an_image_waiting_to_be_asked_says_so_and_is_not_read_again() {
     let _ = slots.now("other", view(1));
     slots.settle("other", &Outcome::AskFirst);
     assert!(matches!(slots.now("other", view(1)), (ImageLoad::Waiting(_), false)));
+}
+
+#[test]
+fn one_the_user_asked_for_stays_asked_for() {
+    let window = gpui_kit::WindowHandle::<gpui_kit::Empty>::new(1.into()).into();
+    let mut slots = Slots::default();
+    let _ = slots.now("other", view(1));
+    assert!(!slots.ask("other", window), "not while it is read");
+    slots.settle("other", &Outcome::AskFirst);
+    assert!(!slots.asked.contains("other"), "waiting is not asking");
+    assert!(slots.ask("other", window));
+    // Read, then failed, then read again: the engine is told each time that the user asked.
+    for read in [Outcome::Got((10, 10)), Outcome::Failed(ImageProblem::Unavailable)] {
+        slots.settle("other", &read);
+        assert!(slots.asked.contains("other"));
+    }
 }

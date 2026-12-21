@@ -22,7 +22,7 @@
 //! [`install`] sets the global when an engine starts, and takes it away before the next one (or
 //! when none starts): it holds the engine, which stops only once nothing holds it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -99,9 +99,15 @@ impl std::fmt::Debug for AppImages {
 struct Slots {
     by_url: HashMap<String, Slot>,
     weight: usize,
-    /// Bumped each time pixels come: an image drawn since (stamped with the current one) is
-    /// taken as on screen.
+    /// The images the user asked for: read again without asking, when their pixels are needed
+    /// again and the engine no longer has their bytes.
+    asked: HashSet<String>,
+    /// Bumped as the first image is drawn after pixels came: the window draws every image it
+    /// shows in a frame, so one stamped with an earlier epoch is no longer on screen. However
+    /// many come between two frames, what the last frame drew keeps the current one.
     epoch: u64,
+    /// Pixels came since an image was last drawn.
+    came: bool,
     /// Bumped each time an image is drawn: the least recently drawn let go first.
     clock: u64,
     /// What they may weigh together.
@@ -113,7 +119,9 @@ impl Default for Slots {
         Self {
             by_url: HashMap::new(),
             weight: 0,
+            asked: HashSet::new(),
             epoch: 0,
+            came: false,
             clock: 0,
             bound: DECODED_BYTES,
         }
@@ -194,6 +202,9 @@ impl Slots {
     /// wide it is to be decoded, when those are too few (or none): `view` then waits for them.
     fn pixels(&mut self, url: &str, drawn: u32, view: EntityId) -> (Option<Arc<RenderImage>>, Option<u32>) {
         self.clock += 1;
+        if std::mem::take(&mut self.came) {
+            self.epoch += 1;
+        }
         let stamp = (self.epoch, self.clock, view);
         let Some(Slot::Here(here)) = self.by_url.get_mut(url) else {
             return (None, None);
@@ -225,6 +236,7 @@ impl Slots {
         if !matches!(self.by_url.get(url), Some(Slot::AskFirst)) {
             return false;
         }
+        self.asked.insert(url.to_owned());
         self.by_url
             .insert(url.to_owned(), Slot::Reading(Vec::new(), vec![window]));
         true
@@ -252,7 +264,8 @@ impl Slots {
     }
 
     /// Keeps the pixels decoding `url` gave: the views that waited for them, and what was let
-    /// go to make room (to take off the GPU), its views drawn again in case one still shows it.
+    /// go, replaced or to make room (to take off the GPU), its views drawn again in case one
+    /// still shows it.
     fn settle_pixels(&mut self, url: &str, decoded: Outcome<Arc<RenderImage>>) -> Settled {
         let mut settled = Settled::default();
         let Some(Slot::Here(here)) = self.by_url.get_mut(url) else {
@@ -262,6 +275,7 @@ impl Slots {
         let previous = here.pixels.take();
         if let Some(previous) = &previous {
             self.weight -= weight(&previous.image);
+            wait(&mut settled.views, previous.drawn.2);
             settled.dropped.push(Arc::clone(&previous.image));
         }
         match decoded {
@@ -288,7 +302,7 @@ impl Slots {
                 self.by_url.insert(url.to_owned(), Slot::AskFirst);
             }
         }
-        self.epoch += 1;
+        self.came = true;
         settled
     }
 
@@ -414,10 +428,16 @@ impl AppImages {
         self.slots.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Reads the image at `url` (about `home`, `asked` by the user or not) in the background,
-    /// for its size, then draws again who waited.
-    fn read(self: &Arc<Self>, url: String, home: Option<ItemKey>, asked: bool, cx: &mut App) {
-        let reading = self.engine.image(url.clone(), home, asked);
+    /// The engine's image at `url` (about `home`), asked for by the user if they ever did.
+    fn bytes(&self, url: &str, home: Option<ItemKey>) -> gargouille_engine::Handle<ImageOutcome> {
+        let asked = self.slots().asked.contains(url);
+        self.engine.image(url.to_owned(), home, asked)
+    }
+
+    /// Reads the image at `url` (about `home`) in the background, for its size, then draws again
+    /// who waited.
+    fn read(self: &Arc<Self>, url: String, home: Option<ItemKey>, cx: &mut App) {
+        let reading = self.bytes(&url, home);
         let images = Arc::clone(self);
         #[allow(clippy::disallowed_methods, reason = "one-shot read; it settles its slot either way")]
         cx.spawn(async move |cx| {
@@ -439,7 +459,7 @@ impl AppImages {
     /// Decodes the image at `url`, which was read, off the UI thread, `width` pixels wide, then
     /// draws again who waited. Its bytes are the engine's, kept in memory or on disk.
     fn decode(self: &Arc<Self>, url: String, home: Option<ItemKey>, width: u32, cx: &mut App) {
-        let reading = self.engine.image(url.clone(), home, false);
+        let reading = self.bytes(&url, home);
         let images = Arc::clone(self);
         #[allow(
             clippy::disallowed_methods,
@@ -668,7 +688,7 @@ impl ImageLoader for Loader {
     fn image(&self, url: &SharedUri, window: &mut Window, cx: &mut App) -> ImageLoad {
         let (load, read) = self.images.slots().now(url, window.current_view());
         if read {
-            self.images.read(url.to_string(), self.home.clone(), false, cx);
+            self.images.read(url.to_string(), self.home.clone(), cx);
         }
         load
     }
@@ -692,7 +712,7 @@ impl ImageLoader for Loader {
     fn open(&self, url: &SharedUri, window: &mut Window, cx: &mut App) {
         let asked = self.images.slots().ask(url, window.window_handle());
         if asked {
-            self.images.read(url.to_string(), self.home.clone(), true, cx);
+            self.images.read(url.to_string(), self.home.clone(), cx);
         } else {
             cx.open_url(url);
         }

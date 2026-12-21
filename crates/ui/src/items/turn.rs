@@ -605,7 +605,8 @@ impl Styled for Plan {
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// The agent asks to do something and waits: what it wants to run, and the options it offers
-/// (allow once, always, reject). Nothing runs before a click.
+/// (allow once, always, reject). Nothing runs before a click. Its title and options, which may
+/// hold a whole command, wrap in the card, never cut: the user reads all of what they allow.
 ///
 /// Follows the confirmation of [shadcn-svelte's AI elements](https://www.shadcn-svelte.com/docs/components).
 #[derive(IntoElement)]
@@ -681,19 +682,29 @@ impl RenderOnce for Confirmation {
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap(Space::Sm)
                     .child(
-                        Icon::new(if waiting {
-                            IconName::ShieldQuestionMark
-                        } else {
-                            IconName::ShieldCheck
-                        })
-                        .text_color(if waiting { warning } else { muted }),
+                        // As tall as the title's first line: the icon stays beside it.
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .h(Typography::Md.lines(1))
+                            .child(
+                                Icon::new(if waiting {
+                                    IconName::ShieldQuestionMark
+                                } else {
+                                    IconName::ShieldCheck
+                                })
+                                .text_color(if waiting { warning } else { muted }),
+                            ),
                     )
                     .child(
                         Label::new(self.title)
                             .id((id.clone(), "title"))
+                            .flex_1()
+                            .min_w_0()
                             .font_weight(FontWeight::MEDIUM),
                     ),
             )
@@ -712,6 +723,7 @@ impl RenderOnce for Confirmation {
                                 .map(|(index, (label, kind, handler))| {
                                     Button::new(ElementId::Name(format!("{id}-option-{index}").into()), label)
                                         .size(ControlSize::Sm)
+                                        .wrap_label()
                                         .variant(if kind == PermissionKind::AllowOnce {
                                             ButtonVariant::Primary
                                         } else {

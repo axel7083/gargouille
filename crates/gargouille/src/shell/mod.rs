@@ -1996,7 +1996,13 @@ impl Shell {
             let on_close = cx.listener(move |shell, _: &ClickEvent, window, cx| shell.close_tab(id, window, cx));
             let view = match tab {
                 OpenTab::Item(tab) => {
-                    let name = self.bridge.read(cx).engine().reference(&tab.key);
+                    let engine = self.bridge.read(cx).engine();
+                    let reference: SharedString = engine.reference(&tab.key).into();
+                    // Its session's name once it has one, the item it is about in its tooltip.
+                    let (name, about) = match &tab.conversation {
+                        Some(conversation) => (session_tab_name(engine, &conversation.model, cx), Some(reference)),
+                        None => (reference, None),
+                    };
                     let (item_type, state, source) = self.mark(tab, cx);
                     let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
                     let view = Tab::new(name)
@@ -2005,13 +2011,16 @@ impl Shell {
                             None => ItemIcon::new(item_type, state).into_any_element(),
                         })
                         .on_close(close, on_close);
-                    with_status(view, tab.conversation.as_ref(), cx)
+                    with_status(view, about, tab.conversation.as_ref(), cx)
                 }
                 OpenTab::Session(tab) => {
-                    let name = session_tab_name(self.bridge.read(cx).engine(), &tab.conversation.model, cx);
+                    let engine = self.bridge.read(cx).engine();
+                    let name = session_tab_name(engine, &tab.conversation.model, cx);
+                    // The item it is about, if any, in its tooltip, as in an item's tab.
+                    let about = tab.home.as_ref().map(|(key, _)| engine.reference(key).into());
                     let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
                     let view = Tab::new(name).icon(IconName::Bot).on_close(close, on_close);
-                    with_status(view, Some(&tab.conversation), cx)
+                    with_status(view, about, Some(&tab.conversation), cx)
                 }
                 OpenTab::Draft(_) => {
                     let name = text("session.draft.tab");
@@ -2604,12 +2613,32 @@ impl Render for Shell {
     }
 }
 
-/// `tab`, saying what the agent of its `conversation`, if any, does: as a dot in its close
-/// button's place and in its tooltip. Its tab follows the session's model, so it stays current.
-fn with_status(tab: Tab, conversation: Option<&Conversation>, cx: &App) -> Tab {
-    match conversation.and_then(|conversation| crate::sessions::tab_status(conversation.model.read(cx))) {
-        Some((state, label)) => tab.status(state, label.clone()).tooltip(label),
+/// `tab`, its tooltip saying what it is `about` (an item's reference), then what the agent of its
+/// `conversation`, if any, does, which a dot in its close button's place shows too. Its tab
+/// follows the session's model, so it stays current.
+fn with_status(tab: Tab, about: Option<SharedString>, conversation: Option<&Conversation>, cx: &App) -> Tab {
+    let status = conversation.and_then(|conversation| crate::sessions::tab_status(conversation.model.read(cx)));
+    let tab = match &status {
+        Some((state, label)) => tab.status(*state, label.clone()),
         None => tab,
+    };
+    match tab_tip(about, status.map(|(_, label)| label)) {
+        Some(tip) => tab.tooltip(tip),
+        None => tab,
+    }
+}
+
+/// What a tab's tooltip says: what it is `about` (an item's reference), then what its agent does
+/// (`status`), each if any.
+fn tab_tip(about: Option<SharedString>, status: Option<SharedString>) -> Option<SharedString> {
+    match (about, status) {
+        (Some(about), Some(status)) => Some(
+            rust_i18n::t!("tabs.tip.about", item = about, status = status)
+                .into_owned()
+                .into(),
+        ),
+        (Some(tip), None) | (None, Some(tip)) => Some(tip),
+        (None, None) => None,
     }
 }
 
@@ -2783,4 +2812,23 @@ fn review_tab_name(engine: &gargouille_engine::Engine, key: &ItemKey) -> SharedS
     rust_i18n::t!("review.tab", item = engine.reference(key))
         .into_owned()
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tabs_tooltip_says_its_item_then_what_its_agent_does() {
+        let tip = |about: Option<&str>, status: Option<&str>| {
+            tab_tip(about.map(SharedString::from), status.map(SharedString::from)).map(String::from)
+        };
+        assert_eq!(
+            tip(Some("acme/widget#1"), Some("Working")).as_deref(),
+            Some("acme/widget#1 · Working")
+        );
+        assert_eq!(tip(Some("acme/widget#1"), None).as_deref(), Some("acme/widget#1"));
+        assert_eq!(tip(None, Some("Working")).as_deref(), Some("Working"));
+        assert_eq!(tip(None, None), None);
+    }
 }

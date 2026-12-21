@@ -1938,6 +1938,8 @@ session.state.running:
   en: Running
 session.state.idle:
   en: Idle
+session.state.background:
+  en: In the background
 session.state.cancelled:
   en: Cancelled
 session.state.failed:

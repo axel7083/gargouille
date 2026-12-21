@@ -49,6 +49,9 @@ pub struct SessionRow {
     pub status: SessionStatus,
     /// What the agent is doing, as it last said; `None` until it says (and for a session not open).
     pub state: Option<SessionState>,
+    /// How many pieces of work it runs in the background, as its agent last listed them (ACP
+    /// v2); 0 when nothing runs, when the agent does not tell, and for a session not open.
+    pub background: usize,
     /// The agent's last turn was not seen.
     pub unread: bool,
     /// Marked done.
@@ -60,6 +63,14 @@ pub struct SessionRow {
 }
 
 impl SessionRow {
+    /// Whether its agent works now: its turn runs or waits for the user, or work of it runs in
+    /// the background.
+    #[must_use]
+    pub fn working(&self) -> bool {
+        self.status == SessionStatus::Open
+            && (matches!(self.state, Some(SessionState::Running | SessionState::RequiresAction)) || self.background > 0)
+    }
+
     fn new(
         engine: &Engine,
         summary: &SessionSummary,
@@ -82,12 +93,23 @@ impl SessionRow {
             state: (summary.status == SessionStatus::Open)
                 .then(|| state.cloned())
                 .flatten(),
+            background: background_count(summary),
             unread: summary.unread,
             done: summary.done_at.is_some(),
             created_at: summary.created_at,
             linked: summary.linked.clone(),
         }
     }
+}
+
+/// How many pieces of work session `summary` runs in the background, as its agent last listed
+/// them: 0 for a session not open (no agent runs for it).
+#[must_use]
+pub fn background_count(summary: &SessionSummary) -> usize {
+    if summary.status != SessionStatus::Open {
+        return 0;
+    }
+    summary.background.as_ref().map_or(0, Vec::len)
 }
 
 /// What a session is called: the user's title, the agent's, what it is about (as `engine`'s

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use gargouille_engine::Engine;
 use gargouille_model::ItemKey;
-use gargouille_model::agent::{SessionKey, SessionState, SessionStatus};
+use gargouille_model::agent::{SessionKey, SessionState};
 use gargouille_platform::tray::{TrayEntry, TrayMenu};
 use gpui_kit::{App, SharedString};
 
@@ -78,10 +78,7 @@ pub fn menu(bridge: &Bridge, engine: &Engine, paused: bool, cx: &App) -> (TrayMe
         .read(cx)
         .rows()
         .iter()
-        .filter(|row| {
-            row.status == SessionStatus::Open
-                && matches!(row.state, Some(SessionState::Running | SessionState::RequiresAction))
-        })
+        .filter(|row| row.working())
         .collect();
     let needs_you = needs.len() + bridge.asking();
 

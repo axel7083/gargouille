@@ -5885,6 +5885,26 @@ fn quitting_while_an_agent_works_asks_first(cx: &mut TestAppContext) {
     assert!(!engine_runs(cx), "quit anyway");
 }
 
+#[gpui_kit::test]
+fn quitting_while_an_agent_works_in_the_background_asks_first(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &["--protocol", "2"]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
+    // Its turn ends, a watcher still running.
+    send(cx, window, &workspace, key, "background-tool");
+    tab_says(cx, window, 0, Some("1 in the background"));
+    let background = background(cx);
+    wait_until(cx, window, |_, cx| background.read(cx).working(cx).len() == 1);
+
+    cx.dispatch_action(window, Quit);
+    cx.run_until_parked();
+    let asked = dialog_text(cx, window);
+    assert!(asked.contains("1 agent is working"), "{asked}");
+    assert!(engine_runs(cx), "not before the user says so");
+}
+
 // ----- the tray icon (#100) -----
 
 /// The id of the entry at `path` in `entries`: the submenus' texts (as they start), then its text.

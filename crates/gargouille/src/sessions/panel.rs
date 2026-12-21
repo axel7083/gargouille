@@ -1307,7 +1307,10 @@ impl SessionPanel {
         } else {
             model.state()
         };
-        let background = model.background().map_or(0, <[_]>::len);
+        let background = super::running_in_background(
+            model.background().unwrap_or_default(),
+            model.subagents().unwrap_or_default(),
+        );
         let (state, label) = agent_state(status, state.as_ref(), background, false);
         AgentStatus::new("session-state", state, label)
     }

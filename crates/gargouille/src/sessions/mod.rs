@@ -72,8 +72,8 @@ pub struct OpenSession(pub SessionKey);
 pub struct StartSession;
 
 /// How a session's state shows: what its agent is doing, in a word. Its turn over, work of it
-/// still running in the `background` (how many pieces its agent lists) shows it working, not
-/// idle.
+/// still running in the `background` (how many pieces) shows it working, not idle; a turn that
+/// failed still says so.
 #[must_use]
 pub fn agent_state(
     status: SessionStatus,
@@ -86,7 +86,6 @@ pub fn agent_state(
         (SessionStatus::Detached, _) => (AgentState::Done, "session.state.detached"),
         (SessionStatus::Open, Some(SessionState::RequiresAction)) => (AgentState::NeedsYou, "session.state.needs_you"),
         (SessionStatus::Open, Some(SessionState::Running)) => (AgentState::Working, "session.state.running"),
-        (SessionStatus::Open, _) if background > 0 => (AgentState::Working, "session.state.background"),
         (SessionStatus::Open, Some(SessionState::Idle { error: Some(_), .. })) => {
             (AgentState::Failed, "session.state.failed")
         }
@@ -100,6 +99,12 @@ pub fn agent_state(
             StopReason::Other => (AgentState::Done, "session.state.stopped"),
         },
         (SessionStatus::Open, Some(SessionState::Unknown) | None) => (AgentState::Done, "session.state.idle"),
+    };
+    // Its turn over without a failure, work of it still running.
+    let (state, key) = if status == SessionStatus::Open && state == AgentState::Done && background > 0 {
+        (AgentState::Working, "session.state.background")
+    } else {
+        (state, key)
     };
     let label = text(key);
     if unread && state != AgentState::Working && state != AgentState::NeedsYou {
@@ -123,6 +128,28 @@ pub fn tab_status(session: &SessionModel) -> Option<(AgentState, SharedString)> 
         session.background().unwrap_or_default(),
         session.subagents().unwrap_or_default(),
     )
+}
+
+/// How much of a session runs in the background: what its agent lists (`background`), and its
+/// `subagents` running (open, an agent running for them) that the list does not name.
+#[must_use]
+pub fn running_in_background(
+    background: &[BackgroundWork],
+    subagents: &[gargouille_model::agent::SessionSummary],
+) -> usize {
+    let unlisted = subagents
+        .iter()
+        .filter(|subagent| {
+            subagent.status == SessionStatus::Open
+                && subagent
+                    .subagent
+                    .as_ref()
+                    .and_then(|subagent| subagent.state.as_ref())
+                    .is_some_and(|state| matches!(state, SubagentState::Running))
+                && !background.contains(&BackgroundWork::Subagent(subagent.agent_session.clone()))
+        })
+        .count();
+    background.len() + unlisted
 }
 
 /// What a tab says of the agent of a session (`status`, `None` until read; its `state`; whether
@@ -160,10 +187,7 @@ fn tab_said(
     if asks {
         return Some((AgentState::NeedsYou, text("session.tab.needs_you")));
     }
-    let unlisted = subagent_in(|state| matches!(state, SubagentState::Running))
-        .filter(|subagent| !background.contains(&BackgroundWork::Subagent(subagent.agent_session.clone())))
-        .count();
-    let count = background.len() + unlisted;
+    let count = running_in_background(background, subagents);
     let turn = matches!(state, Some(SessionState::Running));
     let label = match (turn, count) {
         (true, 0) => text("session.tab.working"),
@@ -624,13 +648,30 @@ impl SessionsView {
     }
 }
 
+/// Whether its last turn failed (an error, or stopped short): what [`agent_state`] says failed.
+fn turn_failed(state: Option<&SessionState>) -> bool {
+    matches!(
+        state,
+        Some(
+            SessionState::Idle { error: Some(_), .. }
+                | SessionState::Idle {
+                    stop_reason: StopReason::MaxTokens
+                        | StopReason::MaxTurnRequests
+                        | StopReason::Refusal
+                        | StopReason::Error,
+                    ..
+                }
+        )
+    )
+}
+
 /// How urgent a session's state is in the Agents list: Needs you, then Running (its turn, or
-/// work in the `background`), then Idle/other.
+/// work in the `background` after a turn that did not fail), then Idle/other.
 fn state_priority(status: SessionStatus, state: Option<&SessionState>, background: usize) -> u8 {
     match (status, state) {
         (SessionStatus::Open, Some(SessionState::RequiresAction)) => 0,
         (SessionStatus::Open, Some(SessionState::Running)) => 1,
-        (SessionStatus::Open, _) if background > 0 => 1,
+        (SessionStatus::Open, state) if background > 0 && !turn_failed(state) => 1,
         _ => 2,
     }
 }
@@ -931,9 +972,80 @@ mod tests {
             said(Open, Some(SessionState::RequiresAction), 1),
             (AgentState::NeedsYou, "Needs you".to_owned()),
         );
+        // A turn that failed still says so, whatever runs on.
+        let failed = SessionState::Idle {
+            stop_reason: StopReason::Error,
+            error: Some(gargouille_model::agent::TurnError {
+                code: -1,
+                message: "boom".into(),
+            }),
+        };
+        assert_eq!(
+            said(Open, Some(failed), 1),
+            (AgentState::Failed, "Failed, new".to_owned())
+        );
+        let refused = SessionState::Idle {
+            stop_reason: StopReason::Refusal,
+            error: None,
+        };
+        assert_eq!(said(Open, Some(refused), 1).0, AgentState::Failed);
+        let cancelled = SessionState::Idle {
+            stop_reason: StopReason::Cancelled,
+            error: None,
+        };
+        assert_eq!(said(Open, Some(cancelled), 1), background, "cancelled, work runs on");
         for status in [Detached, Closed] {
             assert_eq!(said(status, None, 1).0, AgentState::Done, "no agent runs for it");
         }
+    }
+
+    #[test]
+    fn what_runs_in_the_background_counts_its_sub_agents_running_once() {
+        use SessionStatus::{Detached, Open};
+        let listed = [
+            BackgroundWork::Terminal("t".into()),
+            BackgroundWork::Subagent(gargouille_model::agent::SessionId("a".into())),
+        ];
+        let subagents = [
+            subagent("a", Open, SubagentState::Running),
+            subagent("b", Open, SubagentState::Running),
+            subagent("c", Open, SubagentState::Idle { stop_reason: None }),
+            subagent("d", Detached, SubagentState::Running),
+        ];
+        assert_eq!(
+            running_in_background(&listed, &subagents),
+            3,
+            "the list, and b not listed"
+        );
+        assert_eq!(running_in_background(&[], &subagents[1..2]), 1, "a sub-agent alone");
+        assert_eq!(running_in_background(&[], &[]), 0);
+    }
+
+    #[test]
+    fn a_row_works_while_its_turn_runs_or_waits_or_work_runs_in_the_background() {
+        use SessionStatus::{Detached, Open};
+        let idle = SessionState::Idle {
+            stop_reason: StopReason::EndTurn,
+            error: None,
+        };
+        assert!(row(1, Open, Some(SessionState::Running), 0, false).working());
+        assert!(row(1, Open, Some(SessionState::RequiresAction), 0, false).working());
+        assert!(!row(1, Open, Some(idle.clone()), 0, false).working());
+        assert!(
+            SessionRow {
+                background: 1,
+                ..row(1, Open, Some(idle), 0, false)
+            }
+            .working()
+        );
+        assert!(
+            !SessionRow {
+                background: 1,
+                ..row(1, Detached, None, 0, false)
+            }
+            .working(),
+            "no agent runs for it"
+        );
     }
 
     #[test]
@@ -959,11 +1071,16 @@ mod tests {
             row(5, Open, Some(SessionState::RequiresAction), 250, false),
             row(6, Detached, None, 400, false),
             row(7, Closed, None, 350, false),
-            row(8, Open, Some(failed), 250, false),
+            row(8, Open, Some(failed.clone()), 250, false),
             // Its turn over, work of it still runs: with the running ones.
             SessionRow {
                 background: 2,
                 ..row(12, Open, Some(idle.clone()), 50, false)
+            },
+            // Its turn failed: with the others, whatever runs on.
+            SessionRow {
+                background: 1,
+                ..row(14, Open, Some(failed.clone()), 600, false)
             },
             // Not open: its last list counts for nothing.
             SessionRow {
@@ -985,7 +1102,7 @@ mod tests {
                 // Needs you (newest created first)
                 5, 4, // Running (newest created first)
                 3, 2, 12, // Idle/other (newest created first)
-                13, 6, 7, 8, 1,
+                14, 13, 6, 7, 8, 1,
             ]
         );
         assert_eq!(

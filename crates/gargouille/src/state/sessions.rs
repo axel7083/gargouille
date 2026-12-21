@@ -63,6 +63,14 @@ pub struct SessionRow {
 }
 
 impl SessionRow {
+    /// Whether its agent works now: its turn runs or waits for the user, or work of it runs in
+    /// the background.
+    #[must_use]
+    pub fn working(&self) -> bool {
+        self.status == SessionStatus::Open
+            && (matches!(self.state, Some(SessionState::Running | SessionState::RequiresAction)) || self.background > 0)
+    }
+
     fn new(
         engine: &Engine,
         summary: &SessionSummary,

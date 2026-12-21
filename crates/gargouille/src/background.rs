@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gargouille_engine::{Engine, Origin};
-use gargouille_model::agent::{SessionKey, SessionState, SessionStatus};
+use gargouille_model::agent::SessionKey;
 use gargouille_model::{Care, ItemKey};
 use gargouille_platform::desktop::Asked;
 use gargouille_platform::instance::Instance;
@@ -715,10 +715,7 @@ impl Background {
             .read(cx)
             .rows()
             .iter()
-            .filter(|row| {
-                row.status == SessionStatus::Open
-                    && matches!(row.state, Some(SessionState::Running | SessionState::RequiresAction))
-            })
+            .filter(|row| row.working())
             .map(|row| row.title.clone())
             .collect()
     }

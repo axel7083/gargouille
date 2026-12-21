@@ -51,6 +51,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: text_links,
         },
         Story {
+            component: "TextLink",
+            name: "text-link-cut-focused",
+            size: size(rems(24.), rems(9.)),
+            render: text_link_cut_focused,
+        },
+        Story {
             component: "ItemHeader",
             name: "item-headers",
             size: size(rems(32.), rems(22.)),
@@ -61,6 +67,18 @@ pub(super) fn stories() -> Vec<Story> {
             name: "item-header-state-tooltip",
             size: size(rems(32.), rems(22.)),
             render: item_headers,
+        },
+        Story {
+            component: "ItemHeader",
+            name: "item-header-long-reference",
+            size: size(rems(30.), rems(15.)),
+            render: item_header_long_reference,
+        },
+        Story {
+            component: "ItemHeader",
+            name: "item-header-long-reference-tooltip",
+            size: size(rems(30.), rems(15.)),
+            render: item_header_long_reference,
         },
         Story {
             component: "ItemHeader",
@@ -109,6 +127,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "reviewers",
             size: size(rems(32.), rems(12.)),
             render: reviewers,
+        },
+        Story {
+            component: "Reviewer",
+            name: "reviewer-long-name",
+            size: size(rems(24.), rems(4.)),
+            render: reviewer_long_name,
         },
         Story {
             component: "Collapsible",
@@ -332,6 +356,38 @@ fn text_links(_: &mut Window, _: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// A link that gives way to the tool after it ([`TextLink::cut`]), focused from the keyboard: its
+/// ring shows whole around it, short or cut, and cut, its tooltip says it whole.
+fn text_link_cut_focused(_: &mut Window, _: &mut App) -> AnyElement {
+    let row = |[id, open]: [&'static str; 2], reference: &'static str| {
+        div()
+            .w(Width::Side)
+            .flex()
+            .items_center()
+            .gap(Space::Sm)
+            .child(
+                TextLink::new(id, reference)
+                    .cut(crate::Cut::Middle)
+                    .on_click(|_, _, _| {})
+                    .show_focus(true),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .child(tool(open, IconName::ExternalLink, "Open in browser")),
+            )
+    };
+    column()
+        .gap(Space::Lg)
+        .child(row(["tl-short", "tl-short-open"], "acme/infra!88"))
+        .child(row(
+            ["tl-long", "tl-long-open"],
+            "podman-desktop/extension-kubernetes-dashboard#1633",
+        ))
+        .into_any_element()
+}
+
 /// A label colour, as a forge sends it (a value of the data, not of the theme).
 pub(super) fn forge_color(hue: f32) -> Hsla {
     Hsla {
@@ -340,6 +396,38 @@ pub(super) fn forge_color(hue: f32) -> Hsla {
         l: 0.5,
         a: 1.,
     }
+}
+
+/// A reference longer than its line, as wide as the margin then as a side panel: it gives way,
+/// cut in its middle so its owner and number show, and its tools keep their room. A real public
+/// pull request of podman-desktop; `item-header-long-reference-tooltip` rests the pointer on the
+/// reference, which shows whole.
+fn item_header_long_reference(_: &mut Window, _: &mut App) -> AnyElement {
+    let header = |[id, open, more]: [&'static str; 3]| {
+        ItemHeader::new(
+            id,
+            ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB),
+            "podman-desktop/extension-kubernetes-dashboard#1633",
+            "chore(deps): bump cronstrue from 3.3.0 to 3.4.0",
+        )
+        .on_reference(|_, _, _| {})
+        .context_menu(item_menu)
+        .tool(tool(open, IconName::ExternalLink, "Open in browser"))
+        .tool(DropdownMenu::new(tool(more, IconName::Ellipsis, "More"), item_menu))
+    };
+    column()
+        .gap(Space::Xl)
+        .child(
+            div()
+                .w(Width::Margin)
+                .child(header(["long-margin", "long-margin-open", "long-margin-more"])),
+        )
+        .child(
+            div()
+                .w(Width::Side)
+                .child(header(["long-side", "long-side-open", "long-side-more"])),
+        )
+        .into_any_element()
 }
 
 /// Who opened it, by their small avatar at the start of the byline: real public pull requests
@@ -660,6 +748,20 @@ pub(super) fn reviewer(id: &'static str, name: &'static str, state: ReviewState,
     Reviewer::new(id, name, state, label)
         .on_click(|_, _, _| {})
         .context_menu(person_menu)
+}
+
+/// A reviewer named as GitLab names a project's bot, as narrow as a side panel: the name gives
+/// way, cut at its end, and where they stand keeps its room.
+fn reviewer_long_name(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .w(Width::Side)
+        .child(ItemGroup::new("long-reviewers", "Reviewers").item(reviewer(
+            "rev-bot",
+            "group_191354_bot_7efa53e22c1fdd8684781a8522a1658d",
+            ReviewState::Approved,
+            "approved",
+        )))
+        .into_any_element()
 }
 
 fn reviewers(_: &mut Window, _: &mut App) -> AnyElement {

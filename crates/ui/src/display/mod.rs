@@ -27,6 +27,7 @@ pub use avatar::{Avatar, AvatarGroup};
 pub use badge::Badge;
 pub use change_counts::ChangeCounts;
 pub use cut::Cut;
+pub(crate) use cut::CutText;
 pub use description_list::DescriptionList;
 pub(crate) use diff::parse as parse_patch;
 pub use diff::{Change, Diff, DiffStat, change, line_changes, patch_rows, unified_patch};

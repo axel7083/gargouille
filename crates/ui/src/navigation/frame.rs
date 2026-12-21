@@ -8,7 +8,7 @@ use gpui_kit::{
 
 use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{ControlSize, Space, Width};
-use crate::{Island, Label, PanelHeader, Separator, StatusBar, TabBar, TitleBar};
+use crate::{Cut, Island, Label, PanelHeader, Separator, StatusBar, TabBar, TitleBar};
 
 /// The width of the side panel, one for the whole app, so switching places moves nothing:
 /// dragging its edge resizes it. Save it with the app's settings and set it back at start.
@@ -532,37 +532,60 @@ impl DocumentHead {
 }
 
 impl RenderOnce for DocumentHead {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
         let id = self.id.clone();
         // Only when it holds something; then as tall as a small control whatever it holds: a
         // tab's actions or state, once there, move nothing under the head.
         let empty = self.parts.is_empty() && self.status.is_none() && self.trailing.is_empty();
-        let context =
-            (!empty).then(|| {
+        // The parts give way to the state and the actions, which keep their room (#883): each
+        // is cut in its middle (a repository, a branch, a folder), whole in its name and, under
+        // the pointer, its tooltip.
+        let parts: Vec<_> = std::mem::take(&mut self.parts)
+            .into_iter()
+            .enumerate()
+            .map(|(index, (mark, text))| {
+                let part = ElementId::Name(format!("{id}-part-{index}").into());
+                let label = crate::display::CutText::new((part.clone(), "text"), text.clone())
+                    .cut(Cut::Middle)
+                    .label(|id| Label::secondary(text.clone()).id(id), window, cx);
                 div()
-                    .id((id.clone(), "row"))
+                    .id(part)
                     .test_support()
-                    .px(Space::Lg)
-                    .py(Space::Sm)
-                    .child(
-                        div()
-                            .h(ControlSize::Sm.height())
-                            .flex()
-                            .items_center()
-                            .gap(Space::Lg)
-                            .children(self.parts.into_iter().enumerate().map(|(index, (mark, text))| {
-                                div().flex().items_center().gap(Space::Xs).child(mark).child(
-                                    Label::secondary(text).id(ElementId::Name(format!("{id}-part-{index}").into())),
-                                )
-                            }))
-                            .child(div().flex_1())
-                            .children(self.status)
-                            .children(self.trailing),
-                    )
-                    .into_any_element()
-            });
+                    .role(Role::Label)
+                    .aria_label(text)
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(Space::Xs)
+                    .child(div().flex_shrink_0().flex().child(mark))
+                    .child(label)
+            })
+            .collect();
+        let context = (!empty).then(|| {
+            div()
+                .id((id.clone(), "row"))
+                .test_support()
+                .px(Space::Lg)
+                .py(Space::Sm)
+                .child(
+                    div()
+                        .h(ControlSize::Sm.height())
+                        .flex()
+                        .items_center()
+                        .gap(Space::Lg)
+                        .children(parts)
+                        .child(div().flex_1())
+                        .children(self.status.map(|status| div().flex_shrink_0().child(status)))
+                        .children(
+                            self.trailing
+                                .into_iter()
+                                .map(|trailing| div().flex_shrink_0().child(trailing)),
+                        ),
+                )
+                .into_any_element()
+        });
         (div()
             .id(self.id)
             .test_support()

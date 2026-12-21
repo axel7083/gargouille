@@ -120,6 +120,12 @@ fn item_stories() -> Vec<Story> {
             render: comment_folded,
         },
         Story {
+            component: "Comment",
+            name: "comment-long-author",
+            size: size(rems(24.), rems(9.)),
+            render: comment_long_author,
+        },
+        Story {
             component: "TimelineEvent",
             name: "timeline-events",
             size: size(rems(36.), rems(6.)),
@@ -544,6 +550,37 @@ fn comment(_: &mut Window, _: &mut App) -> AnyElement {
         .body(Label::new(
             "Looks good to me. The cache is invalidated on every sync round, so nothing stale shows.",
         ))
+        .into_any_element()
+}
+
+/// A bot's comment named as GitLab names a project's bot, open (hovered, its reply showing) then
+/// folded, as narrow as a side panel: the name gives way, cut at its end, and its role, time,
+/// reply and fold keep their room.
+fn comment_long_author(_: &mut Window, _: &mut App) -> AnyElement {
+    const BOT: &str = "group_191354_bot_7efa53e22c1fdd8684781a8522a1658d";
+    const BODY: &str = "Integration test for pr group passed.";
+    let bot = |id: &'static str, folded: bool| {
+        Comment::new(id, BOT)
+            .role("Bot")
+            .size(ControlSize::Sm)
+            .time(RelativeTime::new(format!("{id}-time"), "5d", "10 December 2026, 09:12"))
+            .excerpt(BODY)
+            .body(Label::new(BODY))
+            .action(
+                Button::icon(format!("{id}-reply"), IconName::Reply, "Reply")
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm),
+            )
+            .folded(folded)
+            .on_fold("Show the bot's comment", "Fold the bot's comment", |_, _, _| {})
+    };
+    div()
+        .w(Width::Side)
+        .flex()
+        .flex_col()
+        .gap(Space::Md)
+        .child(bot("long-open", false))
+        .child(bot("long-folded", true))
         .into_any_element()
 }
 

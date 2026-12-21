@@ -110,6 +110,12 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             component: "DocumentHead",
+            name: "document-head-long-parts",
+            size: size(rems(52.), rems(7.)),
+            render: document_head_long_parts,
+        },
+        Story {
+            component: "DocumentHead",
             name: "document-head-heights",
             size: size(rems(90.), rems(7.)),
             render: document_head_heights,
@@ -167,6 +173,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "panel-header-status",
             size: size(rems(30.), rems(7.)),
             render: panel_header_status,
+        },
+        Story {
+            component: "PanelHeader",
+            name: "panel-header-long-title",
+            size: size(rems(24.), rems(4.)),
+            render: panel_header_long_title,
         },
         // The pointer resting on the collapse button: its tooltip says its keys.
         Story {
@@ -800,6 +812,27 @@ fn panel_headers(_: &mut Window, _: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// A panel titled longer than its width (a view named after a repository): the title gives way,
+/// cut at its end, and its count and actions keep their room.
+fn panel_header_long_title(_: &mut Window, _: &mut App) -> AnyElement {
+    Island::new("long-title", "Hovered")
+        .child(
+            PanelHeader::new(
+                "long-title-header",
+                "Review requests on podman-desktop/extension-kubernetes-dashboard",
+            )
+            .count(12)
+            .action(
+                Button::icon("long-title-search", IconName::Search, "Search")
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm),
+            )
+            .on_collapse("Hide the view", |_, _, _| {})
+            .show_actions(true),
+        )
+        .into_any_element()
+}
+
 /// Briefs being written: the spinner after the count shows at rest, when the actions do not.
 fn panel_header_status(_: &mut Window, _: &mut App) -> AnyElement {
     let header = |id: &'static str, show: bool| {
@@ -1076,6 +1109,58 @@ fn document_head(_: &mut Window, _: &mut App) -> AnyElement {
                     gpui_kit::component::Icon::new(IconName::GitBranch),
                     "update-1.3.x-files → 1.3.x",
                 ),
+        )
+        .into_any_element()
+}
+
+/// A session's head in a narrow centre: its agent, a repository and a branch with long names
+/// give way to its state and its actions, which keep their room, each part cut in its middle.
+fn document_head_long_parts(_: &mut Window, _: &mut App) -> AnyElement {
+    let tabs = TabBar::new("long-head-tabs", "Open items").selected(0).tab(
+        Tab::new("Update the Kubernetes client")
+            .icon(IconName::Bot)
+            .on_close("Close Update the Kubernetes client", |_, _, _| {}),
+    );
+    let view = |id: &'static str, icon: IconName, label: &'static str, selected: bool| {
+        Button::new(id, label)
+            .leading_icon(icon)
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .selected(selected)
+    };
+    let action = |id: &'static str, icon, label: &'static str| {
+        Button::icon(id, icon, label)
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+    };
+    Island::new("long-head-island", "Open")
+        .size_full()
+        .child(
+            DocumentHead::new("long-head", tabs)
+                .part(gpui_kit::component::Icon::new(IconName::Bot), "Claude Code")
+                .part(
+                    gpui_kit::component::Icon::new(IconName::FolderGit2),
+                    "podman-desktop/extension-kubernetes-dashboard",
+                )
+                .part(
+                    gpui_kit::component::Icon::new(IconName::GitBranch),
+                    "renovate/major-kubernetes-client-node-dependencies",
+                )
+                .status(crate::AgentStatus::new(
+                    "long-head-state",
+                    crate::AgentState::Idle,
+                    "Idle",
+                ))
+                .trailing(view(
+                    "long-head-conversation",
+                    IconName::MessageCircle,
+                    "Conversation",
+                    true,
+                ))
+                .trailing(view("long-head-changes", IconName::FileDiff, "Changes", false))
+                .trailing(action("long-head-push", IconName::ArrowUp, "Push"))
+                .trailing(action("long-head-rename", IconName::FilePen, "Rename"))
+                .trailing(action("long-head-done", IconName::Check, "Mark as done")),
         )
         .into_any_element()
 }

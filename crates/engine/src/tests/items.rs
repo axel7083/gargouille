@@ -78,10 +78,12 @@ fn a_turn_end_reads_each_stored_linked_item_again_with_its_validator_without_wai
         [(2, None), (1, None)],
         "each stored one once, newest first"
     );
-    let published = std::iter::from_fn(|| changes.try_recv().ok())
-        .flat_map(|commit| commit.changes)
-        .any(|change| change.entity == Changed::Item && change.key == key(1).to_string());
-    assert!(published, "the merged one is published");
+    // The store holds the new state before its change is told: wait for the telling.
+    eventually(|| {
+        std::iter::from_fn(|| changes.try_recv().ok())
+            .flat_map(|commit| commit.changes)
+            .any(|change| change.entity == Changed::Item && change.key == key(1).to_string())
+    });
 
     // The next turn's reads are conditional on what the previous one gave.
     block_on(engine.prompt_text(session, "hello".into())).unwrap();

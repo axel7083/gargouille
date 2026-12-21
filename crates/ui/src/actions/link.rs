@@ -67,6 +67,8 @@ pub struct TextLink {
     label: Option<SharedString>,
     step: Typography,
     mono: bool,
+    cut: Option<crate::Cut>,
+    show_focus: bool,
     on_click: Option<ClickHandler>,
     menu: Option<MenuBuilder>,
 }
@@ -81,9 +83,27 @@ impl TextLink {
             label: None,
             step: Typography::Sm,
             mono: false,
+            cut: None,
+            show_focus: false,
             on_click: None,
             menu: None,
         }
+    }
+
+    /// Gives way to what follows it on its line (a header's tools): once the line is too narrow
+    /// for it, its text is cut where `cut` says, whole in a tooltip (`{id}-tip`) under the
+    /// pointer and while the keyboard is on it, Escape hiding it. Without it, it keeps its width.
+    #[must_use]
+    pub fn cut(mut self, cut: crate::Cut) -> Self {
+        self.cut = Some(cut);
+        self
+    }
+
+    /// Shows it as the keyboard's focus does, its ring and, cut, its tooltip: for a story.
+    #[must_use]
+    pub fn show_focus(mut self, show: bool) -> Self {
+        self.show_focus = show;
+        self
     }
 
     /// The step of the text around it: [`Typography::Sm`] unless set.
@@ -131,7 +151,19 @@ impl RenderOnce for TextLink {
         let foreground = cx.theme().foreground;
         let on_click = self.on_click;
         let stop = on_click.as_ref().map(|_| keyboard::tab_stop(&self.id, window, cx));
-        let ring = stop.as_ref().is_some_and(|(_, ring)| *ring);
+        let ring = self.show_focus || stop.as_ref().is_some_and(|(_, ring)| *ring);
+        // Cut, its tooltip shows to the keyboard on it, until Escape, which the link holds.
+        let escape = self.cut.map(|_| {
+            let escape = window
+                .use_keyed_state((self.id.clone(), "escape"), cx, |_, _| {
+                    crate::overlays::Escape::default()
+                })
+                .read(cx)
+                .clone();
+            escape.frame();
+            escape
+        });
+        let keys = escape.clone();
         let link = div()
             .id(self.id.clone())
             .test_support()
@@ -148,6 +180,9 @@ impl RenderOnce for TextLink {
                 link.cursor_pointer().hover(|link| link.underline()).track_focus(&focus)
             })
             .when(ring, |link| link.underline().focus_ring_style(window, cx))
+            .when_some(keys, |link, keys| {
+                link.on_key_down(move |event, window, cx| keys.on_key(event, window, cx))
+            })
             .when_some(on_click, |link, handler| {
                 link.on_click(move |event, window, cx| {
                     // Space is left to scroll.
@@ -156,13 +191,39 @@ impl RenderOnce for TextLink {
                     }
                 })
             })
-            .child(self.text)
+            // Cut, its text is clipped inside it, not around it: its focus ring, drawn outside
+            // it, shows whole.
+            .map(|link| match self.cut {
+                Some(cut) => link.child(cut.apply(div()).child(self.text.clone())),
+                None => link.child(self.text.clone()),
+            })
             .refine_style(&style);
-        match self.menu {
-            Some(menu) => crate::ContextMenu::new((self.id, "menu"), name, link, move |window, cx| menu(window, cx))
-                .into_any_element(),
+        let link = match self.menu {
+            Some(menu) => crate::ContextMenu::new((self.id.clone(), "menu"), name, link, move |window, cx| {
+                menu(window, cx)
+            })
+            .into_any_element(),
             None => link.into_any_element(),
-        }
+        };
+        let (Some(cut), Some(escape)) = (self.cut, escape) else {
+            return link;
+        };
+        let (id, text, typography, mono) = (self.id, self.text, self.step, self.mono);
+        crate::display::CutText::new(id.clone(), text.clone())
+            .cut(cut)
+            .clips_inside()
+            .keyboard(ring, escape)
+            .wrap(
+                link,
+                move |_, _| {
+                    TextLink::new((id, "natural"), text)
+                        .typography(typography)
+                        .mono(mono)
+                        .into_any_element()
+                },
+                window,
+                cx,
+            )
     }
 }
 

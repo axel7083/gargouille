@@ -147,6 +147,22 @@ const POINTERS: &[(&str, Pointer)] = &[
         },
     ),
     (
+        "item-header-long-reference-tooltip",
+        Pointer {
+            id: "long-margin",
+            parts: &["reference"],
+            rest: Rest::PastTooltipDelay,
+        },
+    ),
+    (
+        "comment-long-author",
+        Pointer {
+            id: "long-open",
+            parts: &[],
+            rest: Rest::Hover,
+        },
+    ),
+    (
         "linked-items-long",
         Pointer {
             id: "long-1633",

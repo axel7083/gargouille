@@ -543,7 +543,7 @@ pub fn close_sheet(window: &mut Window, cx: &mut App) {
 /// gpui's Enter on the focused control
 /// ([#788](https://github.com/axel7083/gargouille/issues/788)). Handling `Confirm` on the
 /// control itself, deeper on the focus path than the dialog, wins. Space still reaches its click.
-fn enter_presses<E: InteractiveElement>(element: E, press: ConfirmHandler) -> E {
+pub(super) fn enter_presses<E: InteractiveElement>(element: E, press: ConfirmHandler) -> E {
     element.on_action(move |_: &Confirm, window, cx| press(window, cx))
 }
 

@@ -595,8 +595,12 @@ impl Background {
                     .background_executor()
                     .spawn(async move { asked.take_request() })
                     .await;
-                if asked && this.update(cx, |_, cx| Self::open_window(cx)).is_err() {
+                if this.upgrade().is_none() {
                     return;
+                }
+                // Not in an update of this entity: opening the window reads it.
+                if asked {
+                    cx.update(Self::open_window);
                 }
             }
         }));

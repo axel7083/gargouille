@@ -251,6 +251,20 @@ fn main_window_least_size(appearance: &app_settings::Appearance) -> gpui_kit::Si
     gpui_kit::size(shell::page_least_width(rem), Width::Dialog.rems().to_pixels(rem))
 }
 
+/// The options a main window opens with, at the text size of `appearance`.
+///
+/// The title bar is the app's on every platform (it holds the palette): over the system's on
+/// macOS and Windows, the window's decorations asked for on Linux, under the system's where the
+/// desktop keeps them. On Linux the app id names the window to the desktop, which finds its
+/// `.desktop` file by it (its dock icon, its pin): gpui's app identity does not set it there.
+fn main_window_options(appearance: &app_settings::Appearance) -> WindowOptions {
+    WindowOptions {
+        window_min_size: Some(main_window_least_size(appearance)),
+        app_id: Some(AppIdentity::GARGOUILLE.id.to_owned()),
+        ..TitleBar::window_options(text("app.name"))
+    }
+}
+
 /// Opens a main window on what runs: [`Background::show_window`] opens it once.
 fn open_workspace_window(
     setup: Arc<Setup>,
@@ -259,14 +273,7 @@ fn open_workspace_window(
     // Every window looks as `settings.toml` says from its first frame, and is no smaller than its
     // text size needs.
     let shared = SharedSettings::install(setup.settings.clone(), cx);
-    let least = main_window_least_size(&shared.read(cx).settings().appearance);
-    // The title bar is the app's on every platform (it holds the palette): over the system's on
-    // macOS and Windows, the window's decorations asked for on Linux, under the system's where
-    // the desktop keeps them.
-    let options = WindowOptions {
-        window_min_size: Some(least),
-        ..TitleBar::window_options(text("app.name"))
-    };
+    let options = main_window_options(&shared.read(cx).settings().appearance);
     gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| {
             let ui_state = UiStateFile::load(setup.ui_state.clone());
@@ -779,5 +786,13 @@ mod tests {
             "{large:?} at 18, {default:?} at 14"
         );
         assert!((f32::from(large.height) - f32::from(default.height) * scale).abs() < 0.5);
+    }
+
+    #[test]
+    fn the_main_window_names_its_desktop_file() {
+        let appearance = Appearance::default();
+        let options = main_window_options(&appearance);
+        assert_eq!(options.app_id.as_deref(), Some("dev.gargouille.Gargouille"));
+        assert_eq!(options.window_min_size, Some(main_window_least_size(&appearance)));
     }
 }

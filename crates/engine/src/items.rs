@@ -5,8 +5,8 @@
 //! Each read gives the source the validator the previous one stored ([`Connector::item`]): an
 //! unchanged item costs one conditional request (none of GitHub's quota) and writes only when it
 //! was confirmed. A changed one is stored and published; its details, read at its previous update
-//! time, are stale from then on. Only stored items are read, each once, the newest first, [`MAX`]
-//! at most of each connection read; one connection's one after another (the connections at the
+//! time, are stale from then on. Only stored items are read, each once, the one asked first (a
+//! session's own item) then the newest, [`MAX`] at most of each connection read; one connection's one after another (the connections at the
 //! same time). A connection whose quota is spent or low is left alone, as the background details
 //! reads leave it ([`details::may_read`]); one that runs out of quota pauses them both, and one
 //! that cannot be reached or refuses the token ends its batch.
@@ -32,20 +32,23 @@ pub(crate) const MAX: usize = details::MAX_PER_ROUND;
 pub(crate) fn turn_ended(shared: &Arc<Shared>, key: SessionKey) {
     let shared = Arc::clone(shared);
     tokio::spawn(async move {
-        let items = match shared.store(move |store| store.read(|r| session_items(r, key))).await {
+        let (about, linked) = match shared.store(move |store| store.read(|r| session_items(r, key))).await {
             Ok(items) => items,
             Err(error) => {
                 tracing::warn!("cannot list a session's items: {error}");
                 return;
             }
         };
-        refresh(&shared, items).await;
+        refresh(&shared, about, linked).await;
     });
 }
 
 /// The items of session `key`: the one it is about (kept in the session, not among its links),
-/// then those linked to it.
-fn session_items(r: &gargouille_store::Reader<'_>, key: SessionKey) -> gargouille_store::Result<Vec<ItemKey>> {
+/// and those linked to it.
+fn session_items(
+    r: &gargouille_store::Reader<'_>,
+    key: SessionKey,
+) -> gargouille_store::Result<(Option<ItemKey>, Vec<ItemKey>)> {
     let about = r
         .session(key)?
         .and_then(|session| session.about)
@@ -55,16 +58,21 @@ fn session_items(r: &gargouille_store::Reader<'_>, key: SessionKey) -> gargouill
         .into_iter()
         .filter(|link| link.state == LinkState::Linked)
         .map(|link| link.item);
-    Ok(about.into_iter().chain(linked).collect())
+    Ok((about, linked.collect()))
 }
 
-/// Reads `keys` again from their sources, conditionally: see the module's documentation.
-pub(crate) async fn refresh(shared: &Shared, keys: Vec<ItemKey>) {
-    if keys.is_empty() || crate::ready(shared).await.is_err() {
+/// Reads `first` and `keys` again from their sources, conditionally: see the module's
+/// documentation. `first` is read before the others, whatever its update time: the cap on each
+/// connection never leaves it out.
+pub(crate) async fn refresh(shared: &Shared, first: Option<ItemKey>, keys: Vec<ItemKey>) {
+    if (first.is_none() && keys.is_empty()) || crate::ready(shared).await.is_err() {
         return;
     }
     let now = Instant::now();
-    let stored = match shared.store(move |store| store.read(|r| stored(r, keys))).await {
+    let stored = match shared
+        .store(move |store| store.read(|r| stored(r, first.as_ref(), keys)))
+        .await
+    {
         Ok(stored) => stored,
         Err(error) => {
             tracing::warn!("cannot read the items to read again: {error}");
@@ -107,11 +115,16 @@ pub(crate) async fn refresh(shared: &Shared, keys: Vec<ItemKey>) {
     .await;
 }
 
-/// The stored ones of `keys`, each once with its validator, the newest first.
-fn stored(r: &gargouille_store::Reader<'_>, keys: Vec<ItemKey>) -> gargouille_store::Result<Vec<ToRead>> {
+/// The stored ones of `first` and `keys`, each once with its validator: `first`, then the others
+/// newest first.
+fn stored(
+    r: &gargouille_store::Reader<'_>,
+    first: Option<&ItemKey>,
+    keys: Vec<ItemKey>,
+) -> gargouille_store::Result<Vec<ToRead>> {
     let mut seen = HashSet::new();
     let mut stored = Vec::new();
-    for key in keys {
+    for key in first.cloned().into_iter().chain(keys) {
         if !seen.insert(key.clone()) {
             continue;
         }
@@ -119,7 +132,7 @@ fn stored(r: &gargouille_store::Reader<'_>, keys: Vec<ItemKey>) -> gargouille_st
             stored.push((item, r.item_validator(&key)?.map(Validator)));
         }
     }
-    stored.sort_by_key(|(item, _)| std::cmp::Reverse(item.updated_at));
+    stored.sort_by_key(|(item, _)| (Some(&item.key) != first, std::cmp::Reverse(item.updated_at)));
     Ok(stored)
 }
 

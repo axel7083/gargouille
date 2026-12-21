@@ -12510,6 +12510,32 @@ fn scroll_once_to_the_top(cx: &mut TestAppContext, window: AnyWindowHandle, mode
     wait_until(cx, window, |_, cx| !model.read(cx).paging());
 }
 
+/// Asserts that session `model`, every one of its `total` entries read, reads nothing more while
+/// its panel is drawn again at the top.
+fn assert_reads_nothing_more(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    model: &gpui_kit::Entity<SessionModel>,
+    total: usize,
+) {
+    let reads = cx.update(|cx| model.read(cx).windows_read().len());
+    for _ in 0..5 {
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+    cx.update(|cx| {
+        let model = model.read(cx);
+        assert_eq!(model.entries().len(), total, "every entry read");
+        assert!(!model.can_load_before(), "nothing before the first entry");
+        assert_eq!(
+            model.windows_read().len(),
+            reads,
+            "no read at the top once all are read"
+        );
+    });
+}
+
 /// Whether entry `seq`'s row is in view.
 fn entry_shown(window: &Window, seq: i64) -> bool {
     let names = [
@@ -12615,6 +12641,8 @@ fn scrolling_up_reads_earlier_entries_without_reading_the_whole_session(cx: &mut
         let read = cx.update(|cx| model.read(cx).windows_read().len()) - before;
         assert_eq!(read, 1, "one page for one scroll");
     }
+    // Every entry read: the panel, drawn again at the top, reads nothing more.
+    assert_reads_nothing_more(cx, window, &model, total);
     // A new turn reads only the entries from the first that changed.
     let before = cx.update(|cx| model.read(cx).windows_read().len());
     futures::executor::block_on(engine.prompt_text(key, "one more".into())).unwrap();
@@ -14282,6 +14310,25 @@ fn labels(items: &[(String, gpui_kit::ElementId)]) -> Vec<&str> {
     items.iter().map(|(label, _)| label.as_str()).collect()
 }
 
+/// Asserts that the menu open shows `title` over its entry `first`: a title, not an item.
+fn assert_titled(cx: &mut TestAppContext, window: AnyWindowHandle, title: &str, first: &str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let heading = window.find_by_label(title);
+        assert_ne!(heading.role(), Some(Role::MenuItem), "{title} is no item");
+        let entry = window
+            .find_all_by_role(Role::MenuItem)
+            .into_iter()
+            .find(|item| item.label() == Some(first))
+            .expect("the entry is in the menu");
+        assert!(
+            heading.bounds().bottom() <= entry.bounds().top(),
+            "{title} over {first}"
+        );
+    })
+    .unwrap();
+}
+
 /// Closes the menu open.
 fn close_menu(cx: &mut TestAppContext, window: AnyWindowHandle) {
     cx.update_window(window, |_, window, cx| window.press("escape", cx))
@@ -14351,25 +14398,29 @@ fn a_config_option_set_reaches_the_agent_and_the_one_depending_on_it_follows(cx:
         assert!(window.try_find("session-config-fast").is_none(), "no toggle of its own");
     })
     .unwrap();
-    // Each choice a titled section, then the switches.
+    // Each choice a titled section, then the switches. A title is drawn, not an item.
     assert_eq!(
         labels(&menu_items(cx, window, "session-settings")),
-        ["Effort", "LOW", "MEDIUM", "Fast mode"]
+        ["LOW", "MEDIUM", "Fast mode"]
     );
+    assert_titled(cx, window, "Effort", "LOW");
     close_menu(cx, window);
 
     // The model changed: the agent answers with every option, the efforts the model offers.
     let models = menu_items(cx, window, "session-config-model");
     // In the agent's groups, under their headers.
-    assert_eq!(labels(&models), ["Recommended", "Fast", "More", "Smart"]);
+    assert_eq!(labels(&models), ["Fast", "Smart"]);
+    assert_titled(cx, window, "Recommended", "Fast");
+    assert_titled(cx, window, "More", "Smart");
     choose_in_menu(cx, window, &models, "Smart");
     wait_until(cx, window, |window, _| {
         window.find("session-config-model").label() == Some("Fake · Smart")
     });
     assert_eq!(
         labels(&menu_items(cx, window, "session-settings")),
-        ["Effort", "LOW", "MEDIUM", "HIGH", "Fast mode"]
+        ["LOW", "MEDIUM", "HIGH", "Fast mode"]
     );
+    assert_titled(cx, window, "Effort", "LOW");
     close_menu(cx, window);
 
     // A boolean: a switch of the menu.

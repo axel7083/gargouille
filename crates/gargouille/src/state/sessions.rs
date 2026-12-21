@@ -405,6 +405,13 @@ impl SessionModel {
         self.paging.is_some()
     }
 
+    /// Whether [`load_before`](Self::load_before) would read entries now: there may be some
+    /// before the first ones it holds, and it is not reading them already.
+    #[must_use]
+    pub fn can_load_before(&self) -> bool {
+        self.more_before && self.paging.is_none() && self.loaded && !self.entries.is_empty()
+    }
+
     /// Whether the session was deleted (or is not stored).
     #[must_use]
     pub fn deleted(&self) -> bool {
@@ -639,7 +646,7 @@ impl SessionModel {
     /// Reads the entries before the first ones it holds, when there may be some and it is not
     /// reading them already; whether it reads them now.
     pub fn load_before(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.more_before || self.paging.is_some() || !self.loaded {
+        if !self.can_load_before() {
             return false;
         }
         let Some(first) = self.entries.first().map(|entry| entry.seq) else {

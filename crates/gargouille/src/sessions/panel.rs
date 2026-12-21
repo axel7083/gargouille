@@ -250,8 +250,6 @@ impl SessionPanel {
             cx.observe_in(&model, window, |panel, _, window, cx| panel.model_changed(window, cx)),
             cx.subscribe_in(&composer, window, Self::composer_event),
             cx.subscribe(&attachments, |_, _, AttachmentsChanged, cx| cx.notify()),
-            // Scrolled to the top: the entries before are read.
-            cx.observe(&scroller, |panel, _, cx| panel.page_at_top(cx)),
         ];
         let context = Rc::new(conversation::Context {
             agent: agent.clone(),
@@ -435,11 +433,12 @@ impl SessionPanel {
     }
 
     /// The reader is at the top: the page before is read, once until they leave it (a page that
-    /// arrives keeps them where they were, so it does not read the next one).
+    /// arrives keeps them where they were, so it does not read the next one). Called on every
+    /// render: the model is only read unless there is a page to read.
     fn page_at_top(&mut self, cx: &mut Context<Self>) {
         if self.scroller.read(cx).logical_scroll_top().item_ix != 0 {
             self.paged_at_top = false;
-        } else if !self.paged_at_top {
+        } else if !self.paged_at_top && self.model.read(cx).can_load_before() {
             self.paged_at_top = self.model.update(cx, SessionModel::load_before);
         }
     }
@@ -536,8 +535,6 @@ impl SessionPanel {
         self.read_images(&entries, cx);
         self.read_support(cx);
         self.rebuild_rows(cx);
-        // Everything fits on screen: the entries before are read too.
-        self.page_at_top(cx);
         self.send_queued(window, cx);
     }
 
@@ -1566,6 +1563,10 @@ fn about(model: &Entity<SessionModel>, cx: &Context<SessionPanel>) -> Option<Ite
 
 impl Render for SessionPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Scrolled to the top: the entries before are read. The scroller tells its observers only
+        // when it starts or stops following the end, but every scroll draws the panel holding it
+        // again, so the place is read here.
+        self.page_at_top(cx);
         let (rows, context) = (Rc::clone(&self.rows), Rc::clone(&self.context));
         let conversation = Conversation::new(
             "session-conversation",

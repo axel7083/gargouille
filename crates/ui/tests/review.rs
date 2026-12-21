@@ -1704,11 +1704,14 @@ const THREAD_ENGLISH: &[&str] = &[
 ];
 
 #[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "a test's window, not sizes drawn")]
 fn a_thread_and_the_change_speak_their_owners_language(cx: &mut TestAppContext) {
     init(cx);
     let (_, cx) = cx.add_window_view(|_, cx| ReviewInFrench {
         state: cx.new(|cx| ReviewDiffState::new(patch_files(include_str!("../src/stories/data/tokio-8870.patch")), cx)),
     });
+    // Tall enough for its five threads, the last one included.
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1600.), gpui_kit::px(2400.)));
     cx.run_until_parked();
     cx.update(|window, cx| {
         window.render_frame(cx);

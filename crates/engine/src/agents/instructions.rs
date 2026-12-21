@@ -10,7 +10,8 @@
 //! command still leads it). Nothing here depends on which agent it is.
 
 /// What Gargouille asks of every session's agent: to plan with its todo list, which the session
-/// shows as its plan, and to write references bare, the way the app turns them into items (#876).
+/// shows as its plan, to write references bare, the way the app turns them into items (#876), and to
+/// number anything else without their signs.
 /// The examples are not in code spans: the agent is asked not to write references in them.
 pub(crate) const GARGOUILLE: &str = "\
 # Working in Gargouille
@@ -31,10 +32,24 @@ needed. The user sees this list as the session's plan.
 ## References
 
 Write each reference to an issue, a pull request, a merge request or a ticket bare, the way \
-Gargouille turns it into an item the user can open: #123 or !45 in the session's repository, \
-owner/repo#123 or group/project!45 elsewhere, and a Jira key as PROJ-123. Never wrap one in a \
-Markdown link with words of your own (such as [PROJ-123](https://…)), and never put one in a code \
-span: written bare, it shows as the item.";
+Gargouille turns it into an item the user can open. The form depends on where the item lives:
+
+- GitHub: # for issues and pull requests alike, #123 in the session's repository, owner/repo#123 \
+elsewhere.
+- GitLab: # for issues (#123, or group/project#123 elsewhere) and ! for merge requests (!45, or \
+group/project!45 elsewhere).
+- Jira: the ticket's key, PROJ-123.
+
+If you are not sure which forge the session's repository is on, check its git remote before you \
+write a reference. Never wrap a reference in a Markdown link with words of your own (such as \
+[PROJ-123](https://…)), and never put one in a code span: written bare, it shows as the item.
+
+## Numbering anything else
+
+Never put # or ! before a number that is not an issue, a pull request or a merge request: \
+Gargouille would turn it into a link to an unrelated item, which misleads the user. This goes for \
+your findings, steps, options, questions, tasks and anything else you count. Use a numbered list \
+(1., 2., 3.), and refer back in words: finding 1, step 2, option 3.";
 
 /// The system prompt of a session whose agent takes one (`acp`), or not, with its own system
 /// prompt `own` (blank is none) and what it is about, `context`: [`GARGOUILLE`]'s instructions,
@@ -97,9 +112,40 @@ mod tests {
     }
 
     #[test]
+    fn each_forges_reference_signs_are_told_apart() {
+        let line = |forge: &str| GARGOUILLE.lines().find(|line| line.starts_with(forge)).unwrap();
+        let (github, gitlab) = (line("- GitHub:"), line("- GitLab:"));
+        assert!(github.contains("# for issues and pull requests alike"), "{github}");
+        assert!(!github.contains('!'), "{github}");
+        assert!(gitlab.contains("! for merge requests (!45"), "{gitlab}");
+    }
+
+    #[test]
+    fn what_is_not_an_item_is_numbered_without_a_reference_sign() {
+        let (_, numbering) = GARGOUILLE.split_once("## Numbering anything else").unwrap();
+        assert!(numbering.contains("Never put # or ! before a number"), "{numbering}");
+        assert!(numbering.contains("finding 1"), "{numbering}");
+        // The examples are the right way only: an agent copies what it sees.
+        for sign in ['#', '!'] {
+            let shown = numbering
+                .split(sign)
+                .skip(1)
+                .any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+            assert!(!shown, "{sign} before a number in {numbering}");
+        }
+    }
+
+    #[test]
     fn references_are_never_shown_in_code_spans_or_links_of_its_own() {
         // The examples are bare: an agent copies what it sees.
-        for example in ["#123", "!45", "owner/repo#123", "group/project!45", "PROJ-123"] {
+        for example in [
+            "#123",
+            "!45",
+            "owner/repo#123",
+            "group/project#123",
+            "group/project!45",
+            "PROJ-123",
+        ] {
             assert!(!GARGOUILLE.contains(&format!("`{example}`")), "{example}");
         }
     }

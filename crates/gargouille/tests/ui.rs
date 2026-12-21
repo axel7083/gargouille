@@ -21218,8 +21218,11 @@ fn the_bar_marks_the_rows_chosen_done_and_a_chosen_rows_menu_moves_them_all(cx: 
     assert_eq!(chosen_in_inbox(cx, &workspace), Vec::<u64>::new());
 }
 
+/// An item a session covers without being about it leads to that session, from the inbox as
+/// from the palette: no tab of its own, no start; its session's tab, the item chosen in its
+/// margin, the only row the inbox selects; the palette hands the keys to its composer (#947).
 #[gpui_kit::test]
-fn three_items_chosen_start_one_session_linked_to_them_all_and_each_says_also_in(cx: &mut TestAppContext) {
+fn three_items_chosen_start_one_session_linked_to_them_all_and_each_leads_to_it(cx: &mut TestAppContext) {
     let (_dir, window, workspace) = inbox_of_three(cx);
     let session = start_with_chosen(cx, window, &workspace, &[3, 2, 1]);
 
@@ -21236,24 +21239,51 @@ fn three_items_chosen_start_one_session_linked_to_them_all_and_each_says_also_in
     wait_until(cx, window, |window, _| {
         (1..=3).all(|n| in_margin(window, &gpui_kit::ElementId::Name(link_row(n).into())))
     });
+    let tabs_before = tabs(cx, window).len();
 
-    // Item 2's own tab starts no session of its own, and says it is also in this one.
+    // What the session's tab shows: the session, the rows chosen in its margin and in the inbox.
+    let shown = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        let active = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session());
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("start-composer").is_none(), "no start of its own");
+            let chosen = |id: String| {
+                window
+                    .try_find(gpui_kit::ElementId::Name(id.into()))
+                    .and_then(|row| row.selected())
+                    == Some(true)
+            };
+            let margin: Vec<u64> = (1..=3).filter(|&n| chosen(link_row(n))).collect();
+            let inbox: Vec<u64> = (1..=3)
+                .filter(|&n| window.try_find(row_id(n)).and_then(|row| row.selected()) == Some(true))
+                .collect();
+            (active, margin, inbox)
+        })
+        .unwrap()
+    };
+
+    // Item 2 from the inbox: its session, item 2 chosen there; the inbox selects it alone.
     click(cx, window, "place-inbox");
     wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
     click(cx, window, row_id(2));
-    let also_in = gpui_kit::ElementId::Name(format!("also-in-{}", session.0).into());
-    wait_until(cx, window, |window, _| in_margin(window, &also_in));
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(
-            window.try_find("session-panel").is_none(),
-            "its tab shows its own start"
-        );
-    })
-    .unwrap();
-    click(cx, window, also_in);
-    let active = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session());
-    assert_eq!(active, Some(session), "it opens the session's tab");
+    assert_eq!(shown(cx), (Some(session), vec![2], vec![2]));
+    assert_eq!(tabs(cx, window).len(), tabs_before, "no tab of its own");
+
+    // Item 3, the same tab: the choice and the inbox's selection move.
+    click(cx, window, row_id(3));
+    assert_eq!(shown(cx), (Some(session), vec![3], vec![3]));
+
+    // Item 1 from the palette: the same, its keys in the session's composer.
+    palette_find(cx, window, "acme/widget#1");
+    wait_until(cx, window, |window, _| !palette_rows(window, "items").is_empty());
+    cx.simulate_keystrokes(window, "enter");
+    assert_eq!(shown(cx), (Some(session), vec![1], vec![1]));
+    assert_eq!(tabs(cx, window).len(), tabs_before, "no tab of its own");
+    assert!(
+        field_focused(cx, window, "session-composer"),
+        "the keys in its composer"
+    );
 }
 
 /// Chooses the inbox's rows `numbers` (the first clicked, the others toggled) and starts a

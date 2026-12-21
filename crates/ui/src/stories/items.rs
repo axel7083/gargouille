@@ -55,7 +55,7 @@ fn item_stories() -> Vec<Story> {
         Story {
             component: "ItemIcon",
             name: "item-icons",
-            size: size(rems(20.), rems(2.5)),
+            size: size(rems(22.), rems(2.5)),
             render: item_icons,
         },
         Story {
@@ -288,6 +288,7 @@ fn item_icons(_: &mut Window, _: &mut App) -> AnyElement {
         (ItemType::Issue, ItemState::Unknown),
         (ItemType::Ticket, ItemState::Open),
         (ItemType::Ticket, ItemState::Done),
+        (ItemType::Ticket, ItemState::Closed),
     ];
     div()
         .flex()
@@ -297,17 +298,19 @@ fn item_icons(_: &mut Window, _: &mut App) -> AnyElement {
 }
 
 fn state_tags(_: &mut Window, _: &mut App) -> AnyElement {
+    // A change closed unmerged is red, an issue closed without being done is grey.
     let states = [
-        (ItemState::Open, "Open"),
-        (ItemState::Draft, "Draft"),
-        (ItemState::Merged, "Merged"),
-        (ItemState::Closed, "Closed"),
-        (ItemState::Done, "Done"),
+        (ItemType::PullRequest, ItemState::Open, "Open"),
+        (ItemType::PullRequest, ItemState::Draft, "Draft"),
+        (ItemType::PullRequest, ItemState::Merged, "Merged"),
+        (ItemType::PullRequest, ItemState::Closed, "Closed"),
+        (ItemType::Issue, ItemState::Done, "Done"),
+        (ItemType::Issue, ItemState::Closed, "Not planned"),
     ];
     div()
         .flex()
         .gap(Space::Sm)
-        .children(states.map(|(state, label)| StateTag::new(label, state, label)))
+        .children(states.map(|(item_type, state, label)| StateTag::new(label, item_type, state, label)))
         .into_any_element()
 }
 

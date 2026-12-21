@@ -290,7 +290,7 @@ pub(crate) fn subject_item(
     let state = if subject.merged_at.is_some() {
         ItemState::Merged
     } else if subject.state == "closed" {
-        ItemState::Closed
+        closed(item_type, subject.state_reason.as_deref())
     } else if subject.draft {
         ItemState::Draft
     } else {
@@ -318,6 +318,20 @@ pub(crate) fn subject_item(
             })
             .collect(),
         ext: None,
+    }
+}
+
+/// The state of a closed item: a pull request here was not merged; an issue is done, unless
+/// `reason` says it was closed without being done. The REST API writes the reason in lower case,
+/// GraphQL in upper case. An issue without one, closed before GitHub kept it, is done, as GitHub
+/// draws it.
+pub(crate) fn closed(item_type: ItemType, reason: Option<&str>) -> ItemState {
+    let not_done = reason
+        .is_some_and(|reason| reason.eq_ignore_ascii_case("not_planned") || reason.eq_ignore_ascii_case("duplicate"));
+    if item_type == ItemType::Issue && !not_done {
+        ItemState::Done
+    } else {
+        ItemState::Closed
     }
 }
 

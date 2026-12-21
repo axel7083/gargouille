@@ -10,9 +10,9 @@
 //! - `author:ada` keeps what that login opened (`@ada` too);
 //! - `reason:review_requested` keeps what a feed brought for that reason ([`Reason`]'s names,
 //!   `-` or `_` alike);
-//! - `is:` an item's state (`open`, `closed`, `merged`, `draft`, `completed`), where it is in the
-//!   inbox (`done` for marked done, `needs-me`, `later`, `dismissed`), whether it is `unread` or
-//!   `read`, or its type (`pr`, `mr`, `change` for either, `issue`, `ticket`);
+//! - `is:` an item's state (`open`, `closed` (done or not), `merged`, `draft`, `completed`), where it is
+//!   in the inbox (`done` for marked done, `needs-me`, `later`, `dismissed`), whether it is
+//!   `unread` or `read`, or its type (`pr`, `mr`, `change` for either, `issue`, `ticket`);
 //! - `from:` the connection, the source kind (`github`) or the feed that brought it;
 //! - `label:bug` keeps the items with that label.
 //!
@@ -65,6 +65,8 @@ pub enum Filter {
 pub enum Is {
     /// In this state at its source.
     State(ItemState),
+    /// Closed at its source, done or not, as the forges mean it. A merged change is not.
+    Closed,
     /// Marked done in the inbox.
     Done,
     /// Unread in at least one feed.
@@ -156,6 +158,7 @@ fn matches(filter: &Filter, row: &InboxRow) -> bool {
 fn holds(is: Is, row: &InboxRow) -> bool {
     match is {
         Is::State(state) => row.item.state == state,
+        Is::Closed => matches!(row.item.state, ItemState::Closed | ItemState::Done),
         Is::Done => row.done,
         Is::Unread => row.unread,
         Is::Read => !row.unread,
@@ -257,7 +260,7 @@ fn qualifier(name: &str, value: &str) -> Option<Filter> {
 fn is(value: &str) -> Option<Is> {
     Some(match value.replace('_', "-").as_str() {
         "open" => Is::State(ItemState::Open),
-        "closed" => Is::State(ItemState::Closed),
+        "closed" => Is::Closed,
         "merged" => Is::State(ItemState::Merged),
         "draft" => Is::State(ItemState::Draft),
         "completed" => Is::State(ItemState::Done),
@@ -321,7 +324,7 @@ mod tests {
     fn every_is_value_is_known() {
         for (value, is) in [
             ("open", Is::State(ItemState::Open)),
-            ("closed", Is::State(ItemState::Closed)),
+            ("closed", Is::Closed),
             ("merged", Is::State(ItemState::Merged)),
             ("completed", Is::State(ItemState::Done)),
             ("done", Is::Done),
@@ -461,6 +464,26 @@ mod tests {
             "is:nope",
         ] {
             assert!(!keeps(said), "{said}");
+        }
+    }
+
+    /// As on the forges: `is:closed` is closed for any reason, `is:completed` only as done.
+    #[test]
+    fn what_is_closed_is_closed_whether_done_or_not() {
+        for (state, closed, completed) in [
+            (ItemState::Closed, true, false),
+            (ItemState::Done, true, true),
+            (ItemState::Open, false, false),
+            (ItemState::Merged, false, false),
+        ] {
+            let mut row = row();
+            row.item.state = state;
+            let keeps = |said: &str| Search::parse(said).matches(&row, "acme/widget#12");
+            assert_eq!(
+                (keeps("is:closed"), keeps("is:completed")),
+                (closed, completed),
+                "{state:?}"
+            );
         }
     }
 

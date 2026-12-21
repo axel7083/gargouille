@@ -111,7 +111,7 @@ fn a_first_poll_reads_every_page_and_each_subject() {
             ),
             (
                 "github:github.com/acme/widget#7".to_owned(),
-                ItemState::Closed,
+                ItemState::Done,
                 Some(Reason::TeamMention),
                 false
             ),
@@ -238,7 +238,7 @@ fn the_listing_is_reported_before_the_subjects_are_read() {
         read,
         [
             ("github:github.com/acme/widget!12".to_owned(), ItemState::Open),
-            ("github:github.com/acme/widget#7".to_owned(), ItemState::Closed),
+            ("github:github.com/acme/widget#7".to_owned(), ItemState::Done),
         ],
         "the gone one stays as listed"
     );
@@ -274,7 +274,7 @@ fn a_failed_subject_read_keeps_the_other_entries() {
         summary,
         [
             ("Add a cache", ItemState::Unknown, true),
-            ("Crash on start", ItemState::Closed, false)
+            ("Crash on start", ItemState::Done, false)
         ]
     );
     assert!(poll.complete);
@@ -435,7 +435,7 @@ fn an_unauthorized_subject_does_not_stop_the_others() {
 
     let poll = block_on(connector.poll(&feed(), &FeedState::default(), &Unreported)).unwrap();
 
-    assert_eq!(poll.entries[1].item.state, ItemState::Closed);
+    assert_eq!(poll.entries[1].item.state, ItemState::Done);
     assert_eq!(poll.state.etag, None);
 }
 
@@ -1684,7 +1684,7 @@ fn a_project_board_lists_its_cards_in_order_with_their_column() {
             ),
             (
                 "github:github.com/acme/widget#7".to_owned(),
-                ItemState::Closed,
+                ItemState::Done,
                 Some(Reason::Watching),
                 Some(1),
                 Some("Done"),
@@ -2474,6 +2474,90 @@ fn look_up(connector: &GitHubConnector, key: ItemKey) -> Vec<gargouille_model::I
     block_on(connector.lookup(&gargouille_source::Lookup::Reference(key))).unwrap()
 }
 
+/// Why an issue was closed, as GitHub's REST API says it, and the state it gives.
+const CLOSE_REASONS: [(&str, ItemState); 4] = [
+    ("\"completed\"", ItemState::Done),
+    ("\"not_planned\"", ItemState::Closed),
+    ("\"duplicate\"", ItemState::Closed),
+    // Closed before GitHub kept a reason: drawn as completed there too.
+    ("null", ItemState::Done),
+];
+
+#[test]
+fn an_issue_says_whether_it_was_closed_as_done() {
+    for (reason, state) in CLOSE_REASONS {
+        let (connector, read, _) = connector();
+        let issue = fixture!("issue-7.json").replace("\"completed\"", reason);
+        read.on(Method::Get, "/repos/acme/widget/issues/7", ok(&issue, &[]));
+
+        let found = look_up(&connector, ItemKey::issue("github", "github.com", "acme/widget", 7));
+
+        assert_eq!(found[0].state, state, "{reason}");
+    }
+}
+
+#[test]
+fn a_found_issue_says_whether_it_was_closed_as_done() {
+    for (reason, state) in CLOSE_REASONS {
+        let (connector, read, _) = connector();
+        let hits = fixture!("search-1.json").replace(
+            "\"state\": \"open\"",
+            &format!("\"state\": \"closed\", \"state_reason\": {reason}"),
+        );
+        read.on(Method::Get, "/search/issues", ok(&hits, &[]));
+        me_routes(&read);
+
+        let poll = block_on(connector.poll(&search_feed("is:closed"), &FeedState::default(), &Unreported)).unwrap();
+
+        let states: Vec<_> = poll
+            .entries
+            .iter()
+            .map(|entry| (entry.item.item_type, entry.item.state))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                (gargouille_model::ItemType::PullRequest, ItemState::Closed),
+                (gargouille_model::ItemType::Issue, state)
+            ],
+            "{reason}: a pull request closed unmerged is never done"
+        );
+    }
+}
+
+#[test]
+fn a_project_card_says_whether_its_issue_was_closed_as_done() {
+    for (reason, state) in [
+        ("\"COMPLETED\"", ItemState::Done),
+        ("\"NOT_PLANNED\"", ItemState::Closed),
+        ("\"DUPLICATE\"", ItemState::Closed),
+        ("null", ItemState::Done),
+    ] {
+        let (connector, read, _) = connector();
+        let cards = fixture!("project-2.json").replace("\"COMPLETED\"", reason);
+        read.on(Method::Post, "/graphql", ok(&cards, &[]));
+
+        let poll = block_on(connector.poll(&project_feed(), &FeedState::default(), &Unreported)).unwrap();
+
+        assert_eq!(poll.entries[0].item.state, state, "{reason}");
+        let query = read.sent()[0].body.clone().unwrap()["query"].to_string();
+        assert!(query.contains("stateReason"), "asked for");
+    }
+}
+
+#[test]
+fn a_pull_request_closed_unmerged_is_closed() {
+    let (connector, read, _) = connector();
+    let pull_12 = fixture!("pull-12.json").replace("\"state\": \"open\"", "\"state\": \"closed\"");
+    read.on(Method::Get, "/repos/acme/widget/pulls/12", ok(&pull_12, &[]));
+
+    let Fetched::Fresh { value, .. } = block_on(connector.item(&pull(12), None)).unwrap() else {
+        panic!("a 200 is a fresh item");
+    };
+
+    assert_eq!(value.state, ItemState::Closed);
+}
+
 #[test]
 fn an_issue_is_read_by_its_key() {
     let (connector, read, _) = connector();
@@ -2490,7 +2574,7 @@ fn an_issue_is_read_by_its_key() {
     assert_eq!(issue.key, ItemKey::issue("github", "github.com", "acme/widget", 7));
     assert_eq!(
         (issue.item_type, issue.state, issue.title.as_str()),
-        (gargouille_model::ItemType::Issue, ItemState::Closed, "Crash on start")
+        (gargouille_model::ItemType::Issue, ItemState::Done, "Crash on start")
     );
     assert_eq!(issue.url, "https://github.com/acme/widget/issues/7");
     assert_eq!(issue.connection, "github");
@@ -2619,7 +2703,7 @@ fn an_issue_read_again_is_asked_of_the_issues_endpoint_with_its_etag() {
     else {
         panic!("a 200 is a fresh item");
     };
-    assert_eq!((value.key, value.state), (key, ItemState::Closed));
+    assert_eq!((value.key, value.state), (key, ItemState::Done));
     assert_eq!(validator, Some(Validator("W/\"i2\"".to_owned())));
 }
 

@@ -213,6 +213,37 @@ impl SourceKind for FakeKind {
         let number = text.trim().strip_prefix("https://example.com/acme/widget/pull/")?;
         number.parse().ok().map(key)
     }
+
+    /// Its links, and `#<n>` in a text about one of its items: pull request `n`.
+    fn find_references(
+        &self,
+        text: &str,
+        context: &gargouille_source::ReferenceContext,
+    ) -> Vec<gargouille_source::Found> {
+        let mut found: Vec<gargouille_source::Found> = gargouille_source::links(text)
+            .filter_map(|(range, link)| {
+                self.parse_link(link).map(|key| gargouille_source::Found {
+                    range,
+                    candidates: vec![key],
+                })
+            })
+            .collect();
+        if context.home_of(self.id()).is_some() {
+            for (start, _) in text.match_indices('#') {
+                let digits = text[start + 1..].bytes().take_while(u8::is_ascii_digit).count();
+                if digits > 0 && gargouille_source::starts_reference(text, start) {
+                    let end = start + 1 + digits;
+                    if let Ok(number) = text[start + 1..end].parse() {
+                        found.push(gargouille_source::Found {
+                            range: start..end,
+                            candidates: vec![key(number)],
+                        });
+                    }
+                }
+            }
+        }
+        found
+    }
 }
 
 impl Connector for FakeConnector {
@@ -16190,6 +16221,71 @@ fn an_item_menu_links_the_item_to_the_session_and_then_unlinks_it(cx: &mut TestA
         Some(gargouille_model::agent::LinkState::Dismissed),
         "unlinked through the engine"
     );
+}
+
+/// The chip of `reference` drawn in the conversation's element `entry` (`session-plan-3`), if any.
+fn chip_in(window: &Window, entry: &str, reference: &str) -> bool {
+    let prefix = format!("{reference}, ");
+    window.find_all_by_role(Role::Link).into_iter().any(|node| {
+        node.label().is_some_and(|label| label.starts_with(&prefix))
+            && node
+                .path()
+                .iter()
+                .any(|id| matches!(id, gpui_kit::ElementId::Name(name) if name.starts_with(entry)))
+    })
+}
+
+/// A plan the agent writes in Markdown names items as its messages do: a bare `#2` is read in
+/// the repository of the session's item; `#7`, in no feed, is read by its key once, however
+/// often it is named (#877).
+#[gpui_kit::test]
+fn a_markdown_plan_names_items_as_the_agents_messages_do(cx: &mut TestAppContext) {
+    use gargouille_model::agent::{SessionAbout, StartOptions};
+
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Author)];
+    let mut unseen = entry(7, Reason::Other).item;
+    unseen.title = "In no feed".into();
+    fake.found.lock().unwrap().push(unseen);
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
+    let session = futures::executor::block_on(engine(cx, &workspace).start_session(
+        "fake".into(),
+        dir.0.clone(),
+        StartOptions {
+            about: Some(SessionAbout::Item(key(1))),
+            ..StartOptions::default()
+        },
+    ))
+    .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().clone();
+        shell.update(cx, |shell, cx| shell.open_session(session, window, cx));
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+
+    send(cx, window, &workspace, session, "/plan 1. Review #2");
+    wait_until(cx, window, |window, _| {
+        window
+            .elements()
+            .iter()
+            .any(|element| matches!(element.path().last(), Some(gpui_kit::ElementId::Name(name)) if name.starts_with("session-plan-")))
+    });
+    wait_until(cx, window, |window, _| {
+        chip_in(window, "session-plan-", "acme/widget#2")
+    });
+
+    send(cx, window, &workspace, session, "/plan 1. Review #2, then #7");
+    wait_with_clock(cx, window, |window, _| {
+        chip_in(window, "session-plan-", "acme/widget#7")
+    });
+    send(cx, window, &workspace, session, "/echo #7 again");
+    wait_with_clock(cx, window, |window, _| {
+        chip_in(window, "session-text-", "acme/widget#7")
+    });
+    assert_eq!(*fake.looked_up.lock().unwrap(), [key(7)], "read once");
 }
 
 #[gpui_kit::test]

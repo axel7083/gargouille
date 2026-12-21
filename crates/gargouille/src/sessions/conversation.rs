@@ -648,20 +648,22 @@ fn entry_id(kind: &str, seq: i64) -> ElementId {
     ElementId::Name(format!("session-{kind}-{seq}").into())
 }
 
-/// The plan of entry `seq`, written as Markdown, its images drawn through the app's.
+/// The plan of entry `seq`, written as Markdown ([`agent_text`]).
 fn markdown_plan(seq: i64, plan: &str, context: &Context, cx: &App) -> Markdown {
-    Markdown::new(entry_id("plan", seq), plan.to_owned())
-        .when_some(crate::images::loader(context.home.as_ref(), cx), Markdown::images)
+    agent_text(entry_id("plan", seq), plan.to_owned(), context, cx)
 }
 
-/// What was said in entry `seq`, its images drawn through the app's ([`crate::images`]).
+/// What was said in entry `seq` ([`agent_text`]).
 fn markdown(seq: i64, said: &SharedString, context: &Context, cx: &App) -> Markdown {
-    let view = Markdown::new(entry_id("text", seq), said.clone())
-        .when_some(crate::images::loader(context.home.as_ref(), cx), Markdown::images);
-    match &context.home {
-        Some(home) => view.home(home.clone()),
-        None => view,
-    }
+    agent_text(entry_id("text", seq), said.clone(), context, cx)
+}
+
+/// Markdown the agent wrote (a message, a plan, a thought): the items it names read against the
+/// session's item, as its messages', its images drawn through the app's ([`crate::images`]).
+fn agent_text(id: impl Into<ElementId>, said: impl Into<SharedString>, context: &Context, cx: &App) -> Markdown {
+    Markdown::new(id, said)
+        .when_some(crate::images::loader(context.home.as_ref(), cx), Markdown::images)
+        .when_some(context.home.clone(), Markdown::home)
 }
 
 /// A tool call with its body, when it was read.
@@ -680,7 +682,6 @@ fn with_body(seq: i64, call: &ToolCall, context: &Context) -> ToolCall {
 
 /// What the agent did between two messages, line by line.
 fn trace(seq: i64, steps: &[TranscriptEntry], running: bool, context: &Context, cx: &App) -> Trace {
-    let images = crate::images::loader(context.home.as_ref(), cx);
     let summary = if running {
         text("session.trace.running")
     } else {
@@ -698,7 +699,7 @@ fn trace(seq: i64, steps: &[TranscriptEntry], running: bool, context: &Context, 
             Entry::Message { text: thought, .. } => {
                 TraceLine::new(id.clone(), text("session.thought"), LineStatus::Done)
                     .icon(IconName::Brain)
-                    .detail(Markdown::new((id, "text"), thought.clone()).when_some(images.clone(), Markdown::images))
+                    .detail(agent_text((id, "text"), thought.clone(), context, cx))
             }
             Entry::Terminal(terminal) => {
                 let line = TraceLine::new(

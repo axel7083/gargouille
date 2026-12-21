@@ -21341,6 +21341,10 @@ fn an_item_two_sessions_cover_leads_to_the_latest_even_in_another_items_tab(cx: 
     };
 
     click(cx, window, row_id(2));
+    // Its tab opens now: its session's links are read in the background.
+    wait_until(cx, window, |window, _| {
+        window.try_find(link_id(&key(2))).and_then(|row| row.selected()) == Some(true)
+    });
     assert_eq!(
         shown(cx),
         (Some(latest), vec![2], vec![2], vec![older]),

@@ -130,7 +130,12 @@ impl SessionDetails {
                 .as_ref()
                 .and_then(|subagent| subagent.state.as_ref())
                 .map(crate::state::subagent_state);
-            let (dot, label) = agent_state(child.status, state.as_ref(), child.unread);
+            let (dot, label) = agent_state(
+                child.status,
+                state.as_ref(),
+                crate::state::background_count(child),
+                child.unread,
+            );
             let title: SharedString = session_title(&self.engine, child).into();
             let key = child.key;
             let cancel = subagent_cancellable(child);

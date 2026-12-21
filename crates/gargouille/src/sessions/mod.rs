@@ -71,14 +71,22 @@ pub struct OpenSession(pub SessionKey);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartSession;
 
-/// How a session's state shows: what its agent is doing, in a word.
+/// How a session's state shows: what its agent is doing, in a word. Its turn over, work of it
+/// still running in the `background` (how many pieces its agent lists) shows it working, not
+/// idle.
 #[must_use]
-pub fn agent_state(status: SessionStatus, state: Option<&SessionState>, unread: bool) -> (AgentState, SharedString) {
+pub fn agent_state(
+    status: SessionStatus,
+    state: Option<&SessionState>,
+    background: usize,
+    unread: bool,
+) -> (AgentState, SharedString) {
     let (state, key) = match (status, state) {
         (SessionStatus::Closed, _) => (AgentState::Done, "session.state.closed"),
         (SessionStatus::Detached, _) => (AgentState::Done, "session.state.detached"),
         (SessionStatus::Open, Some(SessionState::RequiresAction)) => (AgentState::NeedsYou, "session.state.needs_you"),
         (SessionStatus::Open, Some(SessionState::Running)) => (AgentState::Working, "session.state.running"),
+        (SessionStatus::Open, _) if background > 0 => (AgentState::Working, "session.state.background"),
         (SessionStatus::Open, Some(SessionState::Idle { error: Some(_), .. })) => {
             (AgentState::Failed, "session.state.failed")
         }
@@ -564,7 +572,7 @@ impl SessionsView {
 
     fn render_row(&self, row: &SessionRow, keyboard: bool, cx: &mut Context<Self>) -> SessionRowView {
         let key = row.key;
-        let (state, label) = agent_state(row.status, row.state.as_ref(), row.unread);
+        let (state, label) = agent_state(row.status, row.state.as_ref(), row.background, row.unread);
         let selected = self.selected == Some(key);
         let source = row
             .about
@@ -616,11 +624,13 @@ impl SessionsView {
     }
 }
 
-/// How urgent a session's state is in the Agents list: Needs you, then Running, then Idle/other.
-fn state_priority(status: SessionStatus, state: Option<&SessionState>) -> u8 {
+/// How urgent a session's state is in the Agents list: Needs you, then Running (its turn, or
+/// work in the `background`), then Idle/other.
+fn state_priority(status: SessionStatus, state: Option<&SessionState>, background: usize) -> u8 {
     match (status, state) {
         (SessionStatus::Open, Some(SessionState::RequiresAction)) => 0,
         (SessionStatus::Open, Some(SessionState::Running)) => 1,
+        (SessionStatus::Open, _) if background > 0 => 1,
         _ => 2,
     }
 }
@@ -628,7 +638,7 @@ fn state_priority(status: SessionStatus, state: Option<&SessionState>) -> u8 {
 /// The sort key of a row in the Agents list: state priority first, then newest created first.
 fn session_order(row: &SessionRow) -> (u8, Reverse<Timestamp>, Reverse<i64>) {
     (
-        state_priority(row.status, row.state.as_ref()),
+        state_priority(row.status, row.state.as_ref(), row.background),
         Reverse(row.created_at),
         Reverse(row.key.0),
     )
@@ -881,10 +891,48 @@ mod tests {
             about: None,
             status,
             state,
+            background: 0,
             unread: false,
             done,
             created_at: Timestamp(created_at),
             linked: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_session_whose_turn_ended_but_runs_work_in_the_background_is_not_idle() {
+        use SessionStatus::{Closed, Detached, Open};
+        let said = |status, state: Option<SessionState>, background| {
+            let (state, label) = agent_state(status, state.as_ref(), background, true);
+            (state, label.to_string())
+        };
+        let idle = SessionState::Idle {
+            stop_reason: StopReason::EndTurn,
+            error: None,
+        };
+        let background = (AgentState::Working, "In the background".to_owned());
+        assert_eq!(
+            said(Open, Some(idle.clone()), 2),
+            background,
+            "unread says nothing while it works"
+        );
+        assert_eq!(said(Open, Some(SessionState::Unknown), 1), background);
+        assert_eq!(said(Open, None, 1), background);
+        assert_eq!(
+            said(Open, Some(idle.clone()), 0),
+            (AgentState::Done, "Idle, new".to_owned())
+        );
+        assert_eq!(
+            said(Open, Some(SessionState::Running), 1),
+            (AgentState::Working, "Running".to_owned()),
+            "its turn first"
+        );
+        assert_eq!(
+            said(Open, Some(SessionState::RequiresAction), 1),
+            (AgentState::NeedsYou, "Needs you".to_owned()),
+        );
+        for status in [Detached, Closed] {
+            assert_eq!(said(status, None, 1).0, AgentState::Done, "no agent runs for it");
         }
     }
 
@@ -912,6 +960,16 @@ mod tests {
             row(6, Detached, None, 400, false),
             row(7, Closed, None, 350, false),
             row(8, Open, Some(failed), 250, false),
+            // Its turn over, work of it still runs: with the running ones.
+            SessionRow {
+                background: 2,
+                ..row(12, Open, Some(idle.clone()), 50, false)
+            },
+            // Not open: its last list counts for nothing.
+            SessionRow {
+                background: 2,
+                ..row(13, Detached, None, 500, false)
+            },
             // Done sessions.
             row(9, Closed, None, 100, true),
             row(10, Closed, None, 300, true),
@@ -926,8 +984,8 @@ mod tests {
             vec![
                 // Needs you (newest created first)
                 5, 4, // Running (newest created first)
-                3, 2, // Idle/other (newest created first)
-                6, 7, 8, 1,
+                3, 2, 12, // Idle/other (newest created first)
+                13, 6, 7, 8, 1,
             ]
         );
         assert_eq!(

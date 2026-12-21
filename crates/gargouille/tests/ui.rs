@@ -12124,6 +12124,31 @@ fn a_session_tab_counts_the_work_running_in_the_background(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn a_session_whose_turn_ended_with_work_in_the_background_is_not_idle(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &["--protocol", "2"]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
+
+    // Its turn ends, a watcher still running in the background.
+    send(cx, window, &workspace, key, "background-tool");
+    tab_says(cx, window, 0, Some("1 in the background"));
+    wait_until(cx, window, |window, _| {
+        window.find("session-state").label() == Some("In the background")
+    });
+    // Its row in the Agents list says so too, not "Idle".
+    click(cx, window, "place-agents");
+    let row = format!("session-row-{}", key.0);
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find(row.clone())
+            .and_then(|row| row.label().map(str::to_owned))
+            .is_some_and(|label| label.ends_with(", In the background"))
+    });
+}
+
+#[gpui_kit::test]
 fn an_item_tab_says_its_conversations_agent_works(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];

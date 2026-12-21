@@ -28,8 +28,9 @@ clap = { version = "4", features = ["derive"] }
 # Windows: compiling the icon into the executable; the version gpui already builds with.
 embed-resource = "3"
 etcetera = "0.11"
-# Exact: gpui-kit pins gpui-pre, and every gpui crate must come from its pins.
-gpui-kit = "=0.13.0"
+# Exact: gpui-kit pins GPUI (official `gpui` 0.3, GPUI Fast as an option), and every gpui crate
+# must come from its pins.
+gpui-kit = "=1.1.0"
 gargouille-agent = { path = "crates/agent" }
 gargouille-brief = { path = "crates/brief" }
 gargouille-engine = { path = "crates/engine" }
@@ -81,7 +82,8 @@ toml = "1"
 toml_edit = "0.25"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt", "registry", "std"] }
-# Windows: the user's Run key (starting at login), through a safe API; the version gpui uses.
+# Windows: the user's Run key (starting at login), through a safe API. gpui still uses 0.6, so both
+# versions are in the graph.
 windows-registry = "0.101"
 # Windows: an agent's processes in a job object that kills them when closed, through a safe API.
 win32job = "2"
@@ -108,11 +110,11 @@ debug = "line-tables-only"
 # gpui-kit's recommendation: an optimised UI stack in debug builds, so `cargo run` stays usable.
 [profile.dev.package]
 "*" = { debug = false }
-gpui-pre = { opt-level = 3 }
+gpui = { opt-level = 3 }
 gpui-component = { opt-level = 3 }
 gpui-kit = { opt-level = 3 }
 gpui-kit-assets = { opt-level = 3 }
-gpui-pre-platform = { opt-level = 3 }
+gpui_platform = { opt-level = 3 }
 taffy = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
 
@@ -124,10 +126,10 @@ inherits = "dev"
 debug = false
 
 [profile.ci.package]
-gpui-pre = { opt-level = 0 }
+gpui = { opt-level = 0 }
 gpui-component = { opt-level = 0 }
 gpui-kit = { opt-level = 0 }
 gpui-kit-assets = { opt-level = 0 }
-gpui-pre-platform = { opt-level = 0 }
+gpui_platform = { opt-level = 0 }
 taffy = { opt-level = 0 }
 ttf-parser = { opt-level = 0 }

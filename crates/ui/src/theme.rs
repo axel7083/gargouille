@@ -570,6 +570,10 @@ pub fn set_mode(mode: ThemeMode, cx: &mut App) {
         // A Markdown table's head: the inline surface, as a code block, its words muted.
         c.table_head = surfaces.inline;
         c.table_head_foreground = c.muted_foreground;
+        // A description list's names, muted beside their values; on a bordered one, their cells
+        // as a table's head.
+        c.description_list_label = surfaces.inline;
+        c.description_list_label_foreground = c.muted_foreground;
     });
 }
 

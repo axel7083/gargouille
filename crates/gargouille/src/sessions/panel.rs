@@ -250,8 +250,6 @@ impl SessionPanel {
             cx.observe_in(&model, window, |panel, _, window, cx| panel.model_changed(window, cx)),
             cx.subscribe_in(&composer, window, Self::composer_event),
             cx.subscribe(&attachments, |_, _, AttachmentsChanged, cx| cx.notify()),
-            // Scrolled to the top: the entries before are read.
-            cx.observe(&scroller, |panel, _, cx| panel.page_at_top(cx)),
         ];
         let context = Rc::new(conversation::Context {
             agent: agent.clone(),
@@ -536,8 +534,6 @@ impl SessionPanel {
         self.read_images(&entries, cx);
         self.read_support(cx);
         self.rebuild_rows(cx);
-        // Everything fits on screen: the entries before are read too.
-        self.page_at_top(cx);
         self.send_queued(window, cx);
     }
 
@@ -1562,6 +1558,10 @@ fn about(model: &Entity<SessionModel>, cx: &Context<SessionPanel>) -> Option<Ite
 
 impl Render for SessionPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Scrolled to the top: the entries before are read. The scroller tells its observers only
+        // when it starts or stops following the end, but every scroll draws the panel holding it
+        // again, so the place is read here.
+        self.page_at_top(cx);
         let (rows, context) = (Rc::clone(&self.rows), Rc::clone(&self.context));
         let conversation = Conversation::new(
             "session-conversation",

@@ -187,6 +187,27 @@ fn a_tables_head_reads_on_its_own_surface(cx: &mut TestAppContext) {
     });
 }
 
+/// gpui-kit's default theme gives a description list's names the text's colour (since 1.1, when
+/// its key started to be read): ours keeps them muted, on a table head's surface when bordered.
+#[gpui_kit::test]
+fn a_description_lists_names_are_muted_as_a_tables_head(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            set_mode(mode, cx);
+            let theme = cx.theme();
+            assert_eq!(
+                theme.description_list_label_foreground, theme.muted_foreground,
+                "{mode:?}: the names' colour"
+            );
+            assert_eq!(
+                theme.description_list_label, theme.table_head,
+                "{mode:?}: a bordered list's name cells"
+            );
+        }
+    });
+}
+
 /// The app may not import gpui-kit's components (`cargo xtask check-ui`): it names the mode the
 /// theme and the theme's picture take through `gargouille_ui::theme` (#754).
 #[gpui_kit::test]

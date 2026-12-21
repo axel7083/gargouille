@@ -1,11 +1,12 @@
 //! The parts of an agent's turn fold and unfold on a click, keeping their state; a conversation's
 //! rows (and the button loading earlier ones) are `Conversation::ROW_GAP` apart; a line's title,
-//! running or not, keeps to its one line however long, so lines never run over each other.
+//! running or not, keeps to its one line however long, so lines never run over each other;
+//! a confirmation keeps a long command and its options inside its card.
 
-use gargouille_model::agent::{ToolCall, ToolContent, ToolKind, ToolStatus};
+use gargouille_model::agent::{PermissionKind, ToolCall, ToolContent, ToolKind, ToolStatus};
 use gargouille_ui::LineStatus::{Done, Pending, Running};
 use gargouille_ui::tokens::{ActiveDensity as _, Row};
-use gargouille_ui::{Trace, TraceLine};
+use gargouille_ui::{Confirmation, Trace, TraceLine};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
@@ -562,4 +563,52 @@ fn a_long_title_keeps_to_its_line_running_or_not(cx: &mut TestAppContext) {
             });
         }
     }
+}
+
+/// A permission in a narrow column whose title is the command itself, and an option naming one.
+struct LongConfirmation;
+
+impl Render for LongConfirmation {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("pane")
+            .test_support()
+            .w(gargouille_ui::tokens::Width::ListPane)
+            .child(
+                Confirmation::new("ask", format!("{MULTI}\n{LONG}"))
+                    .option("Allow once", PermissionKind::AllowOnce, |_, _, _| {})
+                    .option(
+                        format!("Always allow {LONG}"),
+                        PermissionKind::AllowAlways,
+                        |_, _, _| {},
+                    )
+                    .option("Reject", PermissionKind::RejectOnce, |_, _, _| {}),
+            )
+    }
+}
+
+#[gpui_kit::test]
+fn a_confirmation_keeps_a_long_command_and_its_options_inside(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| LongConfirmation);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let card = window.find(ElementId::from("ask")).bounds();
+        assert!(card.right() <= window.find(ElementId::from("pane")).bounds().right());
+        for part in [
+            (ElementId::from("ask"), "title").into(),
+            ElementId::from("ask-option-0"),
+            ElementId::from("ask-option-1"),
+            ElementId::from("ask-option-2"),
+        ] {
+            let bounds = window.find(part.clone()).bounds();
+            assert!(
+                bounds.left() >= card.left() && bounds.right() <= card.right(),
+                "{part:?} {bounds:?} stays in the card {card:?}"
+            );
+        }
+    });
 }

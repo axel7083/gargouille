@@ -7,7 +7,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, ElementId, FocusHandle, SharedString, StyleRefinement, Window, div};
 
 use crate::Cut;
-use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _, Width};
+use crate::tokens::{ActiveDensity as _, ControlSize, Space, TypographyExt as _, Width};
 
 pub(crate) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -71,8 +71,8 @@ pub struct Button {
     expanded: Option<bool>,
     /// Its accessible name, when its label alone doesn't say what it does.
     name: Option<SharedString>,
-    /// Its label cut in its middle when too long for it, rather than at its end.
-    cut_middle: Option<Width>,
+    /// What becomes of a label too long for it.
+    label_fit: LabelFit,
     style: StyleRefinement,
 }
 
@@ -90,6 +90,28 @@ impl Shortcut {
         Self {
             action: Rc::from(action.boxed_clone()),
             context: context.map(|context| context.to_owned().into()),
+        }
+    }
+}
+
+/// What becomes of a [`Button`]'s label too long for the room it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LabelFit {
+    /// One line, the button as wide as it.
+    Line,
+    /// One line, cut in its middle past this width.
+    CutMiddle(Width),
+    /// As many lines as it takes, the button as tall as them.
+    Wrap,
+}
+
+impl LabelFit {
+    /// `label` drawn so; `None` when gpui-kit's own label does it.
+    fn apply(self, label: SharedString) -> Option<gpui_kit::Div> {
+        match self {
+            Self::Line => None,
+            Self::CutMiddle(width) => Some(Cut::Middle.apply(div().max_w(width)).child(label)),
+            Self::Wrap => Some(div().min_w_0().whitespace_normal().child(label)),
         }
     }
 }
@@ -121,7 +143,7 @@ impl Button {
             expanded: None,
             focus: None,
             name: None,
-            cut_middle: None,
+            label_fit: LabelFit::Line,
             style: StyleRefinement::default(),
         }
     }
@@ -274,7 +296,15 @@ impl Button {
     /// Cuts its label in its middle past `width` (a reference, a repository's `owner/name`), or
     /// when the button is narrower than its label, so both ends stay.
     pub(crate) fn cut_in_middle(mut self, width: Width) -> Self {
-        self.cut_middle = Some(width);
+        self.label_fit = LabelFit::CutMiddle(width);
+        self
+    }
+
+    /// Wraps a label wider than the room it has, the button growing taller, for words that must
+    /// be read whole before a click (what an agent is allowed to do). On one line it looks as
+    /// any button.
+    pub(crate) fn wrap_label(mut self) -> Self {
+        self.label_fit = LabelFit::Wrap;
         self
     }
 
@@ -325,23 +355,17 @@ impl Button {
         if self.variant == ButtonVariant::Outline {
             button = button.outline();
         }
-        let label = |button: KitButton, label: SharedString| {
-            if let Some(width) = self.cut_middle {
-                button.child(Cut::Middle.apply(div().max_w(width)).child(label))
-            } else {
-                button.label(label)
-            }
+        let label = |button: KitButton, label: SharedString| match self.label_fit.apply(label.clone()) {
+            Some(fitted) => button.child(fitted),
+            None => button.label(label),
         };
         match (self.icon, self.leading) {
             (Icon::Alone(icon), _) => button = button.icon(icon),
             // gpui-kit draws its label after its children: the label is a child too, after it.
             // A spinner takes its place while loading, as it takes an icon's.
             (_, Some(leading)) if !self.loading => {
-                let label = match self.cut_middle {
-                    Some(width) => Cut::Middle
-                        .apply(div().max_w(width))
-                        .child(self.label)
-                        .into_any_element(),
+                let label = match self.label_fit.apply(self.label.clone()) {
+                    Some(fitted) => fitted.into_any_element(),
                     None => self.label.into_any_element(),
                 };
                 button = button.child(leading()).child(label);
@@ -360,7 +384,12 @@ impl Button {
             button = button.on_click(move |event, window, cx| handler(event, window, cx));
         }
         // The control grows with its size, its icon does not (gpui-kit grows both).
-        button = button.h(size.height()).typography(size.typography());
+        button = if self.label_fit == LabelFit::Wrap {
+            button.h_auto().min_h(size.height()).max_w_full().py(Space::Xxs)
+        } else {
+            button.h(size.height())
+        };
+        button = button.typography(size.typography());
         button = if icon_only {
             button.w(size.height()).px_0()
         } else {

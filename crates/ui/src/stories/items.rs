@@ -1934,6 +1934,12 @@ fn turn_stories() -> Vec<Story> {
             size: size(rems(40.), rems(18.)),
             render: confirmations,
         },
+        Story {
+            component: "Confirmation",
+            name: "confirmation-long-command",
+            size: size(rems(40.), rems(37.)),
+            render: confirmation_long_command,
+        },
     ]
 }
 
@@ -2429,6 +2435,27 @@ fn confirmations(_: &mut Window, _: &mut App) -> AnyElement {
                 .option("Reject", PermissionKind::RejectOnce, |_, _, _| {}),
         )
         .child(Confirmation::new("answered", "Claude wanted to edit 2 files").answer("Allowed once · 2m"))
+        .into_any_element()
+}
+
+/// An agent that gives the command itself as its title: several lines, some longer than the card,
+/// one without a space to break at; and an option naming a long command.
+fn confirmation_long_command(_: &mut Window, _: &mut App) -> AnyElement {
+    let command = "cd ~/projects/widget\n\
+                   sed -i 's/const TOKENS: [&str; 9]/const TOKENS: [&str; 10]/' src/tokens.rs src/stories/tokens.rs tests/tokens.rs\n\
+                   ls target/tmp/visual/actual/confirmation-long-command-light.png,target/tmp/visual/actual/confirmation-long-command-dark.png\n\
+                   cargo test --features test-support";
+    let mut run = call("run", ToolKind::Execute, ToolStatus::Paused, command);
+    run.raw_input = Some(serde_json::json!({ "command": command }).to_string());
+    Confirmation::new("waiting", command)
+        .tool(TraceLine::tool_call("run", &run, None))
+        .option("Allow once", PermissionKind::AllowOnce, |_, _, _| {})
+        .option(
+            "Always allow sed -i, ls target/tmp/visual/actual and cargo test --features test-support in ~/projects/widget",
+            PermissionKind::AllowAlways,
+            |_, _, _| {},
+        )
+        .option("Reject", PermissionKind::RejectOnce, |_, _, _| {})
         .into_any_element()
 }
 

@@ -12570,6 +12570,23 @@ fn scrolling_up_reads_earlier_entries_without_reading_the_whole_session(cx: &mut
         let read = cx.update(|cx| model.read(cx).windows_read().len()) - before;
         assert_eq!(read, 1, "one page for one scroll");
     }
+    // Every entry read: the panel, drawn again at the top, reads nothing more.
+    let reads = cx.update(|cx| model.read(cx).windows_read().len());
+    for _ in 0..5 {
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+    cx.update(|cx| {
+        let model = model.read(cx);
+        assert_eq!(model.entries().len(), total, "every entry read");
+        assert!(!model.can_load_before(), "nothing before the first entry");
+        assert_eq!(
+            model.windows_read().len(),
+            reads,
+            "no read at the top once all are read"
+        );
+    });
     // A new turn reads only the entries from the first that changed.
     let before = cx.update(|cx| model.read(cx).windows_read().len());
     futures::executor::block_on(engine.prompt_text(key, "one more".into())).unwrap();

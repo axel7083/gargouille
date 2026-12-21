@@ -433,11 +433,12 @@ impl SessionPanel {
     }
 
     /// The reader is at the top: the page before is read, once until they leave it (a page that
-    /// arrives keeps them where they were, so it does not read the next one).
+    /// arrives keeps them where they were, so it does not read the next one). Called on every
+    /// render: the model is only read unless there is a page to read.
     fn page_at_top(&mut self, cx: &mut Context<Self>) {
         if self.scroller.read(cx).logical_scroll_top().item_ix != 0 {
             self.paged_at_top = false;
-        } else if !self.paged_at_top {
+        } else if !self.paged_at_top && self.model.read(cx).can_load_before() {
             self.paged_at_top = self.model.update(cx, SessionModel::load_before);
         }
     }

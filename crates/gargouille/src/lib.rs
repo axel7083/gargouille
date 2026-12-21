@@ -263,8 +263,11 @@ fn open_workspace_window(
     // The title bar is the app's on every platform (it holds the palette): over the system's on
     // macOS and Windows, the window's decorations asked for on Linux, under the system's where
     // the desktop keeps them.
+    // On Linux, the app id names the window to the desktop, which finds its `.desktop` file by
+    // it (its dock icon, its pin); gpui's app identity does not set it.
     let options = WindowOptions {
         window_min_size: Some(least),
+        app_id: Some(AppIdentity::GARGOUILLE.id.to_owned()),
         ..TitleBar::window_options(text("app.name"))
     };
     gpui_kit::open_window(options, cx, |window, cx| {

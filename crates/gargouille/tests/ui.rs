@@ -6212,16 +6212,48 @@ fn where_the_desktop_shows_the_tray_the_first_close_says_its_icon_stays(cx: &mut
 
 /// Starts Gargouille as the system does, at login or not; whether a window opened.
 fn start(cx: &mut TestAppContext, setup: Arc<Setup>, at_login: bool) -> bool {
+    start_holding(cx, setup, None, at_login)
+}
+
+/// [`start`], holding `instance`: it follows the requests of a Gargouille started again.
+fn start_holding(
+    cx: &mut TestAppContext,
+    setup: Arc<Setup>,
+    instance: Option<gargouille_platform::instance::Instance>,
+    at_login: bool,
+) -> bool {
     cx.executor().allow_parking();
     let starting = cx.update(|cx| {
         gargouille::init(cx).expect("the app sets up");
         cx.set_reduce_motion(true);
-        gargouille::start(setup, None, at_login, cx)
+        gargouille::start(setup, instance, at_login, cx)
     });
     cx.run_until_parked();
     futures::FutureExt::now_or_never(starting)
         .expect("started")
         .expect("starts")
+}
+
+/// Gargouille started again while its window is open (its dock icon clicked): the one running
+/// brings its window forward, and keeps running.
+#[gpui_kit::test]
+fn started_again_while_its_window_is_open_it_keeps_running(cx: &mut TestAppContext) {
+    use gargouille_platform::instance::{self, Claim};
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let state = dir.0.join("instance");
+    let Claim::First(held) = instance::claim(&state).unwrap() else {
+        panic!("nothing else holds it")
+    };
+    assert!(start_holding(cx, setup(&dir, &fake, SOURCES), Some(held), false));
+    let window = main_window(cx).expect("the window opened");
+    assert!(matches!(instance::claim(&state).unwrap(), Claim::Running));
+    instance::ask_to_open(&state).unwrap();
+    for _ in 0..3 {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+    assert!(!state.join("open-window.request").exists(), "the request was taken");
+    assert_eq!(main_window(cx), Some(window), "the same window, forward");
 }
 
 /// What the desktop allows, once it answered.

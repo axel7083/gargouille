@@ -14,6 +14,12 @@
 //! - `background-wake`: tool call `wake-<n>` pending, cancellable, listed; shortly after the turn
 //!   it completes and starts a follow-up of its own (`running` with the list without it, `Woke
 //!   up`, idle);
+//! - `background-follow <dir> <command>`: tool call `follow-<n>` listed, then a follow-up of its
+//!   own, step by step as the client says (each once its file exists): `<dir>/start`, the tool
+//!   call completes and it tells `running` with the list without it; `<dir>/run`, it runs
+//!   `<command>` in its folder (split on spaces) and tells it as tool call `follow-<n>-run` with
+//!   its output (`crash`: exits with status 3 instead); `<dir>/end`, idle, twice (the second time
+//!   without a stop reason, as when a list changes);
 //! - `background-subagent`: child `<session>-child-<n>` announced with its state and list (its own
 //!   cancellable terminal `child-term-<n>`, still running while the child is idle), the child
 //!   listed;
@@ -78,8 +84,30 @@ pub(super) struct Played {
     pub(super) go: Option<PathBuf>,
     /// The files written in its folder before `later` (their path, relative, and text).
     pub(super) writes: Vec<(PathBuf, String)>,
+    /// A follow-up played step by step after `later` (`background-follow`).
+    pub(super) follow: Option<Follow>,
     /// A child it announced, with its own background work (`background-subagent`).
     pub(super) child: Option<(String, Background)>,
+}
+
+/// The steps of a `background-follow` after it told it runs.
+pub(super) struct Follow {
+    /// The folder of the files that let it go on.
+    pub(super) steps: PathBuf,
+    /// What it runs, and the tool call that tells it.
+    pub(super) command: String,
+    pub(super) call: String,
+    /// The updates ending it.
+    pub(super) last: Vec<(String, Json)>,
+}
+
+/// A completed tool call `id` that ran `command` and printed `output`.
+pub(super) fn ran(id: &str, command: &str, output: &str) -> Json {
+    json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": id, "title": command, "kind": "execute",
+        "status": "completed", "rawInput": { "command": command },
+        "content": [{ "type": "content", "content": { "type": "text", "text": output } }],
+    })
 }
 
 /// A `state_update` of `state` (`running`, `idle`…), with `extra` fields.
@@ -141,6 +169,7 @@ impl Background {
             later: Vec::new(),
             go: None,
             writes: Vec::new(),
+            follow: None,
             child: None,
         };
         // A prompt and its argument: `background-write <file>`.
@@ -223,6 +252,29 @@ impl Background {
                     "content": { "type": "text", "text": "Woke up" },
                 })));
                 played.later.push(at(self.idle("end_turn")));
+            }
+            "background-follow" => {
+                let id = format!("follow-{}", self.number());
+                let (steps, command) = argument.split_once(' ').unwrap_or((argument, ""));
+                let steps = PathBuf::from(steps);
+                played.updates.push(at(json!({
+                    "sessionUpdate": "tool_call_update", "toolCallId": id, "title": "Wait", "kind": "other",
+                    "status": "pending",
+                })));
+                self.list(tool_item(&id));
+                played.updates.push(at(self.idle("end_turn")));
+                played.go = Some(steps.join("start"));
+                played.later.push(at(json!({
+                    "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed",
+                })));
+                self.unlist(&tool_item(&id));
+                played.later.push(at(self.stamp(state("running", &json!({})))));
+                played.follow = Some(Follow {
+                    steps,
+                    command: command.to_owned(),
+                    call: format!("{id}-run"),
+                    last: vec![at(self.idle("end_turn")), at(self.stamp(state("idle", &json!({}))))],
+                });
             }
             "background-subagent" => {
                 let n = self.number();

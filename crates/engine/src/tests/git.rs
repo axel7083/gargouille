@@ -1313,6 +1313,75 @@ fn exited(engine: &Engine, key: SessionKey, id: &str) -> bool {
         .any(|entry| matches!(entry.entry, Entry::Terminal(terminal) if terminal.id == id && terminal.exit.is_some()))
 }
 
+/// A session in a worktree whose agent, once its turn ended, follows up on its own with
+/// `command`, step by step: the folder of the files that let it go on.
+fn waiting_to_follow_up(setup: &Setup, engine: &Engine, command: &str) -> (SessionKey, PathBuf) {
+    let key = setup.start(engine, "fake-v2", WorktreeAt::Change(7)).unwrap();
+    let steps = setup.dir.0.join("steps");
+    std::fs::create_dir(&steps).unwrap();
+    said(engine, key, &format!("background-follow {} {command}", steps.display()));
+    (key, steps)
+}
+
+fn links(engine: &Engine, key: SessionKey) -> Vec<(ItemKey, LinkState, LinkFound)> {
+    block_on(engine.session_links(key))
+        .unwrap()
+        .into_iter()
+        .map(|link| (link.item, link.state, link.found))
+        .collect()
+}
+
+/// What an agent pushes in a follow-up of its own is offered once it ends, as at a turn's end;
+/// what was pushed from the same clone before it started (another session's work) is not.
+#[test]
+fn a_branch_pushed_in_a_follow_up_is_offered_at_its_end() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let (key, steps) = waiting_to_follow_up(&setup, &engine, "git push origin HEAD:refs/heads/agent-branch");
+    let path = block_on(engine.worktree(key)).unwrap().unwrap().path;
+    setup.git(&path, &["push", "--quiet", "origin", "HEAD:refs/heads/reused-branch"]);
+
+    std::fs::write(steps.join("start"), "").unwrap();
+    assert!(eventually(|| engine.shared.sessions.follows_up(key)));
+    std::fs::write(steps.join("run"), "").unwrap();
+    std::fs::write(steps.join("end"), "").unwrap();
+
+    assert!(eventually(|| !links(&engine, key).is_empty()));
+    assert_eq!(
+        links(&engine, key),
+        [(change(21), LinkState::Suggested, LinkFound::Pushed)]
+    );
+}
+
+/// A prompt sent while the agent works on its own ends the follow-up there: what it named until
+/// then is offered, though the user's message comes after it.
+#[test]
+fn a_prompt_during_a_follow_up_leaves_nothing_of_it_out() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let (key, steps) = waiting_to_follow_up(&setup, &engine, "echo https://forge.test/acme/widget/pull/12");
+
+    std::fs::write(steps.join("start"), "").unwrap();
+    assert!(eventually(|| engine.shared.sessions.follows_up(key)));
+    std::fs::write(steps.join("run"), "").unwrap();
+    let told = || {
+        block_on(engine.session(key))
+            .unwrap()
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| matches!(&entry.entry, Entry::ToolCall(call) if call.id == "follow-1-run"))
+    };
+    assert!(eventually(told));
+    assert_eq!(links(&engine, key), [], "it works still");
+
+    said(&engine, key, "hello");
+    assert_eq!(
+        links(&engine, key),
+        [(change(12), LinkState::Suggested, LinkFound::ToolCall)]
+    );
+}
+
 /// `session`'s background list, as last stored, is empty: what the agent told after its work
 /// ended was handled (the list goes before its idle state).
 fn emptied(engine: &Engine, key: SessionKey) -> bool {

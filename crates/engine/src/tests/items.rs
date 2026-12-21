@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use futures::executor::block_on;
-use gargouille_model::agent::{SessionAbout, StartOptions};
+use gargouille_model::agent::{SessionAbout, SessionKey, StartOptions};
 use gargouille_model::{ItemKey, ItemState, Reason, Timestamp};
 use gargouille_source::{Error as SourceError, Fetched, Validator};
 
@@ -245,4 +245,64 @@ fn an_item_gone_from_its_source_is_skipped_and_the_others_read() {
     }))
     .unwrap();
     assert_eq!(validator.as_deref(), Some("\"v2\""));
+}
+
+/// A session about item 1 with an agent whose turn ended waiting in the background (a follow-up
+/// of its own runs `command`, step by step: [`step`]), and what that turn's end read forgotten.
+fn waiting_to_follow_up(dir: &TempDir, script: &Arc<Script>, command: &str) -> (Engine, SessionKey) {
+    let engine = start_with_fake_agent_for(dir, &["--protocol", "2"], script, None);
+    store_items(script, &engine, 1);
+    eventually(|| block_on(engine.item(key(1))).unwrap().is_some());
+    let options = StartOptions {
+        about: Some(SessionAbout::Item(key(1))),
+        ..StartOptions::default()
+    };
+    let session = block_on(engine.start_session("fake".into(), dir.0.clone(), options)).unwrap();
+    let prompt = format!("background-follow {} {command}", dir.0.display());
+    block_on(engine.prompt_text(session, prompt)).unwrap();
+    eventually(|| !script.items_read.lock().unwrap().is_empty());
+    assert_eq!(read(script), [(1, None)], "the turn's end");
+    (engine, session)
+}
+
+/// Lets the follow-up go on to `step`.
+fn step(dir: &TempDir, step: &str) {
+    std::fs::write(dir.0.join(step), "").unwrap();
+}
+
+/// An agent waiting for the checks in the background, then merging on its own, no prompt sent:
+/// its items are read again once it is done, once however often it tells idle.
+#[test]
+fn a_follow_ups_end_reads_the_sessions_items_again() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let (engine, session) = waiting_to_follow_up(&dir, &script, "echo merged");
+
+    step(&dir, "start");
+    eventually(|| engine.shared.sessions.follows_up(session));
+    assert_eq!(read(&script), [], "it works still");
+    script.items.lock().unwrap().push_back(Ok(merged(1, 200, "W/\"v1\"")));
+    step(&dir, "run");
+    step(&dir, "end");
+    eventually(|| state(&engine, 1) == ItemState::Merged);
+
+    // The second idle came before this turn: it read nothing.
+    block_on(engine.prompt_text(session, "hello".into())).unwrap();
+    eventually(|| script.items_read.lock().unwrap().len() >= 2);
+    assert_eq!(read(&script), [(1, None), (1, Some("W/\"v1\"".to_owned()))]);
+}
+
+/// An agent crashing in a follow-up never tells idle: what it did before counts all the same.
+#[test]
+fn an_agent_crashing_in_a_follow_up_has_its_items_read_again() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let (engine, session) = waiting_to_follow_up(&dir, &script, "crash");
+
+    step(&dir, "start");
+    eventually(|| engine.shared.sessions.follows_up(session));
+    script.items.lock().unwrap().push_back(Ok(merged(1, 200, "W/\"v1\"")));
+    step(&dir, "run");
+    eventually(|| state(&engine, 1) == ItemState::Merged);
+    assert_eq!(read(&script), [(1, None)]);
 }

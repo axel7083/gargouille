@@ -42,7 +42,7 @@ use serde_json::{Value as Json, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
-use super::{Options, Takes, refuse_content, v1_agent};
+use super::{Options, Takes, ran, refuse_content, v1_agent};
 
 #[path = "background.rs"]
 mod background;
@@ -51,6 +51,16 @@ use background::Background;
 
 /// How long background work waits before it goes on by itself (a build ending, a wake-up).
 const SHORTLY: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Waits until the client made `file`: a minute at most.
+async fn exists(file: &std::path::Path) {
+    for _ in 0..6000 {
+        if file.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
 
 type Outer = agent_client_protocol::v2::ConnectionTo<Client>;
 type Inner = agent_client_protocol::v1::ConnectionTo<agent_client_protocol::Agent>;
@@ -676,6 +686,7 @@ impl Bridge {
             outer.send_notification(session_update(&about, update))?;
         }
         let session = session.to_owned();
+        let follows = session.clone();
         match played.on_cancel {
             Some(last) => {
                 let (cancelled, on_cancel) = tokio::sync::oneshot::channel();
@@ -700,17 +711,12 @@ impl Bridge {
         }
         if !played.later.is_empty() {
             let outer = self.outer()?.clone();
-            let (later, go, writes) = (played.later, played.go, played.writes);
+            let (later, go, writes, follow) = (played.later, played.go, played.writes, played.follow);
             tokio::spawn(async move {
                 tokio::time::sleep(SHORTLY).await;
                 // Until the client says (a test waits for its own work first): a minute at most.
                 if let Some(go) = go {
-                    for _ in 0..6000 {
-                        if go.exists() {
-                            break;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                    }
+                    exists(&go).await;
                 }
                 for (path, text) in writes {
                     if let Err(error) = std::fs::write(&path, text) {
@@ -719,6 +725,19 @@ impl Bridge {
                 }
                 for (about, update) in later {
                     let _ = outer.send_notification(session_update(&about, update));
+                }
+                if let Some(follow) = follow {
+                    exists(&follow.steps.join("run")).await;
+                    if follow.command == "crash" {
+                        std::process::exit(3);
+                    }
+                    let (output, _) = ran(&follow.command);
+                    let told = background::ran(&follow.call, &follow.command, &output);
+                    let _ = outer.send_notification(session_update(&follows, told));
+                    exists(&follow.steps.join("end")).await;
+                    for (about, update) in follow.last {
+                        let _ = outer.send_notification(session_update(&about, update));
+                    }
                 }
             });
         }
@@ -749,12 +768,7 @@ impl Bridge {
         };
         let (bridge, method, params) = (Arc::clone(self), method.to_owned(), params.clone());
         tokio::spawn(async move {
-            for _ in 0..6000 {
-                if file.exists() {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
+            exists(&file).await;
             let answered = if std::fs::read_to_string(&file).is_ok_and(|text| text.trim() == "refuse") {
                 responder.respond_with_error(invalid("refused, as asked"))
             } else {

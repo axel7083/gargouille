@@ -2014,10 +2014,13 @@ impl Shell {
                     with_status(view, about, tab.conversation.as_ref(), cx)
                 }
                 OpenTab::Session(tab) => {
-                    let name = session_tab_name(self.bridge.read(cx).engine(), &tab.conversation.model, cx);
+                    let engine = self.bridge.read(cx).engine();
+                    let name = session_tab_name(engine, &tab.conversation.model, cx);
+                    // The item it is about, if any, in its tooltip, as in an item's tab.
+                    let about = tab.home.as_ref().map(|(key, _)| engine.reference(key).into());
                     let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
                     let view = Tab::new(name).icon(IconName::Bot).on_close(close, on_close);
-                    with_status(view, None, Some(&tab.conversation), cx)
+                    with_status(view, about, Some(&tab.conversation), cx)
                 }
                 OpenTab::Draft(_) => {
                     let name = text("session.draft.tab");

@@ -12340,6 +12340,8 @@ fn an_item_tab_is_named_after_its_session_which_it_follows(cx: &mut TestAppConte
     write_first_message(cx, window, "wait");
     session_starts(cx, window);
     tab_says(cx, window, 0, Some("Working"));
+    // Started: the session's name, as the sessions list says it.
+    assert_eq!(tabs(cx, window), [("Work on acme/widget#1".to_owned(), true)]);
     let key = cx
         .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
         .unwrap();
@@ -21135,6 +21137,39 @@ fn inbox_of_three(cx: &mut TestAppContext) -> (TempDir, AnyWindowHandle, gpui_ki
         (1..=3).all(|n| window.try_find(row_id(n)).is_some())
     });
     (dir, window, workspace)
+}
+
+/// An item's tab opened with a session already about it reads the session's name in its first
+/// frame, from the sessions list, not "Session N" until the session's own read lands (#948).
+#[gpui_kit::test]
+fn an_item_tab_opened_on_its_session_is_named_after_it_from_its_first_frame(cx: &mut TestAppContext) {
+    let (dir, window, workspace) = inbox_of_three(cx);
+    let engine = engine(cx, &workspace);
+    let options = gargouille_model::agent::StartOptions {
+        about: Some(gargouille_model::agent::SessionAbout::Item(key(1))),
+        ..Default::default()
+    };
+    let session = futures::executor::block_on(engine.start_session("fake".into(), dir.0.clone(), options)).unwrap();
+    futures::executor::block_on(engine.rename_session(session, Some("Cache the reader".into()))).unwrap();
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let list = shell.sessions().read(cx).list().read(cx);
+        list.summary(session)
+            .is_some_and(|summary| summary.shown_title() == Some("Cache the reader"))
+    });
+
+    // Opened and drawn in the same turn: nothing read since.
+    let shell = cx.update(|cx| workspace.read(cx).shell().unwrap().clone());
+    let named = cx
+        .update_window(window, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.open_item(key(1), window, cx));
+            window.render_frame(cx);
+            window
+                .try_find("tabs-tab-0")
+                .and_then(|tab| tab.label().map(str::to_owned))
+        })
+        .unwrap();
+    assert_eq!(named.as_deref(), Some("Cache the reader"), "from the first frame");
 }
 
 #[gpui_kit::test]

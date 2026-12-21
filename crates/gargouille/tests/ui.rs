@@ -21286,6 +21286,81 @@ fn three_items_chosen_start_one_session_linked_to_them_all_and_each_leads_to_it(
     );
 }
 
+/// Two sessions cover item 2: the latest leads, about item 1, so item 1's tab shows it with
+/// item 2 chosen in its margin, the only row the inbox selects, the other session "Also in"
+/// for item 2 (not item 1's). Item 1, which a session is about, shows in its tab with that
+/// session, though a third links it, "Also in" for it; the inbox follows (#947).
+#[gpui_kit::test]
+fn an_item_two_sessions_cover_leads_to_the_latest_even_in_another_items_tab(cx: &mut TestAppContext) {
+    let (dir, window, workspace) = inbox_of_three(cx);
+    let engine = engine(cx, &workspace);
+    let start = |about: Option<u64>| {
+        let options = gargouille_model::agent::StartOptions {
+            about: about.map(|n| gargouille_model::agent::SessionAbout::Item(key(n))),
+            ..Default::default()
+        };
+        futures::executor::block_on(engine.start_session("fake".into(), dir.0.clone(), options)).unwrap()
+    };
+    // The oldest: about nothing, linked to item 1.
+    let third = start(None);
+    futures::executor::block_on(engine.link_item(third, key(1))).unwrap();
+    // The older: about nothing, linked to items 2 and 3.
+    let older = start(None);
+    futures::executor::block_on(engine.link_items(older, vec![key(2), key(3)])).unwrap();
+    // The latest: about item 1, linked to item 2.
+    let latest = start(Some(1));
+    futures::executor::block_on(engine.link_item(latest, key(2))).unwrap();
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let list = shell.sessions().read(cx).list().read(cx);
+        list.latest_linking(&key(2)) == Some(latest) && list.linking(&key(1), None).any(|row| row.key == third)
+    });
+
+    // What is in front: the session shown, the rows chosen in the margin and the inbox, the
+    // sessions "Also in".
+    let shown = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        let active = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session());
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let selected = |id: gpui_kit::ElementId| window.try_find(id).and_then(|row| row.selected()) == Some(true);
+            let margin: Vec<u64> = (1..=3).filter(|&n| selected(link_id(&key(n)))).collect();
+            let inbox: Vec<u64> = (1..=3).filter(|&n| selected(row_id(n))).collect();
+            let also_in: Vec<SessionKey> = [third, older, latest]
+                .into_iter()
+                .filter(|session| {
+                    in_margin(
+                        window,
+                        &gpui_kit::ElementId::Name(format!("also-in-{}", session.0).into()),
+                    )
+                })
+                .collect();
+            (active, margin, inbox, also_in)
+        })
+        .unwrap()
+    };
+
+    click(cx, window, row_id(2));
+    assert_eq!(
+        shown(cx),
+        (Some(latest), vec![2], vec![2], vec![older]),
+        "item 2: the latest"
+    );
+    assert_eq!(
+        tabs(cx, window),
+        [("acme/widget#1".to_owned(), true)],
+        "the latest shows in its item's tab"
+    );
+
+    click(cx, window, row_id(1));
+    assert_eq!(
+        shown(cx),
+        (Some(latest), vec![1], vec![1], vec![third]),
+        "item 1: its own session, in its tab"
+    );
+    assert_eq!(tabs(cx, window), [("acme/widget#1".to_owned(), true)]);
+}
+
 /// Chooses the inbox's rows `numbers` (the first clicked, the others toggled) and starts a
 /// session with them from the bar: its draft opens at once, no form asking anything, and the
 /// selection ends (#603, #696).

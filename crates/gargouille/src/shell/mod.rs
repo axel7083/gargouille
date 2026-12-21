@@ -284,11 +284,11 @@ impl OpenTab {
         }
     }
 
-    /// The item it shows, for the inbox to select: an item's tab its item, a session's tab the
-    /// item chosen in its margin, else the item it is about.
+    /// The item it shows, for the inbox to select: the item chosen in its margin, else its own
+    /// (an item's tab its item, a session's the item it is about).
     fn shown_item(&self) -> Option<&ItemKey> {
         match self {
-            Self::Item(tab) => Some(&tab.key),
+            Self::Item(tab) => Some(tab.page.chosen.as_ref().map_or(&tab.key, |chosen| &chosen.key)),
             Self::Session(tab) => tab
                 .page
                 .chosen
@@ -1022,9 +1022,9 @@ impl Shell {
     }
 
     /// Keeps `key` as opened lately, first among the palette's items with nothing typed
-    /// (one-shot): unless it is the tab in front already.
+    /// (one-shot): unless the tab in front shows it already.
     fn opened_lately(&self, key: &ItemKey, cx: &App) {
-        if self.tabs.active().and_then(OpenTab::item) != Some(key) {
+        if self.tabs.active().and_then(OpenTab::shown_item) != Some(key) {
             drop(self.bridge.read(cx).engine().item_opened(key.clone()));
         }
     }
@@ -1037,6 +1037,8 @@ impl Shell {
         self.opened_lately(&key, cx);
         if let Some(index) = self.tabs.find(|tab| tab.item() == Some(&key)) {
             self.activate(index, cx);
+            // The item itself shows again, not a linked one chosen in its margin.
+            self.choose(&key, window, cx);
             return;
         }
         let model = self.bridge.update(cx, |bridge, cx| bridge.open(key.clone(), cx));
@@ -2508,9 +2510,9 @@ impl Shell {
             shown.conversation.map(|conversation| &conversation.model),
             cx,
         );
-        let also_in = shown
-            .own
-            .and_then(|(key, _)| self.also_in(key, shown.conversation.map(|conversation| conversation.key), cx));
+        // The other sessions of the item shown: the one chosen, else the tab's own.
+        let also_in =
+            chosen_key.and_then(|key| self.also_in(key, shown.conversation.map(|conversation| conversation.key), cx));
         // A list holding only the item shown under it would repeat it: no top part then. Not
         // while another item is shown (chosen, then no longer linked): its list is the way back.
         let repeats_only_its_item = shown.own.is_some_and(|(own, _)| {

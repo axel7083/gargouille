@@ -6234,12 +6234,17 @@ fn start_holding(
         .expect("starts")
 }
 
-/// Gargouille started again while its window is open (its dock icon clicked): the one running
-/// brings its window forward, and keeps running.
+/// Gargouille started again (its dock icon clicked): the one running brings its window forward,
+/// and keeps running; with its window closed, it opens one.
 #[gpui_kit::test]
-fn started_again_while_its_window_is_open_it_keeps_running(cx: &mut TestAppContext) {
+fn started_again_the_running_one_shows_its_window(cx: &mut TestAppContext) {
     use gargouille_platform::instance::{self, Claim};
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(
+        dir.0.join("notifications.toml"),
+        "version = 1\non_close = \"keep-running\"\n",
+    )
+    .unwrap();
     let state = dir.0.join("instance");
     let Claim::First(held) = instance::claim(&state).unwrap() else {
         panic!("nothing else holds it")
@@ -6247,13 +6252,33 @@ fn started_again_while_its_window_is_open_it_keeps_running(cx: &mut TestAppConte
     assert!(start_holding(cx, setup(&dir, &fake, SOURCES), Some(held), false));
     let window = main_window(cx).expect("the window opened");
     assert!(matches!(instance::claim(&state).unwrap(), Claim::Running));
+
+    // Asked while the window is open (it used to panic, reading `Background` in its update).
     instance::ask_to_open(&state).unwrap();
-    for _ in 0..3 {
+    let asked_window = wait_asked(cx, &state);
+    assert_eq!(asked_window, Some(window), "the same window, forward");
+
+    // Asked with the window closed: one opens.
+    assert!(close_window(cx, window), "closes at once");
+    assert_eq!(main_window(cx), None);
+    instance::ask_to_open(&state).unwrap();
+    assert!(wait_asked(cx, &state).is_some(), "a window opened");
+}
+
+/// The main window once the Gargouille holding `state` took the request to open it.
+fn wait_asked(cx: &mut TestAppContext, state: &std::path::Path) -> Option<AnyWindowHandle> {
+    for _ in 0..500 {
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
+        if !state.join("open-window.request").exists()
+            && let Some(window) = main_window(cx)
+        {
+            return Some(window);
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
     assert!(!state.join("open-window.request").exists(), "the request was taken");
-    assert_eq!(main_window(cx), Some(window), "the same window, forward");
+    None
 }
 
 /// What the desktop allows, once it answered.

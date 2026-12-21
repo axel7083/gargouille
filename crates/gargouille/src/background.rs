@@ -595,10 +595,12 @@ impl Background {
                     .background_executor()
                     .spawn(async move { asked.take_request() })
                     .await;
-                // Deferred, as the tray's Open: opening reads this entity, which cannot be read
-                // while it is being updated.
-                if asked && this.update(cx, |_, cx| cx.defer(Self::open_window)).is_err() {
+                if this.upgrade().is_none() {
                     return;
+                }
+                // Not in an update of this entity: opening the window reads it.
+                if asked {
+                    cx.update(Self::open_window);
                 }
             }
         }));

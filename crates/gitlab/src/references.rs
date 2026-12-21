@@ -15,10 +15,11 @@ static QUALIFIED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"([A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)+)([!#])([0-9]+)\b")
         .expect("a valid pattern")
 });
-/// A project's name, a space, a merge request: `podman-desktop-mirror !1501`. Not an issue's
-/// `#`: "step #2" is prose far more often than a project named `step`.
+/// A project's name, white space, a merge request: `podman-desktop-mirror !1501`, also across a
+/// wrapped line (a blank line ends a Markdown paragraph first). Not an issue's `#`: "step #2" is
+/// prose far more often than a project named `step`.
 static NAMED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"([A-Za-z0-9][A-Za-z0-9_.-]*) !([0-9]+)\b").expect("a valid pattern"));
+    LazyLock::new(|| Regex::new(r"([A-Za-z0-9][A-Za-z0-9_.-]*)\s+!([0-9]+)\b").expect("a valid pattern"));
 static BARE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([!#])([0-9]+)\b").expect("a valid pattern"));
 
 /// The item `marker` (`!` or `#`) and `number` name in `path` on `host`.
@@ -61,8 +62,9 @@ pub(crate) fn find(kind: &dyn SourceKind, text: &str, context: &ReferenceContext
             continue;
         }
         let Ok(number) = capture[2].parse() else { continue };
-        // The projects known by that name, on any host: the one Gargouille has is the likeliest.
-        let candidates: Vec<ItemKey> = context
+        // The projects known by that name, on any host: the home project first, then those on
+        // its host; among the rest, the one Gargouille has is the likeliest.
+        let mut candidates: Vec<ItemKey> = context
             .containers
             .iter()
             .filter(|container| {
@@ -75,6 +77,14 @@ pub(crate) fn find(kind: &dyn SourceKind, text: &str, context: &ReferenceContext
             })
             .map(|container| ItemKey::change(KIND, &container.host, &container.path, number))
             .collect();
+        if let Some(home) = context.home_of(KIND) {
+            candidates.sort_by_key(|candidate| {
+                (
+                    !(candidate.host() == home.host() && candidate.path() == home.path()),
+                    candidate.host() != home.host(),
+                )
+            });
+        }
         if !candidates.is_empty() {
             found.push(Found {
                 range: whole.range(),
@@ -192,6 +202,67 @@ mod tests {
                     vec!["gitlab:gitlab.example.com/group/app!7".to_owned()]
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn the_home_project_is_the_likeliest_of_those_sharing_its_name() {
+        let mut context = known();
+        context.home = Some(ItemKey::change(
+            KIND,
+            "gitlab.acme.com",
+            "other/podman-desktop-mirror",
+            1499,
+        ));
+        let found = spans("podman-desktop-mirror !1501", &context);
+        assert_eq!(
+            found[0].1,
+            [
+                "gitlab:gitlab.acme.com/other/podman-desktop-mirror!1501",
+                "gitlab:gitlab.acme.com/group/podman-desktop-mirror!1501",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_project_on_the_homes_host_is_likelier_than_one_elsewhere() {
+        let mut context = known();
+        context.containers.push(Container {
+            kind: KIND.into(),
+            host: "gitlab.example.com".into(),
+            path: "fork/podman-desktop-mirror".into(),
+        });
+        context.home = Some(ItemKey::change(KIND, "gitlab.example.com", "group/app", 1));
+        let found = spans("podman-desktop-mirror !1501", &context);
+        assert_eq!(
+            found[0].1,
+            [
+                "gitlab:gitlab.example.com/fork/podman-desktop-mirror!1501",
+                "gitlab:gitlab.acme.com/group/podman-desktop-mirror!1501",
+                "gitlab:gitlab.acme.com/other/podman-desktop-mirror!1501",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_and_its_merge_request_may_be_split_by_a_wrapped_line_or_more_spaces() {
+        for text in ["podman-desktop-mirror\n!1501", "podman-desktop-mirror  !1501"] {
+            let found = spans(text, &known());
+            assert_eq!(found.len(), 1, "{text:?}");
+            assert_eq!(found[0].0, text);
+        }
+    }
+
+    #[test]
+    fn a_wrapped_name_wins_over_a_bare_reference_in_another_home() {
+        let mut context = known();
+        context.home = Some(ItemKey::change(KIND, "gitlab.example.com", "group/app", 1));
+        let kinds: [std::sync::Arc<dyn SourceKind>; 1] = [std::sync::Arc::new(GitLab)];
+        let found = gargouille_source::find_references(&kinds, "see podman-desktop-mirror\n!1501", &context);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].candidates[0].to_string(),
+            "gitlab:gitlab.acme.com/group/podman-desktop-mirror!1501"
         );
     }
 

@@ -10,6 +10,7 @@ use gargouille_model::{ItemKey, ItemRef};
 use gargouille_source::{Lookup, ReferenceContext};
 
 use super::repo;
+use crate::agents::home;
 use crate::{Result, Shared};
 
 /// How many branches pushed in a turn are looked up at the source, at most.
@@ -26,7 +27,8 @@ const NAMED_BY_WORK: usize = 3;
 /// what one call gives a tool or prints when it names a few (a listing of many, a text written,
 /// is not work on them, #884), none of those `known` already; [`OFFERED`] at most.
 pub(crate) async fn in_tool_calls(shared: &Shared, key: SessionKey, known: &HashSet<ItemKey>) -> Result<Vec<ItemKey>> {
-    let (about, texts) = shared
+    let hosts = shared.connection_hosts().collect();
+    let (home, texts) = shared
         .store(move |store| {
             store.read(|r| {
                 let Some(prompt) = r.last_user_message(key)? else {
@@ -55,13 +57,12 @@ pub(crate) async fn in_tool_calls(shared: &Shared, key: SessionKey, known: &Hash
                         .collect();
                     texts.push((body.raw_input, output));
                 }
-                let about = turn.summary.about.map(|SessionAbout::Item(item)| item);
-                Ok((about, texts))
+                Ok((home::read_in(r, key, &hosts)?, texts))
             })
         })
         .await?;
     let context = ReferenceContext {
-        home: about,
+        home,
         hosts: shared.source_hosts(),
         containers: Vec::new(),
     };

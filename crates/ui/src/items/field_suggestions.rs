@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use gargouille_model::ItemKey;
+use gargouille_model::{Container, ItemKey};
 use gpui_kit::component::input::{InlineToken, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -25,7 +25,7 @@ pub(super) fn token(key: &ItemKey, text: &str) -> InlineToken {
 /// text is finished (sent), so a reference at its very end is too.
 pub(super) fn tokenize_references(
     input: &Entity<TextareaState>,
-    home: Option<&ItemKey>,
+    home: Option<&Container>,
     ended: bool,
     window: &mut Window,
     cx: &mut App,

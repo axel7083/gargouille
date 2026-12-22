@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use gargouille_engine::{Engine, Started};
 use gargouille_model::agent::{ConfiguredAgent, FirstMessage, SessionDraft, StartOptions};
+use gargouille_model::{Container, ItemKey};
 use gargouille_ui::{ComposerStatus, ConversationStart, DocumentHead, IconName};
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window};
 
@@ -138,6 +139,13 @@ impl SessionStart {
     #[must_use]
     pub fn busy(&self) -> bool {
         self.starting.is_some() || self.waiting.is_some()
+    }
+
+    /// Where the bare references of a session started with `items` as this says would be read
+    /// ([`Engine::home_of`]).
+    #[must_use]
+    pub fn home<'a>(&self, items: impl IntoIterator<Item = &'a ItemKey>, cx: &App) -> Option<Container> {
+        self.engine.home_of(items, self.where_it_runs.read(cx).place().in_git())
     }
 
     /// Nothing chosen nor asked: a scratch folder, no start.

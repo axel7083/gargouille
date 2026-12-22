@@ -13455,6 +13455,102 @@ fn a_clone_found_from_the_keyboard_is_where_the_drafts_session_starts_in_a_new_w
     assert_eq!(worktree.repository, "acme/widget");
 }
 
+/// A session started from nothing in a repository reads `#2` there, as one about an item reads it
+/// in its item's (#1012); an item linked to it later changes nothing.
+#[gpui_kit::test]
+fn a_session_with_no_item_reads_bare_references_in_the_repository_chosen(cx: &mut TestAppContext) {
+    let forge = Forge::new();
+    let roots = TempDir::new();
+    forge.run(
+        &roots.0,
+        &["clone", "-q", &format!("{}acme/widget.git", forge.base_url()), "widget"],
+    );
+    let entries = vec![entry(2, Reason::Author)];
+    let (_dir, _fake, window, workspace) = open_on_forge_with(cx, &forge, entries, &[], |dir, _| {
+        write_clone_roots(dir, &[&roots.0]);
+        None
+    });
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
+    open_draft(cx, window, &workspace);
+    find_workplace(cx, window, "widget", 2);
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    let session = send_draft_from_settings(cx, window, &workspace, "hello");
+    let widget = gargouille_model::Container::from(key(2));
+    let home = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let shell = workspace.read(cx).shell().unwrap().read(cx);
+            let panel = shell.session_panel(session).unwrap().read(cx);
+            panel.model().read(cx).home().cloned()
+        })
+    };
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    send(cx, window, &workspace, session, "/echo See #2");
+    wait_until(cx, window, |window, _| {
+        chip_in(window, "session-text-", "acme/widget#2")
+    });
+    assert_eq!(home(cx), Some(widget.clone()));
+
+    // An item of another repository linked since: what `#2` means stays.
+    let elsewhere = ItemKey::change("fake", "example.com", "acme/gadget", 9);
+    futures::executor::block_on(engine(cx, &workspace).link_item(session, elsewhere)).unwrap();
+    send(cx, window, &workspace, session, "/echo Again #2");
+    wait_until(cx, window, |window, _| {
+        window
+            .find_all_by_role(Role::Link)
+            .into_iter()
+            .filter(|node| node.label().is_some_and(|label| label.starts_with("acme/widget#2, ")))
+            .count()
+            >= 2
+    });
+    assert_eq!(home(cx), Some(widget));
+}
+
+/// Started with items of several repositories, no telling which one `#2` means: it stays text,
+/// though Gargouille has an item of that number (#1012).
+#[gpui_kit::test]
+fn a_session_with_several_repositories_reads_no_bare_reference(cx: &mut TestAppContext) {
+    use gargouille_model::agent::StartOptions;
+
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Author)];
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
+    let session = futures::executor::block_on(engine(cx, &workspace).start_session(
+        "fake".into(),
+        dir.0.clone(),
+        StartOptions {
+            links: vec![key(1), ItemKey::change("fake", "example.com", "acme/gadget", 9)],
+            ..StartOptions::default()
+        },
+    ))
+    .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().clone();
+        shell.update(cx, |shell, cx| shell.open_session(session, window, cx));
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+
+    // Its link names it; the bare number beside it does not.
+    send(
+        cx,
+        window,
+        &workspace,
+        session,
+        "/echo See #2 and https://example.com/acme/widget/pull/1",
+    );
+    wait_until(cx, window, |window, _| {
+        chip_in(window, "session-text-", "acme/widget#1")
+    });
+    let named = cx
+        .update_window(window, |_, window, _| chip_in(window, "session-text-", "acme/widget#2"))
+        .unwrap();
+    assert!(!named, "a bare number is not guessed");
+}
+
 /// What the head's parts say, in order.
 fn head_parts(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
     cx.update_window(window, |_, window, cx| {

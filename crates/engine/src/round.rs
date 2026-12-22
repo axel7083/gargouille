@@ -12,10 +12,11 @@
 //! round fails only when the store cannot be read at all (its revision, the feeds' entries).
 
 use gargouille_model::agent::{BackgroundWork, SessionKey, SessionSummary, Transcript, TranscriptEntry, Window};
-use gargouille_model::{Item, ItemKey, Revision};
+use gargouille_model::{Container, Item, ItemKey, Revision};
 use gargouille_source::ReferenceContext;
 use gargouille_store::EntryRow;
 
+use crate::agents::home;
 use crate::inbox::{self, InboxList, InboxQuery, InboxRow, ItemView, Known, StoredItem};
 use crate::palette::{self, PaletteResults};
 use crate::views::{self, ViewDefinition, ViewId, ViewInfo, ViewRow};
@@ -93,6 +94,9 @@ pub struct SessionWindow {
     /// calls and terminals still running (none when it names none, or it is not stored); `None`
     /// when the transcript could not be read.
     pub background: Option<Result<Vec<TranscriptEntry>>>,
+    /// Where its texts' bare references (`#12`) are read: the only repository it was started
+    /// with; `None` when there is none, or several (no telling which). Never changes.
+    pub home: Result<Option<Container>>,
 }
 
 /// What the store holds of a round, read in one transaction.
@@ -138,8 +142,9 @@ pub(crate) async fn read(shared: &Shared, query: RoundQuery) -> Result<Round> {
     let palette_asked = query.palette.as_deref().map(|text| palette::Asked::read(shared, text));
     let asked = query.clone();
     let asked_palette = palette_asked.clone();
+    let hosts: home::Hosts = shared.connection_hosts().collect();
     let stored = shared
-        .store(move |store| store.read(|r| read_stored(r, &asked, asked_palette.as_ref(), logins)))
+        .store(move |store| store.read(|r| read_stored(r, &asked, asked_palette.as_ref(), logins, &hosts)))
         .await?;
     let StoreState {
         revision,
@@ -205,14 +210,7 @@ pub(crate) async fn read(shared: &Shared, query: RoundQuery) -> Result<Round> {
     }
     inbox::with_pictures(shared, rows.into_iter()).await;
     let reference_context = query.reference_context.then(|| reference_context(shared, &entries));
-    let mut items = Vec::with_capacity(stored_of_items.len());
-    for (key, stored) in stored_of_items {
-        let view = match stored {
-            Ok(stored) => Ok(inbox::item_view(shared, &key, &entries, &known, stored).await),
-            Err(error) => Err(error),
-        };
-        items.push((key, view));
-    }
+    let items = item_views(shared, &entries, &known, stored_of_items).await;
     Ok(Round {
         revision,
         inbox: inbox_list,
@@ -231,6 +229,24 @@ pub(crate) async fn read(shared: &Shared, query: RoundQuery) -> Result<Round> {
     })
 }
 
+/// Each of the items `stored` as its panel shows it.
+async fn item_views(
+    shared: &Shared,
+    entries: &[EntryRow],
+    known: &Known,
+    stored: Vec<(ItemKey, Result<StoredItem>)>,
+) -> Vec<(ItemKey, Result<Option<ItemView>>)> {
+    let mut items = Vec::with_capacity(stored.len());
+    for (key, stored) in stored {
+        let view = match stored {
+            Ok(stored) => Ok(inbox::item_view(shared, &key, entries, known, stored).await),
+            Err(error) => Err(error),
+        };
+        items.push((key, view));
+    }
+    items
+}
+
 /// What `r` reads of what `query` asks: everything a round shows of the store, in one read. Its
 /// revision and the feeds' entries fail it; any other part fails alone.
 fn read_stored(
@@ -238,6 +254,7 @@ fn read_stored(
     query: &RoundQuery,
     palette: Option<&palette::Asked>,
     logins: std::collections::HashMap<String, String>,
+    hosts: &home::Hosts,
 ) -> gargouille_store::Result<StoreState> {
     let revision = r.revision()?;
     let entries = if query.reads_entries() {
@@ -285,6 +302,7 @@ fn read_stored(
                 window,
                 transcript,
                 background,
+                home: home::read_in(r, key, hosts).map_err(Error::from),
             }
         })
         .collect();
@@ -346,8 +364,8 @@ pub(crate) async fn stored_items(shared: &Shared, keys: Vec<ItemKey>) -> Result<
     read(shared, asked).await?.stored_items
 }
 
-/// What texts about `home` are read against ([`crate::Engine::reference_context`]).
-pub(crate) async fn context(shared: &Shared, home: Option<ItemKey>) -> Result<ReferenceContext> {
+/// What texts whose bare references are read in `home` are read against ([`crate::Engine::reference_context`]).
+pub(crate) async fn context(shared: &Shared, home: Option<Container>) -> Result<ReferenceContext> {
     let asked = RoundQuery {
         reference_context: true,
         ..RoundQuery::default()

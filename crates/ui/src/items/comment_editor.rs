@@ -1,7 +1,7 @@
 //! Where the user writes a comment on an item: Markdown, people mentioned after `@`, items
 //! after `#` or `!`, each picked from a list hanging from what was typed.
 
-use gargouille_model::{ItemKey, ItemType};
+use gargouille_model::{Container, ItemKey, ItemType};
 use gpui_kit::StyleRefinement;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::input::{
@@ -155,7 +155,7 @@ struct Mention {
 /// owner subscribes to [`CommentEditorEvent`]s.
 pub struct CommentEditorState {
     input: Entity<TextareaState>,
-    home: Option<ItemKey>,
+    home: Option<Container>,
     people: Vec<Person>,
     open: Option<(Typeahead, Choices)>,
     /// The `@` being typed, once told to the owner.
@@ -205,10 +205,11 @@ impl CommentEditorState {
         }
     }
 
-    /// The item commented on, which bare references (`#12`) are read against.
+    /// Where bare references (`#12`) are read: the repository of the item commented on (its key
+    /// says it).
     #[must_use]
-    pub fn home(mut self, home: ItemKey) -> Self {
-        self.home = Some(home);
+    pub fn home(mut self, home: impl Into<Container>) -> Self {
+        self.home = Some(home.into());
         self
     }
 

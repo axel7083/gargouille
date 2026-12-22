@@ -18,7 +18,7 @@ mod untrusted;
 pub use action::{Action, ItemEvent, LineComment, MergeMethod, Side, UserAction, Verdict, is_reviewer};
 pub use feed::{FeedEntry, Reason};
 pub use item::{Care, Item, ItemState, ItemType, Label};
-pub use key::{ItemKey, ItemRef, KeyError};
+pub use key::{Container, ItemKey, ItemRef, KeyError};
 pub use review::{
     ChangeCommit, ChangeRange, ChangedFile, Changes, FileStatus, FilesLeftOut, MAX_PATCH, MAX_PATCHES, NewReviewDraft,
     ReviewComment, ReviewDraft, ReviewThread, bound_patches, count_lines, is_commit_id, line_in_patch, patch_excerpt,

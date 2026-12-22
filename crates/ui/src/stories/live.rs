@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use gargouille_model::{ItemKey, ItemRef as Which, ItemState, ItemType, SourceIdentity};
+use gargouille_model::{Container, ItemKey, ItemRef as Which, ItemState, ItemType, SourceIdentity};
 use gpui_kit::{App, AppContext as _, Entity, Window};
 
 use crate::live::{Directory, ItemDirectory, ItemSnapshot, ReferenceResolver, References};
@@ -146,12 +146,12 @@ impl ItemDirectory for SampleDirectory {
 struct SampleResolver;
 
 impl ReferenceResolver for SampleResolver {
-    fn find(&self, text: &str, home: Option<&ItemKey>) -> Vec<(Range<usize>, ItemKey)> {
+    fn find(&self, text: &str, home: Option<&Container>) -> Vec<(Range<usize>, ItemKey)> {
         let mut found: Vec<(Range<usize>, ItemKey)> = Vec::new();
         for sample in &SAMPLES {
             let key = (sample.key)();
             let mut written = vec![sample.url.to_owned(), sample.reference.to_owned()];
-            if home.is_some_and(|home| home.host() == key.host() && home.path() == key.path()) {
+            if home.is_some_and(|home| *home == Container::from(&key)) {
                 match key.item() {
                     Which::Change(number) if key.kind() == "gitlab" => written.push(format!("!{number}")),
                     Which::Issue(number) | Which::Change(number) => written.push(format!("#{number}")),

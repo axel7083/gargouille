@@ -57,7 +57,7 @@ pub(crate) fn find(kind: &dyn SourceKind, text: &str, context: &ReferenceContext
             let Ok(number) = capture[1].parse() else { continue };
             found.push(Found {
                 range: whole.range(),
-                candidates: either(home.host(), home.path(), number),
+                candidates: either(&home.host, &home.path, number),
             });
         }
     }
@@ -66,7 +66,8 @@ pub(crate) fn find(kind: &dyn SourceKind, text: &str, context: &ReferenceContext
 
 #[cfg(test)]
 mod tests {
-    use gargouille_source::{Container, SourceHost};
+    use gargouille_model::Container;
+    use gargouille_source::SourceHost;
 
     use super::*;
     use crate::GitHub;
@@ -85,7 +86,7 @@ mod tests {
 
     fn home() -> ReferenceContext {
         ReferenceContext {
-            home: Some(ItemKey::change(KIND, "github.com", "acme/widget", 42)),
+            home: Some(ItemKey::change(KIND, "github.com", "acme/widget", 42).into()),
             ..ReferenceContext::default()
         }
     }

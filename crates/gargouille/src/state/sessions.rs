@@ -16,7 +16,7 @@ use gargouille_model::agent::{
     SessionStatus, SessionSummary, Snapshot, SnapshotPoint, StopReason, SubagentState, SubagentStop, Transcript,
     TranscriptEntry, TurnError, Usage, Window, Worktree,
 };
-use gargouille_model::{ItemKey, Timestamp};
+use gargouille_model::{Container, ItemKey, Timestamp};
 use gpui_kit::{AppContext as _, Context, SharedString, Task};
 
 use super::git::{DiffPair, DiffRead, files};
@@ -338,6 +338,8 @@ pub struct SessionModel {
     subagents: Option<Vec<SessionSummary>>,
     /// The tool calls and terminals its background list names, as last read.
     background: Vec<TranscriptEntry>,
+    /// Where its texts' bare references are read, once read, when there is one place.
+    home: Option<Container>,
     /// Where it works in git, its snapshots and links, its diffs.
     git: Git,
 }
@@ -372,6 +374,7 @@ impl SessionModel {
             usage: None,
             subagents: None,
             background: Vec::new(),
+            home: None,
             git: Git::default(),
         }
     }
@@ -482,6 +485,13 @@ impl SessionModel {
     #[must_use]
     pub fn background_entries(&self) -> &[TranscriptEntry] {
         &self.background
+    }
+
+    /// Where its texts' bare references (`#12`) are read: the only repository it was started
+    /// with; `None` when there is none or several, and until read.
+    #[must_use]
+    pub fn home(&self) -> Option<&Container> {
+        self.home.as_ref()
     }
 
     /// Where it works in git; `None` when it works in no worktree, or before it is read.
@@ -768,6 +778,14 @@ impl SessionModel {
     pub(super) fn set_subagents(&mut self, subagents: Vec<SessionSummary>, cx: &mut Context<Self>) {
         if self.subagents.as_ref() != Some(&subagents) {
             self.subagents = Some(subagents);
+            cx.notify();
+        }
+    }
+
+    /// Where its texts' bare references are read, as read.
+    pub(super) fn set_home(&mut self, home: Option<Container>, cx: &mut Context<Self>) {
+        if self.home != home {
+            self.home = home;
             cx.notify();
         }
     }

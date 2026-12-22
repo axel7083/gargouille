@@ -35,6 +35,44 @@ pub enum ItemRef {
     Ticket(String),
 }
 
+/// What items are in: a repository, a project, a Jira project key. A bare reference (`#12`) means
+/// something only in one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Container {
+    /// The kind's id: `github`.
+    pub kind: String,
+    /// The host: `github.com`.
+    pub host: String,
+    /// Its path: `acme/widget`, `group/project`, `KEY`.
+    pub path: String,
+}
+
+impl Container {
+    /// Whether `other` is the same one, however its path's case is written (a clone's remote may
+    /// not write it as the forge does).
+    #[must_use]
+    pub fn is(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.host == other.host && self.path.eq_ignore_ascii_case(&other.path)
+    }
+}
+
+impl From<&ItemKey> for Container {
+    /// The container `key` is in ([`ItemKey::container`]).
+    fn from(key: &ItemKey) -> Self {
+        Self {
+            kind: key.kind.clone(),
+            host: key.host.clone(),
+            path: key.container().to_owned(),
+        }
+    }
+}
+
+impl From<ItemKey> for Container {
+    fn from(key: ItemKey) -> Self {
+        Self::from(&key)
+    }
+}
+
 /// A key that does not follow the canonical text form.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("not an item key: {text:?} ({reason})")]
@@ -183,6 +221,16 @@ mod tests {
             "KAFKA"
         );
         assert_eq!(ItemKey::ticket("jira", "issues.example.com", "ODD").container(), "ODD");
+    }
+
+    #[test]
+    fn a_container_is_the_same_whatever_its_paths_case() {
+        let widget = Container::from(ItemKey::issue("github", "github.com", "acme/widget", 1));
+        assert_eq!(widget, ItemKey::change("github", "github.com", "acme/widget", 2).into());
+        let with = |host: &str, path: &str| Container::from(ItemKey::issue("github", host, path, 1));
+        assert!(widget.is(&with("github.com", "Acme/Widget")));
+        assert!(!widget.is(&with("github.com", "acme/gadget")));
+        assert!(!widget.is(&with("github.acme.com", "acme/widget")));
     }
 
     #[test]

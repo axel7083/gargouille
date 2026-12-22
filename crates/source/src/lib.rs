@@ -28,8 +28,7 @@ use gargouille_model::{
 pub use config::{Auth, ConnectionConfig, FeedConfig, Secrets, TokenUse};
 pub use error::{Error, Result};
 pub use references::{
-    Container, Found, ReferenceContext, SourceHost, find_references, links, plain_reference, reference,
-    starts_reference,
+    Found, ReferenceContext, SourceHost, find_references, links, plain_reference, reference, starts_reference,
 };
 
 /// A source kind: GitHub, GitLab, Jira. Registered once; connects each configured connection.

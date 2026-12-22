@@ -110,6 +110,9 @@ pub struct Collapsible {
     trailing: Option<AnyElement>,
     content: Option<AnyElement>,
     on_toggle: Option<ToggleHandler>,
+    columns: bool,
+    end: Option<AnyElement>,
+    folded: Option<SharedString>,
 }
 
 impl Collapsible {
@@ -128,7 +131,33 @@ impl Collapsible {
             trailing: None,
             content: None,
             on_toggle: None,
+            columns: false,
+            end: None,
+            folded: None,
         }
+    }
+
+    /// Its header on the columns of the rows under it (an [`Item`](crate::Item) with a mark
+    /// [`Space::Lg`] wide): the chevron where their marks are, the title where theirs start, its
+    /// end where theirs is.
+    #[must_use]
+    pub(crate) fn columns(mut self) -> Self {
+        self.columns = true;
+        self
+    }
+
+    /// Its description while it is folded only: what its content says once open.
+    #[must_use]
+    pub(crate) fn folded_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.folded = Some(description.into());
+        self
+    }
+
+    /// Something at the end of the header, in its band: hovered and clicked with it.
+    #[must_use]
+    pub(crate) fn end(mut self, element: impl IntoElement) -> Self {
+        self.end = Some(element.into_any_element());
+        self
     }
 
     /// How many things it holds, after the title.
@@ -212,7 +241,15 @@ impl RenderOnce for Collapsible {
         });
         let open = own.as_ref().map_or(self.open, |own| *own.read(cx));
         let header_id = ElementId::from((self.id.clone(), "header"));
-        let toggle = head(&self.id, &header_id, self.title, self.count, open, muted, cx);
+        let toggle = head(
+            &self.id,
+            &header_id,
+            self.title,
+            self.count,
+            (open, self.columns),
+            muted,
+            cx,
+        );
         let flip = flip(own.as_ref(), on_toggle, open);
         let toggle = toggle.when(self.show_focus, |toggle| toggle.focus_ring_style(window, cx));
         // A disclosure: a tab stop, Enter or Space opens or closes it; its click is the band's.
@@ -233,23 +270,8 @@ impl RenderOnce for Collapsible {
             }
             None => toggle.into_any_element(),
         };
-        // The rest of the title, up to the trailing actions.
-        let rest = div()
-            .id((self.id.clone(), "rest"))
-            .test_support()
-            .h_full()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(Space::Xs)
-            .pr(Space::Xs)
-            .children(self.description.map(|description| {
-                Label::secondary(description)
-                    .id((self.id.clone(), "description"))
-                    .truncate()
-            }))
-            .children(self.status.map(|status| div().flex_shrink_0().child(status)));
+        let description = self.description.or(self.folded.filter(|_| !open));
+        let rest = rest(&self.id, description, self.status, self.end, self.columns);
         // One band, hovered and clicked as one: the disclosure, what follows the count (its own
         // click), the rest. No gaps between them: each part pads its own end.
         let band = div()
@@ -261,6 +283,10 @@ impl RenderOnce for Collapsible {
             .flex()
             .items_center()
             .rounded(Radius::Md.get(cx))
+            // As the border an item keeps for its outline.
+            .when(self.columns, |band| {
+                band.border_1().border_color(gpui_kit::transparent_black())
+            })
             .cursor_pointer()
             .hover(move |band| band.bg(hover))
             .when_some(flip, |band, flip| band.on_click(move |_, window, cx| flip(window, cx)))
@@ -287,13 +313,58 @@ impl RenderOnce for Collapsible {
     }
 }
 
-/// The head of the part `id`: its chevron, its title and its count, the disclosure `header_id`.
+/// The rest of the title of the part `id`, up to its trailing actions: its description, its status
+/// and, at its end, `end`; on the `columns` of the rows under it, or not.
+fn rest(
+    id: &ElementId,
+    description: Option<SharedString>,
+    status: Option<AnyElement>,
+    end: Option<AnyElement>,
+    columns: bool,
+) -> impl IntoElement + use<> {
+    let description = description.map(|description| {
+        Label::secondary(description)
+            .id((id.clone(), "description"))
+            .truncate()
+            .into_any_element()
+    });
+    let status = status.map(|status| div().flex_shrink_0().child(status).into_any_element());
+    let about = description.into_iter().chain(status);
+    let rest = div()
+        .id((id.clone(), "rest"))
+        .test_support()
+        .h_full()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(Space::Xs)
+        .pr(if columns { Space::Sm } else { Space::Xs });
+    match end {
+        // The end has its width first, what is before it is cut: as in an item.
+        Some(end) => rest
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(Space::Xs)
+                    .children(about),
+            )
+            .child(div().flex_initial().min_w_0().child(end)),
+        None => rest.children(about),
+    }
+}
+
+/// The head of the part `id`: its chevron, its title and its count, the disclosure `header_id`;
+/// on the `columns` of the rows under it, or not.
 fn head(
     id: &ElementId,
     header_id: &ElementId,
     title: SharedString,
     count: Option<usize>,
-    open: bool,
+    (open, columns): (bool, bool),
     muted: Hsla,
     cx: &App,
 ) -> impl StatefulInteractiveElement + ParentElement + IntoElement + Styled + FluentBuilder + use<> {
@@ -307,16 +378,20 @@ fn head(
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(Space::Xs)
-        .px(Space::Xs)
+        .gap(if columns { Space::Sm } else { Space::Xs })
+        .px(if columns { Space::Sm } else { Space::Xs })
         .rounded(Radius::Md.get(cx))
         .child(
-            Icon::new(if open {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            })
-            .text_color(muted),
+            div()
+                .when(columns, |slot| slot.w(Space::Lg).flex().justify_center())
+                .child(
+                    Icon::new(if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .text_color(muted),
+                ),
         )
         .child(
             Label::new(title)

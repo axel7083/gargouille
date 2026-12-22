@@ -60,7 +60,7 @@ pub use items::{
     CommentEditorEvent, CommentEditorState, Composer, ComposerChip, ComposerEvent, ComposerState, ComposerStatus,
     ConfigMenu, ConfigPicker, Confirmation, ContextChip, ContextUsage, Conversation, ConversationStart, ItemCard,
     ItemChip, ItemHeader, ItemIcon, ItemMark, ItemRow, LabelTag, LineStatus, LinkedItem, LinkedItems, Marker, MergeBox,
-    Message, PendingBrief, Person, Plan, PlanBar, Prompt, QuestionEvent, QuestionForm, QuestionFormState,
+    Message, PendingBrief, Person, Plan, PlanBar, PlanCard, Prompt, QuestionEvent, QuestionForm, QuestionFormState,
     QuestionLabels, Questionnaire, RelativeTime, ReviewState, Reviewer, Segment, SessionRow, SessionSetting,
     SourceMark, StateTag, SubagentList, SubagentRow, TimelineEvent, Trace, TraceLine, WhatWasWrong, WhatWasWrongLabels,
     tool_icon,

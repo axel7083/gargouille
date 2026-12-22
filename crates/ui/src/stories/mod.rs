@@ -109,6 +109,14 @@ const POINTERS: &[(&str, Pointer)] = &[
         },
     ),
     (
+        "work-cards-open",
+        Pointer {
+            id: "sub-fixtures",
+            parts: &[],
+            rest: Rest::Hover,
+        },
+    ),
+    (
         "subagent-list-hover",
         Pointer {
             id: "sub-fixtures",

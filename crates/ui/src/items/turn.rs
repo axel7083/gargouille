@@ -12,7 +12,8 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, ElementId, FontWeight, Role, ScrollHandle, SharedString, TestSupportExt as _, Window, div,
+    App, ClickEvent, Div, ElementId, FontWeight, Hsla, Role, ScrollHandle, SharedString, TestSupportExt as _, Window,
+    div,
 };
 
 use super::{LineStatus, TraceLine};
@@ -499,6 +500,7 @@ pub struct Plan {
     title: SharedString,
     entries: Vec<(SharedString, PlanStatus)>,
     scrolls: bool,
+    steps_only: bool,
 }
 
 impl Plan {
@@ -510,7 +512,16 @@ impl Plan {
             title: title.into(),
             entries: Vec::new(),
             scrolls: false,
+            steps_only: false,
         }
+    }
+
+    /// Without its frame nor its title, in a card that has its own: its marks in a row's column
+    /// of marks, [`Space::Lg`] wide.
+    #[must_use]
+    pub(crate) fn steps_only(mut self) -> Self {
+        self.steps_only = true;
+        self
     }
 
     /// Its steps scroll under its title where it is given less height than they take, from the
@@ -557,6 +568,23 @@ impl Plan {
     }
 }
 
+/// The title of the plan `id`, and how many steps are done of how many.
+fn plan_title(id: &ElementId, title: SharedString, (done, total): (usize, usize), muted: Hsla) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(Space::Sm)
+        .child(Icon::new(IconName::ListChecks).text_color(muted))
+        .child(
+            Label::new(title)
+                .id((id.clone(), "title"))
+                .typography(Typography::Sm)
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(div().flex_1())
+        .child(Label::secondary(format!("{done}/{total}")).id((id.clone(), "count")))
+}
+
 impl RenderOnce for Plan {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
@@ -570,6 +598,7 @@ impl RenderOnce for Plan {
             .count();
         let total = self.entries.len();
         let id = self.id.clone();
+        let steps_only = self.steps_only;
         let scroll = self.scrolls.then(|| self.scroll(window, cx));
         let rem = window.rem_size();
         (div()
@@ -580,25 +609,13 @@ impl RenderOnce for Plan {
             .flex()
             .flex_col()
             .gap(Space::Xs)
-            .p(Space::Md)
-            .rounded(Radius::Lg.get(cx))
-            .border_1()
-            .border_color(border)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(Space::Sm)
-                    .child(Icon::new(IconName::ListChecks).text_color(muted))
-                    .child(
-                        Label::new(self.title)
-                            .id((id.clone(), "title"))
-                            .typography(Typography::Sm)
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(div().flex_1())
-                    .child(Label::secondary(format!("{done}/{total}")).id((id.clone(), "count"))),
-            )
+            .when(!steps_only, |plan| {
+                plan.p(Space::Md)
+                    .rounded(Radius::Lg.get(cx))
+                    .border_1()
+                    .border_color(border)
+            })
+            .children((!steps_only).then(|| plan_title(&id, self.title, (done, total), muted)))
             .child({
                 let steps = div()
                     .id((id.clone(), "steps"))
@@ -620,7 +637,14 @@ impl RenderOnce for Plan {
                             .flex()
                             .items_start()
                             .gap(Space::Sm)
-                            .child(div().pt(Space::Xxs).child(Icon::new(icon).text_color(color)))
+                            .child(
+                                div()
+                                    .pt(Space::Xxs)
+                                    .when(steps_only, |slot| {
+                                        slot.w(Space::Lg).flex_shrink_0().flex().justify_center()
+                                    })
+                                    .child(Icon::new(icon).text_color(color)),
+                            )
                             .child(
                                 Label::new(text)
                                     .id((entry_id, "text"))

@@ -9,7 +9,7 @@ use super::row::Selection;
 use super::{AgentState, AgentStatus};
 use crate::overlays::MenuBuilder;
 use crate::tokens::{ActiveDensity as _, Row, Space};
-use crate::{Item, ItemSize, Label, ListOption, Menu};
+use crate::{Icon, IconName, Item, ItemSize, Label, ListOption, Menu};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -57,8 +57,8 @@ impl SessionRow {
         }
     }
 
-    /// What it is about, before its name: the item's [`ItemMark`](crate::ItemMark), or a bot for a
-    /// session of the user's own.
+    /// What it is about, before its name: the item's [`ItemMark`](crate::ItemMark). Without one, a
+    /// session of the user's own, it shows a bot.
     #[must_use]
     pub fn about(mut self, mark: impl IntoElement) -> Self {
         self.about = Some(mark.into_any_element());
@@ -127,12 +127,10 @@ impl RenderOnce for SessionRow {
         let id = self.id.clone();
         let name: SharedString = format!("{}, {}", self.title, self.state_label).into();
         // One slot for what it is about, whatever its mark, so names line up.
-        let about = div()
-            .w(Space::Lg)
-            .mr(Space::Xxs)
-            .flex()
-            .justify_center()
-            .children(self.about);
+        let mark = self
+            .about
+            .unwrap_or_else(|| Icon::new(IconName::Bot).into_any_element());
+        let about = div().w(Space::Lg).mr(Space::Xxs).flex().justify_center().child(mark);
         let title = div()
             .flex_1()
             .min_w_0()

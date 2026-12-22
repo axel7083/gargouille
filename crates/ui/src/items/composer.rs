@@ -959,7 +959,8 @@ fn attachments_in(clipboard: &ClipboardItem) -> Vec<Attached> {
         .collect()
 }
 
-/// Why the agent cannot be written to, and what fixes it.
+/// Why the agent cannot be written to, and what fixes it: the reason takes the lines it needs in
+/// the room the action leaves.
 fn unavailable_line(id: &ElementId, reason: SharedString, action: Option<AnyElement>, color: Hsla) -> Div {
     div()
         .flex()
@@ -967,9 +968,9 @@ fn unavailable_line(id: &ElementId, reason: SharedString, action: Option<AnyElem
         .gap(Space::Sm)
         .px(Space::Xs)
         .min_h(ControlSize::Lg.height())
-        .child(Icon::new(IconName::CircleAlert).text_color(color))
-        .child(Label::new(reason).id((id.clone(), "reason")).flex_1())
-        .children(action)
+        .child(Icon::new(IconName::CircleAlert).text_color(color).flex_shrink_0())
+        .child(Label::new(reason).id((id.clone(), "reason")).flex_1().min_w_0())
+        .children(action.map(|action| div().flex_shrink_0().child(action)))
 }
 
 /// Why nothing can be sent now: the agent waits for an answer in the conversation.

@@ -220,8 +220,9 @@ fn draw_list(state: State, list: SearchList) -> SearchList {
 fn draw_palette_like(state: State, list: SearchList, q: &str) -> SearchList {
     match state {
         State::Deep => {
-            // Its owner cuts the text around the match, so the match is in sight.
-            let text = "M1cha · 3d: …uses this systemd restart config: [Service] Restart=always…";
+            // Its owner cuts the text around the match, so the match is in sight; the comment's
+            // line breaks read as spaces.
+            let text = "M1cha · 3d: …uses this systemd restart config:\n\n[Service]\nRestart=always…";
             let matches: Vec<_> = q.split(' ').flat_map(|word| matches(text, word)).collect();
             list.section(
                 SearchListSection::new("text")

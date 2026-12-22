@@ -39,6 +39,8 @@ enum Kind {
     Mixed,
     /// Flat: rows with a shortcut at their end.
     Keys,
+    /// Flat: the same result twice, its title and detail on one line each, then over several.
+    Lines,
 }
 
 struct Shell {
@@ -145,6 +147,10 @@ impl Render for Shell {
             Kind::Keys => list.rows(["Go to the inbox", "Go to the agents"].map(|title| {
                 SearchListRow::new(title).shortcut(gpui_kit::Keystroke::parse("ctrl-1").expect("a keystroke"))
             })),
+            Kind::Lines => list.rows([
+                SearchListRow::new("Bump toml_edit").detail("In the description: 0.25.21 | --- ### Notes"),
+                SearchListRow::new("Bump\ntoml_edit").detail("In the description: 0.25.21 |\r\n\n---\n\n### Notes"),
+            ]),
             Kind::Twins => list.rows([
                 SearchListRow::new("Bump dependencies").detail("podman-desktop#1"),
                 SearchListRow::new("Bump dependencies").detail("podman#2"),
@@ -468,6 +474,23 @@ fn results_with_the_same_title_are_each_an_option(cx: &mut TestAppContext) {
             .filter(|element| element.role() == Some(Role::ListBoxOption))
             .count();
         assert_eq!(twins, 2);
+    });
+}
+
+/// A row is as tall as its two lines, whatever its text: a description's line breaks don't draw
+/// it over the rows around it.
+#[gpui_kit::test]
+fn a_text_over_several_lines_keeps_to_its_row(cx: &mut TestAppContext) {
+    let (_, cx) = open(Kind::Lines, cx);
+    cx.update(|window, _| {
+        let rows: Vec<_> = window
+            .find_all_by_role(Role::ListBoxOption)
+            .iter()
+            .map(|row| row.bounds())
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].size, rows[0].size, "as tall as the same text on one line");
+        assert!(rows[0].bottom() <= rows[1].top(), "one under the other: {rows:?}");
     });
 }
 

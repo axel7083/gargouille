@@ -733,7 +733,12 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("# Mine.\nversion = 2\n"), "{text}");
         let config = AgentsConfig::load(&path).unwrap();
-        assert_eq!(config.agent("claude").unwrap().env.len(), 2, "merged over the built-in");
+        let built_in = AgentsConfig::builtin_agent("claude").unwrap().env.len();
+        assert_eq!(
+            config.agent("claude").unwrap().env.len(),
+            built_in + 1,
+            "merged over the built-in"
+        );
     }
 
     #[test]

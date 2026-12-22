@@ -20,6 +20,15 @@ Read this to work on live item chips and references in text, Markdown images, or
   window is drawn again, so texts are marked again), and comes from one counter, so an engine
   started again (a connection added) never repeats one.
 
+- **A bare reference (`#12`, `!45`) is never guessed** (#1012). It is read in the text's home, a
+  repository (`Container`): the item's for an item's texts; for a session, the only repository it
+  was started with (`agents::home`: its item's, those of the items linked from the start, the one
+  it works in; a ticket is in none; a sub-agent's is its parent session's), read with its
+  transcript (`SessionWindow::home`). With none or several there is no home: bare references stay
+  text, and the agent's instructions ask for the full form (`owner/repo#12`). Items linked later
+  never change it. A session not started yet reads what is typed in its composer the same way
+  (`Engine::home_of`, from where it will run).
+
 - **Images in text are read by the engine, decoded by the app** (#908, #942).
   `Engine::image(url, home, asked)` reads an image a Markdown names in the background. One
   policy decides what is read unasked (`images::reads_unasked`): a forge attachment (GitHub's

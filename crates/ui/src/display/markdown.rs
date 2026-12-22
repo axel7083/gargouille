@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use gargouille_model::ItemKey;
+use gargouille_model::{Container, ItemKey};
 use gpui_kit::StyleRefinement;
 use gpui_kit::base::markdown_ast::Node;
 use gpui_kit::base::{
@@ -47,7 +47,7 @@ pub struct Markdown {
     style: StyleRefinement,
     id: ElementId,
     text: SharedString,
-    home: Option<ItemKey>,
+    home: Option<Container>,
     images: Option<Images>,
     /// How many `<details>` it is folded in: past [`MAX_DETAILS`], they stay text.
     depth: u8,
@@ -85,11 +85,12 @@ impl Markdown {
         first_line(&first_words(&root).unwrap_or_default())
     }
 
-    /// The item the text is about, which bare references are read against: `#12` in a comment
-    /// of `acme/widget` is `acme/widget#12`.
+    /// Where bare references are read, a repository or that of the item the text is about (its
+    /// key says it): `#12` in a comment of `acme/widget` is `acme/widget#12`. Without one they
+    /// stay text.
     #[must_use]
-    pub fn home(mut self, home: ItemKey) -> Self {
-        self.home = Some(home);
+    pub fn home(mut self, home: impl Into<Container>) -> Self {
+        self.home = Some(home.into());
         self
     }
 
@@ -231,7 +232,7 @@ impl RenderOnce for Markdown {
 fn cut_and_mark(
     text: &str,
     depth: u8,
-    home: Option<&ItemKey>,
+    home: Option<&Container>,
     images: Option<&dyn ImageLoader>,
     window: &mut Window,
     cx: &mut App,
@@ -545,7 +546,7 @@ fn strip_tags(html: &str) -> String {
 
 /// A text cut by [`split_details`] and marked by [`mark_references`], and what it was made from.
 struct Marked {
-    key: (SharedString, Option<ItemKey>, u64, bool),
+    key: (SharedString, Option<Container>, u64, bool),
     pieces: Vec<Piece>,
     /// The images among words it asked about, and how each drew.
     loaded: Vec<(String, image::Among)>,

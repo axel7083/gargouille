@@ -1371,12 +1371,17 @@ impl Bridge {
                 window,
                 transcript,
                 background,
+                home,
             } = window;
             let Some(model) = self.open_sessions.get(&key).and_then(WeakEntity::upgrade) else {
                 continue;
             };
             let loaded = model.update(cx, |model, cx| {
                 model.read(window);
+                match home {
+                    Ok(home) => model.set_home(home, cx),
+                    Err(error) => tracing::warn!("cannot read where {key}'s references are: {error}"),
+                }
                 match read {
                     SessionRead::Last => model.apply_last(transcript, cx),
                     SessionRead::From(seq) => model.apply_from(seq, transcript, cx),

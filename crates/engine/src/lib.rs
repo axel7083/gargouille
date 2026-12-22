@@ -97,10 +97,11 @@ pub use gargouille_llm::{
     ApiForm, ApiKey, CallError, Connect, FormTest, HttpConnect, KNOWN, KnownProvider, ModelChoice, Models, NewProvider,
     PROVIDERS_VERSION, Prompt, ProviderConfig, ProviderTest, ProvidersConfig, Role, Schema, SignIn, normalize_url,
 };
+pub use gargouille_model::Container;
 pub use gargouille_model::agent::AgentFailure;
 /// Finding the items a text names.
 pub use gargouille_source::http::{Fetch, HttpFetch};
-pub use gargouille_source::{Container, Found, ReferenceContext, SourceHost};
+pub use gargouille_source::{Found, ReferenceContext, SourceHost};
 pub use gargouille_store::{
     Change, CommentFold, Commit, Entity as Changed, LlmCallRow, NewPrice, Origin, OutcomeRow, SearchField, Snippet,
     SpendRow,
@@ -690,16 +691,18 @@ impl Shared {
 
     /// The configured connections' hosts, by kind: where a text's references may point.
     fn source_hosts(&self) -> Vec<SourceHost> {
-        self.sources
-            .connections
-            .iter()
-            .filter_map(|connection| {
-                Some(SourceHost {
-                    kind: connection.kind.clone(),
-                    host: connection_host(&connection.url)?,
-                })
-            })
-            .collect()
+        self.connection_hosts().map(|(_, host)| host).collect()
+    }
+
+    /// Each connection's id, kind and host, in `sources.toml`'s order.
+    fn connection_hosts(&self) -> impl Iterator<Item = (String, SourceHost)> {
+        self.sources.connections.iter().filter_map(|connection| {
+            let host = SourceHost {
+                kind: connection.kind.clone(),
+                host: connection_host(&connection.url)?,
+            };
+            Some((connection.id.clone(), host))
+        })
     }
 
     /// `connection`'s read token belongs to `login`: the user's own items are known by it. A new
@@ -891,9 +894,23 @@ impl Engine {
         gargouille_source::reference(&self.shared.kinds, key)
     }
 
+    /// Where the bare references of a session started with `items` (the one it is about, those
+    /// linked from the start), working in `repository` (a connection's id, its path there), would
+    /// be read ([`SessionWindow::home`]): the only repository among them.
+    #[must_use]
+    pub fn home_of<'a>(
+        &self,
+        items: impl IntoIterator<Item = &'a ItemKey>,
+        repository: Option<(&str, &str)>,
+    ) -> Option<Container> {
+        let hosts = self.shared.connection_hosts().collect();
+        let works_in = repository.and_then(|(connection, path)| agents::home::repository(&hosts, connection, path));
+        agents::home::only(items, works_in)
+    }
+
     /// What texts are read against: the configured connections' hosts, the containers of the
-    /// items known, and `home`, the item they are about.
-    pub fn reference_context(&self, home: Option<ItemKey>) -> Handle<ReferenceContext> {
+    /// items known, and `home`, where their bare references are read.
+    pub fn reference_context(&self, home: Option<Container>) -> Handle<ReferenceContext> {
         self.spawn(move |shared| Box::pin(async move { round::context(&shared, home).await }))
     }
 
@@ -2119,11 +2136,7 @@ fn connection_host(url: &str) -> Option<String> {
 /// The container `key` is in: its path, or for a ticket its key's project (`OCPBUGS`).
 #[must_use]
 pub fn container(key: &ItemKey) -> Container {
-    Container {
-        kind: key.kind().to_owned(),
-        host: key.host().to_owned(),
-        path: key.container().to_owned(),
-    }
+    key.into()
 }
 
 /// How fresh an item's details are to be ([`Engine::refresh_details_if`]).

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gargouille_model::ItemKey;
+use gargouille_model::Container;
 use gargouille_model::agent::{PermissionKind, PlanEntry, PlanStatus, ToolCall, ToolContent, ToolKind, ToolStatus};
 use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
@@ -53,8 +53,8 @@ impl From<ToolStatus> for LineStatus {
 impl TraceLine {
     /// A tool call as the agent reported it: its kind's icon, its title, the files it touches;
     /// folded under it, the command it runs, its words and the files it changes. References in
-    /// its words are read against `home`, the conversation's item.
-    pub fn tool_call(id: impl Into<ElementId>, call: &ToolCall, home: Option<&ItemKey>) -> Self {
+    /// its words are read in `home`, the conversation's repository.
+    pub fn tool_call(id: impl Into<ElementId>, call: &ToolCall, home: Option<&Container>) -> Self {
         let id = id.into();
         let status = call.status.map_or(LineStatus::Pending, LineStatus::from);
         let command = (call.kind == Some(ToolKind::Execute))
@@ -128,7 +128,7 @@ struct ToolDetail {
     id: ElementId,
     command: Option<SharedString>,
     parts: Vec<Part>,
-    home: Option<ItemKey>,
+    home: Option<Container>,
 }
 
 /// One thing a tool call gave, as shown.

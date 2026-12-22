@@ -5,7 +5,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use gargouille_model::{ItemKey, ItemRef};
+use gargouille_model::{Container, ItemKey, ItemRef};
 
 use crate::SourceKind;
 
@@ -18,23 +18,13 @@ pub struct SourceHost {
     pub host: String,
 }
 
-/// A container items are known in: a repository, a project, a Jira project key.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Container {
-    /// The kind's id.
-    pub kind: String,
-    /// The host.
-    pub host: String,
-    /// Its path: `acme/widget`, `group/project`, `KEY`.
-    pub path: String,
-}
-
 /// What a text is read against: a bare `#12` means something only in a repository, `KEY-12` only
 /// when `KEY` is a known project.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReferenceContext {
-    /// The item the text is about (a conversation's): bare references are read in its container.
-    pub home: Option<ItemKey>,
+    /// Where bare references are read: the repository of the item the text is about, a session's
+    /// only one. `None` when there is none, or no telling which: they are then not read.
+    pub home: Option<Container>,
     /// The configured connections' hosts.
     pub hosts: Vec<SourceHost>,
     /// The containers items are known in.
@@ -58,10 +48,10 @@ impl ReferenceContext {
         }
     }
 
-    /// The home item, when it is of `kind`.
+    /// The home, when it is of `kind`.
     #[must_use]
-    pub fn home_of(&self, kind: &str) -> Option<&ItemKey> {
-        self.home.as_ref().filter(|home| home.kind() == kind)
+    pub fn home_of(&self, kind: &str) -> Option<&Container> {
+        self.home.as_ref().filter(|home| home.kind == kind)
     }
 }
 
@@ -252,7 +242,7 @@ mod tests {
     #[test]
     fn kinds_finding_the_same_span_merge_their_candidates_home_first() {
         let context = ReferenceContext {
-            home: Some(ItemKey::issue("two", "host", "x/y", 1)),
+            home: Some(ItemKey::issue("two", "host", "x/y", 1).into()),
             ..ReferenceContext::default()
         };
         let found = find_references(&kinds(), "see acme/widget#12", &context);

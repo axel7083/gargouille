@@ -1773,6 +1773,67 @@ fn the_picker_lists_the_clones_then_the_repositories_not_cloned_and_follows_new_
     );
 }
 
+/// Where session `key`'s bare references are read, as its tab reads it.
+fn home(engine: &Engine, key: SessionKey) -> Option<gargouille_model::Container> {
+    let round = block_on(engine.round(crate::RoundQuery {
+        windows: vec![(key, gargouille_model::agent::Window::Last(1))],
+        ..crate::RoundQuery::default()
+    }))
+    .unwrap();
+    round.windows.into_iter().next().unwrap().home.unwrap()
+}
+
+/// A session's home is the only repository it was started with, its item's or the one it works
+/// in; items linked since, or unlinked, leave it as it is (#1012).
+#[test]
+fn a_sessions_home_is_the_only_repository_it_was_started_with() {
+    use gargouille_model::agent::SessionAbout;
+
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let item = |path: &str| ItemKey::change("forge", "forge.test", path, 7);
+    let ticket = ItemKey::ticket("tickets", "tickets.test", "KEY-1");
+    let widget = Some(item("acme/widget").into());
+    let start = |in_git: bool, about: Option<ItemKey>, links: Vec<ItemKey>| {
+        let workplace = if in_git {
+            Workplace::Worktree {
+                clone: setup.clone.clone(),
+                request: WorktreeRequest {
+                    connection: "forge".into(),
+                    repository: "acme/widget".into(),
+                    at: WorktreeAt::Clone,
+                },
+            }
+        } else {
+            Workplace::Folder(setup.dir.0.clone())
+        };
+        let options = StartOptions {
+            about: about.map(SessionAbout::Item),
+            links,
+            ..StartOptions::default()
+        };
+        block_on(engine.start_session("fake".into(), workplace, options)).unwrap()
+    };
+
+    let from_nothing = start(true, None, Vec::new());
+    assert_eq!(home(&engine, from_nothing), widget, "the repository chosen");
+    let about = start(false, Some(item("acme/widget")), Vec::new());
+    assert_eq!(home(&engine, about), widget, "its item's");
+    let of_ticket = start(true, Some(ticket), Vec::new());
+    assert_eq!(home(&engine, of_ticket), widget, "a ticket is in no repository");
+    let nowhere = start(false, None, Vec::new());
+    assert_eq!(home(&engine, nowhere), None, "none");
+    let several = start(false, None, vec![item("acme/widget"), item("acme/gadget")]);
+    assert_eq!(home(&engine, several), None, "several");
+    let away = start(true, Some(item("acme/gadget")), Vec::new());
+    assert_eq!(home(&engine, away), None, "its item's is not the one it works in");
+
+    block_on(engine.link_item(from_nothing, item("acme/gadget"))).unwrap();
+    assert_eq!(home(&engine, from_nothing), widget, "linked since");
+    block_on(engine.dismiss_link(several, item("acme/gadget"))).unwrap();
+    assert_eq!(home(&engine, several), None, "unlinked since");
+}
+
 /// A session started by its first message in a worktree that cannot take it (an attachment that
 /// cannot be read) leaves nothing: no worktree, no branch, no session; the message comes back.
 #[test]

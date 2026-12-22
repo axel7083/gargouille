@@ -71,7 +71,7 @@ impl Place {
 
     /// The connection and the repository Gargouille's git reaches it as: a new worktree can be
     /// made of it. None for a scratch folder, or a clone of no connection's repository.
-    fn in_git(&self) -> Option<(&str, &str)> {
+    pub(crate) fn in_git(&self) -> Option<(&str, &str)> {
         match self {
             Self::Scratch => None,
             Self::Cloned { clone, at } => clone

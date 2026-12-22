@@ -385,7 +385,7 @@ impl gargouille_ui::live::ReferenceResolver for FindsBang88 {
     fn find(
         &self,
         text: &str,
-        _: Option<&gargouille_model::ItemKey>,
+        _: Option<&gargouille_model::Container>,
     ) -> Vec<(std::ops::Range<usize>, gargouille_model::ItemKey)> {
         text.match_indices("acme/infra!88")
             .map(|(start, found)| (start..start + found.len(), MENTIONED.parse().expect("a key")))
@@ -1586,4 +1586,56 @@ fn a_progress_that_can_be_stopped_offers_stop_and_tells_its_owner(cx: &mut TestA
     cx.run_until_parked();
     key(cx, "escape");
     cx.read(|cx| assert_eq!(session.read(cx).events, [ComposerEvent::Stop], "Escape tells it too"));
+}
+
+/// Reads a bare `#<n>` in its home, as a source does.
+struct ReadsBare;
+
+impl gargouille_ui::live::ReferenceResolver for ReadsBare {
+    fn find(
+        &self,
+        text: &str,
+        home: Option<&gargouille_model::Container>,
+    ) -> Vec<(std::ops::Range<usize>, gargouille_model::ItemKey)> {
+        let (Some(home), Some(start)) = (home, text.find('#')) else {
+            return Vec::new();
+        };
+        let digits = text[start + 1..].bytes().take_while(u8::is_ascii_digit).count();
+        let end = start + 1 + digits;
+        // A `#` alone, its number still being typed.
+        let Ok(number) = text[start + 1..end].parse() else {
+            return Vec::new();
+        };
+        vec![(
+            start..end,
+            gargouille_model::ItemKey::issue(&home.kind, &home.host, &home.path, number),
+        )]
+    }
+}
+
+/// A home known, or changed, after the composer is made (where its session runs) is the one bare
+/// references are read in; without one they are words.
+#[gpui_kit::test]
+fn a_bare_reference_is_read_in_the_home_set_last(cx: &mut TestAppContext) {
+    let (session, cx) = open(cx);
+    cx.update(|_, cx| cx.set_global(gargouille_ui::live::References(Rc::new(ReadsBare))));
+    let widget: gargouille_model::ItemKey = "github:github.com/acme/widget#12".parse().expect("a key");
+    for (home, named) in [
+        (None, Vec::new()),
+        (Some((&widget).into()), vec![widget.clone()]),
+        (None, Vec::new()),
+    ] {
+        session.update(cx, |session, cx| {
+            session.events.clear();
+            session.composer.update(cx, |composer, _| composer.set_home(home));
+        });
+        cx.simulate_input("Look at #12");
+        key(cx, "enter");
+        cx.read(|cx| {
+            let ComposerEvent::Send(prompt) = &session.read(cx).events[0] else {
+                panic!("a message");
+            };
+            assert_eq!(prompt.items, named);
+        });
+    }
 }

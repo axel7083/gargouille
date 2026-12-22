@@ -75,7 +75,8 @@ impl DraftPanel {
         let attachments = cx.new(|_| Attachments::default());
         let start = cx.new(|cx| SessionStart::new(bridge, settings, ItemAbout::Nothing, window, cx));
         let subscriptions = vec![
-            cx.observe(&start, |_, _, cx| cx.notify()),
+            // Where it runs says which repository the bare references written are in.
+            cx.observe(&start, |draft, _, cx| draft.start_changed(cx)),
             cx.subscribe_in(&start, window, |draft, _, event: &StartEvent, window, cx| match event {
                 StartEvent::Started => draft.started(window, cx),
                 StartEvent::Agent => draft.refresh_placeholder(window, cx),
@@ -105,6 +106,8 @@ impl DraftPanel {
                 draft.refresh_placeholder(window, cx);
             }),
         ];
+        let home = start.read(cx).home(&items, cx);
+        composer.update(cx, |composer, _| composer.set_home(home));
         Self {
             bridge: bridge.clone(),
             composer,
@@ -157,6 +160,14 @@ impl DraftPanel {
     /// Leaves `item` out of what its agent reads: nothing exists yet, nothing else changes.
     fn leave_out(&mut self, item: &ItemKey, cx: &mut Context<Self>) {
         self.items.retain(|kept| kept != item);
+        self.start_changed(cx);
+    }
+
+    /// What it starts with changed (where it runs, its items): the composer reads bare
+    /// references in its only repository.
+    fn start_changed(&mut self, cx: &mut Context<Self>) {
+        let home = self.start.read(cx).home(&self.items, cx);
+        self.composer.update(cx, |composer, _| composer.set_home(home));
         cx.notify();
     }
 

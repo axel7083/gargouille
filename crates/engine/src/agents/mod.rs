@@ -49,6 +49,7 @@ mod config;
 pub(crate) mod context;
 pub(crate) mod events;
 mod file;
+pub(crate) mod home;
 pub(crate) mod instructions;
 pub(crate) mod review;
 mod route;

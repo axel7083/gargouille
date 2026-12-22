@@ -1,6 +1,6 @@
 //! A question an agent asks, as a form: its fields from the agent model, checked by it.
 
-use gargouille_model::ItemKey;
+use gargouille_model::Container;
 use gargouille_model::agent::{
     AnswerError, ChoiceOption, Field as QuestionField, FieldKind, Question, QuestionAnswer, TextFormat, Value,
 };
@@ -249,7 +249,7 @@ pub struct QuestionForm {
     state: Entity<QuestionFormState>,
     labels: QuestionLabels,
     answer: Option<SharedString>,
-    home: Option<ItemKey>,
+    home: Option<Container>,
     style: StyleRefinement,
 }
 
@@ -266,11 +266,12 @@ impl QuestionForm {
         }
     }
 
-    /// The item the conversation is about, which references in the agent's message are read
-    /// against: `#12` in a question about `acme/widget#40` is `acme/widget#12`.
+    /// Where bare references in the agent's message are read, the conversation's repository or
+    /// that of an item (its key says it): `#12` in a question about `acme/widget#40` is
+    /// `acme/widget#12`.
     #[must_use]
-    pub fn home(mut self, home: ItemKey) -> Self {
-        self.home = Some(home);
+    pub fn home(mut self, home: impl Into<Container>) -> Self {
+        self.home = Some(home.into());
         self
     }
 

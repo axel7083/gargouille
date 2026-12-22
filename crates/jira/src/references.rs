@@ -45,7 +45,7 @@ pub(crate) fn find(kind: &dyn SourceKind, text: &str, context: &ReferenceContext
 
 #[cfg(test)]
 mod tests {
-    use gargouille_source::Container;
+    use gargouille_model::Container;
 
     use super::*;
     use crate::Jira;

@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use futures::channel::mpsc;
 
 use gargouille_engine::{Engine, Found, ReferenceContext};
-use gargouille_model::{Item, ItemKey, ItemState, ItemType, SourceIdentity};
+use gargouille_model::{Container, Item, ItemKey, ItemState, ItemType, SourceIdentity};
 use gargouille_ui::live::{ItemSnapshot, ReferenceResolver};
 use gpui_kit::{App, AppContext as _, Entity, SharedString};
 
@@ -350,7 +350,7 @@ impl LiveItems {
 }
 
 impl ReferenceResolver for LiveItems {
-    fn find(&self, text: &str, home: Option<&ItemKey>) -> Vec<(Range<usize>, ItemKey)> {
+    fn find(&self, text: &str, home: Option<&Container>) -> Vec<(Range<usize>, ItemKey)> {
         // The context's home is this text's, for the time of the call: nothing is copied.
         let found = {
             let mut context = self.context.borrow_mut();

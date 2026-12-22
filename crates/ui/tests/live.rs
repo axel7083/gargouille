@@ -33,7 +33,7 @@ impl ItemDirectory for OneItem {
 struct FindsBang88(ItemKey);
 
 impl ReferenceResolver for FindsBang88 {
-    fn find(&self, text: &str, _: Option<&ItemKey>) -> Vec<(Range<usize>, ItemKey)> {
+    fn find(&self, text: &str, _: Option<&gargouille_model::Container>) -> Vec<(Range<usize>, ItemKey)> {
         text.match_indices("!88")
             .map(|(start, _)| (start..start + 3, self.0.clone()))
             .collect()

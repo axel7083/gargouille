@@ -347,7 +347,7 @@ pub(super) fn conversation(window: &mut Window, cx: &mut App) -> Div {
 /// The conversation, with the session's background work on its composer.
 pub(super) fn conversation_with(background: Option<crate::BackgroundTasks>, window: &mut Window, cx: &mut App) -> Div {
     super::live::install(cx);
-    let home = super::live::key("acme/infra!88");
+    let home = super::live::key("acme/infra!88").into();
     let input = window.use_keyed_state("composer", cx, |window, cx| {
         ComposerState::new("Ask Claude about acme/infra!88", window, cx)
     });
@@ -392,7 +392,7 @@ pub(super) fn conversation_with(background: Option<crate::BackgroundTasks>, wind
 const ROWS: usize = 6;
 
 /// A row of the open item's conversation.
-fn conversation_row(index: usize, home: &gargouille_model::ItemKey) -> AnyElement {
+fn conversation_row(index: usize, home: &gargouille_model::Container) -> AnyElement {
     let mut search = ToolCall {
         id: "search".into(),
         title: Some("Searched acme/infra for build-image".into()),

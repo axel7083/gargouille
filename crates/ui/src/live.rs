@@ -11,7 +11,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use gargouille_model::{ItemKey, ItemState, ItemType, SourceIdentity};
+use gargouille_model::{Container, ItemKey, ItemState, ItemType, SourceIdentity};
 use gpui_kit::{App, Entity, Global, SharedString, Window};
 
 use crate::Menu;
@@ -106,9 +106,10 @@ pub fn suggest(query: &str, cx: &mut App) -> Vec<ItemKey> {
 
 /// Finds the items a text names: the sources' own patterns, behind one resolver.
 pub trait ReferenceResolver {
-    /// The items `text` names, read about `home`: byte ranges in order, without overlap, each
+    /// The items `text` names, a bare reference (`#12`) read in `home`, or not at all without
+    /// one: byte ranges in order, without overlap, each
     /// with the item it most likely is.
-    fn find(&self, text: &str, home: Option<&ItemKey>) -> Vec<(Range<usize>, ItemKey)>;
+    fn find(&self, text: &str, home: Option<&Container>) -> Vec<(Range<usize>, ItemKey)>;
 
     /// Changes when what it finds may change (a project or a connection added): texts marked
     /// with it are marked again. Constant by default.
@@ -138,7 +139,7 @@ pub fn references_revision(cx: &App) -> u64 {
 
 /// The items `text` names, with the resolver in use; none without one.
 #[must_use]
-pub fn find_references(text: &str, home: Option<&ItemKey>, cx: &App) -> Vec<(Range<usize>, ItemKey)> {
+pub fn find_references(text: &str, home: Option<&Container>, cx: &App) -> Vec<(Range<usize>, ItemKey)> {
     cx.try_global::<References>()
         .map_or_else(Vec::new, |references| references.0.find(text, home))
 }

@@ -40,6 +40,9 @@ elsewhere.
 group/project!45 elsewhere).
 - Jira: the ticket's key, PROJ-123.
 
+When the session involves more than one repository, always write the full form: owner/repo#123, \
+group/project#123, group/project!45. A bare number is not shown as an item there.
+
 If you are not sure which forge the session's repository is on, check its git remote before you \
 write a reference. Never wrap a reference in a Markdown link with words of your own (such as \
 [PROJ-123](https://…)), and never put one in a code span: written bare, it shows as the item.
@@ -118,6 +121,15 @@ mod tests {
         assert!(github.contains("# for issues and pull requests alike"), "{github}");
         assert!(!github.contains('!'), "{github}");
         assert!(gitlab.contains("! for merge requests (!45"), "{gitlab}");
+    }
+
+    #[test]
+    fn several_repositories_ask_for_the_full_form() {
+        let said = GARGOUILLE
+            .lines()
+            .find(|line| line.contains("more than one repository"))
+            .unwrap();
+        assert!(said.contains("always write the full form: owner/repo#123"), "{said}");
     }
 
     #[test]

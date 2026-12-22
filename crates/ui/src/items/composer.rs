@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gargouille_model::ItemKey;
 use gargouille_model::agent::Command;
+use gargouille_model::{Container, ItemKey};
 use gpui_kit::Focusable as _;
 use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
@@ -145,7 +145,7 @@ struct Mention {
 /// [`ComposerEvent`]s.
 pub struct ComposerState {
     input: Entity<TextareaState>,
-    home: Option<ItemKey>,
+    home: Option<Container>,
     mention: Option<Mention>,
     commands: Vec<Command>,
     /// The messages accepted, their mentions as items, for Up.
@@ -181,11 +181,18 @@ impl ComposerState {
         }
     }
 
-    /// The item the conversation is about, which bare references (`#12`) are read against.
+    /// Where bare references (`#12`) are read: the conversation's repository, or that of the item
+    /// it is about (its key says it).
     #[must_use]
-    pub fn home(mut self, home: ItemKey) -> Self {
-        self.home = Some(home);
+    pub fn home(mut self, home: impl Into<Container>) -> Self {
+        self.home = Some(home.into());
         self
+    }
+
+    /// Reads bare references in `home` from now on, in place of the one before; `None` reads none
+    /// (no repository, or no telling which). What is already an item stays one.
+    pub fn set_home(&mut self, home: Option<Container>) {
+        self.home = home;
     }
 
     /// The agent's slash commands, offered when a message starts with `/`; they replace the ones

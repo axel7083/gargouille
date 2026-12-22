@@ -1052,10 +1052,7 @@ impl Shell {
                 .map(|row| (row.item_type, row.state))
         };
         let placeholder = self.start_placeholder(&key, None, cx);
-        let composer = {
-            let home = key.clone();
-            cx.new(|cx| ComposerState::new(placeholder, window, cx).home(home))
-        };
+        let composer = cx.new(|cx| ComposerState::new(placeholder, window, cx));
         let send = {
             let key = key.clone();
             cx.subscribe_in(&composer, window, move |shell, _, event: &ComposerEvent, window, cx| {
@@ -1087,7 +1084,17 @@ impl Shell {
                 cx.notify();
             })
         };
-        let shown_start = cx.observe(&session, |_, _, cx| cx.notify());
+        // Where it runs says which repository the bare references written are in.
+        let home = session.read(cx).home([&key], cx);
+        composer.update(cx, |composer, _| composer.set_home(home));
+        let shown_start = {
+            let (key, composer) = (key.clone(), composer.clone());
+            cx.observe(&session, move |_, session, cx| {
+                let home = session.read(cx).home([&key], cx);
+                composer.update(cx, |composer, _| composer.set_home(home));
+                cx.notify();
+            })
+        };
         // Its tab shows the item as it is now; where a session about it runs follows once it is
         // read (its connection).
         let observe = {

@@ -80,8 +80,8 @@ pub(crate) fn find(kind: &dyn SourceKind, text: &str, context: &ReferenceContext
         if let Some(home) = context.home_of(KIND) {
             candidates.sort_by_key(|candidate| {
                 (
-                    !(candidate.host() == home.host() && candidate.path() == home.path()),
-                    candidate.host() != home.host(),
+                    !(candidate.host() == home.host && candidate.path() == home.path),
+                    candidate.host() != home.host,
                 )
             });
         }
@@ -101,7 +101,7 @@ pub(crate) fn find(kind: &dyn SourceKind, text: &str, context: &ReferenceContext
             let Ok(number) = capture[2].parse() else { continue };
             found.push(Found {
                 range: whole.range(),
-                candidates: vec![key(home.host(), home.path(), &capture[1], number)],
+                candidates: vec![key(&home.host, &home.path, &capture[1], number)],
             });
         }
     }
@@ -110,7 +110,8 @@ pub(crate) fn find(kind: &dyn SourceKind, text: &str, context: &ReferenceContext
 
 #[cfg(test)]
 mod tests {
-    use gargouille_source::{Container, SourceHost};
+    use gargouille_model::Container;
+    use gargouille_source::SourceHost;
 
     use super::*;
     use crate::GitLab;
@@ -129,7 +130,7 @@ mod tests {
 
     fn context() -> ReferenceContext {
         ReferenceContext {
-            home: Some(ItemKey::change(KIND, "gitlab.acme.com", "group/app", 88)),
+            home: Some(ItemKey::change(KIND, "gitlab.acme.com", "group/app", 88).into()),
             hosts: vec![SourceHost {
                 kind: KIND.into(),
                 host: "gitlab.acme.com".into(),
@@ -208,12 +209,7 @@ mod tests {
     #[test]
     fn the_home_project_is_the_likeliest_of_those_sharing_its_name() {
         let mut context = known();
-        context.home = Some(ItemKey::change(
-            KIND,
-            "gitlab.acme.com",
-            "other/podman-desktop-mirror",
-            1499,
-        ));
+        context.home = Some(ItemKey::change(KIND, "gitlab.acme.com", "other/podman-desktop-mirror", 1499).into());
         let found = spans("podman-desktop-mirror !1501", &context);
         assert_eq!(
             found[0].1,
@@ -232,7 +228,7 @@ mod tests {
             host: "gitlab.example.com".into(),
             path: "fork/podman-desktop-mirror".into(),
         });
-        context.home = Some(ItemKey::change(KIND, "gitlab.example.com", "group/app", 1));
+        context.home = Some(ItemKey::change(KIND, "gitlab.example.com", "group/app", 1).into());
         let found = spans("podman-desktop-mirror !1501", &context);
         assert_eq!(
             found[0].1,
@@ -256,7 +252,7 @@ mod tests {
     #[test]
     fn a_wrapped_name_wins_over_a_bare_reference_in_another_home() {
         let mut context = known();
-        context.home = Some(ItemKey::change(KIND, "gitlab.example.com", "group/app", 1));
+        context.home = Some(ItemKey::change(KIND, "gitlab.example.com", "group/app", 1).into());
         let kinds: [std::sync::Arc<dyn SourceKind>; 1] = [std::sync::Arc::new(GitLab)];
         let found = gargouille_source::find_references(&kinds, "see podman-desktop-mirror\n!1501", &context);
         assert_eq!(found.len(), 1);

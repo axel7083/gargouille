@@ -240,8 +240,9 @@ mod tests {
     /// merge request, links, and Jira keys of known projects only.
     #[test]
     fn every_form_an_agent_names_an_item_in_is_read_by_its_kind() {
+        use gargouille_model::Container;
         use gargouille_model::ItemKey;
-        use gargouille_source::{Container, ReferenceContext, SourceHost, find_references};
+        use gargouille_source::{ReferenceContext, SourceHost, find_references};
 
         let container = |kind: &str, host: &str, path: &str| Container {
             kind: kind.into(),
@@ -249,7 +250,7 @@ mod tests {
             path: path.into(),
         };
         let context = ReferenceContext {
-            home: Some(ItemKey::change("github", "github.com", "acme/widget", 1)),
+            home: Some(ItemKey::change("github", "github.com", "acme/widget", 1).into()),
             hosts: vec![
                 SourceHost {
                     kind: "gitlab".into(),

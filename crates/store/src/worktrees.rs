@@ -180,6 +180,28 @@ impl Reader<'_> {
         .collect()
     }
 
+    /// The items session `key` was started with, in the order chosen ([`Writer::link_from_start`]),
+    /// whatever became of their links since.
+    ///
+    /// # Errors
+    ///
+    /// When the statement fails, or a stored key does not read back.
+    pub fn started_with(&self, key: SessionKey) -> Result<Vec<ItemKey>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT item FROM session_links WHERE session = ?1 AND position IS NOT NULL ORDER BY position",
+        )?;
+        let items = statement.query_map([key.0], |row| row.get::<_, String>(0))?;
+        items
+            .map(|item| {
+                let item = item?;
+                item.parse().map_err(|_| Error::Corrupt {
+                    column: "session_links.item",
+                    reason: format!("{item:?}"),
+                })
+            })
+            .collect()
+    }
+
     /// The entry (its `seq`) of session `key`'s last prompt, the user's: a turn is what came
     /// after it.
     ///

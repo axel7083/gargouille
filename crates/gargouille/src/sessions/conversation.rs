@@ -13,7 +13,7 @@ use gargouille_model::agent::{
     CloseReason, CompactionStatus, Entry, MessageRole, NoticeSeverity, PermissionAnswer, PermissionRequest, Plan,
     PromptBlock, Question, QuestionAnswer, RequestId, ToolCall, ToolCallContent, ToolKind, TranscriptEntry,
 };
-use gargouille_model::{ItemKey, Timestamp, UserAction};
+use gargouille_model::{Container, ItemKey, Timestamp, UserAction};
 use gargouille_ui::{
     AttachmentChip, Author, Confirmation, ContextChip, IconName, ItemMark, LineStatus, Markdown, Marker, Message,
     QuestionForm, QuestionFormState, QuestionLabels, Trace, TraceLine, tool_icon,
@@ -482,7 +482,12 @@ pub(crate) fn kept_place(old: &[ConvRow], new: &[ConvRow], top: ListOffset) -> O
 /// What a row draws with: the session's words and what its handlers act on.
 pub(crate) struct Context {
     pub(crate) agent: SharedString,
-    pub(crate) home: Option<ItemKey>,
+    /// The item the session is about.
+    pub(crate) about: Option<ItemKey>,
+    /// Where bare references are read ([`SessionModel::home`]).
+    ///
+    /// [`SessionModel::home`]: crate::state::SessionModel::home
+    pub(crate) home: Option<Container>,
     pub(crate) panel: WeakEntity<SessionPanel>,
     /// Tool calls' bodies read so far, by entry.
     pub(crate) bodies: HashMap<i64, ToolCallContent>,
@@ -658,11 +663,11 @@ fn markdown(seq: i64, said: &SharedString, context: &Context, cx: &App) -> Markd
     agent_text(entry_id("text", seq), said.clone(), context, cx)
 }
 
-/// Markdown the agent wrote (a message, a plan, a thought): the items it names read against the
-/// session's item, as its messages', its images drawn through the app's ([`crate::images`]).
+/// Markdown the agent wrote (a message, a plan, a thought): its bare references read in
+/// the session's repository, as its messages', its images drawn through the app's ([`crate::images`]).
 fn agent_text(id: impl Into<ElementId>, said: impl Into<SharedString>, context: &Context, cx: &App) -> Markdown {
     Markdown::new(id, said)
-        .when_some(crate::images::loader(context.home.as_ref(), cx), Markdown::images)
+        .when_some(crate::images::loader(context.about.as_ref(), cx), Markdown::images)
         .when_some(context.home.clone(), Markdown::home)
 }
 

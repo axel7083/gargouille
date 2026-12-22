@@ -203,22 +203,22 @@ impl std::fmt::Debug for SessionPanel {
 }
 
 impl SessionPanel {
-    /// A tab on `model`, whose agent is called `agent`, about `home` when it is about an item
+    /// A tab on `model`, whose agent is called `agent`, about `item` when it is about one
     /// (both known before the session is read, when it was just started; read from it otherwise).
     pub fn new(
         bridge: &Entity<Bridge>,
         model: Entity<SessionModel>,
         agent: SharedString,
-        home: Option<ItemKey>,
+        item: Option<ItemKey>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let engine = Arc::clone(bridge.read(cx).engine());
-        let home = home.or_else(|| about(&model, cx));
+        let item = item.or_else(|| about(&model, cx));
         let placeholder: SharedString = if agent.is_empty() {
             // Not read yet: named once it is, but the field keeps this.
             text("session.composer.placeholder_unknown").to_string().into()
-        } else if let Some(key) = &home {
+        } else if let Some(key) = &item {
             rust_i18n::t!(
                 "session.composer.placeholder_about",
                 agent = agent,
@@ -230,11 +230,9 @@ impl SessionPanel {
         .into_owned()
         .into();
         let composer = cx.new(|cx| {
-            let state = ComposerState::new(placeholder, window, cx);
-            match home.clone() {
-                Some(home) => state.home(home),
-                None => state,
-            }
+            let mut state = ComposerState::new(placeholder, window, cx);
+            state.set_home(model.read(cx).home().cloned());
+            state
         });
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
         let changes = {
@@ -253,7 +251,8 @@ impl SessionPanel {
         ];
         let context = Rc::new(conversation::Context {
             agent: agent.clone(),
-            home,
+            about: item,
+            home: model.read(cx).home().cloned(),
             panel: cx.entity().downgrade(),
             bodies: HashMap::new(),
             refused: HashMap::new(),
@@ -467,12 +466,15 @@ impl SessionPanel {
             self.composer
                 .update(cx, |composer, cx| composer.set_commands(commands, cx));
         }
-        // Opened before the session was read: what it is about is known now.
-        if self.context.home.is_none()
-            && let Some(home) = about(&self.model, cx)
-        {
+        // Opened before the session was read: what it is about, and where its bare references are
+        // read, are known now.
+        let item = self.context.about.clone().or_else(|| about(&self.model, cx));
+        let home = self.model.read(cx).home().cloned();
+        if self.context.about != item || self.context.home != home {
+            self.composer.update(cx, |composer, _| composer.set_home(home.clone()));
             self.context = Rc::new(conversation::Context {
-                home: Some(home),
+                about: item,
+                home,
                 ..self.context_now()
             });
             self.scroller.update(cx, |scroller, cx| scroller.remeasure(cx));
@@ -648,6 +650,7 @@ impl SessionPanel {
     fn context_now(&self) -> conversation::Context {
         conversation::Context {
             agent: self.agent.clone(),
+            about: self.context.about.clone(),
             home: self.context.home.clone(),
             panel: self.context.panel.clone(),
             bodies: self.bodies.clone(),
@@ -664,7 +667,7 @@ impl SessionPanel {
             let led = conversation::untold(
                 ItemPanel::lead_drawn(&item, cx),
                 panel.model.read(cx).entries(),
-                panel.context.home.as_ref(),
+                panel.context.about.as_ref(),
             );
             if led != conversation::led_by(&panel.rows) {
                 panel.rebuild_rows(cx);
@@ -687,8 +690,8 @@ impl SessionPanel {
         let running = self.running(cx);
         let model = self.model.read(cx);
         // What the user did on another item than the conversation's names it.
-        let (engine, home) = (&self.engine, self.context.home.as_ref());
-        let named = |key: &ItemKey| (Some(key) != home).then(|| engine.reference(key).into());
+        let (engine, about) = (&self.engine, self.context.about.as_ref());
+        let named = |key: &ItemKey| (Some(key) != about).then(|| engine.reference(key).into());
         let rows = conversation::rows(
             model.entries(),
             model.more_before(),
@@ -702,7 +705,7 @@ impl SessionPanel {
             .brief
             .as_ref()
             .map_or_default(|item| ItemPanel::lead_drawn(item, cx));
-        let led = conversation::untold(led, model.entries(), home);
+        let led = conversation::untold(led, model.entries(), about);
         let rows = conversation::lead(rows, led);
         let first_seq = model.entries().first().map(|entry| entry.seq);
         let prepended = matches!((self.first_seq, first_seq), (Some(was), Some(now)) if now < was);

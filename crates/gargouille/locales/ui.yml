@@ -18,6 +18,40 @@ image.not_drawn:
   en: Not an image Gargouille can show
 image.unavailable:
   en: "Couldn't load"
+image.preview.zoom:
+  en: "%{percent}%"
+image.preview.zoom_out:
+  en: Zoom out
+image.preview.zoom_in:
+  en: Zoom in
+image.preview.actual_size:
+  en: Actual size
+image.preview.fit:
+  en: Fit
+image.preview.place:
+  en: "%{at} of %{count}"
+image.preview.previous:
+  en: Previous image
+image.preview.next:
+  en: Next image
+image.preview.images:
+  en: Images
+image.preview.copy:
+  en: Copy the image
+image.preview.save:
+  en: Save as…
+image.preview.browser:
+  en: Open in browser
+image.preview.close:
+  en: Close
+image.preview.elsewhere:
+  en: This image is on another site
+image.preview.load:
+  en: Load image
+image.preview.not_copied:
+  en: "The image wasn't copied: %{why}"
+image.preview.not_saved:
+  en: "The image wasn't saved: %{why}"
 engine.failed:
   en: Gargouille could not start
 engine.restarted_over_busy:
@@ -2008,6 +2042,8 @@ session.attachment.pasted:
   en: Pasted image
 session.attachment.file:
   en: File
+session.attachment.open:
+  en: "Preview %{name}"
 session.attachment.remove:
   en: "Remove %{name}"
 session.attachment.as_image:

@@ -24,6 +24,8 @@ use gpui_kit::{
     SharedString, Task,
 };
 
+use crate::images::Origin;
+use crate::images::preview::{Gallery, Shows};
 use crate::text;
 
 /// What is known of an attachment before it is sent.
@@ -144,6 +146,22 @@ impl Pending {
         detail(&self.kind, size, how)
     }
 
+    /// The image it is, to open: one pasted, or a file whose bytes are one, once looked at.
+    fn image(&self) -> Option<Shows> {
+        if !matches!(self.found, Found::Known { image: Some(_), .. }) {
+            return None;
+        }
+        let origin = match (&self.attachment, &self.preview) {
+            (Attachment::File { path }, _) => Origin::File(path.clone()),
+            (Attachment::Image { .. }, Some(ImageSource::Image(image))) => Origin::Held(Arc::clone(image)),
+            (Attachment::Image { .. }, _) => return None,
+        };
+        Some(Shows::Image {
+            name: self.name.clone(),
+            origin,
+        })
+    }
+
     /// Its chip, for an agent taking `support`, saying `problem` when something keeps it from
     /// going ([`Attachments::problems`]).
     #[must_use]
@@ -163,7 +181,7 @@ impl Pending {
 /// `composer` taking what `attachments` holds, for an agent taking `support` (`None`: not known
 /// yet, as a draft's agent before it starts), the message's text `written` bytes long: pasted,
 /// dropped or picked with its button (`attach`), each a chip saying how it goes or why it cannot,
-/// removed with its ×; Send blocked, saying why, while one cannot go.
+/// removed with its ×, an image opened large with its thumbnail; Send blocked, saying why, while one cannot go.
 pub(crate) fn attach_to(
     composer: Composer,
     attachments: &Entity<Attachments>,
@@ -173,6 +191,9 @@ pub(crate) fn attach_to(
     cx: &App,
 ) -> Composer {
     let problems = attachments.read(cx).problems(support, written);
+    // Its images open together, a thumbnail on its own.
+    let gallery = Gallery::new(attachments.read(cx).pending().iter().filter_map(Pending::image));
+    let mut place = 0;
     let chips: Vec<_> = attachments
         .read(cx)
         .pending()
@@ -183,7 +204,18 @@ pub(crate) fn attach_to(
             let label = rust_i18n::t!("session.attachment.remove", name = pending.name()).into_owned();
             let attachments = attachments.clone();
             // The composer keeps the keyboard's place.
-            pending.chip(support, problem).on_remove(label, move |_, _, cx| {
+            let chip = pending.chip(support, problem);
+            let chip = if pending.image().is_some() {
+                let (gallery, at) = (gallery.clone(), place);
+                place += 1;
+                chip.on_open(
+                    rust_i18n::t!("session.attachment.open", name = pending.name()).into_owned(),
+                    move |_, window, cx| gallery.open(at, 0, window, cx),
+                )
+            } else {
+                chip
+            };
+            chip.on_remove(label, move |_, _, cx| {
                 attachments.update(cx, |attachments, cx| attachments.remove(index, cx));
             })
         })

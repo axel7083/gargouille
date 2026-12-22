@@ -6,7 +6,7 @@ use gargouille_engine::{ImageFormat, ImageProblem};
 use gargouille_ui::ImageLoad;
 use gpui_kit::{EntityId, RenderImage};
 
-use super::{DECODED_ANIMATION, DECODED_BYTES, MAX_FRAMES, Outcome, Slots, decode, level, measure, weight};
+use super::{DECODED_ANIMATION, DECODED_BYTES, MAX_FRAMES, Outcome, Read, Slots, decode, level, measure, weight};
 
 /// A GIF on a `width`×`height` canvas, of `frames` frames of one pixel each: a few bytes each,
 /// a whole canvas each decoded.
@@ -155,6 +155,11 @@ fn view(id: u64) -> EntityId {
     EntityId::from(id)
 }
 
+/// What reading an image of `size` says, weighing 1 KB.
+fn a_read(size: (u32, u32)) -> Read {
+    Read { size, bytes: 1024 }
+}
+
 /// `slots` with `urls` read, each of `size`, `bound` bytes of pixels kept.
 fn read(urls: &[&str], size: (u32, u32), bound: usize) -> Slots {
     let mut slots = Slots {
@@ -164,7 +169,7 @@ fn read(urls: &[&str], size: (u32, u32), bound: usize) -> Slots {
     for url in urls {
         assert!(matches!(slots.now(url, view(1)), (ImageLoad::Loading(_), true)));
         assert!(!slots.now(url, view(1)).1, "read once");
-        assert_eq!(slots.settle(url, &Outcome::Got(size)).views, [view(1)]);
+        assert_eq!(slots.settle(url, &Outcome::Got(a_read(size))).views, [view(1)]);
     }
     slots
 }
@@ -306,8 +311,23 @@ fn one_the_user_asked_for_stays_asked_for() {
     assert!(!slots.asked.contains("other"), "waiting is not asking");
     assert!(slots.ask("other", window));
     // Read, then failed, then read again: the engine is told each time that the user asked.
-    for read in [Outcome::Got((10, 10)), Outcome::Failed(ImageProblem::Unavailable)] {
+    for read in [
+        Outcome::Got(a_read((10, 10))),
+        Outcome::Failed(ImageProblem::Unavailable),
+    ] {
         slots.settle("other", &read);
         assert!(slots.asked.contains("other"));
     }
+}
+
+#[test]
+fn an_image_forgotten_is_read_again_and_its_pixels_let_go() {
+    let mut slots = read(&["file:/a.png"], (10, 10), DECODED_BYTES);
+    assert_eq!(slots.bytes("file:/a.png"), Some(1024));
+    let _ = slots.pixels("file:/a.png", 10, view(1));
+    slots.settle_pixels("file:/a.png", Outcome::Got(image(10, 10)));
+    let forgotten = slots.forget("file:/a.png");
+    assert_eq!((forgotten.dropped.len(), slots.weight), (1, 0));
+    assert_eq!(slots.bytes("file:/a.png"), None);
+    assert!(slots.now("file:/a.png", view(1)).1, "read again");
 }

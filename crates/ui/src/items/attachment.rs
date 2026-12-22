@@ -4,15 +4,16 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::StyledExt as _;
-use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::component::{ActiveTheme as _, Icon, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, ElementId, FocusHandle, ImageSource, ObjectFit, Role, SharedString, StyleRefinement,
-    TestSupportExt as _, Window, div, img,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, ImageSource, MouseButton, ObjectFit, Role, SharedString,
+    StyleRefinement, TestSupportExt as _, Window, div, img,
 };
 
 use crate::Label;
 use crate::display::ChipRemove;
+use crate::keyboard;
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -40,6 +41,7 @@ pub struct AttachmentChip {
     preview: Preview,
     detail: Option<SharedString>,
     problem: Option<SharedString>,
+    open: Option<(SharedString, ClickHandler)>,
     remove: Option<(SharedString, ClickHandler)>,
     remove_focus: Option<FocusHandle>,
 }
@@ -63,6 +65,7 @@ impl AttachmentChip {
             preview,
             detail: None,
             problem: None,
+            open: None,
             remove: None,
             remove_focus: None,
         }
@@ -95,6 +98,19 @@ impl AttachmentChip {
         self
     }
 
+    /// Makes an image's thumbnail a button named `label` ("Preview screenshot.png"), and what it
+    /// does: a click, Enter or Space shows the image larger. A click leaves the focus where it was
+    /// (the composer's field). Nothing on a file.
+    #[must_use]
+    pub fn on_open(
+        mut self,
+        label: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.open = Some((label.into(), Rc::new(handler)));
+        self
+    }
+
     /// A × that removes it, named `label` ("Remove screenshot.png"), its tooltip too, and what it
     /// does: Enter, Space, Backspace or Delete on it removes it too. In a
     /// [`Composer`](crate::Composer), the focus then goes to the previous chip's × (else the
@@ -110,33 +126,61 @@ impl AttachmentChip {
     }
 }
 
+/// What the chip `id` shows before its name: an image small, a button when it opens (`open`, its
+/// label and what it does), or a file's icon.
+fn thumbnail(
+    id: &ElementId,
+    preview: Preview,
+    open: Option<(SharedString, ClickHandler)>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let shown = div()
+        .size(ControlSize::Lg.height())
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(Radius::Sm.get(cx))
+        .overflow_hidden()
+        .bg(theme.muted);
+    let source = match preview {
+        Preview::Image(source) => source,
+        Preview::File => {
+            return shown
+                .child(Icon::new(IconName::File).text_color(theme.muted_foreground))
+                .into_any_element();
+        }
+    };
+    let shown = shown.child(img(source).size_full().object_fit(ObjectFit::Cover));
+    let Some((label, handler)) = open else {
+        return shown.into_any_element();
+    };
+    let id = ElementId::from((id.clone(), "open"));
+    let (focus, ring) = keyboard::tab_stop(&id, window, cx);
+    shown
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label)
+        .cursor_pointer()
+        .track_focus(&focus)
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_click(move |event, window, cx| handler(event, window, cx))
+        .when(ring, |shown| shown.focus_ring_style(window, cx))
+        .into_any_element()
+}
+
 impl RenderOnce for AttachmentChip {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
         let theme = cx.theme();
-        let (background, border, muted, muted_background, warning) = (
-            theme.background,
-            theme.border,
-            theme.muted_foreground,
-            theme.muted,
-            theme.warning,
-        );
+        let (background, border, muted, warning) =
+            (theme.background, theme.border, theme.muted_foreground, theme.warning);
         let id = self.id.clone();
-        let size = ControlSize::Lg.height();
-        let preview = div()
-            .size(size)
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(Radius::Sm.get(cx))
-            .overflow_hidden()
-            .bg(muted_background)
-            .map(|preview| match self.preview {
-                Preview::Image(source) => preview.child(img(source).size_full().object_fit(ObjectFit::Cover)),
-                Preview::File => preview.child(Icon::new(IconName::File).text_color(muted)),
-            });
+        let preview = thumbnail(&id, self.preview, self.open, window, cx);
         // What keeps it from being sent shows on its edge too, not only in words.
         let edge = if self.problem.is_some() { warning } else { border };
         let second = match (self.problem, self.detail) {

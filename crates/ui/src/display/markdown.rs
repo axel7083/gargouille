@@ -10,7 +10,7 @@ use gpui_kit::base::{
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
+use gpui_kit::{App, ElementId, Role, SharedString, SharedUri, TestSupportExt as _, Window, div};
 
 mod html;
 mod image;
@@ -49,8 +49,20 @@ pub struct Markdown {
     text: SharedString,
     home: Option<Container>,
     images: Option<Images>,
+    /// Its first image's place among those of the whole text: a fold's body starts where the text
+    /// before it left off.
+    first: usize,
     /// How many `<details>` it is folded in: past [`MAX_DETAILS`], they stay text.
     depth: u8,
+}
+
+/// An image a [`Markdown`] draws, or would once it has come: on the web, and not in a link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextImage {
+    /// Where it is.
+    pub url: SharedUri,
+    /// Its alt text, if its author gave one.
+    pub alt: Option<SharedString>,
 }
 
 /// How deep `<details>` fold in one another before the deeper ones show as text: an untrusted
@@ -66,6 +78,7 @@ impl Markdown {
             text: text.into(),
             home: None,
             images: None,
+            first: 0,
             depth: 0,
         }
     }
@@ -83,6 +96,14 @@ impl Markdown {
             return first_line(source);
         };
         first_line(&first_words(&root).unwrap_or_default())
+    }
+
+    /// The images `source` shows, in reading order, those of its folds (`<details>`) among them:
+    /// read as it is drawn, so an image's place here is the one
+    /// [`ImageLoader::open`] says. The same image twice is there twice.
+    #[must_use]
+    pub fn images_in(source: &str) -> Vec<TextImage> {
+        images_in(source, 0)
     }
 
     /// Where bare references are read, a repository or that of the item the text is about (its
@@ -106,6 +127,55 @@ impl Markdown {
         self.images = Some(Images(loader));
         self
     }
+
+    /// Its pieces, ready to draw: cut and marked again only when something they depend on changed.
+    fn pieces(
+        &self,
+        home: Option<&Container>,
+        images: Option<&dyn ImageLoader>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<Piece> {
+        // Cut and marked once per text, home, resolver revision and whether images draw: not on
+        // every frame.
+        let key = (
+            self.text.clone(),
+            home.cloned(),
+            live::references_revision(cx),
+            images.is_some(),
+            self.first,
+        );
+        let cache = window.use_keyed_state((self.id.clone(), "marked"), cx, |_, _| None::<Marked>);
+        // Marked again when an image among words came or failed since: it draws otherwise.
+        let asked = cache
+            .read(cx)
+            .as_ref()
+            .filter(|marked| marked.key == key)
+            .map(|marked| marked.loaded.clone());
+        let unchanged = match (images, asked) {
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some(loader), Some(asked)) => asked
+                .iter()
+                .all(|(url, among)| image::among(loader, url, window, cx) == *among),
+        };
+        let cached = cache
+            .read(cx)
+            .as_ref()
+            .filter(|_| unchanged)
+            .map(|marked| marked.pieces.clone());
+        cached.unwrap_or_else(|| {
+            let (pieces, loaded) = cut_and_mark(&self.text, (self.depth, self.first), home, images, window, cx);
+            cache.update(cx, |cache, _| {
+                *cache = Some(Marked {
+                    key,
+                    pieces: pieces.clone(),
+                    loaded,
+                });
+            });
+            pieces
+        })
+    }
 }
 
 /// The loader a [`Markdown`] draws its images through.
@@ -122,48 +192,11 @@ impl RenderOnce for Markdown {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
-        let home = self.home;
-        let images = self.images.map(|images| images.0);
-        // Cut and marked once per text, home, resolver revision and whether images draw: not on
-        // every frame.
-        let key = (
-            self.text.clone(),
-            home.clone(),
-            live::references_revision(cx),
-            images.is_some(),
-        );
-        let cache = window.use_keyed_state((self.id.clone(), "marked"), cx, |_, _| None::<Marked>);
-        // Marked again when an image among words came or failed since: it draws otherwise.
-        let asked = cache
-            .read(cx)
-            .as_ref()
-            .filter(|marked| marked.key == key)
-            .map(|marked| marked.loaded.clone());
-        let unchanged = match (&images, asked) {
-            (_, None) => false,
-            (None, Some(_)) => true,
-            (Some(loader), Some(asked)) => asked
-                .iter()
-                .all(|(url, among)| image::among(loader.as_ref(), url, window, cx) == *among),
-        };
-        let cached = cache
-            .read(cx)
-            .as_ref()
-            .filter(|_| unchanged)
-            .map(|marked| marked.pieces.clone());
-        let pieces = cached.unwrap_or_else(|| {
-            let (pieces, loaded) = cut_and_mark(&self.text, self.depth, home.as_ref(), images.as_deref(), window, cx);
-            cache.update(cx, |cache, _| {
-                *cache = Some(Marked {
-                    key,
-                    pieces: pieces.clone(),
-                    loaded,
-                });
-            });
-            pieces
-        });
+        let home = self.home.take();
+        let images = self.images.take().map(|images| images.0);
+        let pieces = self.pieces(home.as_ref(), images.as_deref(), window, cx);
         let id = self.id.clone();
-        let text = |at: ElementId, marked: SharedString| {
+        let text = |at: ElementId, marked: SharedString, places: Places| {
             // Its images' ids start with the piece's: two pieces' images never share a focus.
             let piece: SharedString = at.to_string().into();
             let view = TextView::markdown(at, marked)
@@ -176,12 +209,14 @@ impl RenderOnce for Markdown {
                 Some(loader) => view.plugin(image::BlockImages {
                     id: piece.clone(),
                     loader: loader.clone(),
+                    places: places.clone(),
                 }),
                 None => view,
             };
             view.plugin(image::Images {
                 id: piece,
                 loader: images.clone(),
+                places,
             })
             // Headings no bigger than a section title: `# !!!` doesn't shout over the page.
             .style(TextViewStyle::default().heading_font_size(heading_size))
@@ -191,18 +226,27 @@ impl RenderOnce for Markdown {
         let single = pieces.len() == 1;
         let children = pieces.into_iter().enumerate().map(|(index, piece)| match piece {
             // One piece keeps the id it always had.
-            Piece::Text(marked) if single => text((self.id.clone(), "text").into(), marked).into_any_element(),
-            Piece::Text(marked) => text(
+            Piece::Text(marked, places) if single => {
+                text((self.id.clone(), "text").into(), marked, places).into_any_element()
+            }
+            Piece::Text(marked, places) => text(
                 ElementId::NamedInteger(format!("{}-text", self.id).into(), index as u64),
                 marked,
+                places,
             )
             .into_any_element(),
             // A `<details>`: a disclosure, closed unless written `open`; its body is Markdown
             // under the same rules (and may fold more).
-            Piece::Details { summary, open, body } => {
+            Piece::Details {
+                summary,
+                open,
+                body,
+                first,
+            } => {
                 let at = ElementId::NamedInteger(format!("{}-details", self.id).into(), index as u64);
                 let mut body = Markdown::new((at.clone(), "body"), body);
                 body.depth = self.depth + 1;
+                body.first = first;
                 let body = match &home {
                     Some(home) => body.home(home.clone()),
                     None => body,
@@ -227,21 +271,50 @@ impl RenderOnce for Markdown {
     }
 }
 
-/// `text` cut around its folds (`depth` of them around it already) and marked: its pieces, and
-/// the images among words `images` was asked about, with how each drew.
+/// The parts of `text`, `depth` folds around it already: past [`MAX_DETAILS`], one.
+fn parts_of(text: &str, depth: u8) -> Vec<Part> {
+    if depth < MAX_DETAILS {
+        split_details(text)
+    } else {
+        vec![Part::Text(text.to_owned())]
+    }
+}
+
+/// [`Markdown::images_in`], for a text `depth` folds deep.
+fn images_in(text: &str, depth: u8) -> Vec<TextImage> {
+    parts_of(text, depth)
+        .into_iter()
+        .flat_map(|part| match part {
+            Part::Text(text) => {
+                let source = html::to_markdown(&text);
+                rewrites(&source, |_| Vec::new())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|(_, rewrite)| match rewrite {
+                        Rewrite::Image(image) if image.shows() => Some(TextImage {
+                            url: image.url.into(),
+                            alt: (!image.alt.trim().is_empty()).then(|| image.alt.into()),
+                        }),
+                        _ => None,
+                    })
+                    .collect()
+            }
+            Part::Details { body, .. } => images_in(&body, depth + 1),
+        })
+        .collect()
+}
+
+/// `text` cut around its folds (`depth` of them around it already) and marked: its pieces, its
+/// images counted from `first`, and the images among words `images` was asked about, with how
+/// each drew.
 fn cut_and_mark(
     text: &str,
-    depth: u8,
+    (depth, mut first): (u8, usize),
     home: Option<&Container>,
     images: Option<&dyn ImageLoader>,
     window: &mut Window,
     cx: &mut App,
 ) -> (Vec<Piece>, Vec<(String, image::Among)>) {
-    let parts = if depth < MAX_DETAILS {
-        split_details(text)
-    } else {
-        vec![Part::Text(text.to_owned())]
-    };
     let mut asked = Vec::new();
     // The resolver taken out, so the loader may be asked meanwhile.
     let resolver = cx
@@ -252,12 +325,12 @@ fn cut_and_mark(
             .as_ref()
             .map_or_else(Vec::new, |resolver| resolver.find(text, home))
     };
-    let pieces = parts
+    let pieces = parts_of(text, depth)
         .into_iter()
         .map(|part| match part {
             Part::Text(text) => {
                 let source = html::to_markdown(&text);
-                Piece::Text(match images {
+                let (marked, places) = match images {
                     Some(loader) => {
                         // How each image among words draws, asked once and kept.
                         let mut among = |url: &str| {
@@ -265,16 +338,22 @@ fn cut_and_mark(
                             asked.push((url.to_owned(), among.clone()));
                             among
                         };
-                        mark_references(&source, find, Some(&mut among))
+                        mark(&source, find, Some(&mut among), &mut first)
                     }
-                    None => mark_references(&source, find, None),
-                })
+                    None => mark(&source, find, None, &mut first),
+                };
+                Piece::Text(marked, places)
             }
-            Part::Details { summary, open, body } => Piece::Details {
-                summary: summary.into(),
-                open,
-                body: body.into(),
-            },
+            Part::Details { summary, open, body } => {
+                let start = first;
+                first += images_in(&body, depth + 1).len();
+                Piece::Details {
+                    summary: summary.into(),
+                    open,
+                    body: body.into(),
+                    first: start,
+                }
+            }
         })
         .collect();
     (pieces, asked)
@@ -544,9 +623,9 @@ fn strip_tags(html: &str) -> String {
     text
 }
 
-/// A text cut by [`split_details`] and marked by [`mark_references`], and what it was made from.
+/// A text cut by [`split_details`] and marked by [`mark`], and what it was made from.
 struct Marked {
-    key: (SharedString, Option<Container>, u64, bool),
+    key: (SharedString, Option<Container>, u64, bool, usize),
     pieces: Vec<Piece>,
     /// The images among words it asked about, and how each drew.
     loaded: Vec<(String, image::Among)>,
@@ -555,20 +634,37 @@ struct Marked {
 /// A part of a [`Markdown`], ready to draw.
 #[derive(Clone)]
 enum Piece {
-    /// Marked Markdown.
-    Text(SharedString),
+    /// Marked Markdown, and where its images are in it.
+    Text(SharedString, Places),
     /// A `<details>` block.
     Details {
         summary: SharedString,
         open: bool,
         body: SharedString,
+        /// Its first image's place in the whole text.
+        first: usize,
     },
 }
 
-/// The scheme of the links [`mark_references`] makes: never a destination an author writes.
+/// The images written in a marked text: where each starts in it, and its place among the images
+/// of the whole text ([`Markdown::images_in`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Places(Arc<[(usize, usize)]>);
+
+impl Places {
+    /// The place of the image starting at `start`; `None` for none the author wrote (the icon
+    /// before one that can't be had).
+    fn at(&self, start: usize) -> Option<usize> {
+        self.0
+            .iter()
+            .find_map(|(written, place)| (*written == start).then_some(*place))
+    }
+}
+
+/// The scheme of the links [`mark`] makes: never a destination an author writes.
 const SCHEME: &str = "gargouille-item:";
 
-/// What [`mark_references`] puts in place of a part of the text.
+/// What [`mark`] puts in place of a part of the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Rewrite {
     /// A reference: a link to the item, drawn as its chip.
@@ -592,6 +688,40 @@ struct Image {
     paragraph: Option<Range<usize>>,
 }
 
+impl Image {
+    /// Whether it draws as an image once it has come, given a loader: on the web, and not in a
+    /// link, which stays the author's.
+    fn shows(&self) -> bool {
+        self.linked && opens(&self.url)
+    }
+}
+
+/// What [`mark`] rewrites in `source`, in order, none in another; `None` when the text can't be
+/// read.
+fn rewrites(source: &str, find: impl Fn(&str) -> Vec<(Range<usize>, ItemKey)>) -> Option<Vec<(Range<usize>, Rewrite)>> {
+    // Read as the view reads it (no raw HTML): what this skips, the view must not draw either.
+    let options = view_options();
+    // markdown 1.0.0 panics on some inputs (wooorm/markdown-rs#275): such a text shows as text.
+    let Ok(Ok(root)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| markdown::to_mdast(source, &options)))
+    else {
+        return None;
+    };
+    let mut definitions = std::collections::HashMap::new();
+    collect_definitions(&root, &mut definitions);
+    let mut found = Vec::new();
+    collect(&root, source, &find, &definitions, (true, None), &mut found);
+    found.sort_by_key(|(range, _)| range.start);
+    let mut end = 0;
+    found.retain(|(range, _)| {
+        let apart = range.start >= end;
+        if apart {
+            end = range.end;
+        }
+        apart
+    });
+    Some(found)
+}
+
 /// `source` with every item it names in its text made a link to [`SCHEME`] and the item's key,
 /// and every image made its alt text, unless `images` draw (it says how the image at a URL draws
 /// among words): then an image on the web, not in a link, stays (a reference written inline); one
@@ -599,32 +729,24 @@ struct Image {
 /// once it has come, its alt text until then, so it wraps as words do, after an image named by
 /// why (its icon) when it can't be had. Code, raw HTML and links
 /// the author wrote keep their text; a bare link to an item (an autolink) becomes the item.
-fn mark_references(
+/// `next` is the place of its first image in the whole text, moved past its last; where those
+/// written are is said too.
+fn mark(
     source: &str,
     find: impl Fn(&str) -> Vec<(Range<usize>, ItemKey)>,
     mut images: Option<&mut dyn FnMut(&str) -> image::Among>,
-) -> SharedString {
-    // Read as the view reads it (no raw HTML): what this skips, the view must not draw either.
-    let options = view_options();
-    // markdown 1.0.0 panics on some inputs (wooorm/markdown-rs#275): such a text shows as text.
-    let Ok(Ok(root)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| markdown::to_mdast(source, &options)))
-    else {
-        return escape(source).into();
+    next: &mut usize,
+) -> (SharedString, Places) {
+    let Some(found) = rewrites(source, find) else {
+        return (escape(source).into(), Places::default());
     };
-    let mut definitions = std::collections::HashMap::new();
-    collect_definitions(&root, &mut definitions);
-    let mut found = Vec::new();
-    collect(&root, source, &find, &definitions, (true, None), &mut found);
     if found.is_empty() {
-        return SharedString::new(source);
+        return (SharedString::new(source), Places::default());
     }
-    found.sort_by_key(|(range, _)| range.start);
+    let mut places = Vec::new();
     let mut marked = String::with_capacity(source.len() + found.len() * 64);
     let mut end = 0;
     for (range, rewrite) in found {
-        if range.start < end {
-            continue;
-        }
         marked.push_str(&source[end..range.start]);
         match rewrite {
             Rewrite::Item(key) => {
@@ -637,18 +759,24 @@ fn mark_references(
                 marked.push_str(">)");
             }
             Rewrite::Image(image) => {
-                if image.linked
-                    && opens(&image.url)
+                let place = image.shows().then(|| {
+                    let place = *next;
+                    *next += 1;
+                    place
+                });
+                if let Some(place) = place
                     && let Some(among) = images.as_deref_mut()
                 {
                     let written = image.written.as_deref().unwrap_or(&source[range.clone()]);
-                    if let Some(next) = block_image(source, &range, end, &image, written, &mut marked) {
-                        end = next;
+                    if let Some((start, goes_on)) = block_image(source, &range, end, &image, written, &mut marked) {
+                        places.push((start, place));
+                        end = goes_on;
                         continue;
                     }
                     match among(&image.url) {
                         image::Among::Image => {
                             unbang(&mut marked);
+                            places.push((marked.len(), place));
                             marked.push_str(written);
                         }
                         image::Among::Words(words) => alt_text(&image, &words, &mut marked),
@@ -673,7 +801,7 @@ fn mark_references(
         end = range.end;
     }
     marked.push_str(&source[end..]);
-    marked.into()
+    (marked.into(), Places(places.into()))
 }
 
 /// Writes `image` as its alt text (`instead` without one) after `marked`: a link to it when it may open and is not in a
@@ -705,8 +833,8 @@ fn fits_brackets(url: &str) -> bool {
 /// Writes `image` (at `range` of `source`, `written` for the view) as a block after `marked`
 /// (which holds `source` to its start, from `end`), if it is alone on its line of its paragraph:
 /// a blank line around it, written with the markers of the line that opened the paragraph (`> `,
-/// an item's indent), so it stays in the quote or the item even on a lazy line. Where the source
-/// goes on from; `None` when it is not alone, `marked` untouched.
+/// an item's indent), so it stays in the quote or the item even on a lazy line. Where it starts in
+/// `marked`, and where the source goes on from; `None` when it is not alone, `marked` untouched.
 fn block_image(
     source: &str,
     range: &Range<usize>,
@@ -714,7 +842,7 @@ fn block_image(
     image: &Image,
     written: &str,
     marked: &mut String,
-) -> Option<usize> {
+) -> Option<(usize, usize)> {
     let paragraph = image.paragraph.clone()?;
     let line_start = |at: usize| source[..at].rfind('\n').map_or(0, |found| found + 1);
     let markers = |text: &str| text.chars().all(|character| matches!(character, '>' | ' ' | '\t'));
@@ -745,9 +873,10 @@ fn block_image(
         marked.push('\n');
         marked.push_str(&container);
     }
+    let written_at = marked.len();
     marked.push_str(written);
     if line_end >= paragraph.end {
-        return Some(range.end);
+        return Some((written_at, range.end));
     }
     // The next line goes on in the container, its own markers (none on a lazy line) replaced.
     let next = line_end + 1;
@@ -758,7 +887,7 @@ fn block_image(
     marked.push_str(blank);
     marked.push('\n');
     marked.push_str(&container);
-    Some(next + own)
+    Some((written_at, next + own))
 }
 
 /// The URLs the link and image definitions of `node` give, by identifier.
@@ -924,7 +1053,7 @@ fn heading_size(level: u8, body: gpui_kit::Pixels) -> gpui_kit::Pixels {
     }
 }
 
-/// The item a link [`mark_references`] made points to.
+/// The item a link [`mark`] made points to.
 fn key_of(url: &str) -> Option<ItemKey> {
     url.strip_prefix(SCHEME)?.parse().ok()
 }
@@ -936,7 +1065,7 @@ fn escaped(source: &str, at: usize) -> bool {
     run % 2 == 1
 }
 
-/// Draws the links [`mark_references`] made as [`ItemChip`]s.
+/// Draws the links [`mark`] made as [`ItemChip`]s.
 /// Its chips' ids start with the [`Markdown`]'s own, so two texts naming one item do not share
 /// a chip's state.
 struct ItemReferences(SharedString);
@@ -989,6 +1118,71 @@ impl MarkdownPlugin for ItemReferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`mark`], for a text on its own, without where its images are.
+    fn mark_references(
+        source: &str,
+        find: impl Fn(&str) -> Vec<(Range<usize>, ItemKey)>,
+        images: Option<&mut dyn FnMut(&str) -> image::Among>,
+    ) -> SharedString {
+        mark(source, find, images, &mut 0).0
+    }
+
+    /// The addresses and alt texts of the images `source` shows.
+    fn listed(source: &str) -> Vec<(String, Option<String>)> {
+        Markdown::images_in(source)
+            .into_iter()
+            .map(|image| (image.url.to_string(), image.alt.map(String::from)))
+            .collect()
+    }
+
+    #[test]
+    fn the_images_of_a_text_are_listed_as_they_are_read() {
+        let one = |url: &str, alt: Option<&str>| (format!("https://e.com/{url}"), alt.map(str::to_owned));
+        assert_eq!(
+            listed(
+                "![First](https://e.com/a.png) and <img alt=\"Second\" src=\"https://e.com/b.png\"> in words\n\n\
+                 <details><summary>More</summary>\n\n![](https://e.com/c.png)\n\n\
+                 <details>\n\n![Deep][deep]\n\n[deep]: https://e.com/d.png\n\n</details>\n\n</details>\n\n\
+                 | a | b |\n|---|---|\n| ![First](https://e.com/a.png) | x |"
+            ),
+            [
+                one("a.png", Some("First")),
+                one("b.png", Some("Second")),
+                one("c.png", None),
+                one("d.png", Some("Deep")),
+                one("a.png", Some("First")),
+            ],
+            "the same one twice is there twice"
+        );
+    }
+
+    #[test]
+    fn what_draws_no_image_is_not_listed() {
+        for text in [
+            "`![x](https://e.com/a.png)`",
+            "```\n![x](https://e.com/a.png)\n```",
+            "![x](data:image/png;base64,AAAA) ![x](file:///a.png) ![x](/uploads/a.png)",
+            "[![x](https://e.com/a.png)](https://e.com)",
+            "![x][nowhere]",
+        ] {
+            assert_eq!(listed(text), [], "{text}");
+        }
+    }
+
+    #[test]
+    fn an_images_place_is_said_where_it_is_written() {
+        let source = "x ![a](https://e.com/a.png) y\n\n![b](https://e.com/b.png)\n![a](https://e.com/a.png)";
+        let mut next = 3;
+        let (marked, places) = mark(source, |_| Vec::new(), Some(&mut |_| image::Among::Image), &mut next);
+        assert_eq!(next, 6);
+        let written: Vec<_> = places
+            .0
+            .iter()
+            .map(|(start, place)| (&marked[*start..*start + 4], *place))
+            .collect();
+        assert_eq!(written, [("![a]", 3), ("![b]", 4), ("![a]", 5)], "{marked}");
+    }
 
     #[test]
     fn an_excerpt_is_the_first_line_of_words_without_markdown_or_html() {

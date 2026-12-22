@@ -38,6 +38,7 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Task, Window, div};
 
+pub(crate) use self::attachments::bytes_said;
 pub use self::background::SessionBackground;
 pub use self::changes::SessionChanges;
 pub use self::details::SessionDetails;

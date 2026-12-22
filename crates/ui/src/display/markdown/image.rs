@@ -16,17 +16,18 @@ use std::sync::Arc;
 
 use gpui_kit::base::markdown_ast::Node;
 use gpui_kit::base::{
-    InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TestTextExt as _,
+    GlobalState, InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
+    TestTextExt as _,
 };
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, DevicePixels, Edges, ElementId, ImageSource, Pixels, RenderImage, Role, SharedString,
-    SharedUri, Size, TestSupportExt as _, Window, canvas, div, img, relative, size,
+    AnyElement, App, Bounds, DevicePixels, Edges, ElementId, ImageSource, MouseButton, Pixels, RenderImage, Role,
+    SharedString, SharedUri, Size, TestSupportExt as _, Window, canvas, div, img, relative, size,
 };
 
-use super::{escape, opens};
+use super::{Places, escape, opens};
 use crate::display::icon::{Icon, IconSize, IconTone};
 use crate::tokens::{Radius, Space, Typography, TypographyExt as _, Width, content_pixels};
 use crate::{IconName, keyboard};
@@ -70,8 +71,10 @@ pub trait ImageLoader: Send + Sync + 'static {
     ) -> Option<Arc<RenderImage>>;
 
     /// Opens the image at `url`, clicked or Entered: larger, or in the browser, as the owner
-    /// decides.
-    fn open(&self, url: &SharedUri, window: &mut Window, cx: &mut App);
+    /// decides. `place` is its place among the text's images
+    /// ([`Markdown::images_in`](super::Markdown::images_in)): which one it is, of those at the same
+    /// address.
+    fn open(&self, url: &SharedUri, place: usize, window: &mut Window, cx: &mut App);
 }
 
 /// How an image among words draws, as its loader has it.
@@ -204,11 +207,13 @@ pub(super) struct Picture {
     /// Its alt text, if its author gave one.
     alt: Option<SharedString>,
     hints: Hints,
+    /// Where it starts in the marked text: its key in [`Places`].
+    start: usize,
 }
 
 impl Picture {
     /// The image `node` shows, if it may be asked for: only on the web.
-    fn of(node: &Node) -> Option<Self> {
+    fn of(node: &Node, cx: &MarkdownParseContext<'_>) -> Option<Self> {
         let Node::Image(image) = node else { return None };
         if !opens(&image.url) {
             return None;
@@ -218,6 +223,7 @@ impl Picture {
             words: image_words(node)?.into(),
             alt: (!image.alt.trim().is_empty()).then(|| image.alt.clone().into()),
             hints: Hints::from_title(image.title.as_deref()),
+            start: cx.offset() + image.position.as_ref()?.start.offset,
         })
     }
 }
@@ -245,6 +251,7 @@ pub(super) struct Images {
     /// The id of the piece of text it draws in: its images' ids start with it.
     pub(super) id: SharedString,
     pub(super) loader: Option<Arc<dyn ImageLoader>>,
+    pub(super) places: Places,
 }
 
 impl MarkdownPlugin for Images {
@@ -252,9 +259,9 @@ impl MarkdownPlugin for Images {
         INLINE
     }
 
-    fn parse(&self, node: &Node, _cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+    fn parse(&self, node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
         let words = image_words(node)?;
-        let picture = self.loader.as_ref().and_then(|_| Picture::of(node));
+        let picture = self.loader.as_ref().and_then(|_| Picture::of(node, cx));
         Some(
             MarkdownNode::new(INLINE, picture)
                 .text(words.clone())
@@ -286,6 +293,7 @@ impl MarkdownPlugin for Images {
         // The image fills the line's height.
         Some(InlineElement::new(Shown {
             id,
+            place: self.places.at(picture.start)?,
             picture,
             load,
             loader,
@@ -328,6 +336,7 @@ pub(super) struct BlockImages {
     /// The id of the piece of text it draws in: its images' ids start with it.
     pub(super) id: SharedString,
     pub(super) loader: Arc<dyn ImageLoader>,
+    pub(super) places: Places,
 }
 
 impl MarkdownPlugin for BlockImages {
@@ -344,7 +353,7 @@ impl MarkdownPlugin for BlockImages {
         let mut pictures = Vec::new();
         for child in &paragraph.children {
             match child {
-                Node::Image(_) => pictures.push(Picture::of(child)?),
+                Node::Image(_) => pictures.push(Picture::of(child, cx)?),
                 Node::Text(text) if text.value.trim().is_empty() => {}
                 Node::Break(_) => {}
                 _ => return None,
@@ -371,7 +380,9 @@ impl MarkdownPlugin for BlockImages {
         let shown: Vec<Shown> = pictures
             .into_iter()
             .enumerate()
-            .map(|(index, picture)| Shown {
+            .filter_map(|(index, picture)| Some((index, self.places.at(picture.start)?, picture)))
+            .map(|(index, place, picture)| Shown {
+                place,
                 id: ElementId::Name(format!("{}/image@{start}-{index}", self.id).into()),
                 load: self.loader.image(&picture.url, window, cx),
                 picture,
@@ -389,6 +400,8 @@ impl MarkdownPlugin for BlockImages {
 struct Shown {
     id: ElementId,
     picture: Picture,
+    /// Its place among the text's images.
+    place: usize,
     /// What its loader has of it, asked once a frame.
     load: ImageLoad,
     loader: Arc<dyn ImageLoader>,
@@ -401,6 +414,7 @@ impl RenderOnce for Shown {
         let Self {
             id,
             picture,
+            place,
             load,
             loader,
             inline,
@@ -416,9 +430,12 @@ impl RenderOnce for Shown {
             .role(Role::Link)
             .aria_label(name(&picture, &load))
             .cursor_pointer()
+            // A press on it is the image's, no start of a selection: that would give the text the
+            // focus, taking it from what the click opens.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| GlobalState::suppress_text_selection(cx))
             .on_click(move |event, window, cx| {
                 if keyboard::clicks(Role::Link, event) {
-                    opener.open(&url, window, cx);
+                    opener.open(&url, place, window, cx);
                 }
             })
             .track_focus(&focus)

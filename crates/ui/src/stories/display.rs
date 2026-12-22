@@ -703,7 +703,7 @@ impl crate::ImageLoader for SampleImages {
         Some(image.clone())
     }
 
-    fn open(&self, _: &gpui_kit::SharedUri, _: &mut Window, _: &mut App) {}
+    fn open(&self, _: &gpui_kit::SharedUri, _: usize, _: &mut Window, _: &mut App) {}
 }
 
 /// Images as a forge's text holds them: an attachment written in HTML with its width, one in

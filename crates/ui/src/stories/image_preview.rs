@@ -106,7 +106,7 @@ fn several(count: usize, scale: Option<f32>, window: &mut Window, cx: &mut App) 
             } else {
                 ("provider-menu-signed-in-light", "109 KB")
             };
-            image(name, ready(), &shots[index % 2]).detail(detail)
+            image(name, ready(), &shots[index % 2]).detail(move |_| Some(detail.into()))
         })
         .collect::<Vec<_>>();
     let light = usize::from(cx.theme().mode.is_dark());

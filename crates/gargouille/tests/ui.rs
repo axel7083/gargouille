@@ -107,6 +107,8 @@ struct Fake {
     pictures: Mutex<HashMap<String, Vec<u8>>>,
     /// The files users attached, by URL: the connection's attachments, read through it.
     attachments: Mutex<HashMap<String, Vec<u8>>>,
+    /// The pictures and the attachments asked for, by URL, in order.
+    images_read: Mutex<Vec<String>>,
     /// Whom a people search finds (what follows an `@`).
     people: Mutex<Vec<gargouille_source::Person>>,
     /// The people searches asked, in order: their text.
@@ -253,7 +255,9 @@ impl Connector for FakeConnector {
         _max_body: usize,
     ) -> Option<BoxFuture<'a, gargouille_source::Result<Response>>> {
         let body = self.0.attachments.lock().unwrap().get(url).cloned()?;
+        let (fake, url) = (Arc::clone(&self.0), url.to_owned());
         Some(Box::pin(async move {
+            fake.images_read.lock().unwrap().push(url);
             Ok(Response {
                 status: 200,
                 headers: Vec::new(),
@@ -759,6 +763,7 @@ struct FakePictures(Arc<Fake>);
 
 impl Fetch for FakePictures {
     fn fetch(&self, request: Request) -> BoxFuture<'_, gargouille_source::Result<Response>> {
+        self.0.images_read.lock().unwrap().push(request.path.clone());
         let picture = self.0.pictures.lock().unwrap().get(&request.path).cloned();
         Box::pin(async move {
             Ok(match picture {
@@ -20046,6 +20051,304 @@ fn an_items_description_and_comments_draw_their_images(cx: &mut TestAppContext) 
     wait_until(cx, window, move |window, _| drawn(window, "Grace's screenshot"));
 }
 
+/// What the image preview says it shows ("The button, 2 of 5 · …"), while it is open.
+fn preview_caption(window: &mut Window, cx: &mut App) -> Option<String> {
+    window.render_frame(cx);
+    window
+        .try_find("image-preview-caption")
+        .map(|caption| caption.label().unwrap_or_default().to_owned())
+}
+
+/// Waits for the image preview to say it shows `start`….
+#[track_caller]
+fn wait_for_preview(cx: &mut TestAppContext, window: AnyWindowHandle, start: &str) {
+    let mut said = None;
+    for _ in 0..500 {
+        cx.run_until_parked();
+        said = preview_caption_of(cx, window);
+        if said.as_ref().is_some_and(|said| said.starts_with(start)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the preview says {said:?}, not {start:?}");
+}
+
+/// The drawn link to an image named `name`, the `nth` of that name.
+fn image_link(window: &mut Window, cx: &mut App, name: &str, nth: usize) -> Option<gpui_kit::ElementId> {
+    window.render_frame(cx);
+    window
+        .find_all_by_role(Role::Link)
+        .iter()
+        .filter(|link| link.label() == Some(name))
+        .nth(nth)
+        .and_then(|link| link.path().last().cloned())
+}
+
+/// A comment saying `body` at `at`.
+fn comment_saying(id: &str, body: &str, at: i64) -> gargouille_model::Comment {
+    gargouille_model::Comment {
+        id: id.into(),
+        author: "grace".into(),
+        author_is_bot: false,
+        body: body.into(),
+        at: Timestamp(at),
+        avatar: None,
+        review: None,
+    }
+}
+
+/// An item whose description shows two images, one of them twice, and whose comments show one
+/// each: the older one's on another host. Open, its images drawn.
+fn open_item_with_images(cx: &mut TestAppContext, dir: &TempDir, fake: &Arc<Fake>) -> AnyWindowHandle {
+    let at = |name: &str| format!("https://example.com/attachments/{name}.png");
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(vec![
+        Section::Description(format!(
+            "![Before]({0})\n\n![After]({1})\n\n![Before]({0})",
+            at("before"),
+            at("after")
+        )),
+        Section::Discussion(Discussion {
+            comments: vec![
+                comment_saying("201", "![Elsewhere](https://images.example.com/mine.png)", 1000),
+                comment_saying("202", &format!("Better:\n\n![Newest]({})", at("newest")), 2000),
+            ],
+            total: Some(2),
+        }),
+    ]);
+    for name in ["before", "after", "newest"] {
+        fake.attachments.lock().unwrap().insert(at(name), PICTURE.to_vec());
+    }
+    fake.pictures
+        .lock()
+        .unwrap()
+        .insert("https://images.example.com/mine.png".into(), PICTURE.to_vec());
+    let window = open(cx, setup(dir, fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| {
+        !painted_texts(window)
+            .iter()
+            .any(|text| ["Before", "After", "Newest"].contains(&text.as_str()))
+            && window
+                .find_all_by_role(Role::Link)
+                .iter()
+                .any(|link| link.label() == Some("Newest"))
+    });
+    window
+}
+
+/// How many times the images asked for were read, by URL.
+fn reads(fake: &Fake) -> HashMap<String, usize> {
+    fake.images_read
+        .lock()
+        .unwrap()
+        .iter()
+        .fold(HashMap::new(), |mut reads, url| {
+            *reads.entry(url.clone()).or_default() += 1;
+            reads
+        })
+}
+
+/// An item's images open together, its description's then its comments' as the page has them
+/// (newest first), on the one activated: the second time an image is there is its own place. Each
+/// was read once, and nothing on another host by stepping past it (#1000).
+#[gpui_kit::test]
+fn an_items_images_open_together_on_the_one_activated(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_item_with_images(cx, &dir, &fake);
+    let link = |cx: &mut TestAppContext, name: &'static str, nth: usize| {
+        cx.update_window(window, |_, window, cx| image_link(window, cx, name, nth))
+            .unwrap()
+            .unwrap_or_else(|| panic!("{name} is drawn"))
+    };
+    let press = |cx: &mut TestAppContext, key: &'static str| {
+        cx.update_window(window, |_, window, cx| window.press(key, cx)).unwrap();
+        cx.run_until_parked();
+    };
+    let close = |cx: &mut TestAppContext| {
+        press(cx, "escape");
+        wait_until(cx, window, |window, cx| preview_caption(window, cx).is_none());
+    };
+    let second = link(cx, "Before", 1);
+    click(cx, window, second);
+    wait_for_preview(cx, window, "Before, 3 of 5 · 2 × 2 · 74 B");
+    press(cx, "right");
+    wait_for_preview(cx, window, "Newest, 4 of 5");
+    press(cx, "right");
+    wait_for_preview(cx, window, "Elsewhere, 5 of 5");
+    for _ in 0..10 {
+        cx.run_until_parked();
+    }
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            painted_texts(window)
+                .iter()
+                .any(|text| text == "This image is on another site")
+        );
+    })
+    .unwrap();
+    assert!(
+        !reads(&fake).contains_key("https://images.example.com/mine.png"),
+        "seen, not asked for"
+    );
+    // Only its button reads it.
+    click(cx, window, "image-preview-load");
+    wait_for_preview(cx, window, "Elsewhere, 5 of 5 · 2 × 2");
+    press(cx, "home");
+    wait_for_preview(cx, window, "Before, 1 of 5");
+    close(cx);
+    let newest = link(cx, "Newest", 0);
+    click(cx, window, newest);
+    wait_for_preview(cx, window, "Newest, 4 of 5");
+    assert_eq!(cx.opened_url(), None, "never the browser on its own");
+    click(cx, window, "image-preview-browser");
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://example.com/attachments/newest.png")
+    );
+    close(cx);
+    let reads = reads(&fake);
+    assert_eq!(reads.len(), 4, "{reads:?}");
+    assert!(reads.values().all(|times| *times == 1), "nothing read twice: {reads:?}");
+}
+
+/// The comments that came while the discussion was read wait to be drawn: their images are not
+/// among the item's until they are.
+#[gpui_kit::test]
+fn the_images_of_a_comment_not_drawn_yet_are_not_stepped_to(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    fake.attachments
+        .lock()
+        .unwrap()
+        .insert("https://example.com/attachments/shot.png".into(), PICTURE.to_vec());
+    let shot = "![Shot](https://example.com/attachments/shot.png)";
+    let mut details = details_with_comment(shot);
+    details.insert(0, Section::Description(format!("{shot}\n\nThe description.")));
+    details.retain({
+        let mut described = false;
+        move |section| !matches!(section, Section::Description(_)) || !std::mem::replace(&mut described, true)
+    });
+    *fake.details.lock().unwrap() = Some(details);
+    let read = fake.details_read.load(Ordering::SeqCst);
+    click(cx, window, "item-action-rerun_failed");
+    wait_until(cx, window, |_, _| fake.details_read.load(Ordering::SeqCst) > read);
+    wait_until(cx, window, |window, _| window.try_find("item-discussion-new").is_some());
+    wait_until(cx, window, |window, cx| image_link(window, cx, "Shot", 0).is_some());
+    let open_first = |cx: &mut TestAppContext| {
+        let link = cx
+            .update_window(window, |_, window, cx| image_link(window, cx, "Shot", 0))
+            .unwrap()
+            .expect("the description's");
+        click(cx, window, link);
+    };
+    open_first(cx);
+    wait_for_preview(cx, window, "Shot, 2 × 2");
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    wait_until(cx, window, |window, cx| preview_caption(window, cx).is_none());
+    tab_to(cx, window, &"item-discussion-new".into());
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    open_first(cx);
+    wait_for_preview(cx, window, "Shot, 1 of 2");
+}
+
+/// Closed, the preview leaves the page as it was: the focus on the image it was opened from,
+/// nothing scrolled, the same tab.
+#[gpui_kit::test]
+fn closing_the_preview_leaves_the_page_as_it_was(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_item_with_images(cx, &dir, &fake);
+    let link = cx
+        .update_window(window, |_, window, cx| image_link(window, cx, "Newest", 0))
+        .unwrap()
+        .expect("it is drawn");
+    tab_to(cx, window, &link);
+    let page = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let tabs: Vec<_> = window
+                .find_all_by_role(Role::Tab)
+                .iter()
+                .map(|tab| (tab.label().map(str::to_owned), tab.selected()))
+                .collect();
+            (window.find(link.clone()).bounds(), tabs)
+        })
+        .unwrap()
+    };
+    let before = page(cx);
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    wait_for_preview(cx, window, "Newest, 4 of 5");
+    assert!(!focused(cx, window, &link));
+    cx.update_window(window, |_, window, cx| {
+        window.press("left", cx);
+        window.press("escape", cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, cx| preview_caption(window, cx).is_none());
+    assert_eq!(page(cx), before);
+    assert!(focused(cx, window, &link), "the focus goes back");
+}
+
+/// The preview copies the image itself, and saves the bytes served where the user says; a file
+/// that can't be written says why.
+#[gpui_kit::test]
+fn the_preview_copies_and_saves_the_image_as_served(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_item_with_images(cx, &dir, &fake);
+    let link = cx
+        .update_window(window, |_, window, cx| image_link(window, cx, "After", 0))
+        .unwrap()
+        .expect("it is drawn");
+    click(cx, window, link);
+    wait_until(cx, window, |window, _| window.try_find("image-preview-copy").is_some());
+    click(cx, window, "image-preview-copy");
+    wait_until(cx, window, |_, cx| {
+        cx.read_from_clipboard().is_some_and(|item| {
+            item.entries().iter().any(|entry| {
+                matches!(entry, gpui_kit::ClipboardEntry::Image(image)
+                    if image.format == gpui_kit::ImageFormat::Png && image.bytes == PICTURE)
+            })
+        })
+    });
+    let save_to = |cx: &mut TestAppContext, path: PathBuf| {
+        click(cx, window, "image-preview-save");
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if cx.did_prompt_for_new_path() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(cx.did_prompt_for_new_path(), "the file chooser opened");
+        cx.simulate_new_path_selection(move |_| Some(path));
+    };
+    let saved = dir.0.join("After.png");
+    save_to(cx, saved.clone());
+    wait_until(cx, window, |_, _| {
+        std::fs::read(&saved).is_ok_and(|bytes| bytes == PICTURE)
+    });
+    save_to(cx, dir.0.join("no such folder").join("After.png"));
+    // Said in the window's corner.
+    wait_until(cx, window, |window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        window.notifications(cx).len() == 1
+    });
+    assert!(preview_caption_of(cx, window).is_some(), "still open");
+}
+
+/// [`preview_caption`] in `window`.
+fn preview_caption_of(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<String> {
+    cx.update_window(window, |_, window, cx| preview_caption(window, cx))
+        .unwrap()
+}
+
 /// Large screenshots in a description's table, as pull request 997 had them, all draw, each
 /// decoded at the size it draws at: they weigh far less than at their own.
 #[gpui_kit::test]
@@ -23315,6 +23618,70 @@ fn a_pasted_image_goes_as_an_image_block_and_shows_in_the_transcript_after_a_res
         let shell = workspace.read(cx).shell().unwrap().read(cx);
         shell.session_panel(key).unwrap().read(cx).images_shown() == 1
     });
+}
+
+/// What a composer has attached opens large from its thumbnail, its images stepped through, a
+/// file that is none left out; sent, the message's images open together, those its text shows
+/// first. None has a page to open in the browser (#1000).
+#[gpui_kit::test]
+fn attached_images_open_together_before_and_after_they_are_sent(cx: &mut TestAppContext) {
+    let dir = TempDir::new();
+    let (window, workspace, key, _) = session_of(cx, &dir, &["--image"]);
+    let (shot, notes) = (dir.0.join("shot.png"), dir.0.join("notes.md"));
+    std::fs::write(&shot, PICTURE).unwrap();
+    std::fs::write(&notes, "# Bug").unwrap();
+    drop_on_composer(cx, window, &[notes, shot]);
+    paste_in_composer(
+        cx,
+        window,
+        &workspace,
+        key,
+        gpui_kit::ClipboardItem::new_image(&screenshot_png()),
+    );
+    let thumbnail = |cx: &mut TestAppContext, label: &'static str| {
+        let mut found = None;
+        wait_until(cx, window, |window, cx| {
+            window.render_frame(cx);
+            found = window
+                .find_all_by_role(Role::Button)
+                .iter()
+                .find(|button| button.label() == Some(label))
+                .and_then(|button| button.path().last().cloned());
+            found.is_some()
+        });
+        found.expect("its thumbnail")
+    };
+    let pasted = thumbnail(cx, "Preview Pasted image");
+    click(cx, window, pasted);
+    wait_for_preview(cx, window, "Pasted image, 2 of 2 · 192 × 128");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("image-preview-browser").is_none(), "no address");
+        assert!(window.try_find("image-preview-save").is_some());
+        window.press("left", cx);
+    })
+    .unwrap();
+    wait_for_preview(cx, window, "shot.png, 1 of 2 · 2 × 2");
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    wait_until(cx, window, |window, cx| preview_caption(window, cx).is_none());
+    let composer: gpui_kit::ElementId = "session-composer".into();
+    assert!(focused(cx, window, &composer), "back in the field");
+
+    send(
+        cx,
+        window,
+        &workspace,
+        key,
+        "See ![Theirs](https://images.example.com/a.png)",
+    );
+    wait_until(cx, window, |window, _| chips_in(window).is_empty());
+    let sent = thumbnail(cx, "Preview Pasted image");
+    click(cx, window, sent);
+    wait_for_preview(cx, window, "Pasted image, 3 of 3 · 192 × 128");
+    cx.update_window(window, |_, window, cx| window.press("home", cx))
+        .unwrap();
+    wait_for_preview(cx, window, "Theirs, 1 of 3");
 }
 
 #[gpui_kit::test]

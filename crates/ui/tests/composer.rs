@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gargouille_ui::test_support::press;
 use gargouille_ui::{
     Attached, AttachmentChip, ChipFoldLabels, Composer, ComposerChip, ComposerEvent, ComposerState, ComposerStatus,
     ContextChip,
@@ -784,6 +785,9 @@ struct Attaching {
     takes: bool,
     /// Whether the agent can be written to.
     unavailable: bool,
+    /// Whether an image's thumbnail opens it, and those opened.
+    opens: bool,
+    opened: Vec<usize>,
 }
 
 impl Attaching {
@@ -801,6 +805,8 @@ impl Attaching {
             attached: Vec::new(),
             takes: true,
             unavailable: false,
+            opens: false,
+            opened: Vec::new(),
         }
     }
 }
@@ -816,6 +822,14 @@ impl Render for Attaching {
                 Attached::File(path) => {
                     AttachmentChip::file(("chip", index), path.display().to_string()).detail("YAML · 2 KB")
                 }
+            };
+            let chip = if self.opens {
+                chip.on_open(
+                    format!("Preview attachment {index}"),
+                    cx.listener(move |owner, _, _, _| owner.opened.push(index)),
+                )
+            } else {
+                chip
             };
             chip.on_remove(
                 format!("Remove attachment {index}"),
@@ -851,6 +865,59 @@ fn attaching(cx: &mut TestAppContext) -> (Entity<Attaching>, &mut gpui_kit::Visu
     });
     cx.run_until_parked();
     (owner, cx)
+}
+
+/// An image's thumbnail is a button where its owner opens it: a click leaves the field its focus,
+/// Enter works once Tab is on it; a file's icon never is.
+#[gpui_kit::test]
+fn an_attached_images_thumbnail_opens_it_where_its_owner_says(cx: &mut TestAppContext) {
+    let (owner, cx) = attaching(cx);
+    cx.update(|_, cx| {
+        owner.update(cx, |owner, cx| {
+            owner.attached = vec![Attached::Image(Arc::new(png())), Attached::File("release.yaml".into())];
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let thumbnail = |index: usize| ElementId::from((ElementId::from(("chip", index)), "open"));
+    let drawn = |cx: &mut gpui_kit::VisualTestContext, index: usize| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find(thumbnail(index))
+                .map(|found| (found.label().map(str::to_owned), found.bounds().center()))
+        })
+    };
+    assert_eq!(drawn(cx, 0), None, "no handler, no button");
+    owner.update(cx, |owner, cx| {
+        owner.opens = true;
+        cx.notify();
+    });
+    assert_eq!(drawn(cx, 1), None, "a file");
+    let (label, at) = drawn(cx, 0).expect("the image's thumbnail");
+    assert_eq!(label.as_deref(), Some("Preview attachment 0"));
+    cx.simulate_click(at, gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    let field = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|window, cx| {
+            let input = owner.read(cx).composer.read(cx).input().clone();
+            gpui_kit::Focusable::focus_handle(input.read(cx), cx).is_focused(window)
+        })
+    };
+    assert_eq!(owner.read_with(cx, |owner, _| owner.opened.clone()), [0]);
+    assert!(field(cx), "the field keeps the focus");
+    for _ in 0..12 {
+        let on_it = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(thumbnail(0)).focused() == Some(true)
+        });
+        if on_it {
+            break;
+        }
+        cx.update(|window, cx| window.focus_next(cx));
+    }
+    press(cx, "enter");
+    assert_eq!(owner.read_with(cx, |owner, _| owner.opened.clone()), [0, 0]);
 }
 
 fn png() -> Image {

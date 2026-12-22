@@ -18,7 +18,7 @@ use gpui_kit::{
 
 use self::zoom::{Placed, Sizes, Zoom};
 use super::layer::{close_dialog, enter_presses};
-use crate::display::{CutText, pixels, side};
+use crate::display::{CutText, covering, pixels, side};
 use crate::keyboard;
 use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{ControlSize, Radius, Space, Width, content_pixels};
@@ -796,8 +796,8 @@ impl ImagePreview {
                     .map(|thumbnail| match load {
                         // As large as it covers the thumbnail, which crops it: its pixels are
                         // asked for that size, not its own.
-                        Some(ImageLoad::Ready(size)) => thumbnail.children(natural(*size).map(|natural| {
-                            let drawn = covering(natural, room);
+                        Some(ImageLoad::Ready(size)) => thumbnail.children(natural(*size).map(|_| {
+                            let drawn = covering(*size, room);
                             let load = image.pixels.clone();
                             div().flex_none().w(drawn.width).h(drawn.height).child(pixels(
                                 ("image-preview-thumbnail-pixels", index),
@@ -1056,12 +1056,6 @@ fn slot_width(window: &Window) -> Pixels {
 fn natural(size: Size<DevicePixels>) -> Option<(f32, f32)> {
     let (width, height) = (side(size.width), side(size.height));
     (width > 0. && height > 0.).then_some((width, height))
-}
-
-/// How large an image of `natural` size is drawn to cover `room`, its aspect kept.
-fn covering(natural: (f32, f32), room: Size<Pixels>) -> Size<Pixels> {
-    let scale = (f32::from(room.width) / natural.0).max(f32::from(room.height) / natural.1);
-    size(Pixels::from(natural.0 * scale), Pixels::from(natural.1 * scale))
 }
 
 /// `scale` in percent, rounded.

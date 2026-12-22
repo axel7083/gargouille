@@ -6,22 +6,27 @@
 //! notices, compactions and what the user did on an item (a [`Marker`] with when) have a row each.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gargouille_model::agent::{
     CloseReason, CompactionStatus, Entry, MessageRole, NoticeSeverity, PermissionAnswer, PermissionRequest, Plan,
-    PromptBlock, Question, QuestionAnswer, RequestId, ToolCall, ToolCallContent, ToolKind, TranscriptEntry,
+    PromptBlock, Question, QuestionAnswer, RequestId, ToolCall, ToolCallContent, ToolKind, ToolStatus, TranscriptEntry,
+    is_image_file,
 };
 use gargouille_model::{Container, ItemKey, Timestamp, UserAction};
+use gargouille_ui::theme::ActiveColors as _;
+use gargouille_ui::tokens::ControlSize;
 use gargouille_ui::{
-    AttachmentChip, Author, Confirmation, ContextChip, IconName, ItemMark, LineStatus, Markdown, Marker, Message,
-    QuestionForm, QuestionFormState, QuestionLabels, Trace, TraceLine, tool_icon,
+    AttachmentChip, Author, Button, ButtonVariant, Confirmation, ContextChip, IconName, ImageThumbnail, ItemMark,
+    LineStatus, Markdown, Marker, Message, QuestionForm, QuestionFormState, QuestionLabels, Trace, TraceLine,
+    tool_icon,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ElementId, Entity, Image, ListOffset, Pixels, SharedString, TestSupportExt as _, WeakEntity,
-    Window,
+    AnyElement, App, DevicePixels, ElementId, Entity, Image, ListOffset, Pixels, SharedString, Size,
+    TestSupportExt as _, WeakEntity, Window,
 };
 
 use super::attachments::{self, SentAttachment};
@@ -552,7 +557,7 @@ pub(crate) struct Context {
 }
 
 /// Draws `row`.
-pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, _window: &mut Window, cx: &mut App) -> AnyElement {
+pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, window: &mut Window, cx: &mut App) -> AnyElement {
     match row {
         ConvRow::Earlier { loading } => Marker::divider(
             "session-earlier",
@@ -585,7 +590,7 @@ pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, _window: &mut Window,
                 .body(markdown(*seq, said, context, cx))
                 .into_any_element()
         }
-        ConvRow::Trace { seq, steps, running } => trace(*seq, steps, *running, context, cx).into_any_element(),
+        ConvRow::Trace { seq, steps, running } => trace(*seq, steps, *running, context, window, cx).into_any_element(),
         ConvRow::Plan { seq, content } => markdown_plan(*seq, content, context, cx).into_any_element(),
         ConvRow::Permission {
             seq,
@@ -750,8 +755,104 @@ fn with_body(seq: i64, call: &ToolCall, context: &Context) -> ToolCall {
     call
 }
 
+/// The image files `call` says it read or edited, once it has, each once (a call may name a file
+/// for each part of it): an agent says which files a tool call works on (ACP's locations), a
+/// command does not say what it wrote.
+pub(super) fn images_of(call: &ToolCall) -> Vec<&Path> {
+    let told = call.status == Some(ToolStatus::Completed) && matches!(call.kind, Some(ToolKind::Read | ToolKind::Edit));
+    let mut images = Vec::new();
+    for location in call.locations.iter().flatten().filter(|_| told) {
+        let path = location.path.as_path();
+        if is_image_file(path) && !images.contains(&path) {
+            images.push(path);
+        }
+    }
+    images
+}
+
+/// The images the agent read or edited in a trace's steps, opened together.
+struct Reported {
+    /// Each once, in the order of the steps, and its size: those that are here, so none whose
+    /// file is gone or is no image.
+    images: Vec<(PathBuf, SharedString, Size<DevicePixels>)>,
+    gallery: Gallery,
+}
+
+impl Reported {
+    /// Those of `steps`, for the view being drawn.
+    fn of(steps: &[TranscriptEntry], window: &Window, cx: &mut App) -> Self {
+        let mut images: Vec<(PathBuf, SharedString, Size<DevicePixels>)> = Vec::new();
+        for step in steps {
+            let Entry::ToolCall(call) = &step.entry else { continue };
+            for path in images_of(call) {
+                if images.iter().any(|(known, ..)| known == path) {
+                    continue;
+                }
+                let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
+                let size = crate::images::size_of(&Origin::File(path.to_owned()), window, cx);
+                if let (Some(name), Some(size)) = (name, size) {
+                    images.push((path.to_owned(), name.into(), size));
+                }
+            }
+        }
+        let gallery = Gallery::new(images.iter().map(|(path, name, _)| Shows::Image {
+            name: name.clone(),
+            origin: Origin::File(path.clone()),
+        }));
+        Self { images, gallery }
+    }
+
+    /// How many there are, beside the trace's summary: opens the first. `None` without any.
+    fn count(&self, seq: i64, cx: &App) -> Option<Button> {
+        let count = self.images.len();
+        let said = match count {
+            0 => return None,
+            1 => text("session.trace.image"),
+            _ => rust_i18n::t!("session.trace.images", count = count).into_owned().into(),
+        };
+        let gallery = self.gallery.clone();
+        Some(
+            Button::new(entry_id("trace-images", seq), count.to_string())
+                .accessible_name(said.clone())
+                .tooltip(said)
+                .leading_icon(IconName::Image)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .text_color(cx.colors().muted_foreground)
+                .on_click(move |_, window, cx| gallery.open(0, 0, window, cx)),
+        )
+    }
+
+    /// Those of `call`, step `seq`, small, for the end of its line: each opens itself among all.
+    fn thumbnails(&self, seq: i64, call: &ToolCall) -> Vec<ImageThumbnail> {
+        images_of(call)
+            .into_iter()
+            .filter_map(|path| {
+                let at = self.images.iter().position(|(known, ..)| known == path)?;
+                let (_, name, size) = &self.images[at];
+                let (origin, gallery) = (Origin::File(path.to_owned()), self.gallery.clone());
+                Some(ImageThumbnail::new(
+                    (entry_id("step-image", seq), at.to_string()),
+                    rust_i18n::t!("session.attachment.open", name = name).into_owned(),
+                    *size,
+                    move |size, window, cx| crate::images::pixels_of(&origin, size, window, cx),
+                    move |_, window, cx| gallery.open(at, 0, window, cx),
+                ))
+            })
+            .collect()
+    }
+}
+
 /// What the agent did between two messages, line by line.
-fn trace(seq: i64, steps: &[TranscriptEntry], running: bool, context: &Context, cx: &App) -> Trace {
+fn trace(
+    seq: i64,
+    steps: &[TranscriptEntry],
+    running: bool,
+    context: &Context,
+    window: &Window,
+    cx: &mut App,
+) -> Trace {
+    let reported = Reported::of(steps, window, cx);
     let summary = if running {
         text("session.trace.running")
     } else {
@@ -764,7 +865,14 @@ fn trace(seq: i64, steps: &[TranscriptEntry], running: bool, context: &Context, 
         let id = entry_id("step", step.seq);
         match &step.entry {
             Entry::ToolCall(call) => {
-                TraceLine::tool_call(id, &with_body(step.seq, call, context), context.home.as_ref())
+                let line = TraceLine::tool_call(id, &with_body(step.seq, call, context), context.home.as_ref());
+                let thumbnails = reported.thumbnails(step.seq, call);
+                let line = if thumbnails.is_empty() {
+                    line
+                } else {
+                    line.icon(IconName::Image)
+                };
+                thumbnails.into_iter().fold(line, TraceLine::trailing)
             }
             Entry::Message { text: thought, .. } => {
                 TraceLine::new(id.clone(), text("session.thought"), LineStatus::Done)
@@ -791,10 +899,14 @@ fn trace(seq: i64, steps: &[TranscriptEntry], running: bool, context: &Context, 
             _ => TraceLine::new(id, SharedString::default(), LineStatus::Done),
         }
     });
-    lines
+    let trace = lines
         .fold(Trace::new(entry_id("trace", seq), summary), Trace::line)
         .running(running)
-        .default_open(running)
+        .default_open(running);
+    match reported.count(seq, cx) {
+        Some(count) => trace.trailing(count),
+        None => trace,
+    }
 }
 
 /// A permission the agent asks for: what it wants to do, and its options while it waits.
@@ -1192,6 +1304,43 @@ mod tests {
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert!(matches!(&rows[0], ConvRow::Trace { seq: 1, steps, .. } if steps.len() == 2));
         assert!(matches!(&rows[1], ConvRow::Plan { seq: 4, content } if content.as_ref() == "# Plan"));
+    }
+
+    #[test]
+    fn only_the_images_a_call_read_or_edited_are_its() {
+        let at = |path: &str| gargouille_model::agent::Location {
+            path: path.into(),
+            line: None,
+        };
+        let call = |kind, status| ToolCall {
+            kind: Some(kind),
+            status: Some(status),
+            locations: Some(vec![
+                at("/w/a.png"),
+                at("/w/lib.rs"),
+                at("/w/B.JPG"),
+                at("/w/icon.svg"),
+                at("/w/a.png"),
+            ]),
+            ..ToolCall::default()
+        };
+        let images = |call: &ToolCall| {
+            images_of(call)
+                .into_iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+        };
+        for kind in [ToolKind::Read, ToolKind::Edit] {
+            assert_eq!(images(&call(kind, ToolStatus::Completed)), ["/w/a.png", "/w/B.JPG"]);
+        }
+        for (kind, status) in [
+            (ToolKind::Read, ToolStatus::InProgress),
+            (ToolKind::Edit, ToolStatus::Failed),
+            (ToolKind::Search, ToolStatus::Completed),
+            (ToolKind::Delete, ToolStatus::Completed),
+        ] {
+            assert_eq!(images(&call(kind, status)), [""; 0], "{kind:?}, {status:?}");
+        }
     }
 
     #[test]

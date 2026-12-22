@@ -23790,6 +23790,73 @@ fn attached_images_open_together_before_and_after_they_are_sent(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn the_images_an_agent_read_are_counted_beside_its_steps_and_open(cx: &mut TestAppContext) {
+    let dir = TempDir::new();
+    let (window, workspace, key, _) = session_of(cx, &dir, &[]);
+    let file = |name: &str| dir.0.join(name);
+    let (shot, other, gone, notes) = (file("shot.png"), file("other.png"), file("gone.png"), file("notes.md"));
+    std::fs::write(&shot, PICTURE).unwrap();
+    std::fs::write(&other, PICTURE).unwrap();
+    std::fs::write(&notes, "# Bug").unwrap();
+    // The drawn buttons whose name starts with `start`.
+    let buttons = |window: &Window, start: &str| -> Vec<(String, gpui_kit::ElementId)> {
+        window
+            .find_all_by_role(Role::Button)
+            .iter()
+            .filter_map(|button| Some((button.label()?.to_owned(), button.path().last()?.clone())))
+            .filter(|(label, _)| label.starts_with(start))
+            .collect()
+    };
+    let wait_for = |cx: &mut TestAppContext, start: &'static str, count: usize| {
+        let mut found = Vec::new();
+        wait_until(cx, window, |window, cx| {
+            window.render_frame(cx);
+            found = buttons(window, start);
+            found.len() == count
+        });
+        found
+    };
+    let read = |cx: &mut TestAppContext, paths: &[&PathBuf]| {
+        let paths: Vec<String> = paths.iter().map(|path| path.display().to_string()).collect();
+        send(cx, window, &workspace, key, &format!("read-file {}", paths.join(" ")));
+    };
+
+    read(cx, &[&gone, &notes]);
+    wait_for(cx, "1 step", 1);
+    // One named twice, as a call reading two parts of a file does: shown once.
+    read(cx, &[&notes, &shot, &gone, &other, &shot]);
+    wait_for(cx, "1 step", 2);
+    // Folded: how many, beside the steps that hold some. A file gone or that is no image counts
+    // for none.
+    let count = wait_for(cx, "Preview", 1).remove(0);
+    assert_eq!(count.0, "Preview 2 images");
+    click(cx, window, count.1);
+    wait_for_preview(cx, window, "shot.png, 1 of 2 · 2 × 2");
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    wait_until(cx, window, |window, cx| preview_caption(window, cx).is_none());
+
+    // Unfolded: each at the end of its step's line, opened on it.
+    let steps = wait_for(cx, "1 step", 2).remove(1);
+    click(cx, window, steps.1);
+    let shown = wait_for(cx, "Preview", 3);
+    let names: Vec<&str> = shown.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["Preview 2 images", "Preview shot.png", "Preview other.png"]);
+    click(cx, window, shown[2].1.clone());
+    wait_for_preview(cx, window, "other.png, 2 of 2 · 2 × 2");
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    wait_until(cx, window, |window, cx| preview_caption(window, cx).is_none());
+
+    // Changed, then read again: it shows as it is now.
+    std::fs::write(&shot, screenshot_png().bytes()).unwrap();
+    read(cx, &[&shot]);
+    let again = wait_for(cx, "Preview 1 image", 1).remove(0);
+    click(cx, window, again.1);
+    wait_for_preview(cx, window, "shot.png, 192 × 128");
+}
+
+#[gpui_kit::test]
 fn a_file_dropped_or_picked_goes_as_a_link_to_an_agent_without_embedded_context(cx: &mut TestAppContext) {
     let dir = TempDir::new();
     let (window, workspace, key, recorded) = session_of(cx, &dir, &[]);

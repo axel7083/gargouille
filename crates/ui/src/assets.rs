@@ -75,6 +75,8 @@ icon_assets!(
         ChevronLeft,
         Copy,
         ImageOff,
+        // What an agent did with an image.
+        Image,
         Scan,
     ]
 );

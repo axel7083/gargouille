@@ -21,6 +21,7 @@ mod separator;
 mod skeleton;
 mod spinner;
 mod tag;
+mod thumbnail;
 
 pub use alert::{Alert, AlertVariant};
 pub use avatar::{Avatar, AvatarGroup};
@@ -46,3 +47,5 @@ pub use skeleton::Skeleton;
 pub use spinner::Spinner;
 pub(crate) use tag::ChipRemove;
 pub use tag::{Tag, TagVariant};
+pub use thumbnail::ImageThumbnail;
+pub(crate) use thumbnail::{covering, opens};

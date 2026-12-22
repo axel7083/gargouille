@@ -1960,6 +1960,10 @@ session.block.audio:
   en: Audio
 session.trace.running:
   en: Working
+session.trace.image:
+  en: "Preview 1 image"
+session.trace.images:
+  en: "Preview %{count} images"
 session.trace.step:
   en: 1 step
 session.trace.steps:

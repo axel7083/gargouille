@@ -6,12 +6,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gargouille_engine::{Engine, Error};
-use gargouille_model::ItemKey;
 use gargouille_model::agent::{
     Attachment, Command, ConfigCategory, ConfigChoice, ConfigChoices, ConfigKind, ConfigOption, ConfigValue, Entry,
     MessageRole, PermissionAnswer, PromptBlock, PromptContent, PromptSupport, QuestionAnswer, RequestId, SessionAbout,
     SessionState, SessionStatus, StopReason, ToolCallContent,
 };
+use gargouille_model::{ItemKey, Timestamp};
 use gargouille_ui::{
     AgentStatus, Alert, AlertVariant, Button, ButtonVariant, Composer, ComposerEvent, ComposerState, ComposerStatus,
     ConfigMenu, ContextUsage, Conversation, ConversationStart, DocumentHead, DropdownMenu, IconName, Menu, MenuItem,
@@ -67,6 +67,8 @@ pub struct SessionPanel {
     bodies: HashMap<i64, ToolCallContent>,
     /// Bodies asked for, by entry and its last change.
     bodies_asked: HashSet<(i64, i64)>,
+    /// The tool calls whose images were looked at, and when each had last changed.
+    images_told: HashMap<i64, Timestamp>,
     refused: HashMap<RequestId, SharedString>,
     /// The prompt sent, until its turn ends.
     prompting: Option<Task<()>>,
@@ -283,6 +285,7 @@ impl SessionPanel {
             forms: HashMap::new(),
             bodies: HashMap::new(),
             bodies_asked: HashSet::new(),
+            images_told: HashMap::new(),
             refused: HashMap::new(),
             prompting: None,
             preparing: None,
@@ -514,6 +517,17 @@ impl SessionPanel {
                         panel.answer_question(id, answer.clone(), cx);
                     }));
                 self.forms.insert(id, form);
+            }
+        }
+        // An image an agent just read or edited shows as it is now, not as an earlier call's.
+        for entry in &entries {
+            let Entry::ToolCall(call) = &entry.entry else { continue };
+            let images = conversation::images_of(call);
+            // Only a call that says some is told: one still running may end in the same instant.
+            if !images.is_empty() && self.images_told.insert(entry.seq, entry.updated_at) != Some(entry.updated_at) {
+                for path in images {
+                    crate::images::file_changed(path, cx);
+                }
             }
         }
         // Tool calls' bodies, read once shown (again when the call changed).

@@ -328,6 +328,7 @@ fn an_image_forgotten_is_read_again_and_its_pixels_let_go() {
     slots.settle_pixels("file:/a.png", Outcome::Got(image(10, 10)));
     let forgotten = slots.forget("file:/a.png");
     assert_eq!((forgotten.dropped.len(), slots.weight), (1, 0));
+    assert_eq!(forgotten.views, [view(1)], "what shows it draws again");
     assert_eq!(slots.bytes("file:/a.png"), None);
     assert!(slots.now("file:/a.png", view(1)).1, "read again");
 }

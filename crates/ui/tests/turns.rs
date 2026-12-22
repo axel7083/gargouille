@@ -612,3 +612,62 @@ fn a_confirmation_keeps_a_long_command_and_its_options_inside(cx: &mut TestAppCo
         }
     });
 }
+
+/// A folded turn with a button and a line with a thumbnail: how often each was pressed.
+struct Images(std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>);
+
+impl Render for Images {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (count, opened) = (self.0.clone(), self.0.clone());
+        div().size_full().child(
+            Trace::new("trace", "Worked for 3s · 1 step")
+                .trailing(
+                    gargouille_ui::Button::new("count", "1").on_click(move |_, _, _| count.borrow_mut().push("count")),
+                )
+                .line(
+                    TraceLine::new("read", "Read", Done)
+                        .detail(gargouille_ui::Label::new("a.png"))
+                        .trailing(gargouille_ui::ImageThumbnail::new(
+                            "image",
+                            "Preview a.png",
+                            gpui_kit::size(1280.into(), 800.into()),
+                            |_, _, _| None,
+                            move |_, _, _| opened.borrow_mut().push("image"),
+                        )),
+                ),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn what_trails_a_turn_or_a_line_is_pressed_without_folding_it(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let pressed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = pressed.clone();
+    let (_, cx) = cx.add_window_view(move |_, _| Images(seen));
+    cx.run_until_parked();
+    let row: ElementId = (ElementId::from("read"), "row").into();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("count", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(header()).expanded(), Some(false), "still folded");
+        window.click(header(), cx);
+        window.render_frame(cx);
+        window.click("image", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(row.clone()).expanded(), Some(false), "its detail too");
+        assert_eq!(window.find("image").label(), Some("Preview a.png"));
+        // The keyboard, on the summary since its click: its button, the line, its image.
+        for _ in 0..3 {
+            window.focus_next(cx);
+        }
+        window.render_frame(cx);
+        assert_eq!(window.find("image").focused(), Some(true), "a tab stop of its own");
+    });
+    gargouille_ui::test_support::press(cx, "enter");
+    assert_eq!(*pressed.borrow(), ["count", "image", "image"]);
+}

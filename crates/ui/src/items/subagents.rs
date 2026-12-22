@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use crate::display::CutText;
 use crate::measure::natural_width;
-use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, Width};
+use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography};
 use crate::{
     Button, ButtonVariant, Collapsible, HoverCard, IconName, Item, ItemGroup, ItemSize, Label, LineStatus, Plan,
 };

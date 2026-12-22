@@ -322,7 +322,7 @@ impl Width {
             Self::ListPane => 420.,
             Self::Side => 320.,
             Self::Margin => 400.,
-            Self::Dialog => 480.,
+            Self::Dialog | Self::WorkCard => 480.,
             Self::Sheet => 560.,
             Self::Sidebar => 240.,
             Self::Rail => 64.,
@@ -332,7 +332,6 @@ impl Width {
             Self::HoverCard | Self::RowTitle => 360.,
             Self::Field | Self::PlanBar => 160.,
             Self::PlanBarNarrow => 80.,
-            Self::WorkCard => 480.,
             Self::RowSummary => 200.,
             Self::RowBrief => 120.,
         })

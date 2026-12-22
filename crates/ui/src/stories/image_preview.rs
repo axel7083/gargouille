@@ -36,13 +36,13 @@ pub(super) fn stories() -> Vec<Story> {
         story("image-preview-many", |window, cx| several(40, None, window, cx)),
         story("image-preview-single", |window, cx| several(1, None, window, cx)),
         story("image-preview-loading", |window, cx| {
-            state(ImageLoad::Loading, window, cx)
+            state(ImageLoad::Loading("Loading image".into()), window, cx)
         }),
         story("image-preview-failed", |window, cx| {
-            state(ImageLoad::Failed, window, cx)
+            state(ImageLoad::Failed("Too large to show".into()), window, cx)
         }),
         story("image-preview-ask-first", |window, cx| {
-            state(ImageLoad::AskFirst, window, cx)
+            state(ImageLoad::Waiting("This image is on another site".into()), window, cx)
         }),
     ]
 }
@@ -63,9 +63,6 @@ fn labels() -> ImagePreviewLabels {
         save: "Save as…".into(),
         browser: "Open in browser".into(),
         close: "Close".into(),
-        loading: "Loading the image…".into(),
-        failed: "This image can't be shown".into(),
-        ask: "This image is on another site".into(),
         load: "Load image".into(),
     }
 }
@@ -84,9 +81,15 @@ fn shots(window: &mut Window, cx: &mut App) -> [Arc<RenderImage>; 2] {
         .clone()
 }
 
+/// Here, as large as the screenshots.
+fn ready() -> ImageLoad {
+    ImageLoad::Ready(size(1280.into(), 800.into()))
+}
+
 /// An image with everything that can be done with it.
-fn image(name: impl Into<SharedString>, load: ImageLoad) -> PreviewImage {
-    PreviewImage::new(name, move |_, _| load.clone())
+fn image(name: impl Into<SharedString>, load: ImageLoad, shot: &Arc<RenderImage>) -> PreviewImage {
+    let shot = shot.clone();
+    PreviewImage::new(name, move |_, _| load.clone(), move |_, _, _| Some(shot.clone()))
         .on_ask(|_, _| {})
         .on_copy(|_, _| {})
         .on_save(|_, _| {})
@@ -103,7 +106,7 @@ fn several(count: usize, scale: Option<f32>, window: &mut Window, cx: &mut App) 
             } else {
                 ("provider-menu-signed-in-light", "109 KB")
             };
-            image(name, ImageLoad::Loaded(shots[index % 2].clone())).detail(detail)
+            image(name, ready(), &shots[index % 2]).detail(detail)
         })
         .collect::<Vec<_>>();
     let light = usize::from(cx.theme().mode.is_dark());
@@ -118,9 +121,9 @@ fn several(count: usize, scale: Option<f32>, window: &mut Window, cx: &mut App) 
 fn state(load: ImageLoad, window: &mut Window, cx: &mut App) -> AnyElement {
     let [dark, light] = shots(window, cx);
     let images = vec![
-        image("provider-menu-signed-in-dark", ImageLoad::Loaded(dark)),
-        image("Screenshot of the menu", load),
-        image("provider-menu-signed-in-light", ImageLoad::Loaded(light)),
+        image("provider-menu-signed-in-dark", ready(), &dark),
+        image("Screenshot of the menu", load, &dark),
+        image("provider-menu-signed-in-light", ready(), &light),
     ];
     over_a_window(images, 1, None, window, cx)
 }

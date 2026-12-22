@@ -38,6 +38,7 @@ pub use item::{HoverAction, Item, ItemGroup, ItemSize, ItemVariant};
 pub use key_value_item::KeyValueItem;
 pub use label::Label;
 pub use markdown::{ImageLoad, ImageLoader, Markdown};
+pub(crate) use markdown::{pixels, side};
 pub use progress::Progress;
 pub use secret::{SecretLabels, SecretValue};
 pub use separator::Separator;

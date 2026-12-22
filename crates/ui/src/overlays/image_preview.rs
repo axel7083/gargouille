@@ -10,21 +10,22 @@ use gpui_kit::component::dialog::{Confirm, Dialog as KitDialog};
 use gpui_kit::component::{ActiveTheme as _, ThemeStyled as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Entity, FocusHandle, FontWeight, ImageSource, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels, Point, Rems, RenderImage, Role,
-    ScrollEvent, ScrollHandle, SharedString, Size, TestSupportExt as _, Window, canvas, div, img, linear_color_stop,
-    linear_gradient, point, size,
+    AnyElement, App, Bounds, Context, DevicePixels, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point, Rems, RenderImage, Role, ScrollEvent,
+    ScrollHandle, SharedString, Size, TestSupportExt as _, Window, canvas, div, linear_color_stop, linear_gradient,
+    point, size,
 };
 
 use self::zoom::{Placed, Sizes, Zoom};
 use super::layer::{close_dialog, enter_presses};
-use crate::display::CutText;
+use crate::display::{CutText, pixels, side};
 use crate::keyboard;
 use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{ControlSize, Radius, Space, Width, content_pixels};
 use crate::{Button, ButtonVariant, Icon, IconName, IconTone, ImageLoad, Label, Spinner};
 
 type Load = Rc<dyn Fn(&mut Window, &mut App) -> ImageLoad>;
+type LoadPixels = Rc<dyn Fn(Size<DevicePixels>, &mut Window, &mut App) -> Option<Arc<RenderImage>>>;
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// How much of the window the preview takes, each way: large, the page still in sight around it.
@@ -42,6 +43,7 @@ pub struct PreviewImage {
     name: SharedString,
     detail: Option<SharedString>,
     load: Load,
+    pixels: LoadPixels,
     on_ask: Option<Handler>,
     on_copy: Option<Handler>,
     on_save: Option<Handler>,
@@ -49,15 +51,21 @@ pub struct PreviewImage {
 }
 
 impl PreviewImage {
-    /// An image named `name` (its alt text, else its file name), as `load` has it now. `load` is
-    /// called while drawing, for the image shown and the thumbnails in sight: it never waits, and
-    /// draws the view that asked again once the image has come, as an
-    /// [`ImageLoader`](crate::ImageLoader) does.
-    pub fn new(name: impl Into<SharedString>, load: impl Fn(&mut Window, &mut App) -> ImageLoad + 'static) -> Self {
+    /// An image named `name` (its alt text, else its file name), as `load` has it now, its pixels
+    /// from `pixels` for the size it is drawn at. Both are called while drawing, for the image
+    /// shown and the thumbnails in sight, and do what an [`ImageLoader`](crate::ImageLoader)'s
+    /// [`image`](crate::ImageLoader::image) and [`pixels`](crate::ImageLoader::pixels) do: they
+    /// never wait, and draw the view that asked again once there is more.
+    pub fn new(
+        name: impl Into<SharedString>,
+        load: impl Fn(&mut Window, &mut App) -> ImageLoad + 'static,
+        pixels: impl Fn(Size<DevicePixels>, &mut Window, &mut App) -> Option<Arc<RenderImage>> + 'static,
+    ) -> Self {
         Self {
             name: name.into(),
             detail: None,
             load: Rc::new(load),
+            pixels: Rc::new(pixels),
             on_ask: None,
             on_copy: None,
             on_save: None,
@@ -72,7 +80,7 @@ impl PreviewImage {
         self
     }
 
-    /// Reads it, for one its owner reads only when asked ([`ImageLoad::AskFirst`]).
+    /// Reads it, for one its owner reads only when asked ([`ImageLoad::Waiting`]).
     #[must_use]
     pub fn on_ask(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_ask = Some(Rc::new(handler));
@@ -139,13 +147,7 @@ pub struct ImagePreviewLabels {
     pub browser: SharedString,
     /// "Close".
     pub close: SharedString,
-    /// While an image comes: "Loading the image…".
-    pub loading: SharedString,
-    /// For an image that can't be had: "This image can't be shown".
-    pub failed: SharedString,
-    /// For an image not read until asked for: "This image is on another site".
-    pub ask: SharedString,
-    /// The button that reads it: "Load image".
+    /// The button that reads an image waiting to be asked for: "Load image".
     pub load: SharedString,
 }
 
@@ -647,7 +649,8 @@ impl ImagePreview {
                 .max_w(Width::Dialog)
         };
         match (load, self.sizes(window)) {
-            (ImageLoad::Loaded(picture), Some(sizes)) => {
+            (ImageLoad::Ready(_), Some(sizes)) => {
+                let load = image.pixels.clone();
                 let drawn = sizes.drawn(self.placed.zoom);
                 div()
                     .id("image-preview-image")
@@ -660,15 +663,17 @@ impl ImagePreview {
                     .top(self.placed.offset.y)
                     .w(drawn.width)
                     .h(drawn.height)
-                    .child(img(ImageSource::Render(picture.clone())).size_full())
+                    .child(pixels("image-preview-pixels", move |size, window, cx| {
+                        load(size, window, cx)
+                    }))
                     .into_any_element()
             }
-            (ImageLoad::Loading, _) => state()
-                .child(Spinner::new("image-preview-loading", labels.loading.clone()))
-                .child(said(&labels.loading))
+            (ImageLoad::Loading(words), _) => state()
+                .child(Spinner::new("image-preview-loading", words.clone()))
+                .child(said(words))
                 .into_any_element(),
-            (ImageLoad::AskFirst, _) => state()
-                .child(said(&labels.ask))
+            (ImageLoad::Waiting(words), _) => state()
+                .child(said(words))
                 .children(image.on_ask.clone().map(|ask| {
                     Self::button(
                         Button::new("image-preview-load", labels.load.clone()).leading_icon(IconName::Download),
@@ -676,9 +681,11 @@ impl ImagePreview {
                     )
                 }))
                 .into_any_element(),
-            (ImageLoad::Failed | ImageLoad::Loaded(_), _) => state()
+            // Of no size: nothing to draw.
+            (ImageLoad::Ready(_), None) => state().into_any_element(),
+            (ImageLoad::Failed(words), _) => state()
                 .child(Icon::new(IconName::ImageOff).tone(IconTone::Muted))
-                .child(said(&labels.failed))
+                .child(said(words))
                 .children(image.on_browser.clone().map(|open| {
                     Self::button(
                         Button::new("image-preview-failed-browser", labels.browser.clone())
@@ -736,18 +743,21 @@ impl ImagePreview {
             )
     }
 
-    /// The thumbnail of `image`, the one `index`: its image, cropped, when it is here; `load` is
-    /// `None` out of sight.
+    /// The thumbnail of the image `index`: the image, cropped, when it is here; `load` is `None`
+    /// out of sight.
     fn thumbnail(
+        &self,
         index: usize,
-        image: &PreviewImage,
-        load: Option<ImageLoad>,
-        shown: bool,
+        load: Option<&ImageLoad>,
         slot: Pixels,
-        this: &Entity<Self>,
-        cx: &App,
+        window: &Window,
+        cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let this = this.clone();
+        let image = &self.images[index];
+        let shown = index == self.at;
+        let this = cx.entity();
+        let room = size(content_pixels(THUMBNAIL * THUMBNAIL_ASPECT), content_pixels(THUMBNAIL))
+            .map(|side| side.to_pixels(window.rem_size()));
         div()
             .id(("image-preview-thumbnail", index))
             .test_support()
@@ -782,16 +792,23 @@ impl ImagePreview {
                     .border_color(cx.theme().border)
                     .bg(cx.theme().muted)
                     .map(|thumbnail| match load {
-                        Some(ImageLoad::Loaded(picture)) => thumbnail.child(
-                            img(ImageSource::Render(picture))
-                                .size_full()
-                                .object_fit(ObjectFit::Cover),
-                        ),
-                        Some(ImageLoad::Failed) => thumbnail.child(Icon::new(IconName::ImageOff).tone(IconTone::Muted)),
-                        Some(ImageLoad::AskFirst) => {
+                        // As large as it covers the thumbnail, which crops it: its pixels are
+                        // asked for that size, not its own.
+                        Some(ImageLoad::Ready(size)) => thumbnail.children(natural(*size).map(|natural| {
+                            let drawn = covering(natural, room);
+                            let load = image.pixels.clone();
+                            div().flex_none().w(drawn.width).h(drawn.height).child(pixels(
+                                ("image-preview-thumbnail-pixels", index),
+                                move |size, window, cx| load(size, window, cx),
+                            ))
+                        })),
+                        Some(ImageLoad::Failed(_)) => {
+                            thumbnail.child(Icon::new(IconName::ImageOff).tone(IconTone::Muted))
+                        }
+                        Some(ImageLoad::Waiting(_)) => {
                             thumbnail.child(Icon::new(IconName::Download).tone(IconTone::Muted))
                         }
-                        Some(ImageLoad::Loading) | None => thumbnail,
+                        Some(ImageLoad::Loading(_)) | None => thumbnail,
                     }),
             )
     }
@@ -820,7 +837,6 @@ impl ImagePreview {
                 .set_offset(point(-middle.max(Pixels::ZERO).min(last), Pixels::ZERO));
         }
         let scrolled = -self.scroll.offset().x;
-        let this = cx.entity();
         let ring = self.thumbnails.is_focused(window) && window.last_input_was_keyboard();
         let thumbnails: Vec<_> = self
             .images
@@ -837,7 +853,7 @@ impl ImagePreview {
                         (image.load)(window, cx)
                     }
                 });
-                Self::thumbnail(index, image, load, index == self.at, slot, &this, cx)
+                self.thumbnail(index, load.as_ref(), slot, window, cx)
             })
             .collect();
         let ground = cx.surfaces().canvas;
@@ -892,8 +908,8 @@ impl Render for ImagePreview {
         };
         let load = (image.load.clone())(window, cx);
         self.natural = match &load {
-            ImageLoad::Loaded(picture) => natural(picture),
-            ImageLoad::Loading | ImageLoad::Failed | ImageLoad::AskFirst => None,
+            ImageLoad::Ready(size) => natural(*size),
+            ImageLoad::Loading(_) | ImageLoad::Waiting(_) | ImageLoad::Failed(_) => None,
         };
         if let Some(sizes) = self.sizes(window) {
             // The room follows the window.
@@ -1034,15 +1050,16 @@ fn slot_width(window: &Window) -> Pixels {
     Pixels::from((f32::from(width) * scale).round() / scale)
 }
 
-/// The size of `picture`, in its own pixels; `None` for one of no size.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "an image's side is far below the 2^24 pixels an f32 holds exactly"
-)]
-fn natural(picture: &Arc<RenderImage>) -> Option<(f32, f32)> {
-    let size = picture.size(0);
-    let (width, height) = (i32::from(size.width), i32::from(size.height));
-    (width > 0 && height > 0).then_some((width as f32, height as f32))
+/// An image's `size` in its own pixels; `None` for one of no size.
+fn natural(size: Size<DevicePixels>) -> Option<(f32, f32)> {
+    let (width, height) = (side(size.width), side(size.height));
+    (width > 0. && height > 0.).then_some((width, height))
+}
+
+/// How large an image of `natural` size is drawn to cover `room`, its aspect kept.
+fn covering(natural: (f32, f32), room: Size<Pixels>) -> Size<Pixels> {
+    let scale = (f32::from(room.width) / natural.0).max(f32::from(room.height) / natural.1);
+    size(Pixels::from(natural.0 * scale), Pixels::from(natural.1 * scale))
 }
 
 /// `scale` in percent, rounded.

@@ -12,7 +12,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     Bounds, Context, ElementId, FocusHandle, Modifiers, MouseButton, Pixels, Point, RenderImage, ScrollDelta,
-    ScrollEvent, TestAppContext, VisualTestContext, Window, div, point,
+    ScrollEvent, TestAppContext, VisualTestContext, Window, div, point, size,
 };
 
 /// 1280 × 800.
@@ -20,6 +20,9 @@ const SHOT: &[u8] = include_bytes!("../src/stories/data/preview/provider-menu-si
 
 /// What the preview's owner was asked: "copy 1", "ask 2".
 type Asked = Rc<RefCell<Vec<String>>>;
+
+/// The images whose pixels were asked for, and how wide.
+type Pixeled = Rc<RefCell<Vec<(usize, i32)>>>;
 
 /// A page with a button that opens the preview.
 struct Page {
@@ -29,11 +32,15 @@ struct Page {
     asked: Asked,
     /// The images whose load was asked for.
     drawn: Rc<RefCell<Vec<usize>>>,
+    /// The images whose pixels were asked for, and how wide.
+    pixels: Pixeled,
+    shot: Arc<RenderImage>,
 }
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let (images, at, asked, drawn) = (self.images.clone(), self.at, self.asked.clone(), self.drawn.clone());
+        let (pixels, shot) = (self.pixels.clone(), self.shot.clone());
         div().size_full().child(
             Button::new("open", "Open")
                 .track_focus(&self.open)
@@ -49,10 +56,18 @@ impl Render for Page {
                                     asked.borrow_mut().push(format!("{what} {index}"));
                                 }
                             };
-                            PreviewImage::new(format!("shot {index}"), move |_, _| {
-                                drawn.borrow_mut().push(index);
-                                load.clone()
-                            })
+                            let (pixels, shot) = (pixels.clone(), shot.clone());
+                            PreviewImage::new(
+                                format!("shot {index}"),
+                                move |_, _| {
+                                    drawn.borrow_mut().push(index);
+                                    load.clone()
+                                },
+                                move |size, _, _| {
+                                    pixels.borrow_mut().push((index, size.width.into()));
+                                    Some(shot.clone())
+                                },
+                            )
                             .on_ask(says("ask"))
                             .on_copy(says("copy"))
                             .on_save(says("save"))
@@ -80,11 +95,13 @@ fn labels() -> ImagePreviewLabels {
         save: "Save as…".into(),
         browser: "Open in browser".into(),
         close: "Close".into(),
-        loading: "Loading the image…".into(),
-        failed: "This image can't be shown".into(),
-        ask: "This image is on another site".into(),
         load: "Load image".into(),
     }
+}
+
+/// Here, as large as the screenshot.
+fn ready() -> ImageLoad {
+    ImageLoad::Ready(size(1280.into(), 800.into()))
 }
 
 /// The screenshot, decoded.
@@ -100,6 +117,7 @@ fn shot(cx: &mut TestAppContext) -> Arc<RenderImage> {
 struct Seen {
     asked: Asked,
     drawn: Rc<RefCell<Vec<usize>>>,
+    pixels: Pixeled,
 }
 
 /// The preview of `images` open on the one `at`, from the keyboard on the page's button.
@@ -111,8 +129,10 @@ fn open(images: Vec<ImageLoad>, at: usize, cx: &mut TestAppContext) -> (Seen, &m
     let seen = Seen {
         asked: Rc::default(),
         drawn: Rc::default(),
+        pixels: Rc::default(),
     };
-    let (asked, drawn) = (seen.asked.clone(), seen.drawn.clone());
+    let shot = shot(cx);
+    let (asked, drawn, pixels) = (seen.asked.clone(), seen.drawn.clone(), seen.pixels.clone());
     let button = Rc::new(Cell::new(None));
     let focus = button.clone();
     let window = cx.add_window(move |window, cx| {
@@ -125,6 +145,8 @@ fn open(images: Vec<ImageLoad>, at: usize, cx: &mut TestAppContext) -> (Seen, &m
                 at,
                 asked,
                 drawn,
+                pixels,
+                shot,
             }
         });
         gpui_kit::base::Root::new(view, window, cx)
@@ -141,8 +163,7 @@ fn open(images: Vec<ImageLoad>, at: usize, cx: &mut TestAppContext) -> (Seen, &m
 
 /// `count` screenshots, the preview open on the one `at`.
 fn shots(count: usize, at: usize, cx: &mut TestAppContext) -> (Seen, &mut VisualTestContext) {
-    let shot = shot(cx);
-    open(vec![ImageLoad::Loaded(shot); count], at, cx)
+    open(vec![ready(); count], at, cx)
 }
 
 /// Draws what changed, and lets the dialog's transitions end.
@@ -445,16 +466,8 @@ fn enter_presses_the_focused_button_and_closes_nothing(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn an_image_on_another_site_is_read_only_when_asked(cx: &mut TestAppContext) {
-    let shot = shot(cx);
-    let (seen, cx) = open(
-        vec![
-            ImageLoad::Loaded(shot.clone()),
-            ImageLoad::AskFirst,
-            ImageLoad::Loaded(shot),
-        ],
-        0,
-        cx,
-    );
+    let waiting = ImageLoad::Waiting("On another site".into());
+    let (seen, cx) = open(vec![ready(), waiting, ready()], 0, cx);
     press(cx, "right");
     assert!(drawn_at(cx, "image-preview-copy").is_none(), "nothing to copy yet");
     press(cx, "right");
@@ -466,7 +479,7 @@ fn an_image_on_another_site_is_read_only_when_asked(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn an_image_that_failed_still_opens_in_the_browser(cx: &mut TestAppContext) {
-    let (seen, cx) = open(vec![ImageLoad::Failed], 0, cx);
+    let (seen, cx) = open(vec![ImageLoad::Failed("Too large to show".into())], 0, cx);
     assert!(drawn_at(cx, "image-preview-zoom-in").is_none(), "nothing to zoom");
     click(cx, "image-preview-failed-browser");
     assert_eq!(*seen.asked.borrow(), ["browser 0"]);
@@ -541,4 +554,47 @@ fn the_image_shown_is_asked_for_once_a_frame(cx: &mut TestAppContext) {
     let drawn = seen.drawn.borrow().clone();
     let times = |index| drawn.iter().filter(|drawn| **drawn == index).count();
     assert_eq!(times(1), times(0), "the one shown and its thumbnail: {drawn:?}");
+}
+
+#[gpui_kit::test]
+fn pixels_are_asked_for_the_size_an_image_is_drawn_at(cx: &mut TestAppContext) {
+    let (seen, cx) = shots(3, 1, cx);
+    // The widest asked for of the image `index` in a frame drawn now, in the window's pixels.
+    let widest = |index: usize, cx: &mut VisualTestContext| {
+        seen.pixels.borrow_mut().clear();
+        let scale = cx.update(|window, cx| {
+            window.refresh();
+            window.render_frame(cx);
+            window.scale_factor()
+        });
+        let asked = seen.pixels.borrow();
+        let widest = asked
+            .iter()
+            .filter(|(of, _)| *of == index)
+            .map(|(_, width)| *width)
+            .max();
+        #[expect(clippy::cast_precision_loss, reason = "a width on a screen")]
+        widest.map(|width| width as f32 / scale)
+    };
+    let fitted = f32::from(image_at(cx).size.width);
+    let asked = widest(1, cx).expect("the image shown");
+    assert!((asked - fitted).abs() < 2., "{asked} for {fitted}");
+    assert!(widest(0, cx).expect("a thumbnail") < 60., "a thumbnail asks for little");
+    press(cx, "+");
+    let zoomed = f32::from(image_at(cx).size.width);
+    let asked = widest(1, cx).expect("the image shown");
+    assert!(zoomed > fitted && (asked - zoomed).abs() < 2., "{asked} for {zoomed}");
+}
+
+#[gpui_kit::test]
+fn an_image_that_failed_says_why(cx: &mut TestAppContext) {
+    let (_, cx) = open(vec![ImageLoad::Failed("Too large to show".into())], 0, cx);
+    let said: Vec<String> = cx.update(|window, cx| {
+        window.render_frame(cx);
+        gpui_kit::base::test_support::texts(window)
+            .iter()
+            .map(|text| text.text().to_owned())
+            .collect()
+    });
+    assert!(said.iter().any(|text| text == "Too large to show"), "{said:?}");
 }

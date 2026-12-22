@@ -433,7 +433,11 @@ impl RenderOnce for Shown {
             return link.into_any_element();
         }
         let ratio = natural.0 / natural.1;
-        let image = pixels((id, "image").into(), picture.url.clone(), loader);
+        let url = picture.url.clone();
+        // Named once, by the link around it, as a browser names a link from its image.
+        let image = pixels((id, "image"), move |size, window, cx| {
+            loader.pixels(&url, size, window, cx)
+        });
         if let Some(line_height) = inline {
             // The line's height in CSS pixels, as the image's size is.
             let tall = f32::from(line_height) / f32::from(content_pixels(1.).to_pixels(window.rem_size()));
@@ -466,14 +470,18 @@ fn name(picture: &Picture, load: &ImageLoad) -> SharedString {
     }
 }
 
-/// The image at `url`, filling its parent: its pixels asked of `loader` for the size it has
-/// there, once it is on screen or a screen away. Muted until they come. Named once, by the link
-/// around it, as a browser names a link from its image.
-fn pixels(id: ElementId, url: SharedUri, loader: Arc<dyn ImageLoader>) -> impl IntoElement {
+/// An image filling its parent: its pixels asked of `load` for the size it has there
+/// ([`ImageLoader::pixels`]), once it is on screen or a screen away. Muted until they come. Its
+/// parent names it.
+pub(crate) fn pixels(
+    id: impl Into<ElementId>,
+    load: impl FnOnce(Size<DevicePixels>, &mut Window, &mut App) -> Option<Arc<RenderImage>> + 'static,
+) -> impl IntoElement {
+    let id = id.into();
     canvas(
         move |bounds, window, cx| {
             let shown = near(bounds, window.content_mask().bounds)
-                .then(|| loader.pixels(&url, on_screen(bounds, window.scale_factor()), window, cx))?;
+                .then(|| load(on_screen(bounds, window.scale_factor()), window, cx))?;
             let mut element = match shown {
                 Some(image) => img(ImageSource::Render(image)).id(id).size_full().into_any_element(),
                 None => div().size_full().bg(cx.theme().muted).into_any_element(),
@@ -514,7 +522,7 @@ fn on_screen(bounds: Bounds<Pixels>, scale: f32) -> Size<DevicePixels> {
     clippy::cast_precision_loss,
     reason = "an image's side is far below the 2^24 pixels an f32 holds exactly"
 )]
-fn side(pixels: DevicePixels) -> f32 {
+pub(crate) fn side(pixels: DevicePixels) -> f32 {
     i32::from(pixels) as f32
 }
 

@@ -16,6 +16,7 @@ mod html;
 mod image;
 
 pub use image::{ImageLoad, ImageLoader};
+pub(crate) use image::{pixels, side};
 
 use crate::ItemChip;
 use crate::live;

@@ -6,10 +6,10 @@ use std::rc::Rc;
 
 use gpui_kit::component::{ActiveTheme as _, StyledExt};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Div, ElementId, TestSupportExt as _, Window, div};
+use gpui_kit::{App, Div, ElementId, Rems, TestSupportExt as _, Window, canvas, div};
 
 use crate::theme::ActiveSurfaces as _;
-use crate::tokens::{Radius, Space};
+use crate::tokens::{Radius, Space, Width};
 
 /// What folding or unfolding a card does, given the new state.
 pub(super) type ToggleHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
@@ -23,6 +23,8 @@ pub(super) fn card(
     div()
         .id(id)
         .test_support()
+        // What measures it is as large as it is.
+        .relative()
         .p(Space::Xs)
         .rounded(Radius::Lg.get(cx))
         .border_1()
@@ -55,4 +57,34 @@ pub(super) fn text_column() -> Div {
         .pl(Space::Xl)
         .border_l_1()
         .border_color(gpui_kit::transparent_black())
+}
+
+/// How wide the bars of the card `id` are, the same for all of them so that they line up: by how
+/// wide the card was last drawn. With it, what measures the card, to put in it.
+pub(super) fn bar_width(id: &ElementId, window: &mut Window, cx: &mut App) -> (Rems, impl IntoElement + use<>) {
+    let narrow = window.use_keyed_state((id.clone(), "narrow"), cx, |_, _| false);
+    let is_narrow = *narrow.read(cx);
+    let width = if is_narrow {
+        Width::PlanBarNarrow
+    } else {
+        Width::PlanBar
+    };
+    let measure = canvas(
+        move |bounds, window, cx| {
+            let now = bounds.size.width < Width::WorkCard.rems().to_pixels(window.rem_size());
+            if now != is_narrow {
+                // Once this frame is drawn: the next one has the other width.
+                window.defer(cx, move |_, cx| {
+                    narrow.update(cx, |narrow, cx| {
+                        *narrow = now;
+                        cx.notify();
+                    });
+                });
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0();
+    (width.rems(), measure)
 }

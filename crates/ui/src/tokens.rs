@@ -307,6 +307,11 @@ pub enum Width {
     /// A plan's steps as a bar at a row's end ([`PlanBar`](crate::PlanBar)), narrower only when
     /// the row is: 160 px.
     PlanBar,
+    /// The same on a card narrower than [`Width::WorkCard`]: 80 px, the texts before it matter more.
+    PlanBarNarrow,
+    /// The narrowest a card of a session's work gets before its bars are
+    /// [`Width::PlanBarNarrow`]: 480 px.
+    WorkCard,
 }
 
 impl Width {
@@ -326,6 +331,8 @@ impl Width {
             Self::Page => 1100.,
             Self::HoverCard | Self::RowTitle => 360.,
             Self::Field | Self::PlanBar => 160.,
+            Self::PlanBarNarrow => 80.,
+            Self::WorkCard => 480.,
             Self::RowSummary => 200.,
             Self::RowBrief => 120.,
         })

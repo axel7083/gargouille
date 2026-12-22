@@ -76,9 +76,10 @@ fn standing(child: &SubagentProgress) -> Standing {
         }
         SubagentState::Idle {
             stop_reason: Some(SubagentStop::Reason(StopReason::Cancelled)),
-        } => Standing::Out,
+        }
+        | SubagentState::Unknown
+        | SubagentState::Other { .. } => Standing::Out,
         SubagentState::Idle { .. } => Standing::Done,
-        SubagentState::Unknown | SubagentState::Other { .. } => Standing::Out,
     }
 }
 

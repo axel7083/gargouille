@@ -110,7 +110,7 @@ fn the_bars_of_the_plan_and_of_the_sub_agents_line_up(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_long_step_is_cut_and_leaves_the_bar_its_width(cx: &mut TestAppContext) {
+fn on_a_narrow_card_the_bars_are_half_as_wide_whatever_the_step(cx: &mut TestAppContext) {
     let (session, cx) = session(3, 6, cx);
     let narrow = cx.update(|window, _| {
         let rem = window.rem_size();
@@ -119,21 +119,33 @@ fn a_long_step_is_cut_and_leaves_the_bar_its_width(cx: &mut TestAppContext) {
             window.viewport_size().height,
         )
     });
+    let width = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find_by_label("the plan's progress").bounds().size.width / window.rem_size()
+        })
+    };
+    let wide = width(cx);
+    assert!((wide - Width::PlanBar.rems().0).abs() < 0.05, "{wide}");
     cx.simulate_resize(narrow);
     session.update(cx, |session, cx| {
         session.more = ", and everything else there is to do about it before the next one can start, \
                         with what it needs, where it is kept and who has to know about it";
         cx.notify();
     });
+    // Drawn once at its new width, it is measured; its bars then follow.
+    width(cx);
+    cx.run_until_parked();
     cx.update(|window, cx| {
         window.render_frame(cx);
-        let whole = Width::PlanBar.rems().to_pixels(window.rem_size());
+        let whole = Width::PlanBarNarrow.rems().to_pixels(window.rem_size());
         let plan = window.find_by_label("the plan's progress").bounds();
         assert!(
             f32::from(plan.size.width - whole).abs() < 0.5,
             "{plan:?}, not {whole:?}"
         );
         let subagent = window.find_by_label("the sub-agent's progress").bounds();
+        assert_eq!(plan.left(), subagent.left());
         assert_eq!(plan.right(), subagent.right(), "its count keeps its place");
     });
 }

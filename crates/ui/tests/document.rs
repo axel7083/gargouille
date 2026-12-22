@@ -1,17 +1,21 @@
 //! What is open, as a page: the reading column, and the margin beside it, its linked items on
 //! top, in place whatever the chosen item's length; a conversation's start, its composer in the
-//! middle, what the agent reads removable.
+//! middle, what the agent reads removable. A text selection stays in the column it started in.
 
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
     AgentState, AgentStatus, Button, ButtonVariant, Composer, ComposerState, ContextChip, ConversationStart, Document,
-    DocumentHead, IconName, ItemMark, Label, LinkedItem, LinkedItems, SessionSetting, Tab, TabBar,
+    DocumentHead, IconName, ItemMark, Label, LinkedItem, LinkedItems, Markdown, SessionSetting, Tab, TabBar,
 };
+use gpui_kit::base::{TextSelection, TextSelectionLayer};
 use gpui_kit::component::Icon;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{Context, Entity, Role, TestAppContext, TestSupportExt as _, VisualTestContext, Window, div};
+use gpui_kit::{
+    Bounds, Context, Entity, Modifiers, MouseButton, Pixels, Point, Role, TestAppContext, TestSupportExt as _,
+    VisualTestContext, Window, div, point, px,
+};
 
 fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -723,4 +727,81 @@ fn long_parts_give_way_to_the_heads_state_and_actions(cx: &mut TestAppContext) {
             assert_eq!(part.label(), Some(*text), "part {index} is said whole");
         }
     });
+}
+
+/// A page with text in both columns: the reading column's starts lower than the margin's, as a
+/// conversation scrolled to its end does.
+struct Texts;
+
+impl Render for Texts {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(TextSelectionLayer).child(
+            Document::new("doc", "acme/infra!88")
+                .child(
+                    div()
+                        .pt(Space::Xl)
+                        .child(Markdown::new("said", "The tests are running.")),
+                )
+                .margin_item(
+                    "acme/infra!88",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(Space::Xl)
+                        .child(Markdown::new("description", "Open tabs live only in memory."))
+                        .child(Markdown::new("wanted", "They come back at start.")),
+                ),
+        )
+    }
+}
+
+/// The text selected by a drag from the first of `path` through the others, its button still
+/// down. One that never passes over text selects nothing, as with a real pointer.
+fn dragged(path: &[Point<Pixels>], cx: &mut VisualTestContext) -> String {
+    let (from, to) = (path[0], path[path.len() - 1]);
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    for at in &path[1..] {
+        cx.simulate_mouse_move(*at, MouseButton::Left, Modifiers::none());
+    }
+    cx.run_until_parked();
+    let selected = cx.update(|window, cx| {
+        window.render_frame(cx);
+        TextSelection::selected_text(window, cx)
+    });
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    selected.trim().to_owned()
+}
+
+#[gpui_kit::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test's window and positions, not sizes drawn"
+)]
+fn a_selection_stays_in_the_column_it_started_in(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Texts);
+    cx.simulate_resize(gpui_kit::size(px(1400.), px(600.)));
+    cx.run_until_parked();
+    let bounds = |id: &'static str, cx: &mut VisualTestContext| -> Bounds<Pixels> {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(id).bounds()
+        })
+    };
+    let (said, description, wanted) = (bounds("said", cx), bounds("description", cx), bounds("wanted", cx));
+    let start = |text: Bounds<Pixels>| point(text.left() + px(1.), text.center().y);
+    let end = |text: Bounds<Pixels>| point(text.right() - px(1.), text.center().y);
+
+    // From the conversation, over the margin's text or under all of it.
+    let whole = "The tests are running.";
+    assert_eq!(dragged(&[start(said), end(wanted)], cx), whole);
+    assert_eq!(dragged(&[start(said), point(said.center().x, px(590.))], cx), whole);
+    // From the margin, over the conversation: the margin's own texts still select together.
+    let they = point(wanted.left() + px(40.), wanted.center().y);
+    let across = point(start(said).x, description.center().y);
+    let both = dragged(&[they, start(said), across], cx);
+    assert_eq!(both, "Open tabs live only in memory.\n\nThey");
+    // From the blank beside the conversation: the conversation's text, never the margin's.
+    let gutter = point(said.left() - px(8.), said.top());
+    assert_eq!(dragged(&[gutter, start(said), end(wanted)], cx), whole);
 }

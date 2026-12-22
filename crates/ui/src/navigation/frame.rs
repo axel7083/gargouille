@@ -1,4 +1,5 @@
 use gpui_kit::StyleRefinement;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
@@ -217,6 +218,9 @@ impl std::fmt::Debug for AppFrame {
 ///
 /// To assistive technology the margin is a complementary landmark, named by
 /// [`Document::margin`] or [`Document::margin_item`].
+///
+/// A text selection stays in the column it started in: the margin's text is never selected with
+/// the reading column's, nor either with text outside the document.
 #[derive(IntoElement)]
 pub struct Document {
     style: StyleRefinement,
@@ -327,10 +331,12 @@ impl RenderOnce for Document {
                         .pb(Space::Xl)
                         .child(item),
                 )
+                .contain_text_selection((id.clone(), "margin-text"))
         });
         let wide = self.wide;
         // A wide page's right gutter is the margin's room: none when there is no margin.
         let gutter = wide && margin.is_some();
+        // The whole page, not only its column: a drag from the gutters selects the column's text.
         (Island::new(self.id, self.label).size_full().children(self.head).child(
             div()
                 .flex_1()
@@ -352,6 +358,7 @@ impl RenderOnce for Document {
                 .children(margin),
         ))
         .refine_style(&style)
+        .contain_text_selection((id, "text"))
     }
 }
 

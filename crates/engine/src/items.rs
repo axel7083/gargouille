@@ -1,6 +1,8 @@
 //! Items read again on their own (#925): once a session's agent worked (its turn ended, or a
-//! follow-up of its own), the item the session is about and the items linked to it, so that what
-//! the agent did to them (merged, labelled, closed) shows in its margin and the inbox.
+//! follow-up of its own), the item the session is about, the items linked to it and those the
+//! agent named in what it said since the user's last message ("I closed acme/widget#12", linked or
+//! not; [`MENTIONED`] at most), so that what the agent did to them (merged, labelled, closed) shows
+//! in its margin and the inbox.
 //!
 //! Each read gives the source the validator the previous one stored ([`Connector::item`]): an
 //! unchanged item costs one conditional request (none of GitHub's quota) and writes only when it
@@ -15,10 +17,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
-use gargouille_model::agent::{LinkState, SessionAbout, SessionKey};
-use gargouille_model::{Item, ItemKey, Timestamp};
+use gargouille_model::agent::{Entry, LinkState, MessageRole, SessionAbout, SessionKey, Window};
+use gargouille_model::{Container, Item, ItemKey, Timestamp};
 use gargouille_source::{Connector, Error as SourceError, Fetched, Validator};
 
+use crate::agents::home;
 use crate::{Error, Result, Shared, details};
 
 /// An item to read again, with the validator its previous read gave.
@@ -27,28 +30,47 @@ type ToRead = (Item, Option<Validator>);
 /// Items of one connection read again at once, at most.
 pub(crate) const MAX: usize = details::MAX_PER_ROUND;
 
+/// Items an agent named read again at once, at most, besides those of its session: a message may
+/// list many.
+pub(crate) const MENTIONED: usize = 10;
+
+/// What a session's items to read again are found from, as stored once its agent is done.
+struct Worked {
+    /// The item it is about (kept in the session, not among its links).
+    about: Option<ItemKey>,
+    /// The items linked to it.
+    linked: Vec<ItemKey>,
+    /// What its agent said since the user's last message, the latest first.
+    said: Vec<String>,
+    /// Where the bare references of what it said are read.
+    home: Option<Container>,
+}
+
 /// Session `key`'s agent worked and is done (a turn, or a follow-up of its own): the item the
-/// session is about and the items linked to it are read again, in the background.
-pub(crate) fn work_ended(shared: &Arc<Shared>, key: SessionKey) {
+/// session is about, the items linked to it and those the agent named are read again, in the
+/// background. Resolves once what it said is read, before the next prompt starts another turn.
+pub(crate) async fn work_ended(shared: &Arc<Shared>, key: SessionKey) {
+    let hosts = shared.connection_hosts().collect();
+    let worked = match shared.store(move |store| store.read(|r| worked(r, key, &hosts))).await {
+        Ok(worked) => worked,
+        Err(error) => {
+            tracing::warn!("cannot list a session's items: {error}");
+            return;
+        }
+    };
     let shared = Arc::clone(shared);
     tokio::spawn(async move {
-        let (about, linked) = match shared.store(move |store| store.read(|r| session_items(r, key))).await {
-            Ok(items) => items,
-            Err(error) => {
-                tracing::warn!("cannot list a session's items: {error}");
-                return;
-            }
-        };
-        refresh(&shared, about, linked).await;
+        let mentioned = mentioned(&shared, &worked).await.unwrap_or_else(|error| {
+            tracing::warn!("cannot find the items an agent named: {error}");
+            Vec::new()
+        });
+        let mut keys = worked.linked;
+        keys.extend(mentioned);
+        refresh(&shared, worked.about, keys).await;
     });
 }
 
-/// The items of session `key`: the one it is about (kept in the session, not among its links),
-/// and those linked to it.
-fn session_items(
-    r: &gargouille_store::Reader<'_>,
-    key: SessionKey,
-) -> gargouille_store::Result<(Option<ItemKey>, Vec<ItemKey>)> {
+fn worked(r: &gargouille_store::Reader<'_>, key: SessionKey, hosts: &home::Hosts) -> gargouille_store::Result<Worked> {
     let about = r
         .session(key)?
         .and_then(|session| session.about)
@@ -57,8 +79,67 @@ fn session_items(
         .session_links(key)?
         .into_iter()
         .filter(|link| link.state == LinkState::Linked)
-        .map(|link| link.item);
-    Ok((about, linked.collect()))
+        .map(|link| link.item)
+        .collect();
+    let turn = match r.last_user_message(key)? {
+        Some(prompt) => r.transcript_window(key, Window::From(prompt))?,
+        None => None,
+    };
+    let said = turn
+        .into_iter()
+        .flat_map(|turn| turn.entries.into_iter().rev())
+        .filter_map(|entry| match entry.entry {
+            Entry::Message {
+                role: MessageRole::Agent,
+                text,
+                ..
+            } => Some(text),
+            _ => None,
+        })
+        .collect();
+    Ok(Worked {
+        about,
+        linked,
+        said,
+        home: home::read_in(r, key, hosts)?,
+    })
+}
+
+/// The stored items the agent named, its latest message's first, none of those its session has
+/// already; [`MENTIONED`] at most.
+async fn mentioned(shared: &Shared, worked: &Worked) -> Result<Vec<ItemKey>> {
+    if worked.said.is_empty() {
+        return Ok(Vec::new());
+    }
+    let context = crate::round::context(shared, worked.home.clone()).await?;
+    let mut seen: HashSet<ItemKey> = worked.linked.iter().chain(&worked.about).cloned().collect();
+    // A number may be an issue or a pull request: the stored one is it.
+    let named: Vec<ItemKey> = worked
+        .said
+        .iter()
+        .flat_map(|text| gargouille_source::find_references(&shared.kinds, text, &context))
+        .flat_map(|found| found.candidates)
+        .filter(|candidate| seen.insert(candidate.clone()))
+        .collect();
+    if named.is_empty() {
+        return Ok(Vec::new());
+    }
+    shared
+        .store(move |store| {
+            store.read(|r| {
+                let mut stored = Vec::new();
+                for key in named {
+                    if stored.len() == MENTIONED {
+                        break;
+                    }
+                    if r.item(&key)?.is_some() {
+                        stored.push(key);
+                    }
+                }
+                Ok(stored)
+            })
+        })
+        .await
 }
 
 /// Reads `first` and `keys` again from their sources, conditionally: see the module's

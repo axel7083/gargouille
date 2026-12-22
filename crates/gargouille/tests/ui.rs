@@ -16765,8 +16765,8 @@ fn chip_in(window: &Window, entry: &str, reference: &str) -> bool {
 }
 
 /// A plan the agent writes in Markdown names items as its messages do: a bare `#2` is read in
-/// the repository of the session's item; `#7`, in no feed, is read by its key once, however
-/// often it is named (#877).
+/// the repository of the session's item; `#7`, in no feed, is read by its key once to be shown,
+/// however often it is named (#877).
 #[gpui_kit::test]
 fn a_markdown_plan_names_items_as_the_agents_messages_do(cx: &mut TestAppContext) {
     use gargouille_model::agent::{SessionAbout, StartOptions};
@@ -16814,16 +16814,14 @@ fn a_markdown_plan_names_items_as_the_agents_messages_do(cx: &mut TestAppContext
     wait_with_clock(cx, window, |window, _| {
         chip_in(window, "session-text-", "acme/widget#7")
     });
-    // The session's own item, #1, is read again at each turn's end besides.
-    let named: Vec<ItemKey> = fake
-        .looked_up
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|looked_up| **looked_up != key(1))
-        .cloned()
-        .collect();
-    assert_eq!(named, [key(7)], "read once");
+    // Read once to be shown, and once more at the end of the turn whose message names it (a plan
+    // is no message). The session's own item, #1, is read again at each turn's end besides.
+    let named = || -> Vec<ItemKey> {
+        let looked_up = fake.looked_up.lock().unwrap();
+        looked_up.iter().filter(|item| **item != key(1)).cloned().collect()
+    };
+    wait_with_clock(cx, window, |_, _| named().len() >= 2);
+    assert_eq!(named(), [key(7), key(7)], "to be shown, then at the turn's end");
 }
 
 #[gpui_kit::test]

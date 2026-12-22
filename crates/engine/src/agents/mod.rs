@@ -1214,9 +1214,9 @@ pub(crate) async fn accepted(
         // The turn ended (the agent idle, or gone): its worktree snapshotted, what it worked
         // on offered for linking, in the background.
         crate::git::turn_ended(&shared, key, turn).await;
-        // Whatever it ended with, the session's own item and the items linked to it read again,
-        // in the background: what its agent did to them shows.
-        crate::items::work_ended(&shared, key);
+        // Whatever it ended with, the session's own item, the items linked to it and those its
+        // agent named read again, in the background: what its agent did to them shows.
+        crate::items::work_ended(&shared, key).await;
         Ok(stop?)
     }))
 }

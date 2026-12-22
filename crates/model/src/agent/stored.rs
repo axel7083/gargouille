@@ -263,7 +263,7 @@ pub struct Transcript {
     /// What was said and done, in order: every entry, or the window's.
     pub entries: Vec<TranscriptEntry>,
     /// The steps of the checklist it is on, wherever its entry is in the transcript (a window may
-    /// not hold it): of its [`Plan::Items`](super::Plan::Items), the one that changed last. Empty
+    /// not hold it): of its [`Plan::Items`], the one that changed last. Empty
     /// without one, when the agent emptied it, and once every step is done and the user wrote
     /// again.
     pub plan: Vec<PlanEntry>,

@@ -58,6 +58,11 @@ Read this to work on live item chips and references in text, Markdown images, or
   a file), so nothing is read or decoded twice, and one on another host is still read only when
   the user asks for that one, with the preview's button: stepping to it, or its thumbnail, asks
   nothing. Copy and Save as… take the bytes as they were served, from the engine.
+- The images an agent says it read or edited (a finished `read` or `edit` tool call's locations)
+  show from the same slots, a count beside the steps' summary and a thumbnail at the end of each
+  step's line, and open together in the preview: each
+  as its file is now, read again when a later call names it, not shown once it is gone. What a
+  command wrote is not looked for: no tool call names it.
 
 - **People to mention** (what follows an `@` in a comment): `Engine::people(item, text)` asks
   `Connector::people` through the first connection of the item's kind and host that may be

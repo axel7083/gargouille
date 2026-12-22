@@ -12,6 +12,7 @@ use gargouille_model::agent::{
 };
 use gargouille_model::{ItemState, ItemType};
 use gpui_kit::base::input::Position;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, Hsla, SharedString, Window, div, rems, size};
 
@@ -248,6 +249,12 @@ fn agent_stories() -> Vec<Story> {
             name: "trace",
             size: size(rems(40.), rems(24.)),
             render: trace,
+        },
+        Story {
+            component: "ImageThumbnail",
+            name: "trace-images",
+            size: size(rems(40.), rems(18.)),
+            render: trace_images,
         },
         Story {
             component: "Trace",
@@ -2040,6 +2047,69 @@ fn trace(_: &mut Window, _: &mut App) -> AnyElement {
                 )),
         )
         .child(Trace::new("folded", "Worked for 1m 12s · 9 steps"))
+        .into_any_element()
+}
+
+/// A turn that read images: how many beside its summary, folded or not; each small at the end of
+/// its step's line, a wide one and a tall one cropped, one whose pixels have not come muted.
+fn trace_images(_: &mut Window, cx: &mut App) -> AnyElement {
+    let shot = gpui_kit::Image::from_bytes(
+        gpui_kit::ImageFormat::Png,
+        include_bytes!("../../assets/samples/screenshot.png").to_vec(),
+    )
+    .to_image_data(cx.svg_renderer())
+    .expect("the sample screenshot");
+    let thumbnail = |id: &'static str, natural: (i32, i32), here: bool| {
+        let shot = here.then(|| shot.clone());
+        crate::ImageThumbnail::new(
+            id,
+            "Preview the image",
+            size(natural.0.into(), natural.1.into()),
+            move |_, _, _| shot.clone(),
+            |_, _, _| {},
+        )
+    };
+    let read = |id: &'static str, name: &'static str| {
+        TraceLine::new(id, "Read", LineStatus::Done)
+            .icon(IconName::Image)
+            .description(name)
+    };
+    let count = |id: &'static str| {
+        Button::new(id, "3")
+            .accessible_name("Preview 3 images")
+            .leading_icon(IconName::Image)
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .text_color(cx.theme().muted_foreground)
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::Lg)
+        .child(Trace::new("images-folded", "Worked for 3m 48s · 4 steps").trailing(count("folded-count")))
+        .child(
+            Trace::new("images-open", "Worked for 3m 48s · 4 steps")
+                .default_open(true)
+                .trailing(count("open-count"))
+                .line(read("wide", "panorama.png").trailing(thumbnail("wide-image", (384, 128), true)))
+                .line(
+                    TraceLine::new("edited", "Edited", LineStatus::Done)
+                        .icon(IconName::FilePen)
+                        .description("providers.rs"),
+                )
+                .line(
+                    read("two", "phone.png, panel.png")
+                        .trailing(thumbnail("tall-image", (128, 256), true))
+                        .trailing(thumbnail("coming-image", (192, 128), false)),
+                )
+                .line(
+                    read(
+                        "long",
+                        "a-screenshot-with-a-name-far-too-long-for-the-line-it-is-on-which-gives-way.png",
+                    )
+                    .trailing(thumbnail("long-image", (192, 128), true)),
+                ),
+        )
         .into_any_element()
 }
 

@@ -288,7 +288,8 @@ impl Button {
 
     /// Its accessible name, when what it shows doesn't say what it does: a setting showing its
     /// value ("New worktree") named with what it sets ("Worktree: New worktree").
-    pub(crate) fn accessible_name(mut self, name: impl Into<SharedString>) -> Self {
+    #[must_use]
+    pub fn accessible_name(mut self, name: impl Into<SharedString>) -> Self {
         self.name = Some(name.into());
         self
     }

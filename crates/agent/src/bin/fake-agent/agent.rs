@@ -18,6 +18,8 @@
 //! - `run <program> [args…]`: runs the program in its folder (arguments split on spaces, no
 //!   shell), a tool call with the command as its input and what it printed as its content, failed
 //!   when the program did;
+//! - `read-file <path>…`: a tool call (`read`, a new id each time) with each `<path>` (no space
+//!   in one) as a location, ended;
 //! - `spawn`: starts itself as a child that sleeps (`fake-agent sleep`), says the child's id;
 //! - `client`: says the client's name, version and title, then its capabilities as JSON;
 //! - `setup`: says what the session was last opened or resumed with
@@ -1759,7 +1761,7 @@ fn plan(advertised: bool, status: PlanEntryStatus) -> SessionUpdate {
     }
 }
 
-/// What prompt `env`, `tool <text>` or `run <command>` tells; `None` for another prompt.
+/// What prompt `env`, `tool <text>`, `read-file <path>…` or `run <command>` tells; `None` for another prompt.
 fn command_said(prompt: &str) -> Option<SessionUpdate> {
     if prompt == "env" {
         // What it was started with: a test of what its client gives it, not configuration.
@@ -1767,6 +1769,14 @@ fn command_said(prompt: &str) -> Option<SessionUpdate> {
     }
     if let Some(text) = prompt.strip_prefix("tool ") {
         return Some(tool_call(text, text.to_owned(), true));
+    }
+    if let Some(paths) = prompt.strip_prefix("read-file ") {
+        let SessionUpdate::ToolCall(mut call) = tool_call(paths, String::new(), true) else {
+            return None;
+        };
+        call.title = "Read files".into();
+        let locations = paths.split_whitespace().map(ToolCallLocation::new).collect::<Vec<_>>();
+        return Some(SessionUpdate::ToolCall(call.kind(ToolKind::Read).locations(locations)));
     }
     let command = prompt.strip_prefix("run ")?;
     let (said, succeeded) = ran(command);

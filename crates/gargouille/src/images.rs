@@ -74,7 +74,7 @@ pub(crate) enum Origin {
     Web { url: SharedString, home: Option<ItemKey> },
     /// Held already: pasted in a composer, or sent with a message.
     Held(Arc<gpui_kit::Image>),
-    /// A file the user attached.
+    /// A file the user attached, or an agent says it read or edited.
     File(PathBuf),
 }
 
@@ -86,6 +86,35 @@ impl Origin {
             Self::Held(image) => format!("held:{}", image.id()),
             Self::File(path) => format!("file:{}", path.display()),
         }
+    }
+}
+
+/// The size of the image `origin` says, for the view being drawn: `None` until it is here (the
+/// view is then drawn again), and for one that can't be had.
+pub(crate) fn size_of(origin: &Origin, window: &Window, cx: &mut App) -> Option<Size<DevicePixels>> {
+    let images = Arc::clone(&cx.try_global::<Images>()?.0);
+    match images.now(origin, window, cx) {
+        ImageLoad::Ready(size) => Some(size),
+        ImageLoad::Loading(_) | ImageLoad::Waiting(_) | ImageLoad::Failed(_) => None,
+    }
+}
+
+/// Its pixels, to draw it `size` large in the view being drawn.
+pub(crate) fn pixels_of(
+    origin: &Origin,
+    size: Size<DevicePixels>,
+    window: &Window,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let images = Arc::clone(&cx.try_global::<Images>()?.0);
+    images.pixels(origin, size, window, cx)
+}
+
+/// Reads the file at `path` again when it is next shown: it changed.
+pub(crate) fn file_changed(path: &Path, cx: &mut App) {
+    if let Some(images) = cx.try_global::<Images>() {
+        let settled = images.0.slots().forget(&Origin::File(path.to_owned()).key());
+        settled.apply(cx);
     }
 }
 

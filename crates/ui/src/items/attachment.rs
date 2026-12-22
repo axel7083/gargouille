@@ -4,16 +4,15 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::StyledExt as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, ThemeStyled as _};
+use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FocusHandle, ImageSource, MouseButton, ObjectFit, Role, SharedString,
-    StyleRefinement, TestSupportExt as _, Window, div, img,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, ImageSource, ObjectFit, Role, SharedString, StyleRefinement,
+    TestSupportExt as _, Window, div, img,
 };
 
 use crate::Label;
-use crate::display::ChipRemove;
-use crate::keyboard;
+use crate::display::{ChipRemove, opens};
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -157,19 +156,7 @@ fn thumbnail(
     let Some((label, handler)) = open else {
         return shown.into_any_element();
     };
-    let id = ElementId::from((id.clone(), "open"));
-    let (focus, ring) = keyboard::tab_stop(&id, window, cx);
-    shown
-        .id(id)
-        .test_support()
-        .role(Role::Button)
-        .aria_label(label)
-        .cursor_pointer()
-        .track_focus(&focus)
-        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .on_click(move |event, window, cx| handler(event, window, cx))
-        .when(ring, |shown| shown.focus_ring_style(window, cx))
-        .into_any_element()
+    opens(shown, (id.clone(), "open").into(), label, handler, window, cx).into_any_element()
 }
 
 impl RenderOnce for AttachmentChip {

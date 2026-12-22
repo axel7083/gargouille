@@ -59,6 +59,20 @@ impl LineStatus {
     }
 }
 
+impl LineStatus {
+    /// The icon of a line that says no kind of its own.
+    fn icon(self) -> IconName {
+        match self {
+            Self::Pending => IconName::CircleDashed,
+            Self::Running => IconName::LoaderCircle,
+            Self::Paused => IconName::CirclePause,
+            Self::Done => IconName::CircleCheck,
+            Self::Failed => IconName::CircleX,
+            Self::Cancelled => IconName::CircleSlash,
+        }
+    }
+}
+
 /// One line of an agent's turn: it thought, ran a command, read a file. What it gave (a command,
 /// its output, a change) folds under it.
 ///
@@ -73,6 +87,7 @@ pub struct TraceLine {
     description: Option<SharedString>,
     detail: Option<AnyElement>,
     default_open: bool,
+    trailing: Vec<AnyElement>,
 }
 
 impl TraceLine {
@@ -87,6 +102,7 @@ impl TraceLine {
             description: None,
             detail: None,
             default_open: false,
+            trailing: Vec::new(),
         }
     }
 
@@ -117,6 +133,14 @@ impl TraceLine {
         self.default_open = open;
         self
     }
+
+    /// Something after its words, on the same line (an image it read, small), beside its button
+    /// and not in it; repeat for several.
+    #[must_use]
+    pub fn trailing(mut self, element: impl IntoElement) -> Self {
+        self.trailing.push(element.into_any_element());
+        self
+    }
 }
 
 impl RenderOnce for TraceLine {
@@ -140,14 +164,7 @@ impl RenderOnce for TraceLine {
             LineStatus::Failed => danger,
             _ => muted,
         };
-        let icon = self.icon.unwrap_or(match self.status {
-            LineStatus::Pending => IconName::CircleDashed,
-            LineStatus::Running => IconName::LoaderCircle,
-            LineStatus::Paused => IconName::CirclePause,
-            LineStatus::Done => IconName::CircleCheck,
-            LineStatus::Failed => IconName::CircleX,
-            LineStatus::Cancelled => IconName::CircleSlash,
-        });
+        let icon = self.icon.unwrap_or(self.status.icon());
         // The status, at the end, when the icon says the kind and the status is not plain.
         let badge = self.icon.and(match self.status {
             LineStatus::Paused => Some((IconName::CirclePause, warning)),
@@ -213,18 +230,23 @@ impl RenderOnce for TraceLine {
                         .text_color(muted),
                     )
             });
-        (div().id(self.id).flex().flex_col().child(row).when(is_open, |line| {
-            line.children(self.detail.map(|detail| {
-                // Under the line's icon, a rule; the detail beside it.
-                div()
-                    .ml(Space::Md)
-                    .pl(Space::Md)
-                    .py(Space::Xs)
-                    .border_l_1()
-                    .border_color(border)
-                    .child(detail)
+        (div()
+            .id(self.id)
+            .flex()
+            .flex_col()
+            .child(with_trailing(row, self.trailing))
+            .when(is_open, |line| {
+                line.children(self.detail.map(|detail| {
+                    // Under the line's icon, a rule; the detail beside it.
+                    div()
+                        .ml(Space::Md)
+                        .pl(Space::Md)
+                        .py(Space::Xs)
+                        .border_l_1()
+                        .border_color(border)
+                        .child(detail)
+                }))
             }))
-        }))
         .refine_style(&style)
     }
 }
@@ -257,6 +279,7 @@ pub struct Trace {
     running: bool,
     default_open: bool,
     lines: Vec<TraceLine>,
+    trailing: Vec<AnyElement>,
 }
 
 impl Trace {
@@ -268,6 +291,7 @@ impl Trace {
             running: false,
             default_open: false,
             lines: Vec::new(),
+            trailing: Vec::new(),
         }
     }
 
@@ -291,6 +315,35 @@ impl Trace {
         self.default_open = open;
         self
     }
+
+    /// Something after its summary, on the same line, folded or not (how many images it holds), beside its button
+    /// and not in it; repeat for several.
+    #[must_use]
+    pub fn trailing(mut self, element: impl IntoElement) -> Self {
+        self.trailing.push(element.into_any_element());
+        self
+    }
+}
+
+/// `row`, giving way to what trails it on its line.
+fn with_trailing(row: impl IntoElement, trailing: Vec<AnyElement>) -> AnyElement {
+    if trailing.is_empty() {
+        return row.into_any_element();
+    }
+    div()
+        .flex()
+        .items_center()
+        .gap(Space::Xs)
+        .child(div().min_w_0().child(row))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(Space::Xs)
+                .children(trailing),
+        )
+        .into_any_element()
 }
 
 /// Whether a [`Trace`] is open, and whether it ran when last drawn: an ending turn folds.
@@ -386,7 +439,7 @@ impl RenderOnce for Trace {
             .flex()
             .flex_col()
             .gap(Space::Xxs)
-            .child(header)
+            .child(with_trailing(header, self.trailing))
             .when(is_open, |trace| {
                 trace.child(
                     div()

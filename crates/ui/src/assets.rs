@@ -69,6 +69,13 @@ icon_assets!(
         // A view shown as a list; a filter on labels.
         List,
         Tag,
+        // Previewing an image.
+        ZoomIn,
+        ZoomOut,
+        ChevronLeft,
+        Copy,
+        ImageOff,
+        Scan,
     ]
 );
 

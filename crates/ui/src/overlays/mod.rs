@@ -2,6 +2,7 @@
 
 mod command_palette;
 mod hover;
+mod image_preview;
 mod info_tip;
 mod layer;
 mod menu;
@@ -11,6 +12,7 @@ mod tip;
 
 pub use command_palette::{CommandPalette, FocusCommandPalette};
 pub use hover::HoverCard;
+pub use image_preview::{ImagePreview, ImagePreviewLabels, PreviewImage, open_image_preview};
 pub use info_tip::InfoTip;
 pub use layer::{
     AlertDialog, Dialog, Notification, Popover, PopoverDismiss, PopoverSide, Sheet, close_dialog, close_sheet,

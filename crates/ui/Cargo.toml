@@ -152,6 +152,11 @@ required-features = ["test-support"]
 name = "alert_dialog"
 required-features = ["test-support"]
 
+# Images previewed over a window: stepped through, zoomed, dragged, closed.
+[[test]]
+name = "image_preview"
+required-features = ["test-support"]
+
 [lints]
 workspace = true
 

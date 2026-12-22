@@ -270,27 +270,8 @@ impl RenderOnce for Collapsible {
             }
             None => toggle.into_any_element(),
         };
-        // The rest of the title, up to the trailing actions.
-        let rest = div()
-            .id((self.id.clone(), "rest"))
-            .test_support()
-            .h_full()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(Space::Xs)
-            .pr(if self.columns { Space::Sm } else { Space::Xs })
-            .children(self.description.or(self.folded.filter(|_| !open)).map(|description| {
-                Label::secondary(description)
-                    .id((self.id.clone(), "description"))
-                    .truncate()
-            }))
-            .children(self.status.map(|status| div().flex_shrink_0().child(status)))
-            .children(
-                self.end
-                    .map(|end| div().flex_1().min_w_0().flex().justify_end().child(end)),
-            );
+        let description = self.description.or(self.folded.filter(|_| !open));
+        let rest = rest(&self.id, description, self.status, self.end, self.columns);
         // One band, hovered and clicked as one: the disclosure, what follows the count (its own
         // click), the rest. No gaps between them: each part pads its own end.
         let band = div()
@@ -329,6 +310,50 @@ impl RenderOnce for Collapsible {
             .child(header)
             .when(open, |part| part.children(self.content)))
         .refine_style(&style)
+    }
+}
+
+/// The rest of the title of the part `id`, up to its trailing actions: its description, its status
+/// and, at its end, `end`; on the `columns` of the rows under it, or not.
+fn rest(
+    id: &ElementId,
+    description: Option<SharedString>,
+    status: Option<AnyElement>,
+    end: Option<AnyElement>,
+    columns: bool,
+) -> impl IntoElement + use<> {
+    let description = description.map(|description| {
+        Label::secondary(description)
+            .id((id.clone(), "description"))
+            .truncate()
+            .into_any_element()
+    });
+    let status = status.map(|status| div().flex_shrink_0().child(status).into_any_element());
+    let about = description.into_iter().chain(status);
+    let rest = div()
+        .id((id.clone(), "rest"))
+        .test_support()
+        .h_full()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(Space::Xs)
+        .pr(if columns { Space::Sm } else { Space::Xs });
+    match end {
+        // The end has its width first, what is before it is cut: as in an item.
+        Some(end) => rest
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(Space::Xs)
+                    .children(about),
+            )
+            .child(div().flex_initial().min_w_0().child(end)),
+        None => rest.children(about),
     }
 }
 

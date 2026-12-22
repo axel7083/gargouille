@@ -3,6 +3,7 @@
 
 use gargouille_model::agent::{PlanEntry, PlanPriority, PlanStatus};
 use gargouille_ui::test_support::press;
+use gargouille_ui::tokens::Width;
 use gargouille_ui::{BackgroundTask, BackgroundTasks, LineStatus, PlanCard, SubagentList, SubagentRow};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
@@ -13,13 +14,15 @@ use gpui_kit::{Context, Entity, Role, TestAppContext, VisualTestContext, Window,
 struct Session {
     done: usize,
     total: usize,
+    /// The end of each step's text.
+    more: &'static str,
 }
 
 impl Render for Session {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let steps: Vec<_> = (0..self.total)
             .map(|step| PlanEntry {
-                content: format!("step {}", step + 1),
+                content: format!("step {}{}", step + 1, self.more),
                 priority: PlanPriority::Medium,
                 status: match step.cmp(&self.done) {
                     std::cmp::Ordering::Less => PlanStatus::Completed,
@@ -56,7 +59,7 @@ fn session(done: usize, total: usize, cx: &mut TestAppContext) -> (Entity<Sessio
         gpui_kit::init(cx);
         gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
     });
-    let (session, cx) = cx.add_window_view(|_, _| Session { done, total });
+    let (session, cx) = cx.add_window_view(|_, _| Session { done, total, more: "" });
     cx.update(|window, cx| window.render_frame(cx));
     (session, cx)
 }
@@ -104,6 +107,35 @@ fn the_bars_of_the_plan_and_of_the_sub_agents_line_up(cx: &mut TestAppContext) {
             assert_eq!(plan.right(), subagent.right());
         });
     }
+}
+
+#[gpui_kit::test]
+fn a_long_step_is_cut_and_leaves_the_bar_its_width(cx: &mut TestAppContext) {
+    let (session, cx) = session(3, 6, cx);
+    let narrow = cx.update(|window, _| {
+        let rem = window.rem_size();
+        gpui_kit::size(
+            Width::Reading.rems().to_pixels(rem) * 0.6,
+            window.viewport_size().height,
+        )
+    });
+    cx.simulate_resize(narrow);
+    session.update(cx, |session, cx| {
+        session.more = ", and everything else there is to do about it before the next one can start, \
+                        with what it needs, where it is kept and who has to know about it";
+        cx.notify();
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let whole = Width::PlanBar.rems().to_pixels(window.rem_size());
+        let plan = window.find_by_label("the plan's progress").bounds();
+        assert!(
+            f32::from(plan.size.width - whole).abs() < 0.5,
+            "{plan:?}, not {whole:?}"
+        );
+        let subagent = window.find_by_label("the sub-agent's progress").bounds();
+        assert_eq!(plan.right(), subagent.right(), "its count keeps its place");
+    });
 }
 
 #[gpui_kit::test]

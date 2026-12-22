@@ -66,11 +66,11 @@ pub(super) fn stories() -> Vec<Story> {
             size: size(rems(48.), rems(30.)),
             render: many,
         },
-        // Folded, open, on the 31st of 40 steps, all done.
+        // Folded, on a long step, open, on the 31st of 40 steps, all done.
         Story {
             component: "PlanCard",
             name: "plan-cards",
-            size: size(rems(48.), rems(42.)),
+            size: size(rems(48.), rems(46.)),
             render: plan_cards,
         },
         // A busy session's cards on its composer, on the same columns.
@@ -254,6 +254,7 @@ fn plan_cards(_: &mut Window, _: &mut App) -> AnyElement {
         .flex_col()
         .gap(Space::Md)
         .child(plan_card("plan-folded", 3, 1, 2))
+        .child(plan_card("plan-long-step", 4, 1, 1))
         .child(plan_card("plan-open", 3, 1, 2).open(true))
         .child(plan_card("plan-long", 30, 1, 9).open(true))
         .child(plan_card("plan-done", 6, 0, 0))

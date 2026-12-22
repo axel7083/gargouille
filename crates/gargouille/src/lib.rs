@@ -30,6 +30,7 @@ pub mod item;
 pub mod item_menu;
 pub mod live;
 pub mod notifications;
+pub mod open_tabs;
 pub mod palette;
 pub mod review;
 pub mod sessions;
@@ -48,9 +49,10 @@ pub mod views;
 pub use setup::{Setup, Vault};
 
 use crate::background::Background;
+use crate::open_tabs::OpenTabs;
 use crate::settings::Settings;
 use crate::shared_settings::SharedSettings;
-use crate::shell::{Place, SettingsCarry, Shell, SidePanelCollapsed, Stopped};
+use crate::shell::{Place, SettingsCarry, Shell, SidePanelCollapsed, Stopped, TabsChanged};
 use crate::state::Bridge;
 use crate::ui_state::{BriefsOffDismissed, UiState, UiStateFile};
 
@@ -308,6 +310,7 @@ fn open_workspace_window(
             });
             let weak = cx.weak_entity();
             let settings = cx.new(|cx| Settings::new(Arc::clone(&setup), weak, cx));
+            let open = ui_state.state().open.clone();
             let mut workspace = Workspace {
                 setup,
                 content: Content::Starting,
@@ -318,6 +321,7 @@ fn open_workspace_window(
                 count: Vec::new(),
                 counted: None,
                 ui_state,
+                open,
                 carry: None,
                 overlaps: Background::global(cx)
                     .map_or(0, |background| background.read(cx).started_over_a_running_engine()),
@@ -375,12 +379,15 @@ pub struct Workspace {
     /// The main window, which `restart` starts again in.
     window: AnyWindowHandle,
     focus: FocusHandle,
-    /// Following what needs the user, for the window's title; dropped with the engine.
+    /// Following the frame: what needs the user, for the window's title, and its tabs; dropped
+    /// with the engine.
     count: Vec<Subscription>,
     /// How many things need the user, as the window's title says.
     counted: Option<usize>,
     /// `ui.toml`: how the user left the window.
     ui_state: UiStateFile,
+    /// The tabs open in the frame shown, or in the last one, for the next one and for `ui.toml`.
+    open: OpenTabs,
     /// The settings' tabs of the frame stopped, for the next one.
     carry: Option<SettingsCarry>,
     /// How many engines had started over a running one when its frame last started: one more
@@ -447,7 +454,10 @@ impl Workspace {
                 });
                 let setup = Arc::clone(&self.setup);
                 let settings = self.settings.clone();
-                let shell = cx.new(|cx| Shell::new(setup, bridge.clone(), settings, carry, window, cx));
+                let shell = {
+                    let open = self.open.clone();
+                    cx.new(|cx| Shell::new(setup, bridge.clone(), settings, open, carry, window, cx))
+                };
                 // Set before the bridge's first round applies: the items it reads show at once.
                 let items = Rc::clone(bridge.read(cx).live());
                 live::install(Some((items, Arc::clone(&engine), shell.downgrade())), cx);
@@ -462,9 +472,15 @@ impl Workspace {
                     cx.observe_in(&inbox, window, move |workspace, _, window, cx| {
                         workspace.show_count(Some(&counted), window, cx);
                     }),
+                    cx.subscribe(&shell, |workspace, shell, TabsChanged, cx| {
+                        workspace.open = shell.read(cx).open_tabs();
+                        workspace.ui_state_changed(cx);
+                    }),
                 ];
+                self.open = shell.read(cx).open_tabs();
                 self.show_count(Some(&bridge), window, cx);
                 self.content = Content::Running(shell);
+                self.ui_state_changed(cx);
                 self.engine = Some(engine);
             }
             Err(error) => {
@@ -585,8 +601,8 @@ impl Workspace {
         }
     }
 
-    /// The side panels were resized, the side panel collapsed or shown, or the notice that briefs
-    /// are off dismissed: saved half a second after the last change. Back to what is on disk,
+    /// The side panels were resized, the side panel collapsed or shown, the notice that briefs are
+    /// off dismissed, or the tabs changed: saved half a second after the last change. Back to what is on disk,
     /// nothing is; a width never changed is not written.
     fn ui_state_changed(&mut self, cx: &mut Context<Self>) {
         let saved = self.ui_state.state();
@@ -603,8 +619,9 @@ impl Workspace {
             },
             side_panel_collapsed: SidePanelCollapsed::get(cx),
             briefs_off_dismissed: BriefsOffDismissed::get(cx),
+            open: self.open.clone(),
         };
-        if state == self.ui_state.state() {
+        if state == *saved {
             self.pending = None;
             self.saving = None;
             return;
@@ -620,7 +637,7 @@ impl Workspace {
     /// it fails, it is still to say.
     fn save_ui_state(&mut self) {
         let Some(state) = self.pending.take() else { return };
-        if let Err(error) = self.ui_state.save(state) {
+        if let Err(error) = self.ui_state.save(&state) {
             tracing::warn!("cannot write {}: {error}", self.ui_state.path().display());
             self.pending = Some(state);
         }
@@ -726,11 +743,11 @@ impl Render for Workspace {
                     Content::Failed(_) | Content::Starting => {}
                 }
             }))
-            .on_action(cx.listener(|workspace, _: &NextTab, _, cx| {
-                workspace.with_shell(cx, |shell, cx| shell.step(true, cx));
+            .on_action(cx.listener(|workspace, _: &NextTab, window, cx| {
+                workspace.with_shell(cx, |shell, cx| shell.step(true, window, cx));
             }))
-            .on_action(cx.listener(|workspace, _: &PreviousTab, _, cx| {
-                workspace.with_shell(cx, |shell, cx| shell.step(false, cx));
+            .on_action(cx.listener(|workspace, _: &PreviousTab, window, cx| {
+                workspace.with_shell(cx, |shell, cx| shell.step(false, window, cx));
             }))
             .on_action(cx.listener(|workspace, _: &CloseTab, window, cx| {
                 workspace.with_shell(cx, |shell, cx| shell.close_active(window, cx));

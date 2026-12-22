@@ -62,7 +62,9 @@ engine.agent_events() ──▶ what each agent says it is doing (running, needs
   list beside it; the tabs are the same in every place, and anything opened is one (opening an
   item again brings its tab forward). The list's width (`SidePanelWidth`) is saved in
   [`ui.toml`](../configuration.md#uitoml) once a resize stops; what is chosen shows in the open tab's
-  margin.
+  margin. The open tabs are saved there too: the shell tells the workspace when they change
+  (`TabsChanged`), and the next frame starts with them. A tab not selected yet holds no entity and
+  reads nothing: its name comes from the lists the bridge keeps.
 
 - **The status bar** follows `engine.status()`: reading or when last read, the first problem and
   how many others, offline sources, each connection's quota, and "Read now".

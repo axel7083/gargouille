@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use gargouille_model::{Item, ItemKey, Timestamp};
-use gargouille_source::Lookup;
+use gargouille_source::{ConnectionConfig, Lookup};
 
 use crate::{Result, Shared, connection_host};
 
@@ -270,16 +270,20 @@ enum Reader {
     None,
 }
 
-/// The first connection of `key`'s kind and host that may be asked now.
-fn connection_of(shared: &Shared, key: &ItemKey) -> Reader {
-    let status = shared.status.borrow();
-    let mut configured = shared
+/// The connections configured for `key`'s kind and host, whether they can be asked now or not.
+pub(crate) fn connections_of<'a>(shared: &'a Shared, key: &'a ItemKey) -> impl Iterator<Item = &'a ConnectionConfig> {
+    shared
         .sources
         .connections
         .iter()
         .filter(|connection| connection.kind == key.kind())
         .filter(|connection| connection_host(&connection.url).as_deref() == Some(key.host()))
-        .peekable();
+}
+
+/// The first connection of `key`'s kind and host that may be asked now.
+fn connection_of(shared: &Shared, key: &ItemKey) -> Reader {
+    let status = shared.status.borrow();
+    let mut configured = connections_of(shared, key).peekable();
     if configured.peek().is_none() {
         return Reader::None;
     }
@@ -297,12 +301,7 @@ fn connection_of(shared: &Shared, key: &ItemKey) -> Reader {
 /// The first connection of `key`'s kind and host that may be asked `asking` now (people to
 /// mention on it, say); when none may, what asking the first would fail with.
 pub(crate) fn asked_about(shared: &Shared, key: &ItemKey, asking: Asking) -> Result<String> {
-    let configured: Vec<String> = shared
-        .sources
-        .connections
-        .iter()
-        .filter(|connection| connection.kind == key.kind())
-        .filter(|connection| connection_host(&connection.url).as_deref() == Some(key.host()))
+    let configured: Vec<String> = connections_of(shared, key)
         .map(|connection| connection.id.clone())
         .collect();
     let Some(first) = configured.first() else {

@@ -1,18 +1,20 @@
 //! `ui.toml`, in the state directory: how the user left the window (the side panels' width, the
-//! side panel collapsed, the notice that briefs are off dismissed), read at start and written
-//! when it changes. It is the app's, not the user's to edit; like every file of Gargouille's, it
+//! side panel collapsed, the notice that briefs are off dismissed, the tabs open), read at start and
+//! written when it changes. It is the app's, not the user's to edit; like every file of Gargouille's, it
 //! has a required `version` (docs/configuration.md).
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::open_tabs::{self, OpenTabs};
+
 /// The version of `ui.toml` this build reads and writes. Additive changes keep it; a breaking
 /// change bumps it.
 pub const UI_STATE_VERSION: u32 = 1;
 
 /// How the user left the window.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct UiState {
     /// The width of the side panels, in rems (the base font size's): `None` until resized.
     pub side_panel_width: Option<f32>,
@@ -21,6 +23,8 @@ pub struct UiState {
     /// The notice that briefs are off (no model chosen) was dismissed: neither the inbox's hint
     /// nor the card in an item's page shows it again.
     pub briefs_off_dismissed: bool,
+    /// The tabs open.
+    pub open: OpenTabs,
 }
 
 /// Whether the notice that briefs are off was dismissed ([`UiState::briefs_off_dismissed`]): the
@@ -64,6 +68,9 @@ struct File {
     side_panel_collapsed: bool,
     #[serde(default)]
     briefs_off_dismissed: bool,
+    /// Each read on its own: one a newer version added leaves the others.
+    #[serde(default)]
+    tabs: Vec<toml::Value>,
     /// Anything else: a newer version's additions, or a typo.
     #[serde(flatten)]
     other: toml::Table,
@@ -79,6 +86,8 @@ struct Written {
     side_panel_collapsed: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     briefs_off_dismissed: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tabs: Vec<open_tabs::Written>,
 }
 
 /// Why `ui.toml` was not read.
@@ -114,17 +123,20 @@ impl UiState {
             }
             Some(_) => {}
         }
-        let warnings = file
+        let mut warnings: Vec<String> = file
             .other
             .keys()
             .map(|key| format!("ui.toml: `{key}` is unknown to this version, left out"))
             .collect();
+        let (open, left_out) = OpenTabs::read(file.tabs);
+        warnings.extend(left_out);
         let side_panel_width = file.side_panel_width.filter(|width| width.is_finite() && *width > 0.0);
         Ok((
             Self {
                 side_panel_width,
                 side_panel_collapsed: file.side_panel_collapsed,
                 briefs_off_dismissed: file.briefs_off_dismissed,
+                open,
             },
             warnings,
         ))
@@ -138,6 +150,7 @@ impl UiState {
             side_panel_width: self.side_panel_width,
             side_panel_collapsed: self.side_panel_collapsed,
             briefs_off_dismissed: self.briefs_off_dismissed,
+            tabs: self.open.written(),
         };
         toml::to_string(&written).unwrap_or_else(|error| unreachable!("a plain table serializes: {error}"))
     }
@@ -191,8 +204,8 @@ impl UiStateFile {
 
     /// What the file says.
     #[must_use]
-    pub fn state(&self) -> UiState {
-        self.saved
+    pub fn state(&self) -> &UiState {
+        &self.saved
     }
 
     /// Writes `state` when it differs from what is on disk and this build may write the file; it
@@ -201,12 +214,12 @@ impl UiStateFile {
     /// # Errors
     ///
     /// When the file cannot be written; what is on disk is unchanged.
-    pub fn save(&mut self, state: UiState) -> std::io::Result<()> {
-        if !self.writable || state == self.saved {
+    pub fn save(&mut self, state: &UiState) -> std::io::Result<()> {
+        if !self.writable || *state == self.saved {
             return Ok(());
         }
         write(&self.path, &state.to_toml())?;
-        self.saved = state;
+        self.saved.clone_from(state);
         Ok(())
     }
 
@@ -285,5 +298,68 @@ mod tests {
         assert_eq!(written, "version = 1\nbriefs_off_dismissed = true\n");
         assert_eq!(UiState::parse(&written).unwrap().0, state);
         assert!(!UiState::default().briefs_off_dismissed, "shown is the default");
+    }
+
+    #[test]
+    fn the_open_tabs_are_written_in_order_with_the_one_in_front() {
+        use gargouille_engine::ViewId;
+        use gargouille_model::agent::SessionKey;
+
+        use crate::open_tabs::Opened;
+        use crate::settings::{Section, SettingsPage};
+
+        let item: gargouille_model::ItemKey = "github:github.com/acme/widget!12".parse().unwrap();
+        let state = UiState {
+            side_panel_width: Some(25.0),
+            open: OpenTabs {
+                tabs: vec![
+                    Opened::Item(item.clone()),
+                    Opened::Session(SessionKey(7)),
+                    Opened::Review(item),
+                    Opened::View(ViewId::ReviewRequests),
+                    Opened::View(ViewId::Authored),
+                    Opened::View(ViewId::Assigned),
+                    Opened::View(ViewId::List("mine".into())),
+                    Opened::View(ViewId::Board("roadmap".into())),
+                    Opened::View(ViewId::Saved(3)),
+                    Opened::Settings(SettingsPage::Section(Section::Agents)),
+                    Opened::Settings(SettingsPage::Connection("work".into())),
+                    Opened::Settings(SettingsPage::Agent("fake".into())),
+                ],
+                active: Some(1),
+            },
+            ..UiState::default()
+        };
+        let written = state.to_toml();
+        assert!(
+            written.contains("[[tabs]]\nkind = \"session\"\nsession = 7\nactive = true\n"),
+            "{written}"
+        );
+        assert_eq!(UiState::parse(&written).unwrap(), (state, Vec::new()), "{written}");
+    }
+
+    #[test]
+    fn a_tab_not_understood_is_left_out_and_the_others_stay() {
+        use gargouille_model::agent::SessionKey;
+
+        use crate::open_tabs::Opened;
+
+        let (state, warnings) = UiState::parse(
+            "version = 1\n\
+             [[tabs]]\nkind = \"terminal\"\nterminal = 1\n\
+             [[tabs]]\nkind = \"settings\"\nsection = \"nowhere\"\n\
+             [[tabs]]\nkind = \"session\"\nsession = 1\n\
+             [[tabs]]\nkind = \"session\"\nsession = 1\n\
+             [[tabs]]\nkind = \"session\"\nsession = 2\nactive = true\n",
+        )
+        .unwrap();
+        assert_eq!(
+            state.open,
+            OpenTabs {
+                tabs: vec![Opened::Session(SessionKey(1)), Opened::Session(SessionKey(2))],
+                active: Some(1),
+            }
+        );
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
     }
 }

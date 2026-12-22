@@ -24827,3 +24827,329 @@ fn nothing_typed_the_palette_lists_the_items_opened_lately_first_and_keeps_them_
         palette_rows(window, "recent") == ["acme/widget#1, Change 1", "acme/widget#2, Change 2"]
     });
 }
+
+// ----- the open tabs come back (#1023) -----
+
+use gargouille::settings::{Section as SettingsSection, SettingsPage};
+use gargouille_engine::ViewId;
+
+/// Closes `window`, and opens one on `setup`: with the same one, the engine kept running; with
+/// another on the same files, Gargouille started again, its engine and all.
+fn start_again(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    workspace: gpui_kit::Entity<Workspace>,
+    setup: Arc<Setup>,
+) -> (AnyWindowHandle, gpui_kit::Entity<Workspace>) {
+    drop(workspace);
+    cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
+    open_workspace(cx, setup)
+}
+
+fn with_shell(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    workspace: &gpui_kit::Entity<Workspace>,
+    act: impl FnOnce(&mut gargouille::shell::Shell, &mut Window, &mut gpui_kit::Context<gargouille::shell::Shell>),
+) {
+    let shell = cx.update(|cx| workspace.read(cx).shell().expect("the engine started").clone());
+    cx.update_window(window, |_, window, cx| {
+        shell.update(cx, |shell, cx| act(shell, window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// What the tabs say, in order, the active one marked with a `*`.
+fn tabs_said(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    tabs(cx, window)
+        .into_iter()
+        .map(|(name, active)| if active { format!("*{name}") } else { name })
+        .collect()
+}
+
+#[gpui_kit::test]
+fn the_tabs_open_come_back_after_a_restart(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), views_fake());
+    *fake.changes.lock().unwrap() = Some(review_changes());
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES_WITH_BOARD));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    let session = start_in_folder(cx, window, &workspace, &dir.0);
+    futures::executor::block_on(engine(cx, &workspace).rename_session(session, Some("Cache the reader".into())))
+        .unwrap();
+    with_shell(cx, window, &workspace, |shell, window, cx| {
+        shell.open_item_tab(key(1), window, cx);
+        shell.open_view(ViewId::Board("roadmap".into()), window, cx);
+        shell.open_review(key(2), window, cx);
+        shell.open_page(SettingsPage::Section(SettingsSection::Agents), window, cx);
+        shell.open_item_tab(key(4), window, cx);
+        // In front, with a tab opened after it.
+        shell.open_item_tab(key(1), window, cx);
+    });
+    let open = [
+        "Cache the reader",
+        "*acme/widget#1",
+        "Roadmap",
+        "Review · acme/widget#2",
+        "Agents",
+        "acme/widget#4",
+    ];
+    wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
+    assert_eq!(tabs_said(cx, window), open);
+
+    let (window, workspace) = start_again(cx, window, workspace, setup(&dir, &fake, SOURCES_WITH_BOARD));
+    wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
+    let named = |window: &Window| {
+        let tabs = window.find_all_by_role(Role::Tab);
+        tabs.first().and_then(|tab| tab.label().map(str::to_owned)).as_deref() == Some("Cache the reader")
+    };
+    wait_until(cx, window, |window, _| named(window));
+    assert_eq!(tabs_said(cx, window), open);
+
+    // Each shows its page once selected, in its place.
+    for (at, page) in [
+        (0, gpui_kit::ElementId::from("session-panel")),
+        (2, view_card(10)),
+        (5, "item-done".into()),
+    ] {
+        with_shell(cx, window, &workspace, |shell, window, cx| {
+            shell.activate(at, window, cx);
+        });
+        wait_until(cx, window, |window, _| window.try_find(page.clone()).is_some());
+    }
+    with_shell(cx, window, &workspace, |shell, window, cx| {
+        shell.activate(3, window, cx);
+    });
+    cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        assert!(shell.review(&key(2)).is_some());
+    });
+    with_shell(cx, window, &workspace, |shell, window, cx| {
+        shell.activate(4, window, cx);
+    });
+    cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        assert_eq!(
+            shell.active_settings_page(),
+            Some(&SettingsPage::Section(SettingsSection::Agents))
+        );
+    });
+    let mut last = open.map(|name| name.trim_start_matches('*').to_owned()).to_vec();
+    last[4].insert(0, '*');
+    assert_eq!(tabs_said(cx, window), last, "none opened twice, none moved");
+}
+
+#[gpui_kit::test]
+fn a_tab_that_came_back_reads_nothing_until_it_is_selected(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::Mention), entry(3, Reason::Mention)];
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(3)).is_some());
+    let session = start_in_folder(cx, window, &workspace, &dir.0);
+    with_shell(cx, window, &workspace, |shell, window, cx| {
+        shell.open_item_tab(key(1), window, cx);
+        shell.open_item_tab(key(3), window, cx);
+    });
+    wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
+
+    let (window, workspace) = start_again(cx, window, workspace, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        shell.sessions().read(cx).list().read(cx).loaded()
+    });
+    let shell = cx.update(|cx| workspace.read(cx).shell().unwrap().clone());
+    cx.update(|cx| {
+        let shell = shell.read(cx);
+        let bridge = shell.bridge().read(cx);
+        assert!(bridge.item_model(&key(3)).is_some(), "the one in front is read");
+        assert!(bridge.item_model(&key(1)).is_none(), "the other waits");
+        assert!(shell.session_panel(session).is_none(), "so does the session");
+    });
+
+    // Its conversation shows, its agent not started: the user resumes it.
+    with_shell(cx, window, &workspace, |shell, window, cx| {
+        shell.activate(0, window, cx);
+    });
+    wait_until(cx, window, |window, _| window.try_find("session-resume").is_some());
+    assert_eq!(state_label(cx, window), "Detached");
+}
+
+#[gpui_kit::test]
+fn a_tab_whose_session_view_or_connection_is_gone_does_not_come_back(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::Mention)];
+    std::fs::create_dir_all(dir.0.join("state")).unwrap();
+    let kept = format!("[[tabs]]\nkind = \"item\"\nitem = \"{}\"\n", key(1));
+    std::fs::write(
+        ui_state_file(&dir),
+        format!(
+            "version = 1\n\
+             [[tabs]]\nkind = \"session\"\nsession = 41\nactive = true\n\
+             [[tabs]]\nkind = \"view\"\nview = 9\n\
+             [[tabs]]\nkind = \"board\"\nfeed = \"gone\"\n\
+             [[tabs]]\nkind = \"item\"\nitem = \"fake:gone.example.com/acme/widget!2\"\n\
+             [[tabs]]\nkind = \"connection\"\nconnection = \"gone\"\n\
+             {kept}"
+        ),
+    )
+    .unwrap();
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| {
+        window.find_all_by_role(Role::Tab).len() == 1 && window.try_find("item-done").is_some()
+    });
+    assert_eq!(tabs_said(cx, window), ["*acme/widget#1"]);
+    let_it_save(cx);
+    assert_eq!(
+        std::fs::read_to_string(ui_state_file(&dir)).unwrap(),
+        format!("version = 1\n\n{kept}active = true\n"),
+        "nor are they kept"
+    );
+}
+
+#[gpui_kit::test]
+fn a_draft_is_not_kept_and_leaves_the_front_to_its_neighbour(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::Mention)];
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    open_draft(cx, window, &workspace);
+    assert_eq!(tabs_said(cx, window).len(), 2);
+
+    let (window, _workspace) = start_again(cx, window, workspace, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
+    assert_eq!(tabs_said(cx, window), ["*acme/widget#1"]);
+}
+
+/// The settings changed: the engine starts again, and every tab is still there, the page of the
+/// settings the same.
+#[gpui_kit::test]
+fn the_tabs_open_stay_when_the_engine_starts_again(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::Mention), entry(3, Reason::Mention)];
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(3)).is_some());
+    with_shell(cx, window, &workspace, |shell, window, cx| {
+        shell.open_item_tab(key(1), window, cx);
+        shell.open_page(SettingsPage::Section(SettingsSection::Connections), window, cx);
+        shell.open_item_tab(key(3), window, cx);
+        shell.activate(1, window, cx);
+    });
+    let open = ["acme/widget#1", "*Connections", "acme/widget#3"];
+    assert_eq!(tabs_said(cx, window), open);
+
+    let before = engine_of(cx, &workspace);
+    cx.update(|cx| workspace.update(cx, Workspace::restart));
+    wait_until(cx, window, |_, cx| {
+        workspace
+            .read(cx)
+            .engine()
+            .is_some_and(|engine| Some(Arc::as_ptr(engine) as usize) != before)
+    });
+    assert_eq!(tabs_said(cx, window), open);
+    cx.simulate_keystrokes(window, "ctrl-tab");
+    wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
+    assert_eq!(
+        tabs_said(cx, window),
+        ["acme/widget#1", "Connections", "*acme/widget#3"]
+    );
+}
+
+/// A sub-agent's session is not in the sessions' list: its tab comes back all the same, named.
+#[gpui_kit::test]
+fn a_sub_agents_tab_comes_back(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let parent = start_in_folder(cx, window, &workspace, &dir.0);
+    send(cx, window, &workspace, parent, "subagents");
+    let child = subagents_of(cx, window, &workspace, parent, 1)[0].key;
+    with_shell(cx, window, &workspace, |shell, window, cx| {
+        shell.open_session(child, window, cx);
+    });
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let panel = shell.session_panel(child).unwrap().read(cx);
+        panel.model().read(cx).loaded()
+    });
+    let open = tabs_said(cx, window);
+    assert_eq!(open.len(), 2);
+
+    let (window, workspace) = start_again(cx, window, workspace, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        shell.active_session() == Some(child)
+    });
+    assert_eq!(tabs_said(cx, window), open);
+}
+
+/// The window closed, Gargouille still running (to the tray): the window opened again has its
+/// tabs, a session's saying what its agent does before it is looked at.
+#[gpui_kit::test]
+fn the_tabs_open_come_back_with_the_window_and_say_what_the_agents_do(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::Mention)];
+    write_agents(&dir, &[]);
+    let setup = setup(&dir, &fake, SOURCES);
+    let (window, workspace) = open_workspace(cx, Arc::clone(&setup));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    let session = start_in_folder(cx, window, &workspace, &dir.0);
+    send(cx, window, &workspace, session, "wait");
+    let working = child("session-composer", "stop");
+    wait_until(cx, window, |window, _| window.try_find(working.clone()).is_some());
+    with_shell(cx, window, &workspace, |shell, window, cx| {
+        shell.open_item_tab(key(1), window, cx);
+    });
+    let open = tabs_said(cx, window);
+
+    let (window, workspace) = start_again(cx, window, workspace, setup);
+    wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
+    assert_eq!(tabs_said(cx, window), open);
+    cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        assert!(shell.session_panel(session).is_none(), "not looked at yet");
+    });
+    let dot = gpui_kit::ElementId::from("tabs-status-0");
+    wait_until(cx, window, |window, _| window.try_find(dot.clone()).is_some());
+}
+
+/// The engine cannot start again on what the settings say now: the tabs wait for one that does,
+/// but the settings' page closed meanwhile.
+#[gpui_kit::test]
+fn the_tabs_open_are_kept_through_an_engine_that_cannot_start(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::Mention)];
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    with_shell(cx, window, &workspace, |shell, window, cx| {
+        shell.open_page(SettingsPage::Section(SettingsSection::Agents), window, cx);
+        shell.open_item_tab(key(1), window, cx);
+        shell.open_page(SettingsPage::Section(SettingsSection::Connections), window, cx);
+    });
+
+    let sources = dir.0.join("sources.toml");
+    std::fs::write(&sources, "[[connection]]\nid = \"x\"\n").unwrap();
+    cx.update(|cx| workspace.update(cx, Workspace::restart));
+    wait_until(cx, window, |_, cx| workspace.read(cx).stopped().is_some());
+    assert_eq!(tabs_said(cx, window), ["Agents", "*Connections"], "the settings' only");
+    let stopped = cx.update(|cx| workspace.read(cx).stopped().unwrap().clone());
+    cx.update_window(window, |_, window, cx| {
+        stopped.update(cx, |stopped, cx| stopped.close(0, window, cx));
+    })
+    .unwrap();
+    drop(stopped);
+    let_it_save(cx);
+    let kept = std::fs::read_to_string(ui_state_file(&dir)).unwrap();
+    assert!(kept.contains("kind = \"item\""), "{kept}");
+
+    std::fs::write(&sources, SOURCES).unwrap();
+    cx.update(|cx| workspace.update(cx, Workspace::restart));
+    wait_until(cx, window, |_, cx| workspace.read(cx).shell().is_some());
+    assert_eq!(tabs_said(cx, window), ["acme/widget#1", "*Connections"]);
+}

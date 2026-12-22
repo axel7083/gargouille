@@ -29,8 +29,8 @@ use std::sync::Arc;
 
 use gargouille_engine::{AgentFailure, Engine, Error};
 use gargouille_model::agent::{
-    BackgroundWork, ConfiguredAgent, SessionKey, SessionState, SessionStatus, StopReason, SubagentProgress,
-    SubagentState, UnsavedWork,
+    BackgroundWork, ConfiguredAgent, SessionKey, SessionState, SessionStatus, SessionSummary, StopReason,
+    SubagentProgress, SubagentState, UnsavedWork,
 };
 use gargouille_model::{ItemKey, ItemState, ItemType, SourceIdentity, Timestamp};
 use gargouille_ui::{
@@ -145,6 +145,19 @@ pub fn tab_status(session: &SessionModel) -> Option<(AgentState, SharedString)> 
         conversation::waits(session.entries()),
         session.background().unwrap_or_default(),
         session.subagents().unwrap_or_default(),
+    )
+}
+
+/// What a tab says of the agent of a session not read, only listed (`row`, `summary`): as
+/// [`tab_status`] says, but for its sub-agents, which the list does not tell.
+#[must_use]
+pub fn listed_tab_status(row: &SessionRow, summary: &SessionSummary) -> Option<(AgentState, SharedString)> {
+    tab_said(
+        Some(row.status),
+        row.state.as_ref(),
+        false,
+        summary.background.as_deref().unwrap_or_default(),
+        &[],
     )
 }
 

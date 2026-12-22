@@ -10,11 +10,14 @@
 //! The list has one width for every place ([`SidePanelWidth`], stored in `ui.toml` by the
 //! workspace), and the tabs are the same whatever the place: anything opened is a tab, a settings
 //! page too. The settings' tabs outlive the engine: when it starts again after a change, or fails
-//! to ([`Stopped`]), they are carried over ([`SettingsCarry`]).
+//! to ([`Stopped`]), they are carried over ([`SettingsCarry`]). The other tabs come back too, as
+//! when Gargouille starts: the workspace keeps what is open ([`OpenTabs`], in `ui.toml`), and each
+//! tab waits until it is looked at (the `waiting` module).
 
 mod commands;
 mod stopped;
 mod tabs;
+mod waiting;
 
 use std::sync::Arc;
 
@@ -24,10 +27,10 @@ use std::rc::Rc;
 
 use gargouille_engine::{Display, GroupBy, ViewDefinition, ViewId, ViewInfo, ViewQuery};
 use gargouille_ui::{
-    AlertDialog, AlertVariant, AppFrame, Button, ButtonVariant, Collapsible, Composer, ComposerEvent, ComposerState,
-    ConversationStart, Document, DocumentHead, DropdownMenu, Empty, Hint, IconName, Item, ItemIcon, ItemMark, ItemSize,
-    Menu, MenuItem, Notification, PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark, Spinner, Tab, TabBar,
-    TabVariant, open_alert_dialog, push_notification,
+    AgentState, AlertDialog, AlertVariant, AppFrame, Button, ButtonVariant, Collapsible, Composer, ComposerEvent,
+    ComposerState, ConversationStart, Document, DocumentHead, DropdownMenu, Empty, Hint, IconName, Item, ItemIcon,
+    ItemMark, ItemSize, Menu, MenuItem, Notification, PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark,
+    Spinner, Tab, TabBar, TabVariant, open_alert_dialog, push_notification,
     tokens::{ControlSize, Space, Width},
 };
 use gpui_kit::prelude::*;
@@ -39,8 +42,10 @@ use gpui_kit::{
 pub(crate) use self::commands::{Command, Run, keys_of};
 pub use self::stopped::Stopped;
 use self::tabs::{CenterFocus, TabId, Tabs};
+use self::waiting::Waiting;
 use crate::inbox::{AddConnection, InboxView, OpenItem, StartWith};
 use crate::item::{ItemPanel, Placement};
+use crate::open_tabs::{OpenTabs, Opened};
 use crate::palette::Palette;
 use crate::review::{ReviewPage, SendToAgent};
 use crate::sessions::{
@@ -222,6 +227,8 @@ enum OpenTab {
     View(ViewTab),
     Review(ReviewTab),
     Settings(SettingsTab),
+    /// One of a frame before this one, not looked at yet.
+    Waiting(Waiting),
 }
 
 /// The session the active tab shows ([`Shell::active_conversation`]).
@@ -244,28 +251,18 @@ enum First {
     Review(SendToAgent),
 }
 
-/// What a tab shows, to find it again.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Opened {
-    Item(ItemKey),
-    Session(SessionKey),
-    Draft,
-    View(ViewId),
-    Review(ItemKey),
-    Settings(SettingsPage),
-}
-
 impl OpenTab {
-    /// What it shows.
-    fn opened(&self) -> Opened {
-        match self {
+    /// What it shows, to find it again; a draft is nothing yet.
+    fn opened(&self) -> Option<Opened> {
+        Some(match self {
             Self::Item(tab) => Opened::Item(tab.key.clone()),
             Self::Session(tab) => Opened::Session(tab.conversation.key),
-            Self::Draft(_) => Opened::Draft,
+            Self::Draft(_) => return None,
             Self::View(tab) => Opened::View(tab.id.clone()),
             Self::Review(tab) => Opened::Review(tab.key.clone()),
             Self::Settings(tab) => Opened::Settings(tab.page().clone()),
-        }
+            Self::Waiting(waiting) => waiting.opened.clone(),
+        })
     }
 
     /// The view it shows, if it shows one.
@@ -280,7 +277,7 @@ impl OpenTab {
     fn item(&self) -> Option<&ItemKey> {
         match self {
             Self::Item(tab) => Some(&tab.key),
-            Self::Session(_) | Self::Draft(_) | Self::View(_) | Self::Review(_) | Self::Settings(_) => None,
+            _ => None,
         }
     }
 
@@ -295,7 +292,7 @@ impl OpenTab {
                 .as_ref()
                 .map(|chosen| &chosen.key)
                 .or(tab.home.as_ref().map(|(key, _)| key)),
-            Self::Draft(_) | Self::View(_) | Self::Review(_) | Self::Settings(_) => None,
+            Self::Draft(_) | Self::View(_) | Self::Review(_) | Self::Settings(_) | Self::Waiting(_) => None,
         }
     }
 
@@ -304,7 +301,7 @@ impl OpenTab {
         match self {
             Self::Item(tab) => tab.conversation.as_ref(),
             Self::Session(tab) => Some(&tab.conversation),
-            Self::Draft(_) | Self::View(_) | Self::Review(_) | Self::Settings(_) => None,
+            Self::Draft(_) | Self::View(_) | Self::Review(_) | Self::Settings(_) | Self::Waiting(_) => None,
         }
     }
 
@@ -318,7 +315,7 @@ impl OpenTab {
         match self {
             Self::Item(tab) => Some(&mut tab.page),
             Self::Session(tab) => Some(&mut tab.page),
-            Self::Draft(_) | Self::View(_) | Self::Review(_) | Self::Settings(_) => None,
+            Self::Draft(_) | Self::View(_) | Self::Review(_) | Self::Settings(_) | Self::Waiting(_) => None,
         }
     }
 
@@ -326,6 +323,10 @@ impl OpenTab {
     fn settings(&self) -> Option<&SettingsPage> {
         match self {
             Self::Settings(tab) => Some(tab.page()),
+            Self::Waiting(waiting) => match &waiting.opened {
+                Opened::Settings(page) => Some(page),
+                _ => None,
+            },
             Self::Item(_) | Self::Session(_) | Self::Draft(_) | Self::View(_) | Self::Review(_) => None,
         }
     }
@@ -341,7 +342,13 @@ pub struct SettingsCarry {
     pub tabs: Vec<SettingsTab>,
     /// Which of them was the active tab, if one was.
     pub active: Option<usize>,
+    /// The settings' tabs brought to a frame that could not start, then closed there.
+    pub closed: Vec<SettingsPage>,
 }
+
+/// The tabs changed: one opened, closed, or came to the front ([`Shell::open_tabs`]).
+#[derive(Debug, Clone, Copy)]
+pub struct TabsChanged;
 
 /// The frame of a running engine: the places, their lists, the tabs.
 pub struct Shell {
@@ -367,6 +374,8 @@ pub struct Shell {
     _subscriptions: Vec<Subscription>,
 }
 
+impl gpui_kit::EventEmitter<TabsChanged> for Shell {}
+
 impl std::fmt::Debug for Shell {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Shell")
@@ -377,12 +386,13 @@ impl std::fmt::Debug for Shell {
 }
 
 impl Shell {
-    /// The frame on `bridge`'s engine, with `settings` and the settings' tabs `carry` brings
-    /// (on the inbox, nothing open, when it brings none).
+    /// The frame on `bridge`'s engine, with `settings`, the tabs of the frame before it (`open`),
+    /// the settings' ones as `carry` brings them; on the inbox, unless it says otherwise.
     pub fn new(
         setup: Arc<Setup>,
         bridge: Entity<Bridge>,
         settings: Entity<Settings>,
+        open: OpenTabs,
         carry: SettingsCarry,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -398,6 +408,7 @@ impl Shell {
             let (setup, settings) = (Arc::clone(&setup), settings.clone());
             cx.new(|cx| Palette::new(shell, engine, setup, settings, window, cx))
         };
+        let listed = bridge.read(cx).sessions().clone();
         let subscriptions = vec![
             cx.subscribe_in(&inbox, window, |shell, _, OpenItem(key), window, cx| {
                 shell.open_item(key.clone(), window, cx);
@@ -432,39 +443,73 @@ impl Shell {
             }),
             cx.observe_in(&views, window, |shell, _, window, cx| {
                 shell.follow_views(window, cx);
+                shell.settle_waiting(window, cx);
                 cx.notify();
             }),
+            // The sessions read: the tabs waiting for them are named, or go with one deleted.
+            cx.observe_in(&listed, window, |shell, _, window, cx| {
+                shell.settle_waiting(window, cx);
+            }),
         ];
-        let mut tabs = Tabs::default();
-        let active = carry.active;
         // The pages carried over show what this engine says: who each connection signs in as,
         // what the agents say of themselves.
+        let showing = carry.showing;
         settings.update(cx, |settings, cx| {
             for tab in &carry.tabs {
                 settings.shown(tab.page(), cx);
             }
         });
-        for tab in carry.tabs {
-            tabs.push(OpenTab::Settings(tab));
-        }
-        if let Some(active) = active {
-            tabs.activate(active);
-        }
-        Self {
+        let mut frame = Self {
             setup,
             bridge,
             settings,
-            place: if carry.showing { Place::Settings } else { Place::Inbox },
+            place: if showing { Place::Settings } else { Place::Inbox },
             inbox,
             sessions,
             views,
             status,
-            tabs,
+            tabs: tabs_of(open, carry),
             pending_view: None,
             list_wanted: false,
             palette,
             focus: CenterFocus::new(cx),
             _subscriptions: subscriptions,
+        };
+        // What the lists already say (the window opened again on a running engine).
+        frame.settle_waiting(window, cx);
+        frame.follow_active(cx);
+        frame
+    }
+
+    /// What is open, for the next frame: its tabs in order, but the drafts, and the one in
+    /// front; a draft in front leaves the place to its neighbour, as closing it does.
+    #[must_use]
+    pub fn open_tabs(&self) -> OpenTabs {
+        let kept: Vec<Option<Opened>> = self.tabs.iter().map(OpenTab::opened).collect();
+        let active = self.tabs.active_index().and_then(|active| {
+            let before = kept.iter().take(active).flatten().count();
+            let last = kept.iter().flatten().count().checked_sub(1)?;
+            Some(before.min(last))
+        });
+        OpenTabs {
+            tabs: kept.into_iter().flatten().collect(),
+            active,
+        }
+    }
+
+    /// Puts `tab` in front: in the place of the one waiting to show the same, else after the
+    /// others.
+    fn put(&mut self, tab: OpenTab) {
+        let opened = tab.opened();
+        let waiting = self
+            .tabs
+            .find(|open| matches!(open, OpenTab::Waiting(waiting) if Some(&waiting.opened) == opened.as_ref()));
+        match waiting.and_then(|index| Some((index, self.tabs.id(index)?))) {
+            Some((index, id)) => {
+                self.tabs.replace(id, tab);
+                self.tabs.activate(index);
+            }
+            None => self.tabs.push(tab),
         }
     }
 
@@ -501,12 +546,12 @@ impl Shell {
     /// Opens settings page `page` in a tab, or brings its tab forward when it is open.
     pub fn open_page(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.tabs.find(|tab| tab.settings() == Some(&page)) {
-            self.activate(index, cx);
+            self.activate(index, window, cx);
             return;
         }
         let open = self.opener(cx);
         let tab = SettingsTab::new(&self.settings, page, open, window, cx);
-        self.tabs.push(OpenTab::Settings(tab));
+        self.put(OpenTab::Settings(tab));
         self.follow_active(cx);
     }
 
@@ -572,9 +617,14 @@ impl Shell {
     /// Opens view `id` in a tab, or brings its tab forward when it is open.
     pub fn open_view(&mut self, id: ViewId, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.tabs.find(|tab| tab.view() == Some(&id)) {
-            self.activate(index, cx);
+            self.activate(index, window, cx);
             return;
         }
+        self.load_view(id, window, cx);
+    }
+
+    /// Makes the page of view `id`, in its tab, once the views are read.
+    fn load_view(&mut self, id: ViewId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(info) = self.bridge.read(cx).views().read(cx).get(&id).cloned() else {
             return;
         };
@@ -593,7 +643,7 @@ impl Shell {
         let starts = cx.subscribe_in(&page, window, |shell, _, StartWith(items), window, cx| {
             shell.open_draft(items.clone(), window, cx);
         });
-        self.tabs.push(OpenTab::View(ViewTab {
+        self.put(OpenTab::View(ViewTab {
             id,
             page,
             _page: [observe, starts],
@@ -768,7 +818,9 @@ impl Shell {
                 None => tab.start.composer.clone(),
             },
             OpenTab::Session(tab) => tab.conversation.panel.read(cx).composer().clone(),
-            OpenTab::Draft(_) | OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_) => return None,
+            OpenTab::Draft(_) | OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_) | OpenTab::Waiting(_) => {
+                return None;
+            }
         };
         Some(composer.read(cx).input().read(cx).focus_handle(cx))
     }
@@ -820,7 +872,9 @@ impl Shell {
                 (Self::item_first(&tab.key, &tab.model, cx), conversation)
             }
             OpenTab::Session(tab) => (Self::session_first(tab), &tab.conversation),
-            OpenTab::Draft(_) | OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_) => return None,
+            OpenTab::Draft(_) | OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_) | OpenTab::Waiting(_) => {
+                return None;
+            }
         };
         Some(ActiveConversation {
             key: conversation.key,
@@ -944,9 +998,14 @@ impl Shell {
             .tabs
             .find(|tab| matches!(tab, OpenTab::Review(tab) if tab.key == key))
         {
-            self.activate(index, cx);
+            self.activate(index, window, cx);
             return;
         }
+        self.load_review(key, window, cx);
+    }
+
+    /// Makes the review of `key`, in its tab.
+    fn load_review(&mut self, key: ItemKey, window: &mut Window, cx: &mut Context<Self>) {
         let bridge = self.bridge.clone();
         let shown = key.clone();
         // The verdicts its source offers, as the item's actions say.
@@ -961,7 +1020,7 @@ impl Shell {
         let sends = cx.subscribe_in(&page, window, |shell, _, review: &SendToAgent, window, cx| {
             shell.send_to_agent(review.clone(), window, cx);
         });
-        self.tabs.push(OpenTab::Review(ReviewTab {
+        self.put(OpenTab::Review(ReviewTab {
             key,
             page,
             _page: observe,
@@ -1036,21 +1095,29 @@ impl Shell {
     pub fn open_item_tab(&mut self, key: ItemKey, window: &mut Window, cx: &mut Context<Self>) {
         self.opened_lately(&key, cx);
         if let Some(index) = self.tabs.find(|tab| tab.item() == Some(&key)) {
-            self.activate(index, cx);
+            self.activate(index, window, cx);
             // The item itself shows again, not a linked one chosen in its margin.
             self.choose(&key, window, cx);
             return;
         }
+        self.load_item(key, window, cx);
+    }
+
+    /// The kind and state of `key`, as the inbox says, when it lists it.
+    fn listed(&self, key: &ItemKey, cx: &App) -> Option<(ItemType, ItemState)> {
+        let inbox = self.inbox.read(cx).live_query().read(cx);
+        inbox
+            .rows()
+            .iter()
+            .find(|row| row.key == *key)
+            .map(|row| (row.item_type, row.state))
+    }
+
+    /// Reads item `key` and makes its page, in its tab.
+    fn load_item(&mut self, key: ItemKey, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.bridge.update(cx, |bridge, cx| bridge.open(key.clone(), cx));
         let panel = self.item_panel(model.clone(), Placement::Own, window, cx);
-        let known = {
-            let inbox = self.inbox.read(cx).live_query().read(cx);
-            inbox
-                .rows()
-                .iter()
-                .find(|row| row.key == key)
-                .map(|row| (row.item_type, row.state))
-        };
+        let known = self.listed(&key, cx);
         let placeholder = self.start_placeholder(&key, None, cx);
         let composer = cx.new(|cx| ComposerState::new(placeholder, window, cx));
         let send = {
@@ -1118,7 +1185,7 @@ impl Shell {
             })
         };
         let shown = key.clone();
-        self.tabs.push(OpenTab::Item(Box::new(ItemTab {
+        self.put(OpenTab::Item(Box::new(ItemTab {
             key,
             model,
             panel,
@@ -1321,7 +1388,7 @@ impl Shell {
                 .find(|tab| matches!(tab, OpenTab::Draft(draft) if draft.panel.read(cx).untouched(cx)))
         });
         if let Some(index) = untouched.flatten() {
-            self.activate(index, cx);
+            self.activate(index, window, cx);
             self.focus_draft(window, cx);
             return;
         }
@@ -1590,7 +1657,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Some(index) = self.tabs.find(|tab| tab.session() == Some(key)) {
-            self.activate(index, cx);
+            self.activate(index, window, cx);
             return;
         }
         let about = started.as_ref().and_then(|started| started.about.clone());
@@ -1603,13 +1670,26 @@ impl Shell {
             if let Some(tab) = self.item_tab(item) {
                 tab.show(conversation, cx);
             }
-            self.activate(index, cx);
+            self.activate(index, window, cx);
             return;
         }
         if started.is_some() {
             self.show(Place::Agents, cx);
         }
-        let conversation = self.conversation(key, started, window, cx);
+        self.load_session(key, started, window, cx);
+    }
+
+    /// Reads session `key` (`known` before it is read: started just now, say) and makes its page,
+    /// in a tab of its own.
+    fn load_session(
+        &mut self,
+        key: SessionKey,
+        known: Option<StartedSession>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let about = known.as_ref().and_then(|known| known.about.clone());
+        let conversation = self.conversation(key, known, window, cx);
         let about = about.or_else(|| {
             let model = conversation.model.read(cx);
             match model.summary()?.about.as_ref()? {
@@ -1620,7 +1700,7 @@ impl Shell {
             let model = self.bridge.update(cx, |bridge, cx| bridge.open(about.clone(), cx));
             (about, self.item_panel(model, Placement::Alone, window, cx))
         });
-        self.tabs.push(OpenTab::Session(Box::new(SessionTab {
+        self.put(OpenTab::Session(Box::new(SessionTab {
             conversation,
             home,
             page: Page::default(),
@@ -1642,10 +1722,16 @@ impl Shell {
             .map(|summary| summary.agent.clone())
             .or_else(|| list.summary(model.read(cx).key()).map(|summary| summary.agent.clone()))
             .unwrap_or_default();
+        self.agent_named(&id, cx)
+    }
+
+    /// The name of agent `id`, as configured; its id when it no longer is.
+    fn agent_named(&self, id: &str, cx: &App) -> SharedString {
+        let list = self.bridge.read(cx).sessions().read(cx);
         list.agents()
             .iter()
             .find(|agent| agent.id == id)
-            .map_or_else(|| id.clone().into(), |agent| agent.name.clone().into())
+            .map_or_else(|| id.to_owned().into(), |agent| agent.name.clone().into())
     }
 
     /// The active tab's agent replied while the user looks at it: it is read.
@@ -1666,7 +1752,10 @@ impl Shell {
         let own = match self.tabs.active() {
             Some(OpenTab::Item(tab)) => Some(tab.key.clone()),
             Some(OpenTab::Session(tab)) => tab.home.as_ref().map(|(home, _)| home.clone()),
-            Some(OpenTab::Draft(_) | OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_)) | None => return,
+            Some(
+                OpenTab::Draft(_) | OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_) | OpenTab::Waiting(_),
+            )
+            | None => return,
         };
         let shown = self
             .tabs
@@ -1738,7 +1827,10 @@ impl Shell {
         let (first, conversation) = match self.tabs.active() {
             Some(OpenTab::Item(tab)) => (Self::item_first(&tab.key, &tab.model, cx), tab.conversation.as_ref()),
             Some(OpenTab::Session(tab)) => (Self::session_first(tab), Some(&tab.conversation)),
-            Some(OpenTab::Draft(_) | OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_)) | None => {
+            Some(
+                OpenTab::Draft(_) | OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_) | OpenTab::Waiting(_),
+            )
+            | None => {
                 return false;
             }
         };
@@ -1746,10 +1838,11 @@ impl Shell {
         listed_in(&first, links, |listed| self.source(listed).is_some()).contains(key)
     }
 
-    /// Makes the tab at `index` the active one.
-    pub fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// Makes the tab at `index` the active one, its page made if it waited.
+    pub fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.activate(index) {
             self.follow_active(cx);
+            self.wake(window, cx);
         }
     }
 
@@ -1768,6 +1861,7 @@ impl Shell {
     ) {
         if self.focus.close(&mut self.tabs, window, cx, close) {
             self.follow_active(cx);
+            self.wake(window, cx);
         }
     }
 
@@ -1806,14 +1900,16 @@ impl Shell {
     }
 
     /// Activates the next tab (`forward`) or the previous one, round from the ends.
-    pub fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+    pub fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.step(forward);
         self.follow_active(cx);
+        self.wake(window, cx);
     }
 
     /// The list selects what the active tab shows: one item at most, a session's tab the item
-    /// chosen in its margin (never every item it links).
+    /// chosen in its margin (never every item it links). What is open is told, to be kept.
     fn follow_active(&mut self, cx: &mut Context<Self>) {
+        cx.emit(TabsChanged);
         let item = self.tabs.active().and_then(OpenTab::shown_item).cloned();
         let session = self.tabs.active().and_then(OpenTab::session);
         let view = self.tabs.active().and_then(OpenTab::view).cloned();
@@ -1853,7 +1949,11 @@ impl Shell {
             let (own, page) = match tab {
                 OpenTab::Item(tab) => (Some(&tab.panel), &tab.page),
                 OpenTab::Session(tab) => (tab.home.as_ref().map(|(_, panel)| panel), &tab.page),
-                OpenTab::Draft(_) | OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_) => continue,
+                OpenTab::Draft(_)
+                | OpenTab::View(_)
+                | OpenTab::Review(_)
+                | OpenTab::Settings(_)
+                | OpenTab::Waiting(_) => continue,
             };
             let margin = active == Some(index);
             let chosen = page.chosen.as_ref().map(|chosen| &chosen.panel);
@@ -1996,7 +2096,7 @@ impl Shell {
         let mut bar = TabBar::new("tabs", text("tabs.label"))
             .variant(TabVariant::Editor)
             .selected(self.tabs.active_index().unwrap_or_default())
-            .on_select(cx.listener(|shell, index: &usize, _, cx| shell.activate(*index, cx)));
+            .on_select(cx.listener(|shell, index: &usize, window, cx| shell.activate(*index, window, cx)));
         for (index, tab) in self.tabs.iter().enumerate() {
             // The tab itself, wherever it is when its button or menu is used.
             let Some(id) = self.tabs.id(index) else { continue };
@@ -2018,7 +2118,7 @@ impl Shell {
                             None => ItemIcon::new(item_type, state).into_any_element(),
                         })
                         .on_close(close, on_close);
-                    with_status(view, about, tab.conversation.as_ref(), cx)
+                    with_status(view, about, status_of(tab.conversation.as_ref(), cx))
                 }
                 OpenTab::Session(tab) => {
                     let engine = self.bridge.read(cx).engine();
@@ -2027,7 +2127,7 @@ impl Shell {
                     let about = tab.home.as_ref().map(|(key, _)| engine.reference(key).into());
                     let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
                     let view = Tab::new(name).icon(IconName::Bot).on_close(close, on_close);
-                    with_status(view, about, Some(&tab.conversation), cx)
+                    with_status(view, about, status_of(Some(&tab.conversation), cx))
                 }
                 OpenTab::Draft(_) => {
                     let name = text("session.draft.tab");
@@ -2037,14 +2137,9 @@ impl Shell {
                 OpenTab::View(tab) => {
                     let name = self.view_name(&tab.id, cx);
                     let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
-                    let icon = self
-                        .bridge
-                        .read(cx)
-                        .views()
-                        .read(cx)
-                        .get(&tab.id)
-                        .map_or(IconName::ListFilter, crate::views::icon);
-                    Tab::new(name).icon(icon).on_close(close, on_close)
+                    Tab::new(name)
+                        .icon(self.view_icon(&tab.id, cx))
+                        .on_close(close, on_close)
                 }
                 OpenTab::Review(tab) => {
                     let name = review_tab_name(self.bridge.read(cx).engine(), &tab.key);
@@ -2055,6 +2150,11 @@ impl Shell {
                     let settings = self.settings.read(cx);
                     let close = rust_i18n::t!("tabs.close", tab = tab.name(settings)).into_owned();
                     tab.tab(settings).on_close(close, on_close)
+                }
+                OpenTab::Waiting(waiting) => {
+                    let (name, tab) = self.waiting_tab(waiting, cx);
+                    let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
+                    tab.on_close(close, on_close)
                 }
             };
             bar = bar.tab(view.context_menu(tab_menu(cx.weak_entity(), id)));
@@ -2095,70 +2195,74 @@ impl Shell {
     fn render_open(&self, active: &OpenTab, cx: &mut Context<Self>) -> Document {
         let mut head = DocumentHead::new("head", self.render_tabs(cx));
         let engine = Arc::clone(self.bridge.read(cx).engine());
-        let document = match active {
-            OpenTab::Item(tab) => {
-                let key = &tab.key;
-                if let Some(source) = self.source(key) {
-                    // Tickets live on a host, not in a container.
-                    let place = if key.path().is_empty() { key.host() } else { key.path() };
-                    head = head.part(SourceMark::new("head-source", source), place.to_owned());
+        let document =
+            match active {
+                OpenTab::Item(tab) => {
+                    let key = &tab.key;
+                    if let Some(source) = self.source(key) {
+                        // Tickets live on a host, not in a container.
+                        let place = if key.path().is_empty() { key.host() } else { key.path() };
+                        head = head.part(SourceMark::new("head-source", source), place.to_owned());
+                    }
+                    let name: SharedString = engine.reference(key).into();
+                    let column = self.render_item_column(tab, cx);
+                    let first = Self::item_first(key, &tab.model, cx);
+                    let shown = Shown {
+                        name: name.clone(),
+                        first,
+                        own: Some((key, &tab.panel)),
+                        conversation: tab.conversation.as_ref(),
+                        page: &tab.page,
+                    };
+                    self.with_margin(Document::new("document", name).child(column), &shown, cx)
                 }
-                let name: SharedString = engine.reference(key).into();
-                let column = self.render_item_column(tab, cx);
-                let first = Self::item_first(key, &tab.model, cx);
-                let shown = Shown {
-                    name: name.clone(),
-                    first,
-                    own: Some((key, &tab.panel)),
-                    conversation: tab.conversation.as_ref(),
-                    page: &tab.page,
-                };
-                self.with_margin(Document::new("document", name).child(column), &shown, cx)
-            }
-            OpenTab::Session(tab) => {
-                let name = session_tab_name(&engine, &tab.conversation.model, cx);
-                let first = Self::session_first(tab);
-                let shown = Shown {
-                    name: tab
-                        .home
-                        .as_ref()
-                        .map_or_else(|| name.clone(), |(key, _)| engine.reference(key).into()),
-                    first,
-                    own: tab.home.as_ref().map(|(key, panel)| (key, panel)),
-                    conversation: Some(&tab.conversation),
-                    page: &tab.page,
-                };
-                let document = Document::new("document", name).child(tab.conversation.panel.clone());
-                self.with_margin(document, &shown, cx)
-            }
-            // Nothing to show beside it yet: its conversation starts in the column. Its head says
-            // what its session will be, as a session's does.
-            OpenTab::Draft(tab) => {
-                head = tab.panel.read(cx).head(head, cx);
-                Document::new("document", text("session.draft.tab")).child(tab.panel.clone())
-            }
-            OpenTab::View(tab) => {
-                head = self.view_head(head, tab, cx);
-                self.view_document(tab, cx)
-            }
-            // A review takes the width: its files at its left, its changes beside them.
-            OpenTab::Review(tab) => {
-                let key = &tab.key;
-                if let Some(source) = self.source(key) {
-                    head = head.part(SourceMark::new("head-source", source), key.path().to_owned());
+                OpenTab::Session(tab) => {
+                    let name = session_tab_name(&engine, &tab.conversation.model, cx);
+                    let first = Self::session_first(tab);
+                    let shown = Shown {
+                        name: tab
+                            .home
+                            .as_ref()
+                            .map_or_else(|| name.clone(), |(key, _)| engine.reference(key).into()),
+                        first,
+                        own: tab.home.as_ref().map(|(key, panel)| (key, panel)),
+                        conversation: Some(&tab.conversation),
+                        page: &tab.page,
+                    };
+                    let document = Document::new("document", name).child(tab.conversation.panel.clone());
+                    self.with_margin(document, &shown, cx)
                 }
-                for element in ReviewPage::head_trailing(&tab.page, cx) {
-                    head = head.trailing(element);
+                // Nothing to show beside it yet: its conversation starts in the column. Its head says
+                // what its session will be, as a session's does.
+                OpenTab::Draft(tab) => {
+                    head = tab.panel.read(cx).head(head, cx);
+                    Document::new("document", text("session.draft.tab")).child(tab.panel.clone())
                 }
-                Document::new("document", review_tab_name(&engine, key))
+                OpenTab::View(tab) => {
+                    head = self.view_head(head, tab, cx);
+                    self.view_document(tab, cx)
+                }
+                // A review takes the width: its files at its left, its changes beside them.
+                OpenTab::Review(tab) => {
+                    let key = &tab.key;
+                    if let Some(source) = self.source(key) {
+                        head = head.part(SourceMark::new("head-source", source), key.path().to_owned());
+                    }
+                    for element in ReviewPage::head_trailing(&tab.page, cx) {
+                        head = head.trailing(element);
+                    }
+                    Document::new("document", review_tab_name(&engine, key))
+                        .wide(true)
+                        .child(tab.page.clone())
+                }
+                // A settings page lays itself out: it takes the width, no margin.
+                OpenTab::Settings(tab) => Document::new("document", tab.name(self.settings.read(cx)))
                     .wide(true)
-                    .child(tab.page.clone())
-            }
-            // A settings page lays itself out: it takes the width, no margin.
-            OpenTab::Settings(tab) => Document::new("document", tab.name(self.settings.read(cx)))
-                .wide(true)
-                .child(tab.view().clone()),
-        };
+                    .child(tab.view().clone()),
+                // Until the list naming what it shows is read, right after the start.
+                OpenTab::Waiting(waiting) => Document::new("document", self.waiting_tab(waiting, cx).0)
+                    .child(Empty::new("tab-loading", IconName::Inbox, text("tabs.loading"))),
+            };
         // Its session's agent, folder, state and actions, after where its item lives, as the
         // frame's mockups show them.
         if let Some(conversation) = active.conversation() {
@@ -2175,6 +2279,16 @@ impl Shell {
             .read(cx)
             .get(id)
             .map_or_else(SharedString::default, crate::views::name)
+    }
+
+    /// The icon of view `id`, as listed.
+    fn view_icon(&self, id: &ViewId, cx: &App) -> IconName {
+        self.bridge
+            .read(cx)
+            .views()
+            .read(cx)
+            .get(id)
+            .map_or(IconName::ListFilter, crate::views::icon)
     }
 
     /// A view's head: what it reads and how it shows it, where an item's tab says where the item
@@ -2568,6 +2682,39 @@ impl Shell {
     }
 }
 
+/// The tabs a frame starts with: those `open` in the one before, each waiting until it is looked
+/// at, the settings' ones as `carry` brings them. Those opened meanwhile in a frame that could not
+/// start come after, those closed there stay closed; the settings' tab in front there stays so.
+fn tabs_of(open: OpenTabs, mut carry: SettingsCarry) -> Tabs<OpenTab> {
+    let front = carry
+        .active
+        .and_then(|active| carry.tabs.get(active))
+        .map(|tab| Opened::Settings(tab.page().clone()))
+        .or_else(|| open.tabs.get(open.active?).cloned());
+    let mut tabs = Tabs::default();
+    for opened in open.tabs {
+        let page = match &opened {
+            Opened::Settings(page) => Some(page),
+            _ => None,
+        };
+        if page.is_some_and(|page| carry.closed.contains(page)) {
+            continue;
+        }
+        let carried = carry.tabs.iter().position(|tab| Some(tab.page()) == page);
+        tabs.push(match carried {
+            Some(index) => OpenTab::Settings(carry.tabs.remove(index)),
+            None => OpenTab::Waiting(Waiting::new(opened)),
+        });
+    }
+    for tab in carry.tabs {
+        tabs.push(OpenTab::Settings(tab));
+    }
+    if let Some(index) = tabs.find(|tab| tab.opened() == front) {
+        tabs.activate(index);
+    }
+    tabs
+}
+
 /// What a tab with a margin shows in it.
 struct Shown<'a> {
     /// What the margin is named after: its item, or its session.
@@ -2620,11 +2767,15 @@ impl Render for Shell {
     }
 }
 
-/// `tab`, its tooltip saying what it is `about` (an item's reference), then what the agent of its
-/// `conversation`, if any, does, which a dot in its close button's place shows too. Its tab
-/// follows the session's model, so it stays current.
-fn with_status(tab: Tab, about: Option<SharedString>, conversation: Option<&Conversation>, cx: &App) -> Tab {
-    let status = conversation.and_then(|conversation| crate::sessions::tab_status(conversation.model.read(cx)));
+/// What a tab says of the agent of `conversation`, if any. The tab follows the session's model, so
+/// it stays current.
+fn status_of(conversation: Option<&Conversation>, cx: &App) -> Option<(AgentState, SharedString)> {
+    crate::sessions::tab_status(conversation?.model.read(cx))
+}
+
+/// `tab`, its tooltip saying what it is `about` (an item's reference), then what its agent does
+/// (`status`), if anything, which a dot in its close button's place shows too.
+fn with_status(tab: Tab, about: Option<SharedString>, status: Option<(AgentState, SharedString)>) -> Tab {
     let tab = match &status {
         Some((state, label)) => tab.status(*state, label.clone()),
         None => tab,

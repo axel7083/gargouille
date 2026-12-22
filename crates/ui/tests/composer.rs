@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use gargouille_ui::test_support::press;
 use gargouille_ui::{
-    Attached, AttachmentChip, ChipFoldLabels, Composer, ComposerChip, ComposerEvent, ComposerState, ComposerStatus,
-    ContextChip,
+    Attached, AttachmentChip, Button, ChipFoldLabels, Composer, ComposerChip, ComposerEvent, ComposerState,
+    ComposerStatus, ContextChip,
 };
 use gpui_kit::component::input::{InlineToken, InputContent, Paste};
 use gpui_kit::component::theme::ThemeMode;
@@ -19,7 +19,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     ClipboardEntry, ClipboardItem, ClipboardString, Context, ElementId, Entity, ExternalPaths, FileDropEvent, Image,
-    ImageFormat, ImageSource, TestAppContext, Window, div,
+    ImageFormat, ImageSource, TestAppContext, TestSupportExt as _, Window, div,
 };
 
 /// Where the session stands, as the composer is told.
@@ -1705,4 +1705,56 @@ fn a_bare_reference_is_read_in_the_home_set_last(cx: &mut TestAppContext) {
             assert_eq!(prompt.items, named);
         });
     }
+}
+
+/// Why the agent can't be written to, longer than its card is wide, and what fixes it.
+const LONG_REASON: &str = "A sub-agent takes no messages of its own. Write to the session that started it.";
+
+/// The composer of an agent that can't be written to, in a narrow column.
+struct Unwritable {
+    composer: Entity<ComposerState>,
+}
+
+impl Render for Unwritable {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let composer = Composer::new("composer", &self.composer, "Message to Claude", "Send", "Stop").status(
+            ComposerStatus::Unavailable {
+                reason: LONG_REASON.into(),
+                action: Some(Button::new("parent", "Open its parent").into_any_element()),
+            },
+        );
+        div().size_full().child(
+            div()
+                .id("column")
+                .test_support()
+                .w(gargouille_ui::tokens::Width::Dock.rems())
+                .child(composer),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_long_reason_gives_way_to_what_fixes_it(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| Unwritable {
+        composer: cx.new(|cx| ComposerState::new("Ask Claude", window, cx)),
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let column = window.find("column").bounds();
+        let action = window.find("parent").bounds();
+        let reason = window.find((ElementId::from("composer"), "reason"));
+        assert!(
+            action.right() < column.right(),
+            "the button stays inside: {action:?} in {column:?}"
+        );
+        assert!(
+            reason.bounds().right() <= action.left(),
+            "the reason ends before it: {:?}, {action:?}",
+            reason.bounds()
+        );
+    });
 }

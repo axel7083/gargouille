@@ -1230,6 +1230,22 @@ fn composer_progress(window: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// Why the agent can't be written to, on two lines where one is too short for it and what fixes
+/// it.
+fn composer_unavailable(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = composer_with("composer-unavailable-state", "", window, cx);
+    Composer::new("composer-unavailable", &state, "Message to Claude", "Send", "Stop")
+        .status(ComposerStatus::Unavailable {
+            reason: "A sub-agent takes no messages of its own. Write to the session that started it.".into(),
+            action: Some(
+                Button::new("parent", "Open its parent")
+                    .size(ControlSize::Sm)
+                    .into_any_element(),
+            ),
+        })
+        .into_any_element()
+}
+
 /// The model, in groups, as an agent offers it.
 fn model_picker() -> ConfigPicker {
     let choice = |value: &str, name: &str| ConfigChoice {
@@ -1773,6 +1789,12 @@ fn composer_sending_stories() -> Vec<Story> {
             name: "composer-progress",
             size: size(rems(48.), rems(9.)),
             render: composer_progress,
+        },
+        Story {
+            component: "Composer",
+            name: "composer-unavailable",
+            size: size(rems(32.), rems(6.)),
+            render: composer_unavailable,
         },
     ]
 }
@@ -2577,7 +2599,6 @@ fn session_rows(_: &mut Window, _: &mut App) -> AnyElement {
         )
         .child(
             SessionRow::new("working", "Cache for the reader", AgentState::Working, "Working")
-                .about(gpui_kit::component::Icon::new(IconName::Bot))
                 .last("Checks running on acme/widget#42"),
         )
         .child(
@@ -2592,7 +2613,6 @@ fn session_rows(_: &mut Window, _: &mut App) -> AnyElement {
         )
         .child(
             SessionRow::new("ended", "Triage of last week", AgentState::Done, "Ended")
-                .about(gpui_kit::component::Icon::new(IconName::Bot))
                 .last("Nine items labelled")
                 .muted(true),
         )

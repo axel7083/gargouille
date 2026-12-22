@@ -411,6 +411,14 @@ fn place_row(place: &Place, current: bool, query: &str, shown: &Shown<'_>) -> Pl
     }
 }
 
+/// Whether to say that no clone matches `query`: only once the clones are read, none of them among
+/// the `places` found.
+fn no_clone_matches(read: &ChoicesRead, places: &[Place], query: &str) -> bool {
+    matches!(read, ChoicesRead::Read(_))
+        && !query.is_empty()
+        && !places.iter().any(|place| matches!(place, Place::Cloned { .. }))
+}
+
 /// The setting `id` of where the session works, `current` shown, its places found by typing in
 /// `list`: `places` (as [`found`] for `query`), or what the choices' read says.
 pub(crate) fn place_setting(
@@ -431,22 +439,24 @@ pub(crate) fn place_setting(
         Place::Cloned { .. } => IconName::FolderGit2,
         Place::NotCloned { .. } => IconName::Download,
     };
-    let any_clone = places.iter().any(|place| matches!(place, Place::Cloned { .. }));
     let query: SharedString = query.trim().to_owned().into();
+    let nothing = no_clone_matches(read, places, &query);
     // What is not cloned shows once something is typed: the hint says so.
     let hint = text(if query.is_empty() {
         "workplace.hint.empty"
     } else {
         "workplace.hint"
     });
-    let status: SharedString = shown
-        .note
-        .clone()
-        .unwrap_or_else(|| rust_i18n::t!("workplace.count", count = rows.len()).into_owned().into());
     let (waiting, problem) = match read {
         ChoicesRead::Reading => (true, None),
         ChoicesRead::Read(_) => (false, None),
         ChoicesRead::Failed(why) => (false, Some(why.clone())),
+    };
+    let status: SharedString = match &shown.note {
+        Some(note) => note.clone(),
+        // Not counted before they are read.
+        None if waiting => SharedString::default(),
+        None => rust_i18n::t!("workplace.count", count = rows.len()).into_owned().into(),
     };
     let (list, retry) = (list.clone(), Rc::new(retry));
     SessionSetting::new(id, text("workplace.setting"), icon, current.name()).search(&list.clone(), move |_, _| {
@@ -475,7 +485,7 @@ pub(crate) fn place_setting(
             ));
         }
         // Said over what is left (repositories to clone) when no clone matches what is typed.
-        if query.is_empty() || any_clone {
+        if !nothing {
             return search;
         }
         let query = query.clone();
@@ -1082,6 +1092,20 @@ mod tests {
             ["Scratch folder", "acme/widget", "notes"]
         );
         assert_eq!(names(&found(&[], "")), ["Scratch folder"]);
+    }
+
+    #[test]
+    fn no_clone_matches_is_said_only_once_the_clones_are_read() {
+        let read = ChoicesRead::Read(choices().into());
+        let none = found(&choices(), "gadget");
+        assert!(no_clone_matches(&read, &none, "gadget"), "one to clone, no clone");
+        assert!(!no_clone_matches(&read, &found(&choices(), "widget"), "widget"));
+        assert!(!no_clone_matches(&read, &found(&[], ""), ""), "nothing typed");
+        assert!(!no_clone_matches(&ChoicesRead::Reading, &[], "gadget"), "not known yet");
+        assert!(
+            !no_clone_matches(&ChoicesRead::Failed("no git".into()), &[], "gadget"),
+            "never known"
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! found by typing, one line each, as frame A of #694 has them. Open with nothing typed (the
 //! scratch folder, current, then the clones), typing (the clones that match, then the
 //! repositories on GitHub to clone, with where they would go), and a pasted `owner/name` that is
-//! not cloned (nothing matches; it can be cloned). Real public repositories; the paths are
+//! not cloned (nothing matches; it can be cloned), and typing while the clones are still looked for. Real public repositories; the paths are
 //! plausible ones.
 
 use std::ops::Range;
@@ -15,7 +15,8 @@ use super::Story;
 use crate::samples;
 use crate::tokens::Space;
 use crate::{
-    Cut, Empty, IconName, SearchList, SearchListLabels, SearchListRow, SearchListState, SessionSetting, SourceMark,
+    Cut, Empty, IconName, SearchList, SearchListLabels, SearchListRow, SearchListSection, SearchListState,
+    SessionSetting, SourceMark,
 };
 
 /// The clones on this machine, and where.
@@ -50,6 +51,8 @@ enum State {
     Open,
     Typing,
     Nothing,
+    /// The clones still looked for as something is typed.
+    Reading,
     Low,
 }
 
@@ -69,6 +72,7 @@ pub(super) fn stories() -> Vec<Story> {
         "session-setting-search" => Open, 26.;
         "session-setting-search-typing" => Typing, 26.;
         "session-setting-search-nothing" => Nothing, 26.;
+        "session-setting-search-reading" => Reading, 26.;
         // A low window: the list gives up what does not fit, and scrolls.
         "session-setting-search-low" => Low, 16.;
     }
@@ -78,7 +82,7 @@ pub(super) fn stories() -> Vec<Story> {
 fn query(state: State) -> &'static str {
     match state {
         State::Open | State::Low => "",
-        State::Typing => "kube",
+        State::Typing | State::Reading => "kube",
         State::Nothing => PASTED.0,
     }
 }
@@ -159,6 +163,8 @@ fn draw(state: State, window: &mut Window, cx: &mut App) -> AnyElement {
     });
     let q = query(state);
     let status: SharedString = match (state, rows(q).len()) {
+        // Not counted before they are read.
+        (State::Reading, _) => SharedString::default(),
         (State::Nothing, _) => "No clone, 1 to clone".into(),
         (_, 1) => "1 result".into(),
         (_, count) => format!("{count} results").into(),
@@ -169,8 +175,11 @@ fn draw(state: State, window: &mut Window, cx: &mut App) -> AnyElement {
         move |_: &mut Window, _: &mut App| {
             let list = SearchList::new("places", &list, labels())
                 .status(status.clone())
-                .hint(hint)
-                .rows(rows(q));
+                .hint(hint);
+            if state == State::Reading {
+                return list.section(SearchListSection::new("reading").waiting("Looking for your clones…", 3));
+            }
+            let list = list.rows(rows(q));
             // No clone matches: said over what is left, cloning it.
             if state == State::Nothing {
                 list.empty(move |_, _| Empty::new("nothing", IconName::Search, format!("No clone matches “{q}”")))

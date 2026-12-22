@@ -13,8 +13,8 @@ use std::sync::Arc;
 use gargouille_engine::Engine;
 use gargouille_model::agent::{
     BackgroundWork, Command, ConfigOption, ConfiguredAgent, PlanEntry, SessionAbout, SessionKey, SessionLink,
-    SessionState, SessionStatus, SessionSummary, Snapshot, SnapshotPoint, StopReason, SubagentState, SubagentStop,
-    Transcript, TranscriptEntry, TurnError, Usage, Window, Worktree,
+    SessionState, SessionStatus, SessionSummary, Snapshot, SnapshotPoint, StopReason, SubagentProgress, SubagentState,
+    SubagentStop, Transcript, TranscriptEntry, TurnError, Usage, Window, Worktree,
 };
 use gargouille_model::{Container, ItemKey, Timestamp};
 use gpui_kit::{AppContext as _, Context, SharedString, Task};
@@ -337,7 +337,7 @@ pub struct SessionModel {
     /// How full its context is and what it cost, when the agent said.
     usage: Option<Usage>,
     /// Its sub-agents, in the order it announced them; `None` until read.
-    subagents: Option<Vec<SessionSummary>>,
+    subagents: Option<Vec<SubagentProgress>>,
     /// The tool calls and terminals its background list names, as last read.
     background: Vec<TranscriptEntry>,
     /// Where its texts' bare references are read, once read, when there is one place.
@@ -479,7 +479,7 @@ impl SessionModel {
 
     /// Its sub-agents, in the order it announced them; `None` until read.
     #[must_use]
-    pub fn subagents(&self) -> Option<&[SessionSummary]> {
+    pub fn subagents(&self) -> Option<&[SubagentProgress]> {
         self.subagents.as_deref()
     }
 
@@ -785,7 +785,7 @@ impl SessionModel {
     }
 
     /// Its sub-agents, as read.
-    pub(super) fn set_subagents(&mut self, subagents: Vec<SessionSummary>, cx: &mut Context<Self>) {
+    pub(super) fn set_subagents(&mut self, subagents: Vec<SubagentProgress>, cx: &mut Context<Self>) {
         if self.subagents.as_ref() != Some(&subagents) {
             self.subagents = Some(subagents);
             cx.notify();

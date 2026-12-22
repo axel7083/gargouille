@@ -242,6 +242,17 @@ impl SessionSummary {
     }
 }
 
+/// A sub-agent as its parent's session shows its progress.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubagentProgress {
+    /// Its session.
+    pub summary: SessionSummary,
+    /// The checklist it is on, as [`Transcript::plan`].
+    pub plan: Vec<PlanEntry>,
+    /// Whether something about it changed since the user last wrote to its parent.
+    pub since_prompt: bool,
+}
+
 /// How full a session's context is, and what it has cost: the latest only.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Usage {

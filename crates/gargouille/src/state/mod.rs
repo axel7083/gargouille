@@ -586,7 +586,11 @@ impl Bridge {
             self.open_sessions.values().find_map(|model| {
                 let model = model.upgrade()?;
                 let model = model.read(cx);
-                model.subagents()?.iter().find(|child| child.key == key).cloned()
+                model
+                    .subagents()?
+                    .iter()
+                    .find(|child| child.summary.key == key)
+                    .map(|child| child.summary.clone())
             })
         });
         let state = self.states.get(&key).cloned();
@@ -1407,7 +1411,7 @@ impl Bridge {
         &mut self,
         reads: Vec<(
             SessionKey,
-            gargouille_engine::Result<Vec<gargouille_model::agent::SessionSummary>>,
+            gargouille_engine::Result<Vec<gargouille_model::agent::SubagentProgress>>,
         )>,
         cx: &mut Context<Self>,
     ) {
@@ -1423,7 +1427,10 @@ impl Bridge {
                 let Some(model) = model.upgrade() else { continue };
                 let of_parent = model.read(cx).summary().and_then(|summary| summary.parent) == Some(parent);
                 if of_parent {
-                    let summary = children.iter().find(|child| child.key == *key);
+                    let summary = children
+                        .iter()
+                        .map(|child| &child.summary)
+                        .find(|child| child.key == *key);
                     model.update(cx, |model, cx| model.set_summary(summary, cx));
                 }
             }

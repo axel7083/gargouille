@@ -25,6 +25,10 @@
 //!   <outcome>`;
 //! - `subagent-flood <n>`: announces `n` children, `s-flood-1` to `s-flood-<n>`, then says
 //!   `flooded`;
+//! - `subagent-team`: seven children (`s-team-1` to `s-team-7`), the turn over at once: the first
+//!   four run (the first two with a checklist, the first cancellable), the fifth waits for the
+//!   user, the sixth is done, the seventh failed;
+//! - `subagent-team-done`: the first five are done;
 //! - `subagent-misbehave`: what a client must refuse, between what it must take: a message on
 //!   `s-early` before its announcement, then announced and a message after; `s-child` announced,
 //!   then announced again by `s-early` (another parent) as `Stolen`; `s` announced as its own child,
@@ -136,6 +140,8 @@ pub fn is_prompt(prompt: &str) -> bool {
             | "subagent-misbehave"
             | "subagents-again"
             | "subagent-late"
+            | "subagent-team"
+            | "subagent-team-done"
             | "cancels"
             | "misdirected"
     ) || prompt.starts_with("subagent-claim ")
@@ -179,6 +185,8 @@ pub async fn turn(
         "subagent-misbehave" => turn.misbehave().await?,
         "subagents-again" => turn.again()?,
         "subagent-late" => turn.late().await?,
+        "subagent-team" => turn.team()?,
+        "subagent-team-done" => turn.team_done()?,
         flood if flood.starts_with("subagent-flood ") => {
             turn.flood(flood.trim_start_matches("subagent-flood ").parse().unwrap_or(0))?;
         }
@@ -486,6 +494,56 @@ impl Turn<'_> {
         self.state(s, &child, idle(IdleStopReason::Cancelled))?;
         self.say(&format!("late permission {}", outcome_said(&permission.outcome)))?;
         Ok(())
+    }
+
+    /// `subagent-team`.
+    fn team(&self) -> agent_client_protocol::Result<()> {
+        let failed =
+            ErrorStopReason::new().error(agent_client_protocol::v1::schema::Error::new(-32000, "Out of credit"));
+        let waits = StateUpdate::RequiresAction(RequiresActionStateUpdate::new());
+        let team = [
+            ("Read the cache", running()),
+            ("Write the tests", running()),
+            ("Update the docs", running()),
+            ("Check the licences", running()),
+            ("Publish a draft", waits),
+            ("List the callers", idle(IdleStopReason::EndTurn)),
+            ("Measure the reads", idle(failed.into())),
+        ];
+        for (at, (title, state)) in team.into_iter().enumerate() {
+            let child = format!("{}-team-{}", self.s, at + 1);
+            let mut update = SubagentUpdate::new(child.clone()).title(title).state(state);
+            if at == 0 {
+                update = update.capabilities(cancellable());
+            }
+            self.announce(&self.s, update)?;
+            // The first has one step done, the second none yet.
+            if at < 2 {
+                let steps = ["Find the reads", "Follow one", "Say what it keeps"];
+                let entries = steps.into_iter().enumerate().map(|(step, content)| {
+                    let status = match step + at {
+                        0 => PlanEntryStatus::Completed,
+                        1 => PlanEntryStatus::InProgress,
+                        _ => PlanEntryStatus::Pending,
+                    };
+                    PlanEntry::new(content, PlanEntryPriority::Medium, status)
+                });
+                tell(
+                    self.cx,
+                    &child,
+                    SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::items("plan-1", entries.collect()))),
+                )?;
+            }
+        }
+        self.say("The team works")
+    }
+
+    /// `subagent-team-done`.
+    fn team_done(&self) -> agent_client_protocol::Result<()> {
+        for at in 1..=5 {
+            self.state(&self.s, &format!("{}-team-{at}", self.s), idle(IdleStopReason::EndTurn))?;
+        }
+        self.say("The team is done")
     }
 
     /// `subagent-flood <n>`.

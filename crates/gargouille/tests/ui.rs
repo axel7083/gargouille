@@ -15180,6 +15180,72 @@ fn a_sub_agent_is_cancelled_only_when_its_parent_says_it_may_be(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn the_sub_agents_at_work_are_above_the_composer_until_done_opened_or_written_after(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
+    let card = "session-subagents-card";
+
+    // The turn is over at once: the card stays, its sub-agents still at work.
+    send(cx, window, &workspace, key, "subagent-team");
+    wait_until(cx, window, |window, _| painted(window).contains("The team works"));
+    let children = subagents_of(cx, window, &workspace, key, 7);
+    let row = |at: usize| format!("session-subagent-{}", children[at].key.0);
+    wait_until(cx, window, |window, _| {
+        painted(window).contains("1 needs you · 4 running · 1 failed · 1 done")
+    });
+    cx.update_window(window, |_, window, _| {
+        // The one that waits is in sight, in the order they started; the rest behind the button.
+        let top = |at: usize| window.find(row(at)).bounds().top();
+        assert!(top(0) < top(1) && top(1) < top(4));
+        for hidden in [2, 3, 5, 6] {
+            assert!(window.try_find(row(hidden)).is_none(), "{hidden}");
+        }
+        assert_eq!(window.find(row(4)).label(), Some("Publish a draft, Needs you"));
+        assert_eq!(window.find(child(card, "more")).label(), Some("+3 more"));
+        assert!(painted(window).contains("Follow one"), "the step it is on");
+        assert_eq!(
+            window.find(child_of(&row(0), "plan")).label(),
+            Some("Read the cache: 1 of 3 steps done")
+        );
+        assert!(window.try_find("session-background").is_none(), "nowhere twice");
+    })
+    .unwrap();
+
+    // The failed one keeps its row until opened, in a tab of its own.
+    cx.update_window(window, |_, window, cx| window.click(child(card, "more"), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find(row(6)).is_some());
+    cx.update_window(window, |_, window, cx| {
+        assert!(painted(window).contains("Out of credit"), "why it failed");
+        window.click(row(6), cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |_, cx| {
+        workspace.read(cx).shell().unwrap().read(cx).active_session() == Some(children[6].key)
+    });
+    let shell = cx.update(|cx| workspace.read(cx).shell().unwrap().clone());
+    cx.update_window(window, |_, window, cx| {
+        shell.update(cx, |shell, cx| shell.open_session(key, window, cx));
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| {
+        painted(window).contains("1 needs you · 4 running · 1 done")
+    });
+    assert!(!shown(cx, window, row(6)), "seen");
+
+    // Every one done: no card, and the details still list them all.
+    send(cx, window, &workspace, key, "subagent-team-done");
+    wait_until(cx, window, |window, _| painted(window).contains("The team is done"));
+    wait_until(cx, window, |window, _| window.try_find(card).is_none());
+    for child in &children {
+        assert!(shown(cx, window, format!("subagent-{}", child.key.0)));
+    }
+}
+
+#[gpui_kit::test]
 fn the_keyboard_reaches_the_config_options_and_the_background_work(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     write_agents(&dir, &["--config-options", "--protocol", "2"]);

@@ -2,8 +2,8 @@
 //! prompt is answered ([`super::accepted`]). An agent may also work on its own (ACP v2): it wakes
 //! when its background work ends (the checks it waited for passed, say) and goes on, no prompt
 //! sent: a follow-up. What it does then counts as much as in a turn: once it ends, what it worked
-//! on is offered for linking ([`crate::git::follow_up_ended`]) and the session's items are
-//! read again ([`crate::items::work_ended`]), as at a turn's end. (The worktree's snapshots
+//! on is offered for linking ([`crate::git::follow_up_ended`]) and the session's items and those
+//! the agent named are read again ([`crate::items::work_ended`]), as at a turn's end. (The worktree's snapshots
 //! follow the background work itself: `git::background`.)
 //!
 //! A follow-up starts when the agent tells it works while no prompt waits for its answer, and
@@ -79,7 +79,7 @@ impl Work {
                 // What it told, written: read for what it worked on.
                 shared.transcripts.flush().await;
                 crate::git::follow_up_ended(&shared, key).await;
-                crate::items::work_ended(&shared, key);
+                crate::items::work_ended(&shared, key).await;
             }));
         }
     }

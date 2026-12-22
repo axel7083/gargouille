@@ -1,5 +1,5 @@
-//! A session's linked items read again when its turn ends (#925): conditionally, one request
-//! each, in the background; what changed is stored and published.
+//! A session's items, linked or named by its agent, read again when its turn ends (#925):
+//! conditionally, one request each, in the background; what changed is stored and published.
 
 use std::sync::Arc;
 
@@ -150,6 +150,82 @@ fn the_item_a_session_is_about_is_read_first_within_the_cap() {
     assert_eq!(read[0], (1, None), "the one it is about first");
     assert_eq!(read[1], (count, None), "then the newest");
     assert!(!read.contains(&(2, None)), "the oldest linked one waits");
+}
+
+/// Item `number` as a text links to it.
+fn link(number: u64) -> String {
+    format!("https://example.com/acme/widget/pull/{number}")
+}
+
+/// An item the agent says it worked on is read again without being linked; one only the user
+/// named, or named in an earlier turn, is not.
+#[test]
+fn a_turn_end_reads_the_stored_items_its_agent_named_again() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let engine = start_with_fake_agent_for(&dir, &[], &script, None);
+    store_items(&script, &engine, 3);
+    eventually(|| block_on(engine.item(key(3))).unwrap().is_some());
+    let session = start_session(&engine, &dir).unwrap();
+    block_on(engine.link_items(session, vec![key(3)])).unwrap();
+    script.items.lock().unwrap().push_back(Ok(Fetched::Unchanged));
+    script.items.lock().unwrap().push_back(Ok(merged(1, 200, "W/\"v1\"")));
+
+    // 3 is linked and named: read once. 9 is not stored: not read.
+    let said = format!("/echo I merged {}, not {} nor {}", link(1), link(3), link(9));
+    block_on(engine.prompt_text(session, said)).unwrap();
+    eventually(|| state(&engine, 1) == ItemState::Merged);
+    assert_eq!(read(&script), [(3, None), (1, None)]);
+
+    // The agent answers without naming any.
+    block_on(engine.prompt_text(session, format!("look at {}", link(2)))).unwrap();
+    eventually(|| !script.items_read.lock().unwrap().is_empty());
+    // A turn more: the reads of the one before are all in once this one's are.
+    block_on(engine.prompt_text(session, format!("/echo {}", link(2)))).unwrap();
+    eventually(|| {
+        script
+            .items_read
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(item, _)| *item == key(2))
+    });
+    let read = read(&script);
+    assert_eq!(read.iter().filter(|(number, _)| *number == 2).count(), 1, "{read:?}");
+    assert!(
+        !read.iter().any(|(number, _)| *number == 1),
+        "an earlier turn's: {read:?}"
+    );
+}
+
+/// A message listing many items has only its first few read; those not stored or linked already
+/// use up none of them.
+#[test]
+fn the_items_an_agent_named_are_read_again_up_to_a_limit() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let engine = start_with_fake_agent_for(&dir, &[], &script, None);
+    let limit = u64::try_from(crate::items::MENTIONED).unwrap();
+    store_items(&script, &engine, limit + 2);
+    eventually(|| block_on(engine.item(key(limit + 2))).unwrap().is_some());
+    let session = start_session(&engine, &dir).unwrap();
+    block_on(engine.link_items(session, vec![key(1)])).unwrap();
+
+    // 99 is not stored, 1 is linked; then one more than the limit.
+    let named: Vec<String> = [99, 1].into_iter().chain(2..=limit + 2).map(link).collect();
+    block_on(engine.prompt_text(session, format!("/echo {}", named.join(" ")))).unwrap();
+
+    // The linked one is the oldest: read last.
+    eventually(|| {
+        script
+            .items_read
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(item, _)| *item == key(1))
+    });
+    let read: Vec<u64> = read(&script).into_iter().map(|(number, _)| number).collect();
+    assert_eq!(read, (1..=limit + 1).rev().collect::<Vec<_>>());
 }
 
 #[test]

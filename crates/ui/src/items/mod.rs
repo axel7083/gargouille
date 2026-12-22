@@ -20,6 +20,7 @@ mod session;
 mod settings;
 mod source;
 mod start;
+mod subagents;
 mod trace;
 mod turn;
 
@@ -46,5 +47,6 @@ pub use session::SessionRow;
 pub use settings::{ConfigMenu, ConfigPicker, ContextUsage};
 pub use source::SourceMark;
 pub use start::{ConversationStart, SessionSetting};
+pub use subagents::{PlanBar, SubagentList, SubagentRow};
 pub use trace::{LineStatus, Marker, Questionnaire, Trace, TraceLine};
 pub use turn::{Confirmation, Plan, tool_icon};

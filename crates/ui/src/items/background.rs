@@ -1,8 +1,7 @@
 use std::rc::Rc;
 
-use gpui_kit::assets::IconName;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::StyledExt as _;
-use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, ElementId, Role, SharedString, StyleRefinement, TestSupportExt as _, Window, div};
 
@@ -87,24 +86,11 @@ impl BackgroundTask {
 
 impl RenderOnce for BackgroundTask {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
-        let (muted, danger) = (theme.muted_foreground, theme.danger);
         let running = self.running();
-        let status = match self.status {
-            LineStatus::Running => Spinner::new((self.id.clone(), "spinner"), self.name.clone())
-                .size(ControlSize::Sm)
-                .into_any_element(),
-            status => {
-                let (icon, color) = match status {
-                    LineStatus::Failed => (IconName::CircleX, danger),
-                    LineStatus::Cancelled => (IconName::CircleSlash, muted),
-                    LineStatus::Paused => (IconName::CirclePause, theme.warning),
-                    LineStatus::Pending => (IconName::CircleDashed, muted),
-                    LineStatus::Done | LineStatus::Running => (IconName::CircleCheck, muted),
-                };
-                Icon::new(icon).text_color(color).into_any_element()
-            }
-        };
+        let muted = cx.theme().muted_foreground;
+        let status = self
+            .status
+            .mark((self.id.clone(), "spinner"), self.name.clone(), muted, cx);
         let action = |id: &ElementId, name: &'static str, label: SharedString, handler: Handler| {
             Button::new((id.clone(), name), label)
                 .variant(ButtonVariant::Ghost)

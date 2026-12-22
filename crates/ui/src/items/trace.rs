@@ -34,6 +34,31 @@ pub enum LineStatus {
     Cancelled,
 }
 
+impl LineStatus {
+    /// It as a mark before a row's name: a spinner `id`, named `label`, while it runs; an icon
+    /// otherwise, one that is done in the colour `done`.
+    pub(crate) fn mark(
+        self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        done: gpui_kit::Hsla,
+        cx: &App,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (icon, color) = match self {
+            Self::Running => {
+                return crate::Spinner::new(id, label).size(ControlSize::Sm).into_any_element();
+            }
+            Self::Failed => (IconName::CircleX, theme.danger),
+            Self::Cancelled => (IconName::CircleSlash, theme.muted_foreground),
+            Self::Paused => (IconName::CirclePause, theme.warning),
+            Self::Pending => (IconName::CircleDashed, theme.muted_foreground),
+            Self::Done => (IconName::CircleCheck, done),
+        };
+        Icon::new(icon).text_color(color).into_any_element()
+    }
+}
+
 /// One line of an agent's turn: it thought, ran a command, read a file. What it gave (a command,
 /// its output, a change) folds under it.
 ///

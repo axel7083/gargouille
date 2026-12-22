@@ -4,8 +4,8 @@ use gpui_kit::StyleRefinement;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, Entity, FocusHandle, FontWeight, Rems, Role, SharedString,
-    TestSupportExt as _, Window, div,
+    AnyElement, App, ClickEvent, Div, ElementId, Entity, FocusHandle, FontWeight, Rems, Role, ScrollHandle,
+    SharedString, TestSupportExt as _, Window, div,
 };
 
 use crate::keyboard;
@@ -77,6 +77,7 @@ pub struct Item {
     description_text: Option<SharedString>,
     value: Option<AnyElement>,
     value_text: Option<SharedString>,
+    value_builder: Option<ValueBuilder>,
     actions: Vec<AnyElement>,
     actions_on_hover: bool,
     hover_actions: Vec<HoverAction>,
@@ -133,6 +134,7 @@ impl Item {
             description_text: None,
             value: None,
             value_text: None,
+            value_builder: None,
             actions: Vec::new(),
             actions_on_hover: false,
             hover_actions: Vec::new(),
@@ -263,6 +265,14 @@ impl Item {
     pub fn value_element(mut self, value: impl IntoElement) -> Self {
         self.value = Some(value.into_any_element());
         self.value_text = None;
+        self
+    }
+
+    /// Its value at its end, as [`Item::value_element`], built once it is known whether the
+    /// keyboard is on the item and which [`Escape`] hides what it shows there: a value with a
+    /// [`HoverCard`](crate::HoverCard). For an item with a [title tip](Item::title_tip).
+    pub(crate) fn value_with(mut self, build: impl FnOnce(bool, Escape) -> AnyElement + 'static) -> Self {
+        self.value_builder = Some(Box::new(build));
         self
     }
 
@@ -431,6 +441,10 @@ impl Item {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
+        if let Some(build) = self.value_builder.take() {
+            let (keyboard, escape) = tips.map_or_else(Default::default, |tips| (tips.keyboard, tips.escape.clone()));
+            return Some(build(keyboard, escape));
+        }
         let (Some(text), Some(tips)) = (self.value_text.take(), tips) else {
             return self.value.take();
         };
@@ -852,6 +866,7 @@ pub struct ItemGroup {
     id: ElementId,
     label: SharedString,
     items: Vec<Item>,
+    height: Option<Rems>,
 }
 
 impl ItemGroup {
@@ -862,7 +877,16 @@ impl ItemGroup {
             id: id.into(),
             label: label.into(),
             items: Vec::new(),
+            height: None,
         }
+    }
+
+    /// At most `height` tall: past it, its items scroll, the one the arrows go to brought into
+    /// view.
+    #[must_use]
+    pub(crate) fn scrolls(mut self, height: Rems) -> Self {
+        self.height = Some(height);
+        self
     }
 
     /// Adds an item; repeat for several.
@@ -906,6 +930,12 @@ impl RenderOnce for ItemGroup {
             .read(cx)
             .clone();
         escape.frame();
+        let scroll = self.height.map(|height| {
+            let scroll = window.use_keyed_state((id.clone(), "scroll"), cx, |_, _| ScrollHandle::new());
+            (height, scroll.read(cx).clone())
+        });
+        let follows = scroll.as_ref().map(|(_, scroll)| scroll.clone());
+        let rem = window.rem_size();
 
         let items = self.items.into_iter().enumerate().map(|(index, mut item)| {
             item.place = Place::Grouped {
@@ -927,7 +957,7 @@ impl RenderOnce for ItemGroup {
         });
         let keys = active.clone();
         let escaping = escape.clone();
-        (div()
+        let group = div()
             .id(id)
             .test_support()
             .role(if interactive { Role::ListBox } else { Role::List })
@@ -950,6 +980,9 @@ impl RenderOnce for ItemGroup {
                         if next != at {
                             escaping.reset();
                         }
+                        if let Some(scroll) = &follows {
+                            scroll.scroll_to_item(next);
+                        }
                         keys.update(cx, |active, cx| {
                             *active = next;
                             cx.notify();
@@ -964,8 +997,16 @@ impl RenderOnce for ItemGroup {
                     }
                 })
             })
-            .children(items))
-        .refine_style(&style)
+            .children(items);
+        match scroll {
+            Some((height, scroll)) => (div()
+                .relative()
+                .child(group.max_h(height).overflow_y_scroll().track_scroll(&scroll))
+                .child(crate::navigation::rows_scrollbar(&scroll, rem)))
+            .refine_style(&style)
+            .into_any_element(),
+            None => group.refine_style(&style).into_any_element(),
+        }
     }
 }
 
@@ -1011,6 +1052,9 @@ struct TitleTip {
 
 /// Draws an element: what is measured, not cut.
 type ElementBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
+/// Builds a value, given whether the keyboard is on its item and the [`Escape`] of its keys.
+type ValueBuilder = Box<dyn FnOnce(bool, Escape) -> AnyElement>;
 
 /// The parts of an [`Item`] its tooltips go with: see [`Item::drawn_parts`].
 struct Parts {

@@ -41,6 +41,7 @@ mod review_diff;
 mod search_list;
 mod session_setting;
 mod settings;
+mod subagents;
 mod tokio_8870;
 mod views;
 
@@ -91,6 +92,30 @@ pub enum Rest {
 /// The stories drawn with the pointer resting on an element, over what shows on hover or past
 /// the tooltip delay. Every other story has the pointer outside.
 const POINTERS: &[(&str, Pointer)] = &[
+    (
+        "subagent-list-long-plan",
+        Pointer {
+            id: "sub-busy-1",
+            parts: &["plan"],
+            rest: Rest::PastTooltipDelay,
+        },
+    ),
+    (
+        "subagent-list-plan",
+        Pointer {
+            id: "sub-fixtures",
+            parts: &["plan"],
+            rest: Rest::PastTooltipDelay,
+        },
+    ),
+    (
+        "subagent-list-hover",
+        Pointer {
+            id: "sub-fixtures",
+            parts: &[],
+            rest: Rest::Hover,
+        },
+    ),
     (
         "background-tasks-hover",
         Pointer {
@@ -298,6 +323,7 @@ pub fn stories() -> Vec<Story> {
     stories.extend(frame::stories());
     stories.extend(item_panel::stories());
     stories.extend(settings::stories());
+    stories.extend(subagents::stories());
     stories.extend(views::stories());
     stories.extend(file_tree::stories());
     stories.extend(search_list::stories());

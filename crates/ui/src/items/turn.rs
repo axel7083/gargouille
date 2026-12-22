@@ -11,10 +11,13 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ClickEvent, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div};
+use gpui_kit::{
+    App, ClickEvent, ElementId, FontWeight, Role, ScrollHandle, SharedString, TestSupportExt as _, Window, div,
+};
 
 use super::{LineStatus, TraceLine};
-use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _};
+use crate::navigation::rows_scrollbar;
+use crate::tokens::{ControlSize, Radius, ScrollbarWidth, Space, Typography, TypographyExt as _};
 use crate::{Button, ButtonVariant, Change, DiffStat, Label, Markdown, change};
 
 /// The icon of a tool of `kind`.
@@ -495,6 +498,7 @@ pub struct Plan {
     id: ElementId,
     title: SharedString,
     entries: Vec<(SharedString, PlanStatus)>,
+    scrolls: bool,
 }
 
 impl Plan {
@@ -505,7 +509,36 @@ impl Plan {
             id: id.into(),
             title: title.into(),
             entries: Vec::new(),
+            scrolls: false,
         }
+    }
+
+    /// Its steps scroll under its title where it is given less height than they take, from the
+    /// step it is on as it is first drawn.
+    #[must_use]
+    pub(crate) fn scrolls(mut self) -> Self {
+        self.scrolls = true;
+        self
+    }
+
+    /// The step it is on: the first in progress, else the first to do, else the first.
+    fn current(&self) -> usize {
+        let first = |is: PlanStatus| self.entries.iter().position(|(_, status)| *status == is);
+        first(PlanStatus::InProgress)
+            .or_else(|| first(PlanStatus::Pending))
+            .unwrap_or_default()
+    }
+
+    /// Where its steps are scrolled, kept while it is drawn: from the one it is on, the one before
+    /// in sight, then where the reader scrolls.
+    fn scroll(&self, window: &mut Window, cx: &mut App) -> ScrollHandle {
+        let first = self.current().saturating_sub(1);
+        let scroll = window.use_keyed_state((self.id.clone(), "scroll"), cx, move |_, _| {
+            let scroll = ScrollHandle::new();
+            scroll.scroll_to_top_of_item(first);
+            scroll
+        });
+        scroll.read(cx).clone()
     }
 
     /// Adds a step; repeat for several.
@@ -525,7 +558,7 @@ impl Plan {
 }
 
 impl RenderOnce for Plan {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
         let theme = cx.theme();
@@ -537,6 +570,8 @@ impl RenderOnce for Plan {
             .count();
         let total = self.entries.len();
         let id = self.id.clone();
+        let scroll = self.scrolls.then(|| self.scroll(window, cx));
+        let rem = window.rem_size();
         (div()
             .id(self.id.clone())
             .test_support()
@@ -564,34 +599,61 @@ impl RenderOnce for Plan {
                     .child(div().flex_1())
                     .child(Label::secondary(format!("{done}/{total}")).id((id.clone(), "count"))),
             )
-            .children(self.entries.into_iter().enumerate().map(|(index, (text, status))| {
-                let (icon, color) = match status {
-                    PlanStatus::Pending => (IconName::Circle, muted),
-                    PlanStatus::InProgress => (IconName::CircleDot, primary),
-                    PlanStatus::Completed => (IconName::CircleCheck, success),
-                };
-                let entry_id = ElementId::Name(format!("{id}-{index}").into());
-                div()
-                    .id(entry_id.clone())
-                    .test_support()
-                    .role(Role::ListItem)
-                    .aria_label(text.clone())
+            .child({
+                let steps = div()
+                    .id((id.clone(), "steps"))
                     .flex()
-                    .items_start()
-                    .gap(Space::Sm)
-                    .child(div().pt(Space::Xxs).child(Icon::new(icon).text_color(color)))
-                    .child(
-                        Label::new(text)
-                            .id((entry_id, "text"))
-                            .flex_1()
-                            .when(status == PlanStatus::Completed, |label| {
-                                label.text_color(muted).line_through()
-                            })
-                            .when(status == PlanStatus::InProgress, |label| {
-                                label.font_weight(FontWeight::MEDIUM)
-                            }),
-                    )
-            })))
+                    .flex_col()
+                    .gap(Space::Xs)
+                    .children(self.entries.into_iter().enumerate().map(|(index, (text, status))| {
+                        let (icon, color) = match status {
+                            PlanStatus::Pending => (IconName::Circle, muted),
+                            PlanStatus::InProgress => (IconName::CircleDot, primary),
+                            PlanStatus::Completed => (IconName::CircleCheck, success),
+                        };
+                        let entry_id = ElementId::Name(format!("{id}-{index}").into());
+                        div()
+                            .id(entry_id.clone())
+                            .test_support()
+                            .role(Role::ListItem)
+                            .aria_label(text.clone())
+                            .flex()
+                            .items_start()
+                            .gap(Space::Sm)
+                            .child(div().pt(Space::Xxs).child(Icon::new(icon).text_color(color)))
+                            .child(
+                                Label::new(text)
+                                    .id((entry_id, "text"))
+                                    .flex_1()
+                                    // A long step wraps.
+                                    .min_w_0()
+                                    .when(status == PlanStatus::Completed, |label| {
+                                        label.text_color(muted).line_through()
+                                    })
+                                    .when(status == PlanStatus::InProgress, |label| {
+                                        label.font_weight(FontWeight::MEDIUM)
+                                    }),
+                            )
+                    }));
+                match scroll {
+                    Some(scroll) => div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .min_h_0()
+                        // Clear of the scrollbar over its end.
+                        .child(
+                            steps
+                                .min_h_0()
+                                .pr(ScrollbarWidth::Reach.rems())
+                                .overflow_y_scroll()
+                                .track_scroll(&scroll),
+                        )
+                        .child(rows_scrollbar(&scroll, rem))
+                        .into_any_element(),
+                    None => steps.into_any_element(),
+                }
+            }))
         .refine_style(&style)
     }
 }

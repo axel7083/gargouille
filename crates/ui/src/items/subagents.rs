@@ -1,0 +1,539 @@
+//! A session's sub-agents and how far each one is: a list of rows, each with its plan as a bar.
+
+use std::rc::Rc;
+
+use gargouille_model::agent::{PlanEntry, PlanStatus};
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    App, ClickEvent, ElementId, FontWeight, Pixels, Role, SharedString, StyleRefinement, TestSupportExt as _, Window,
+    div,
+};
+
+use crate::display::CutText;
+use crate::measure::natural_width;
+use crate::theme::ActiveSurfaces as _;
+use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, TypographyExt as _, Width};
+use crate::{Button, ButtonVariant, HoverCard, IconName, Item, ItemGroup, ItemSize, Label, LineStatus, Plan};
+
+type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+/// The words of a count: "+2 more".
+type CountLabel = Rc<dyn Fn(usize) -> SharedString>;
+
+/// The most steps drawn one piece each: past it, at [`Width::PlanBar`], the gaps between the
+/// pieces would take as much room as the pieces.
+const PIECES: usize = 24;
+
+/// How far a plan is, as a bar with one piece a step: done, in progress, to do, in the plan's
+/// order. A long plan's pieces join where they say the same, each as wide as its steps' share.
+/// As wide as its place.
+///
+/// [`Plan`] says the steps themselves; [`Progress`](crate::Progress) is for what is
+/// not made of steps.
+#[derive(Debug, IntoElement)]
+pub struct PlanBar {
+    style: StyleRefinement,
+    id: ElementId,
+    label: SharedString,
+    steps: Vec<PlanStatus>,
+}
+
+impl PlanBar {
+    /// The bar of `steps`; `label` says how far it is, in words ("2 of 3 todos done").
+    pub fn new(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        steps: impl IntoIterator<Item = PlanStatus>,
+    ) -> Self {
+        Self {
+            style: StyleRefinement::default(),
+            id: id.into(),
+            label: label.into(),
+            steps: steps.into_iter().collect(),
+        }
+    }
+}
+
+/// How many of `steps` are done.
+fn done(steps: impl IntoIterator<Item = PlanStatus>) -> usize {
+    steps.into_iter().filter(|step| *step == PlanStatus::Completed).count()
+}
+
+/// The pieces of a bar of `steps`: what each says and how many steps it stands for. One a step,
+/// or, past [`PIECES`], one a run of steps that say the same.
+fn pieces(steps: &[PlanStatus]) -> Vec<(PlanStatus, usize)> {
+    if steps.len() <= PIECES {
+        return steps.iter().map(|step| (*step, 1)).collect();
+    }
+    steps
+        .chunk_by(|one, next| one == next)
+        .map(|run| (run[0], run.len()))
+        .collect()
+}
+
+/// `part` of `whole`, from 0 to 1.
+#[expect(clippy::cast_precision_loss, reason = "a plan has few steps")]
+fn share(part: usize, whole: usize) -> f32 {
+    part as f32 / whole.max(1) as f32
+}
+
+impl RenderOnce for PlanBar {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+        let theme = cx.theme();
+        let (success, primary, rest) = (
+            theme.success,
+            theme.primary,
+            // Seen on a card and on a hovered row alike, light and dark.
+            theme.muted_foreground.opacity(0.3),
+        );
+        let radius = Radius::Sm.get(cx);
+        let total = self.steps.len();
+        let joined = total > PIECES;
+        let pieces = pieces(&self.steps);
+        let last = pieces.len().saturating_sub(1);
+        (div()
+            .id(self.id)
+            .test_support()
+            .role(Role::ProgressIndicator)
+            .aria_label(self.label)
+            .aria_numeric_value(f64::from(share(done(self.steps.iter().copied()), total) * 100.))
+            .aria_min_numeric_value(0.)
+            .aria_max_numeric_value(100.)
+            .w_full()
+            .min_w_0()
+            .h(Space::Xs)
+            .flex()
+            .when(!joined, |bar| bar.gap(Space::Xxs))
+            .children(pieces.into_iter().enumerate().map(|(index, (status, steps))| {
+                div()
+                    .h_full()
+                    .min_w_0()
+                    .map(|piece| {
+                        if joined {
+                            // One bar, rounded at its two ends only.
+                            piece
+                                .w(gpui_kit::relative(share(steps, total)))
+                                .when(index == 0, |piece| piece.rounded_l(radius))
+                                .when(index == last, |piece| piece.rounded_r(radius))
+                        } else {
+                            piece.flex_1().rounded(radius)
+                        }
+                    })
+                    .bg(match status {
+                        PlanStatus::Completed => success,
+                        PlanStatus::InProgress => primary,
+                        PlanStatus::Pending => rest,
+                    })
+            })))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for PlanBar {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+/// One sub-agent of a session: where it stands, its title, what it is on now, and its plan as a
+/// [`PlanBar`] with how many steps are done ("2/3"). Without a plan, neither bar nor count. A row
+/// of a [`SubagentList`].
+pub struct SubagentRow {
+    id: ElementId,
+    title: SharedString,
+    status: LineStatus,
+    status_label: SharedString,
+    activity: Option<SharedString>,
+    plan: Option<(SharedString, Vec<PlanEntry>)>,
+    cancel: Option<(SharedString, Handler)>,
+    open: Option<Handler>,
+}
+
+impl FluentBuilder for SubagentRow {}
+
+impl SubagentRow {
+    /// The sub-agent `title`, in `status`, `status_label` in words ("Running").
+    pub fn new(
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        status: LineStatus,
+        status_label: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            status,
+            status_label: status_label.into(),
+            activity: None,
+            plan: None,
+            cancel: None,
+            open: None,
+        }
+    }
+
+    /// What it is on, under its title: its todo in progress, what it does now, why it failed.
+    /// Without one, its status in words.
+    #[must_use]
+    pub fn activity(mut self, activity: impl Into<SharedString>) -> Self {
+        self.activity = Some(activity.into());
+        self
+    }
+
+    /// Its plan, `label` saying how far it is ("Update the ACP fixtures: 2 of 3 todos done"). Its
+    /// steps show whole in a [`HoverCard`] over the bar, for the pointer resting there or the keys
+    /// on the row. A plan of no steps is none.
+    #[must_use]
+    pub fn plan(mut self, label: impl Into<SharedString>, steps: &[PlanEntry]) -> Self {
+        self.plan = (!steps.is_empty()).then(|| (label.into(), steps.to_vec()));
+        self
+    }
+
+    /// A button that cancels it, named `label` ("Cancel Update the ACP fixtures"), its tooltip
+    /// too: given only while it may be cancelled. Quiet until the row is hovered or the keyboard
+    /// is on it, as every row's actions.
+    #[must_use]
+    pub fn on_cancel(
+        mut self,
+        label: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.cancel = Some((label.into(), Rc::new(handler)));
+        self
+    }
+
+    /// What a click on the row does: opening its session.
+    #[must_use]
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.open = Some(Rc::new(handler));
+        self
+    }
+
+    /// How many of its steps are done: "2/3".
+    fn count(&self) -> Option<SharedString> {
+        self.plan
+            .as_ref()
+            .map(|(_, steps)| format!("{}/{}", done(steps.iter().map(|step| step.status)), steps.len()).into())
+    }
+
+    /// The row, its count `count_width` wide at least and, when `cancels`, the place of a cancel
+    /// button at its end, so that the bars of a list line up.
+    fn into_item(self, count_width: Pixels, cancels: bool, window: &mut Window, cx: &mut App) -> Item {
+        let id = self.id.clone();
+        let count = self.count();
+        let success = cx.theme().success;
+        let mark = self
+            .status
+            .mark((id.clone(), "status"), self.title.clone(), success, cx);
+        // One slot whatever the mark, a spinner or an icon, so the titles line up.
+        let mark = div().w(Space::Lg).flex().justify_center().child(mark);
+        let name = format!("{}, {}", self.title, self.status_label);
+        let title_text = self.title.clone();
+        let title = Label::new(self.title.clone())
+            .id((id.clone(), "title"))
+            .font_weight(FontWeight::MEDIUM)
+            .truncate();
+        let natural = {
+            let (title, id) = (self.title.clone(), id.clone());
+            move |_: &mut Window, _: &mut App| {
+                Label::new(title.clone())
+                    .id((id.clone(), "title-natural"))
+                    .font_weight(FontWeight::MEDIUM)
+                    .whitespace_nowrap()
+                    .into_any_element()
+            }
+        };
+        let activity = self.activity.unwrap_or(self.status_label);
+        let activity = CutText::new((id.clone(), "activity"), activity.clone()).label(
+            move |id| Label::secondary(activity.clone()).id(id).whitespace_nowrap(),
+            window,
+            cx,
+        );
+        let mut item = Item::new(id.clone())
+            .size(ItemSize::Xs)
+            // As high as every list's rows of two lines, in the user's density.
+            .h(cx.density().row_height(Row::TwoLines))
+            .label(name)
+            .media(mark)
+            .title_element(title)
+            .px(Space::Sm)
+            .title_tip(title_text.clone(), natural, false)
+            .description_element(activity);
+        if let Some(((label, steps), count)) = self.plan.zip(count) {
+            let (id, title) = (id.clone(), title_text);
+            item = item.value_with(move |keyboard, escape| {
+                plan_value(&id, title, label, steps, count, count_width)
+                    .keyboard(keyboard, escape)
+                    // The bar shrinks with the row.
+                    .min_w_0()
+                    .into_any_element()
+            });
+        }
+        let clickable = self.open.is_some();
+        if let Some(open) = self.open {
+            item = item.on_click(move |event, window, cx| open(event, window, cx));
+        }
+        match self.cancel {
+            Some((label, cancel)) => {
+                let button = Button::icon((id, "cancel"), IconName::Square, label)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm)
+                    .on_click(move |event, window, cx| cancel(event, window, cx));
+                // The keys are never on a row nothing opens: its button then stays in sight, a
+                // tab stop of its own.
+                if clickable {
+                    item.hover_action(button)
+                } else {
+                    item.action(button)
+                }
+            }
+            None if cancels => item.action(div().size(ControlSize::Sm.height())),
+            None => item,
+        }
+    }
+}
+
+/// The most lines of a plan its card shows at once; a longer one scrolls there, from the step it
+/// is on.
+const CARD_LINES: u16 = 16;
+
+/// The end of the row `id`: its plan's bar, named `label`, and `count`, `count_width` wide at
+/// least; over them, the plan's `steps` under the sub-agent's `title`.
+fn plan_value(
+    id: &ElementId,
+    title: SharedString,
+    label: SharedString,
+    steps: Vec<PlanEntry>,
+    count: SharedString,
+    count_width: Pixels,
+) -> HoverCard {
+    let bar = PlanBar::new((id.clone(), "plan"), label, steps.iter().map(|step| step.status));
+    // As high as a small control: a bar alone is too thin to rest the pointer on.
+    let trigger = div()
+        .h(ControlSize::Sm.height())
+        .flex()
+        .items_center()
+        .gap(Space::Md)
+        .child(bar.w(Width::PlanBar.rems()))
+        .child(
+            div()
+                .flex_shrink_0()
+                .min_w(count_width)
+                .flex()
+                .justify_end()
+                .child(count_label(count, (id.clone(), "count").into())),
+        );
+    let card = id.clone();
+    HoverCard::new((id.clone(), "plan-hover"), trigger, move |_, _| {
+        // The card is its frame.
+        Plan::new((card.clone(), "plan-steps"), title.clone())
+            .entries(&steps)
+            .scrolls()
+            .border_0()
+            .p_0()
+            .min_h_0()
+            .max_h(Typography::Md.lines(CARD_LINES))
+            .into_any_element()
+    })
+}
+
+/// A row's count, drawn and measured the same way.
+fn count_label(count: SharedString, id: ElementId) -> Label {
+    Label::secondary(count).id(id).whitespace_nowrap()
+}
+
+/// The most rows a list shows at once: more scroll, so that it never takes the conversation's room.
+const ROWS: u16 = 8;
+
+/// A session's sub-agents, on a card of its own just above its composer: a title, how many run and
+/// are done, a [`SubagentRow`] each, so how far each one is reads without opening it. Past
+/// [`max_rows`](Self::max_rows), the rest are behind a "+2 more" button: give first the rows that
+/// matter most. Unfolded, past eight rows they scroll.
+///
+/// Its rows are an [`ItemGroup`]: one tab stop, the arrows move among them, Enter opens the one
+/// they are on, Tab then reaches its cancel button.
+#[derive(IntoElement)]
+pub struct SubagentList {
+    style: StyleRefinement,
+    id: ElementId,
+    title: SharedString,
+    summary: Option<SharedString>,
+    rows: Vec<SubagentRow>,
+    fold: Option<(usize, CountLabel, SharedString)>,
+}
+
+impl SubagentList {
+    /// The card, titled `title` ("Sub-agents").
+    pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
+        Self {
+            style: StyleRefinement::default(),
+            id: id.into(),
+            title: title.into(),
+            summary: None,
+            rows: Vec::new(),
+            fold: None,
+        }
+    }
+
+    /// Where they stand, at the end of the title's line: "4 running · 1 done".
+    #[must_use]
+    pub fn summary(mut self, summary: impl Into<SharedString>) -> Self {
+        self.summary = Some(summary.into());
+        self
+    }
+
+    /// Adds a sub-agent; repeat for several.
+    #[must_use]
+    pub fn row(mut self, row: SubagentRow) -> Self {
+        self.rows.push(row);
+        self
+    }
+
+    /// Shows the first `rows` only, the rest behind a button named by `more`, given how many
+    /// ("+2 more"), then folded back by one named `fewer` ("Show fewer").
+    #[must_use]
+    pub fn max_rows(
+        mut self,
+        rows: usize,
+        more: impl Fn(usize) -> SharedString + 'static,
+        fewer: impl Into<SharedString>,
+    ) -> Self {
+        self.fold = Some((rows, Rc::new(more), fewer.into()));
+        self
+    }
+}
+
+impl RenderOnce for SubagentList {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+        let id = self.id.clone();
+        // Over every row, folded away or not, so unfolding moves no bar.
+        let count_width = self
+            .rows
+            .iter()
+            .filter_map(|row| row.count().map(|count| (row.id.clone(), count)))
+            .map(|(row, count)| {
+                let build = {
+                    let (row, count) = (row.clone(), count.clone());
+                    move |_: &mut Window, _: &mut App| {
+                        count_label(count, (row, "count-natural").into()).into_any_element()
+                    }
+                };
+                natural_width(&row, "count-width", &count, build, window, cx)
+            })
+            .fold(Pixels::ZERO, Pixels::max);
+        let cancels = self.rows.iter().any(|row| row.cancel.is_some());
+
+        let unfolded = window.use_keyed_state((id.clone(), "unfolded"), cx, |_, _| false);
+        let open = *unfolded.read(cx);
+        let total = self.rows.len();
+        let more = self.fold.filter(|(rows, ..)| *rows < total).map(|(rows, more, fewer)| {
+            if !open {
+                self.rows.truncate(rows);
+            }
+            let label = if open { fewer } else { more(total - rows) };
+            Button::new((id.clone(), "more"), label)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .aria_expanded(open)
+                .on_click(move |_, _, cx| {
+                    unfolded.update(cx, |open, cx| {
+                        *open = !*open;
+                        cx.notify();
+                    });
+                })
+        });
+        let items: Vec<Item> = self
+            .rows
+            .into_iter()
+            .map(|row| row.into_item(count_width, cancels, window, cx))
+            .collect();
+
+        let (border, surface) = (cx.theme().border, cx.surfaces().inline);
+        (div()
+            .id(self.id)
+            .test_support()
+            .role(Role::Group)
+            .aria_label(self.title.clone())
+            .flex()
+            .flex_col()
+            .gap(Space::Xs)
+            .p(Space::Xs)
+            .rounded(Radius::Lg.get(cx))
+            .border_1()
+            .border_color(border)
+            .bg(surface)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(Space::Sm)
+                    // Its text starts and ends where the rows' content does.
+                    .px(Space::Sm)
+                    .pt(Space::Xs)
+                    .child(
+                        Label::new(self.title.clone())
+                            .id((id.clone(), "title"))
+                            .typography(Typography::Sm)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .flex_1()
+                            .truncate(),
+                    )
+                    .children(
+                        self.summary
+                            .map(|summary| Label::secondary(summary).id((id.clone(), "summary")).flex_shrink_0()),
+                    ),
+            )
+            .child(
+                ItemGroup::new((id, "rows"), self.title)
+                    .items(items)
+                    // Not the gaps between them: the last row in sight is cut, which shows that
+                    // they scroll.
+                    .scrolls(cx.density().rows_height(Row::TwoLines, ROWS)),
+            )
+            .children(more.map(|more| div().flex().child(more))))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for SubagentList {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl std::fmt::Debug for SubagentList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubagentList")
+            .field("id", &self.id)
+            .field("rows", &self.rows)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for SubagentRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubagentRow")
+            .field("id", &self.id)
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plans_bar_has_a_piece_a_step_and_a_long_plans_pieces_join() {
+        use PlanStatus::{Completed, InProgress, Pending};
+        assert_eq!(
+            pieces(&[Completed, Completed, InProgress]),
+            [(Completed, 1), (Completed, 1), (InProgress, 1)]
+        );
+        let mut long = vec![Completed; 30];
+        long.push(InProgress);
+        long.extend([Pending; 9]);
+        assert_eq!(pieces(&long), [(Completed, 30), (InProgress, 1), (Pending, 9)]);
+    }
+}

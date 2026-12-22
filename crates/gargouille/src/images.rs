@@ -319,6 +319,8 @@ impl Slots {
                 };
                 if let Some(pixels) = here.pixels {
                     self.weight -= weight(&pixels.image);
+                    // What shows them, a preview or another tab, draws again without them.
+                    wait(&mut settled.views, pixels.drawn.2);
                     settled.dropped.push(pixels.image);
                 }
                 settled

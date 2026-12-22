@@ -755,16 +755,19 @@ fn with_body(seq: i64, call: &ToolCall, context: &Context) -> ToolCall {
     call
 }
 
-/// The image files `call` says it read or edited, once it has: an agent says which files a tool
-/// call works on (ACP's locations), a command does not say what it wrote.
-pub(super) fn images_of(call: &ToolCall) -> impl Iterator<Item = &Path> {
+/// The image files `call` says it read or edited, once it has, each once (a call may name a file
+/// for each part of it): an agent says which files a tool call works on (ACP's locations), a
+/// command does not say what it wrote.
+pub(super) fn images_of(call: &ToolCall) -> Vec<&Path> {
     let told = call.status == Some(ToolStatus::Completed) && matches!(call.kind, Some(ToolKind::Read | ToolKind::Edit));
-    call.locations
-        .iter()
-        .flatten()
-        .filter(move |_| told)
-        .map(|location| location.path.as_path())
-        .filter(|path| is_image_file(path))
+    let mut images = Vec::new();
+    for location in call.locations.iter().flatten().filter(|_| told) {
+        let path = location.path.as_path();
+        if is_image_file(path) && !images.contains(&path) {
+            images.push(path);
+        }
+    }
+    images
 }
 
 /// The images the agent read or edited in a trace's steps, opened together.
@@ -823,6 +826,7 @@ impl Reported {
     /// Those of `call`, step `seq`, small, for the end of its line: each opens itself among all.
     fn thumbnails(&self, seq: i64, call: &ToolCall) -> Vec<ImageThumbnail> {
         images_of(call)
+            .into_iter()
             .filter_map(|path| {
                 let at = self.images.iter().position(|(known, ..)| known == path)?;
                 let (_, name, size) = &self.images[at];
@@ -1311,11 +1315,18 @@ mod tests {
         let call = |kind, status| ToolCall {
             kind: Some(kind),
             status: Some(status),
-            locations: Some(vec![at("/w/a.png"), at("/w/lib.rs"), at("/w/B.JPG"), at("/w/icon.svg")]),
+            locations: Some(vec![
+                at("/w/a.png"),
+                at("/w/lib.rs"),
+                at("/w/B.JPG"),
+                at("/w/icon.svg"),
+                at("/w/a.png"),
+            ]),
             ..ToolCall::default()
         };
         let images = |call: &ToolCall| {
             images_of(call)
+                .into_iter()
                 .map(|path| path.display().to_string())
                 .collect::<Vec<_>>()
         };

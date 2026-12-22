@@ -23757,7 +23757,8 @@ fn the_images_an_agent_read_are_counted_beside_its_steps_and_open(cx: &mut TestA
 
     read(cx, &[&gone, &notes]);
     wait_for(cx, "1 step", 1);
-    read(cx, &[&notes, &shot, &gone, &other]);
+    // One named twice, as a call reading two parts of a file does: shown once.
+    read(cx, &[&notes, &shot, &gone, &other, &shot]);
     wait_for(cx, "1 step", 2);
     // Folded: how many, beside the steps that hold some. A file gone or that is no image counts
     // for none.

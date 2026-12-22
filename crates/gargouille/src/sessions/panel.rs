@@ -512,11 +512,11 @@ impl SessionPanel {
         }
         // An image an agent just read or edited shows as it is now, not as an earlier call's.
         for entry in &entries {
-            if let Entry::ToolCall(call) = &entry.entry
-                && self.images_told.get(&entry.seq) != Some(&entry.updated_at)
-            {
-                self.images_told.insert(entry.seq, entry.updated_at);
-                for path in conversation::images_of(call) {
+            let Entry::ToolCall(call) = &entry.entry else { continue };
+            let images = conversation::images_of(call);
+            // Only a call that says some is told: one still running may end in the same instant.
+            if !images.is_empty() && self.images_told.insert(entry.seq, entry.updated_at) != Some(entry.updated_at) {
+                for path in images {
                     crate::images::file_changed(path, cx);
                 }
             }

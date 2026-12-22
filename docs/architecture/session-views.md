@@ -8,7 +8,10 @@ Read this to work on the Agents place, a session's tab, the composer and its att
   transcript reads a window (`engine.session_window`: its last entries, earlier ones as the user
   scrolls up), never the whole transcript again: a transcript's change says from which entry on
   it changed (`from_seq`), and the transcript reads the entries from there (`Window::From`),
-  which replace its own from there (a plan removed is gone). In the app (`state::sessions`), the
+  which replace its own from there (a plan removed is gone). The checklist the agent is on comes
+  with every read (`Transcript::plan`, `Reader::session_plan`: the one that changed last, wherever
+  its entry is, until every step is done and the user writes again): it shows on its card above
+  the composer (`sessions::plan`), never in the conversation, where a Markdown plan stays. In the app (`state::sessions`), the
   task applying changes also reads an opened session's first window (`Window::Last`), so no
   change is applied before it nor missed; a change before the first entry held is read from that
   entry; the list (`SessionList`) is read again on a `Changed::Session` only. An open session is

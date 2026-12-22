@@ -44,10 +44,10 @@ use std::path::{Path, PathBuf};
 use gargouille_model::agent::{
     BackgroundWork, CloseReason, Command, CompactionStatus, ConfigOption, Cost, Entry, Location, MAX_BLOCK_BYTES,
     MAX_PROMPT_BYTES, MessageRole, Patch, PermissionAnswer, PermissionCommand, PermissionOption, PermissionRequest,
-    Plan, PromptBlock, PromptContent, Question, QuestionAnswer, RequestAnswer, RequestId, ResourceBody, SessionAbout,
-    SessionContent, SessionId, SessionKey, SessionMessage, SessionState, SessionStatus, SessionSummary, Subagent,
-    SubagentCapabilities, SubagentState, SubagentUpdate, SummaryContent, SystemPromptSent, Terminal,
-    TerminalCapabilities, TerminalUpdate, ToolCall, ToolCallContent, ToolCapabilities, ToolContent, ToolKind,
+    Plan, PlanEntry, PlanStatus, PromptBlock, PromptContent, Question, QuestionAnswer, RequestAnswer, RequestId,
+    ResourceBody, SessionAbout, SessionContent, SessionId, SessionKey, SessionMessage, SessionState, SessionStatus,
+    SessionSummary, Subagent, SubagentCapabilities, SubagentState, SubagentUpdate, SummaryContent, SystemPromptSent,
+    Terminal, TerminalCapabilities, TerminalUpdate, ToolCall, ToolCallContent, ToolCapabilities, ToolContent, ToolKind,
     ToolStatus, Transcript, TranscriptEntry, Update, Usage, Window,
 };
 use gargouille_model::{ItemEvent, ItemKey, Timestamp};
@@ -171,6 +171,12 @@ pub(crate) mod sql {
     pub(crate) const LAST_MESSAGE: &str =
         "SELECT seq, role, ref FROM session_entries WHERE session = ?1 AND kind = 'message'
          ORDER BY seq DESC LIMIT 1";
+    /// The session's plans, the last begun first: one an id, so a few.
+    pub(crate) const PLANS: &str = "SELECT content, updated_at FROM session_entries
+         WHERE session = ?1 AND kind = 'plan' ORDER BY seq DESC";
+    /// When the user last wrote in the session.
+    pub(crate) const LAST_PROMPT: &str = "SELECT at FROM session_entries
+         WHERE session = ?1 AND kind = 'message' AND role = 'user' ORDER BY seq DESC LIMIT 1";
     /// The session's latest message with this id and role.
     pub(crate) const MESSAGE: &str = "SELECT seq FROM session_entries
          WHERE session = ?1 AND kind = 'message' AND ref = ?2 AND role = ?3 ORDER BY seq DESC LIMIT 1";
@@ -2516,6 +2522,51 @@ impl Reader<'_> {
         Ok(Some(output))
     }
 
+    /// The steps of the checklist session `key` is on ([`Transcript::plan`]): of its checklists,
+    /// the one that changed last. Empty without one, and once every step of it is done and the
+    /// user wrote again.
+    ///
+    /// # Errors
+    ///
+    /// When a query fails or a stored value is corrupt.
+    pub fn session_plan(&self, key: SessionKey) -> Result<Vec<PlanEntry>> {
+        let rows: Vec<(String, i64)> = self
+            .connection
+            .prepare_cached(sql::PLANS)?
+            .query_map([key.0], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut latest: Option<(Vec<PlanEntry>, i64)> = None;
+        for (content, changed) in rows {
+            let Entry::Plan {
+                plan: Plan::Items(steps),
+                ..
+            } = from_json(&content, "session_entries.content")?
+            else {
+                continue;
+            };
+            // Changed at once, the last begun.
+            if latest.as_ref().is_none_or(|(_, known)| changed > *known) {
+                latest = Some((steps, changed));
+            }
+        }
+        let Some((steps, changed)) = latest else {
+            return Ok(Vec::new());
+        };
+        if steps.iter().any(|step| step.status != PlanStatus::Completed) {
+            return Ok(steps);
+        }
+        let wrote: Option<i64> = self
+            .connection
+            .prepare_cached(sql::LAST_PROMPT)?
+            .query_row([key.0], |row| row.get(0))
+            .optional()?;
+        Ok(if wrote.is_some_and(|at| at > changed) {
+            Vec::new()
+        } else {
+            steps
+        })
+    }
+
     fn read_transcript(&self, key: SessionKey, window: Option<Window>) -> Result<Option<Transcript>> {
         let Some(head) = self
             .connection
@@ -2554,6 +2605,7 @@ impl Reader<'_> {
             summary,
             system_prompt,
             entries,
+            plan: self.session_plan(key)?,
             config_options,
             commands,
             usage,

@@ -1882,6 +1882,12 @@ session.thought:
   en: Thought
 session.plan:
   en: Plan
+session.plan.progress:
+  en: "%{done} of %{total} steps done"
+session.plan.done.one:
+  en: "%{count} step done"
+session.plan.done.other:
+  en: "%{count} steps done"
 session.jump:
   en: Jump to latest
 session.working:

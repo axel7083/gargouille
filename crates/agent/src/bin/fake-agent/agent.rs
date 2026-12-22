@@ -43,6 +43,7 @@
 //!   ([`AtInitialize::Ask`], [`Options::ask_at_new_session`]), `not answered` until it is;
 //! - `plans`: a checklist `plan-1`, a Markdown `plan-2`, `plan-1` emptied, `plan-2` removed, and
 //!   a plan it never sent removed;
+//! - `steps`: a checklist `plan-1` of three steps, the first done, the second in progress;
 //! - `config-update`: changes the model to `smart` itself and tells every option
 //!   (`config_option_update`), with one of a type no version has;
 //! - `config-fewer`: tells every option but the effort, and a boolean `verbose` it did not have
@@ -1406,9 +1407,22 @@ fn completed(id: &str) -> SessionUpdate {
 }
 
 /// The prompts [`told`] answers, besides `/plan <text>`.
-const TOLD: [&str; 6] = ["plans", "commands", "usage", "info", "notice", "compaction"];
+const TOLD: [&str; 7] = ["plans", "steps", "commands", "usage", "info", "notice", "compaction"];
 
-/// What prompt `plans`, `/plan <text>`, `commands`, `usage`, `info`, `notice`, `compaction` or
+/// A checklist `plan-1` of three steps, the first done, the second in progress.
+fn checklist() -> SessionUpdate {
+    let step = |content, status| PlanEntry::new(content, PlanEntryPriority::Medium, status);
+    SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::items(
+        "plan-1",
+        vec![
+            step("Find the cause", PlanEntryStatus::Completed),
+            step("Write the test", PlanEntryStatus::InProgress),
+            step("Fix it", PlanEntryStatus::Pending),
+        ],
+    )))
+}
+
+/// What prompt `plans`, `steps`, `/plan <text>`, `commands`, `usage`, `info`, `notice`, `compaction` or
 /// `tools-wait` (before the cancel) tells; a notice, a compaction or a `/plan` only when `client`
 /// advertised them.
 fn told(prompt: &str, client: Option<&InitializeRequest>) -> Vec<SessionUpdate> {
@@ -1431,6 +1445,7 @@ fn told(prompt: &str, client: Option<&InitializeRequest>) -> Vec<SessionUpdate> 
             SessionUpdate::PlanRemoved(PlanRemoved::new("plan-2")),
             SessionUpdate::PlanRemoved(PlanRemoved::new("plan-never")),
         ],
+        "steps" => vec![checklist()],
         "commands" => {
             let echo = AvailableCommand::new("echo", "Say it again").input(AvailableCommandInput::Unstructured(
                 UnstructuredCommandInput::new("what to say"),

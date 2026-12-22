@@ -11871,12 +11871,51 @@ fn a_session_started_in_the_agents_place_streams_the_agents_reply(cx: &mut TestA
 
     send(cx, window, &workspace, key, "hello");
     wait_until(cx, window, |window, _| painted(window).contains("Hello, world"));
+    // The agent's tool call, folded.
+    wait_until(cx, window, |window, _| {
+        painted(window).lines().any(|line| line == "1 step")
+    });
     cx.update_window(window, |_, window, _| {
         let text = painted(window);
         assert!(text.contains("hello"), "the user's message: {text}");
-        assert!(text.contains("Read the issue"), "the agent's tool call: {text}");
     })
     .unwrap();
+}
+
+/// The agent's checklist is on its card above the composer, not in the chat: folded until the user
+/// opens it, gone with their next message once it is done (#931).
+#[gpui_kit::test]
+fn the_agents_checklist_is_above_the_composer_until_done(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
+    let step = |window: &Window, label: &str| {
+        window
+            .find_all_by_label(label)
+            .into_iter()
+            .any(|element| element.role() == Some(Role::ListItem))
+    };
+
+    send(cx, window, &workspace, key, "steps");
+    wait_until(cx, window, |window, _| window.try_find("session-plan").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find_by_label("1 of 3 steps done").is_some(), "its bar");
+        assert!(painted(window).contains("Write the test"), "the step it is on");
+        assert!(!painted(window).contains("Fix it"), "folded, and not in the chat");
+        let card = window.find("session-plan").bounds();
+        assert!(card.bottom() <= window.find("session-composer").bounds().top());
+    })
+    .unwrap();
+    click_labelled(cx, window, "Plan");
+    wait_until(cx, window, |window, _| step(window, "Fix it"));
+
+    // The same plan, its one step done.
+    send(cx, window, &workspace, key, "hello");
+    wait_until(cx, window, |window, _| painted(window).contains("1 step done"));
+    send(cx, window, &workspace, key, "/echo thanks");
+    wait_until(cx, window, |window, _| window.try_find("session-plan").is_none());
 }
 
 /// The seq of the first entry of `model` that `is` holds.

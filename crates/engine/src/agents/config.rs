@@ -449,6 +449,11 @@ mod tests {
         let claude = config.agent("claude").unwrap();
         assert_eq!(claude.command, "claude-agent-acp");
         assert_eq!(claude.env["CLAUDE_CODE_ENABLE_TODO_TOOLS"], EnvValue::Plain("1".into()));
+        assert_eq!(
+            claude.env["CLAUDE_CODE_ENABLE_TASKS"],
+            EnvValue::Plain("0".into()),
+            "its background sub-agents have TodoWrite only"
+        );
         assert_eq!(config.agent("codex").unwrap().command, "codex-acp");
     }
 

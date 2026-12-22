@@ -16,8 +16,16 @@ id = "claude"
 name = "Claude"
 command = "claude-agent-acp"
 install = "npm install -g @agentclientprotocol/claude-agent-acp"
-env = { CLAUDE_CODE_ENABLE_TODO_TOOLS = "1" }
-notes = { CLAUDE_CODE_ENABLE_TODO_TOOLS = "Turns on Claude Code's todo tools, shown as the session's plan" }
+
+# Claude Code's sub-agents run in the background unless asked otherwise, where they keep TodoWrite but not the
+# Task tools (https://code.claude.com/docs/en/sub-agents#available-tools): without it, no plan of theirs.
+[agent.env]
+CLAUDE_CODE_ENABLE_TODO_TOOLS = "1"
+CLAUDE_CODE_ENABLE_TASKS = "0"
+
+[agent.notes]
+CLAUDE_CODE_ENABLE_TODO_TOOLS = "Turns on Claude Code's todo tools, shown as the session's plan"
+CLAUDE_CODE_ENABLE_TASKS = "0: todos through TodoWrite, the tool background sub-agents have too"
 
 [[agent]]
 id = "codex"

@@ -6,15 +6,18 @@ use gargouille_model::agent::{PlanEntry, PlanStatus};
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, ElementId, FontWeight, Pixels, Role, SharedString, StyleRefinement, TestSupportExt as _, Window,
-    div,
+    App, ClickEvent, Div, ElementId, FontWeight, Pixels, Role, SharedString, StyleRefinement, TestSupportExt as _,
+    Window, div,
 };
 
 use crate::display::CutText;
 use crate::measure::natural_width;
-use crate::theme::ActiveSurfaces as _;
-use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, TypographyExt as _, Width};
-use crate::{Button, ButtonVariant, HoverCard, IconName, Item, ItemGroup, ItemSize, Label, LineStatus, Plan};
+use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, Width};
+use crate::{
+    Button, ButtonVariant, Collapsible, HoverCard, IconName, Item, ItemGroup, ItemSize, Label, LineStatus, Plan,
+};
+
+use super::work_card::{ToggleHandler, card, text_column};
 
 type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// The words of a count: "+2 more".
@@ -216,9 +219,9 @@ impl SubagentRow {
             .map(|(_, steps)| format!("{}/{}", done(steps.iter().map(|step| step.status)), steps.len()).into())
     }
 
-    /// The row, its count `count_width` wide at least and, when `cancels`, the place of a cancel
-    /// button at its end, so that the bars of a list line up.
-    fn into_item(self, count_width: Pixels, cancels: bool, window: &mut Window, cx: &mut App) -> Item {
+    /// The row, the place of its count `count_width` wide whether it has one or not, so that the
+    /// bars of a list line up; its cancel button takes that place.
+    fn into_item(self, count_width: Pixels, window: &mut Window, cx: &mut App) -> Item {
         let id = self.id.clone();
         let count = self.count();
         let success = cx.theme().success;
@@ -259,10 +262,11 @@ impl SubagentRow {
             .px(Space::Sm)
             .title_tip(title_text.clone(), natural, false)
             .description_element(activity);
-        if let Some(((label, steps), count)) = self.plan.zip(count) {
+        item = item.at_rest(count_slot(count, (id.clone(), "count").into(), count_width));
+        if let Some((label, steps)) = self.plan {
             let (id, title) = (id.clone(), title_text);
             item = item.value_with(move |keyboard, escape| {
-                plan_value(&id, title, label, steps, count, count_width)
+                plan_value(&id, title, label, steps)
                     .keyboard(keyboard, escape)
                     // The bar shrinks with the row.
                     .min_w_0()
@@ -287,7 +291,6 @@ impl SubagentRow {
                     item.action(button)
                 }
             }
-            None if cancels => item.action(div().size(ControlSize::Sm.height())),
             None => item,
         }
     }
@@ -297,32 +300,16 @@ impl SubagentRow {
 /// is on.
 const CARD_LINES: u16 = 16;
 
-/// The end of the row `id`: its plan's bar, named `label`, and `count`, `count_width` wide at
-/// least; over them, the plan's `steps` under the sub-agent's `title`.
-fn plan_value(
-    id: &ElementId,
-    title: SharedString,
-    label: SharedString,
-    steps: Vec<PlanEntry>,
-    count: SharedString,
-    count_width: Pixels,
-) -> HoverCard {
+/// The bar of the row `id`'s plan, named `label`; over it, the plan's `steps` under the
+/// sub-agent's `title`.
+fn plan_value(id: &ElementId, title: SharedString, label: SharedString, steps: Vec<PlanEntry>) -> HoverCard {
     let bar = PlanBar::new((id.clone(), "plan"), label, steps.iter().map(|step| step.status));
     // As high as a small control: a bar alone is too thin to rest the pointer on.
     let trigger = div()
         .h(ControlSize::Sm.height())
         .flex()
         .items_center()
-        .gap(Space::Md)
-        .child(bar.w(Width::PlanBar.rems()))
-        .child(
-            div()
-                .flex_shrink_0()
-                .min_w(count_width)
-                .flex()
-                .justify_end()
-                .child(count_label(count, (id.clone(), "count").into())),
-        );
+        .child(bar.w(Width::PlanBar.rems()));
     let card = id.clone();
     HoverCard::new((id.clone(), "plan-hover"), trigger, move |_, _| {
         // The card is its frame.
@@ -337,16 +324,49 @@ fn plan_value(
     })
 }
 
-/// A row's count, drawn and measured the same way.
+/// A count, drawn and measured the same way.
 fn count_label(count: SharedString, id: ElementId) -> Label {
     Label::secondary(count).id(id).whitespace_nowrap()
+}
+
+/// The place of a count at the end of a row or a header, `width` wide at least.
+pub(super) fn count_slot(count: Option<SharedString>, id: ElementId, width: Pixels) -> Div {
+    div()
+        .flex_shrink_0()
+        .min_w(width)
+        .flex()
+        .justify_end()
+        .children(count.map(|count| count_label(count, id)))
+}
+
+/// The width of the [`count_slot`]s of the card `id`: its widest of `counts`, and at least a count
+/// of two digits a side, so that the bars of the cards above a composer line up too.
+pub(super) fn count_width(
+    id: &ElementId,
+    counts: impl IntoIterator<Item = SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Pixels {
+    std::iter::once(SharedString::from("00/00"))
+        .chain(counts)
+        .enumerate()
+        .map(|(index, count)| {
+            let id = ElementId::from((id.clone(), format!("count-{index}")));
+            let build = {
+                let (id, count) = (id.clone(), count.clone());
+                move |_: &mut Window, _: &mut App| count_label(count, (id, "natural").into()).into_any_element()
+            };
+            natural_width(&id, "count-width", &count, build, window, cx)
+        })
+        .fold(Pixels::ZERO, Pixels::max)
 }
 
 /// The most rows a list shows at once: more scroll, so that it never takes the conversation's room.
 const ROWS: u16 = 8;
 
 /// A session's sub-agents, on a card of its own just above its composer: a title, how many run and
-/// are done, a [`SubagentRow`] each, so how far each one is reads without opening it. Past
+/// are done, a [`SubagentRow`] each, so how far each one is reads without opening it. It folds to
+/// its title's line, open by default. Past
 /// [`max_rows`](Self::max_rows), the rest are behind a "+2 more" button: give first the rows that
 /// matter most. Unfolded, past eight rows they scroll.
 ///
@@ -360,6 +380,8 @@ pub struct SubagentList {
     summary: Option<SharedString>,
     rows: Vec<SubagentRow>,
     fold: Option<(usize, CountLabel, SharedString)>,
+    open: bool,
+    on_toggle: Option<ToggleHandler>,
 }
 
 impl SubagentList {
@@ -372,10 +394,27 @@ impl SubagentList {
             summary: None,
             rows: Vec::new(),
             fold: None,
+            open: true,
+            on_toggle: None,
         }
     }
 
-    /// Where they stand, at the end of the title's line: "4 running · 1 done".
+    /// Whether it is open: with [`on_toggle`](Self::on_toggle), its owner's state; without, how
+    /// it starts, then it keeps its own.
+    #[must_use]
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+
+    /// What folding or unfolding does, given the new state.
+    #[must_use]
+    pub fn on_toggle(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_toggle = Some(Rc::new(handler));
+        self
+    }
+
+    /// Where they stand, after the title: "4 running · 1 done".
     #[must_use]
     pub fn summary(mut self, summary: impl Into<SharedString>) -> Self {
         self.summary = Some(summary.into());
@@ -408,21 +447,8 @@ impl RenderOnce for SubagentList {
         let style = std::mem::take(&mut self.style);
         let id = self.id.clone();
         // Over every row, folded away or not, so unfolding moves no bar.
-        let count_width = self
-            .rows
-            .iter()
-            .filter_map(|row| row.count().map(|count| (row.id.clone(), count)))
-            .map(|(row, count)| {
-                let build = {
-                    let (row, count) = (row.clone(), count.clone());
-                    move |_: &mut Window, _: &mut App| {
-                        count_label(count, (row, "count-natural").into()).into_any_element()
-                    }
-                };
-                natural_width(&row, "count-width", &count, build, window, cx)
-            })
-            .fold(Pixels::ZERO, Pixels::max);
-        let cancels = self.rows.iter().any(|row| row.cancel.is_some());
+        let counts: Vec<_> = self.rows.iter().filter_map(SubagentRow::count).collect();
+        let count_width = count_width(&id, counts, window, cx);
 
         let unfolded = window.use_keyed_state((id.clone(), "unfolded"), cx, |_, _| false);
         let open = *unfolded.read(cx);
@@ -446,53 +472,35 @@ impl RenderOnce for SubagentList {
         let items: Vec<Item> = self
             .rows
             .into_iter()
-            .map(|row| row.into_item(count_width, cancels, window, cx))
+            .map(|row| row.into_item(count_width, window, cx))
             .collect();
 
-        let (border, surface) = (cx.theme().border, cx.surfaces().inline);
-        (div()
-            .id(self.id)
-            .test_support()
-            .role(Role::Group)
-            .aria_label(self.title.clone())
+        let rows = div()
             .flex()
             .flex_col()
             .gap(Space::Xs)
-            .p(Space::Xs)
-            .rounded(Radius::Lg.get(cx))
-            .border_1()
-            .border_color(border)
-            .bg(surface)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(Space::Sm)
-                    // Its text starts and ends where the rows' content does.
-                    .px(Space::Sm)
-                    .pt(Space::Xs)
-                    .child(
-                        Label::new(self.title.clone())
-                            .id((id.clone(), "title"))
-                            .typography(Typography::Sm)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .flex_1()
-                            .truncate(),
-                    )
-                    .children(
-                        self.summary
-                            .map(|summary| Label::secondary(summary).id((id.clone(), "summary")).flex_shrink_0()),
-                    ),
-            )
-            .child(
-                ItemGroup::new((id, "rows"), self.title)
+                ItemGroup::new((id.clone(), "rows"), self.title.clone())
                     .items(items)
                     // Not the gaps between them: the last row in sight is cut, which shows that
                     // they scroll.
                     .scrolls(cx.density().rows_height(Row::TwoLines, ROWS)),
             )
-            .children(more.map(|more| div().flex().child(more))))
-        .refine_style(&style)
+            .children(more.map(|more| text_column().child(more)));
+        let strip = Collapsible::new((id, "strip"), self.title.clone())
+            .columns()
+            .open(self.open)
+            .when_some(self.summary, Collapsible::description)
+            .content(rows);
+        let strip = match self.on_toggle {
+            Some(handler) => strip.on_toggle(move |open, window, cx| handler(open, window, cx)),
+            None => strip,
+        };
+        card(self.id, cx)
+            .role(Role::Group)
+            .aria_label(self.title)
+            .child(strip)
+            .refine_style(&style)
     }
 }
 

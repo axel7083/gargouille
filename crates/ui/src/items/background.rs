@@ -1,21 +1,19 @@
 use std::rc::Rc;
 
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, ElementId, Role, SharedString, StyleRefinement, TestSupportExt as _, Window, div};
 
-use crate::theme::ActiveSurfaces as _;
-use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _};
+use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{Button, ButtonVariant, Collapsible, Label, LineStatus, Spinner};
 
+use super::work_card::{ToggleHandler, card, line, mark_slot};
+
 type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-/// What folding or unfolding does, given the new state.
-type ToggleHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
 /// One piece of a session's background work: a shell command left running, a sub-task. Its
-/// state, its name, a detail (how long, its last line), and what can be done with it: stop it,
-/// open its output.
+/// state, its name, a detail at its end (how long, its last line), and what can be done with it:
+/// stop it, open its output.
 #[derive(IntoElement)]
 pub struct BackgroundTask {
     id: ElementId,
@@ -41,7 +39,7 @@ impl BackgroundTask {
         }
     }
 
-    /// A detail after the name, quieter: "2m 10s", its last line of output.
+    /// A detail at the end of the row, quieter: "2m 10s", its last line of output.
     #[must_use]
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
@@ -100,22 +98,39 @@ impl RenderOnce for BackgroundTask {
         let id = self.id.clone();
         // There is no busy state to give assistive technology: the row says it in words.
         let busy = self.stopping.clone().filter(|_| running);
-        div()
+        let output = self
+            .output
+            .map(|(label, handler)| action(&id, "output", label, handler));
+        let stop = match self.stopping {
+            // A stop in flight: the owner's words, a spinner, and nothing to click.
+            Some(label) => running.then(|| {
+                Button::new((id.clone(), "stop"), label)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm)
+                    .loading(true)
+                    .disabled(true)
+            }),
+            None => self
+                .stop
+                .filter(|_| running)
+                .map(|(label, handler)| action(&id, "stop", label, handler)),
+        };
+        let actions: Vec<Button> = output.into_iter().chain(stop).collect();
+        line()
             .id(self.id)
             .test_support()
             .role(Role::ListItem)
             .aria_label(self.name.clone())
             .when_some(busy, |row, stopping| row.aria_description(stopping))
-            .flex()
-            .items_center()
-            .gap(Space::Sm)
             .min_h(ControlSize::Md.height())
-            .child(div().flex_shrink_0().child(status))
+            .child(mark_slot(status))
             .child(
-                Label::new(self.name)
-                    .id((id.clone(), "name"))
-                    .typography(Typography::Sm)
-                    .truncate(),
+                div().flex_1().min_w_0().flex().child(
+                    Label::new(self.name)
+                        .id((id.clone(), "name"))
+                        .typography(Typography::Sm)
+                        .truncate(),
+                ),
             )
             .children(self.detail.map(|detail| {
                 Label::secondary(detail)
@@ -123,25 +138,16 @@ impl RenderOnce for BackgroundTask {
                     .typography(Typography::Sm)
                     .truncate()
             }))
-            .child(div().flex_1())
-            .children(
-                self.output
-                    .map(|(label, handler)| action(&id, "output", label, handler)),
-            )
-            .children(match self.stopping {
-                // A stop in flight: the owner's words, a spinner, and nothing to click.
-                Some(label) => running.then(|| {
-                    Button::new((id.clone(), "stop"), label)
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Sm)
-                        .loading(true)
-                        .disabled(true)
-                }),
-                None => self
-                    .stop
-                    .filter(|_| running)
-                    .map(|(label, handler)| action(&id, "stop", label, handler)),
-            })
+            .children((!actions.is_empty()).then(|| {
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(Space::Xs)
+                    // The last one's words end where the other rows' do.
+                    .mr(ControlSize::Sm.padding_x().negative())
+                    .children(actions)
+            }))
     }
 }
 
@@ -211,13 +217,11 @@ impl BackgroundTasks {
 impl RenderOnce for BackgroundTasks {
     fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
-        let border = cx.theme().border;
-        let surface = cx.surfaces().inline;
-        let radius = Radius::Lg.get(cx);
         let id = self.id.clone();
         let running = self.tasks.iter().any(BackgroundTask::running);
         let spinner_label = self.summary.clone().unwrap_or_else(|| self.title.clone());
         let strip = Collapsible::new((id.clone(), "strip"), self.title.clone())
+            .columns()
             .open(self.open)
             .when_some(self.summary, Collapsible::description)
             .when(running, |strip| {
@@ -231,25 +235,13 @@ impl RenderOnce for BackgroundTasks {
                     .aria_label(self.title)
                     .flex()
                     .flex_col()
-                    .px(Space::Sm)
                     .children(self.tasks),
             );
         let strip = match self.on_toggle {
             Some(handler) => strip.on_toggle(move |open, window, cx| handler(open, window, cx)),
             None => strip,
         };
-        (div()
-            .id(self.id)
-            .test_support()
-            // As far from every edge: the header's hover band sits in the card, inset as evenly
-            // as the kit's other collapsible headers in their list.
-            .p(Space::Xs)
-            .rounded(radius)
-            .border_1()
-            .border_color(border)
-            .bg(surface)
-            .child(strip))
-        .refine_style(&style)
+        card(self.id, cx).child(strip).refine_style(&style)
     }
 }
 

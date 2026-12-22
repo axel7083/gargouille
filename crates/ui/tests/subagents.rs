@@ -79,6 +79,16 @@ fn shown(cx: &mut VisualTestContext, label: &str) -> bool {
 
 /// Tab until what is named `label` has the focus; whether it got there.
 fn tab_to(cx: &mut VisualTestContext, label: &str) -> bool {
+    tab_until(cx, label, |_| true)
+}
+
+/// Tab past the card's header, named as they are, until the rows have the focus.
+fn tab_to_rows(cx: &mut VisualTestContext) -> bool {
+    tab_until(cx, "Sub-agents", |role| role == Some(Role::ListBox))
+}
+
+/// Tab until what is named `label`, of a role that `is` right, has the focus.
+fn tab_until(cx: &mut VisualTestContext, label: &str, is: impl Fn(Option<Role>) -> bool) -> bool {
     (0..8).any(|_| {
         cx.update(|window, cx| {
             window.render_frame(cx);
@@ -90,7 +100,7 @@ fn tab_to(cx: &mut VisualTestContext, label: &str) -> bool {
             window
                 .find_all_by_label(label)
                 .into_iter()
-                .any(|element| element.focused() == Some(true))
+                .any(|element| element.focused() == Some(true) && is(element.role()))
         })
     })
 }
@@ -98,7 +108,7 @@ fn tab_to(cx: &mut VisualTestContext, label: &str) -> bool {
 #[gpui_kit::test]
 fn the_keyboard_opens_a_row_and_reaches_its_cancel_button(cx: &mut TestAppContext) {
     let (session, cx) = session(cx);
-    assert!(tab_to(cx, "Sub-agents"), "the rows are one tab stop");
+    assert!(tab_to_rows(cx), "the rows are one tab stop");
     press(cx, "down");
     press(cx, "enter");
     assert!(tab_to(cx, "Cancel links"), "Tab goes on to the row's cancel button");
@@ -138,6 +148,32 @@ fn a_plans_bar_is_named_and_the_bars_line_up(cx: &mut TestAppContext) {
         // One count is longer, one row has no cancel button: neither moves its bar.
         assert_eq!(short.bounds().left(), long.bounds().left());
         assert_eq!(short.bounds().right(), long.bounds().right());
+    });
+}
+
+#[gpui_kit::test]
+fn the_card_is_open_and_its_header_folds_it_from_the_keyboard(cx: &mut TestAppContext) {
+    let (_, cx) = session(cx);
+    assert!(shown(cx, "fixtures, Status"), "open by default");
+    assert!(tab_until(cx, "Sub-agents", |role| role == Some(Role::Button)));
+    press(cx, "enter");
+    assert!(!shown(cx, "fixtures, Status"), "Enter folds it");
+    press(cx, "space");
+    assert!(shown(cx, "fixtures, Status"), "Space unfolds it");
+}
+
+#[gpui_kit::test]
+fn a_rows_cancel_button_is_in_its_counts_place(cx: &mut TestAppContext) {
+    let (_, cx) = session(cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let bar = window.find_by_label("fixtures: 2 of 3 todos done").bounds();
+        let row = window.find_by_label("fixtures, Status").bounds();
+        let cancel = window.find_by_label("Cancel fixtures").bounds();
+        assert!(cancel.left() > bar.right() && cancel.right() < row.right());
+        // No more room than a row without one leaves after its bar.
+        let other = window.find_by_label("audit: 10 of 12 todos done").bounds();
+        assert_eq!(bar.right(), other.right());
     });
 }
 
@@ -213,7 +249,7 @@ fn the_keys_on_a_row_show_its_todos_and_escape_hides_them(cx: &mut TestAppContex
     let (_, cx) = session(cx);
     // A key first: the list then has the focus from the keyboard.
     press(cx, "down");
-    assert!(tab_to(cx, "Sub-agents"));
+    assert!(tab_to_rows(cx));
     wait(cx);
     assert!(shown(cx, "todo 3 of 3"), "the keys resting on a row show its todos");
     press(cx, "escape");
@@ -314,7 +350,7 @@ fn many_rows_scroll_and_the_keys_bring_theirs_into_view(cx: &mut TestAppContext)
         (rows, window.find_by_label("agent 20, Running").bounds())
     });
     assert!(last.top() > rows.bottom(), "the last row is further down");
-    assert!(tab_to(cx, "Sub-agents"));
+    assert!(tab_to_rows(cx));
     press(cx, "end");
     cx.update(|window, cx| {
         window.render_frame(cx);
@@ -327,7 +363,7 @@ fn many_rows_scroll_and_the_keys_bring_theirs_into_view(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn a_long_plans_card_leaves_its_bar_in_sight_and_shows_the_step_it_is_on(cx: &mut TestAppContext) {
     let cx = crowded(cx);
-    assert!(tab_to(cx, "Sub-agents"));
+    assert!(tab_to_rows(cx));
     press(cx, "end");
     press(cx, "up");
     wait(cx);

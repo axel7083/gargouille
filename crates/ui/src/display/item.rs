@@ -81,6 +81,7 @@ pub struct Item {
     actions: Vec<AnyElement>,
     actions_on_hover: bool,
     hover_actions: Vec<HoverAction>,
+    at_rest: Option<AnyElement>,
     header: Option<AnyElement>,
     footer: Option<AnyElement>,
     on_click: Option<ClickHandler>,
@@ -138,6 +139,7 @@ impl Item {
             actions: Vec::new(),
             actions_on_hover: false,
             hover_actions: Vec::new(),
+            at_rest: None,
             header: None,
             footer: None,
             on_click: None,
@@ -312,6 +314,14 @@ impl Item {
     #[must_use]
     pub fn hover_action(mut self, action: impl Into<HoverAction>) -> Self {
         self.hover_actions.push(action.into());
+        self
+    }
+
+    /// What shows at its end while its [`hover_action`](Self::hover_action)s don't: they take its
+    /// place, so it is as wide as they are at least. Without one, it stays.
+    #[must_use]
+    pub(crate) fn at_rest(mut self, element: impl IntoElement) -> Self {
+        self.at_rest = Some(element.into_any_element());
         self
     }
 
@@ -558,8 +568,8 @@ impl Item {
         (focused, reachable): (bool, bool),
         all_quiet: bool,
         actions: Vec<AnyElement>,
-        hover: Vec<HoverAction>,
-    ) -> Option<impl IntoElement> {
+        (hover, at_rest): (Vec<HoverAction>, &mut Option<AnyElement>),
+    ) -> Option<impl IntoElement + use<>> {
         if actions.is_empty() && hover.is_empty() {
             return None;
         }
@@ -583,6 +593,16 @@ impl Item {
                 focused,
             )
             .children(quiet)
+        });
+        // Over what they take the place of.
+        let quiet = quiet.map(|quiet| match at_rest.take() {
+            Some(rest) => div()
+                .relative()
+                .flex()
+                .child(keyboard::gives_way_on_hover(div(), group.clone(), focused).child(rest))
+                .child(quiet.absolute().inset_0().justify_end())
+                .into_any_element(),
+            None => quiet.into_any_element(),
         });
         Some(
             div()
@@ -672,7 +692,7 @@ impl RenderOnce for Item {
             (focused, reachable),
             self.actions_on_hover,
             std::mem::take(&mut self.actions),
-            std::mem::take(&mut self.hover_actions),
+            (std::mem::take(&mut self.hover_actions), &mut self.at_rest),
         );
 
         let row = div()
@@ -684,16 +704,10 @@ impl RenderOnce for Item {
             .when(!(has_description && self.size == ItemSize::Default), |row| {
                 row.items_center()
             })
-            .children(self.media.map(|media| {
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(media)
-            }))
+            .children(self.media.map(media_slot))
             .child(parts.content)
             .children(parts.value.map(|value| value_slot(&id, value)))
+            .children(self.at_rest.map(|rest| div().flex_shrink_0().child(rest)))
             .children(actions);
 
         let on_click = self.on_click;
@@ -815,6 +829,16 @@ impl std::fmt::Debug for HoverAction {
             HoverKind::Menu(menu) => f.debug_tuple("HoverAction").field(menu).finish(),
         }
     }
+}
+
+/// The place of an item's mark, before its title.
+fn media_slot(media: AnyElement) -> Div {
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(media)
 }
 
 /// The value at the end of the item `id`, before its actions: at most half the row.

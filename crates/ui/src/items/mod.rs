@@ -13,6 +13,7 @@ mod field_suggestions;
 mod fold;
 mod icon;
 mod linked;
+mod plan_card;
 mod question;
 mod reference;
 mod row;
@@ -23,6 +24,7 @@ mod start;
 mod subagents;
 mod trace;
 mod turn;
+mod work_card;
 
 pub use agent::{
     AgentState, AgentStatus, Author, Brief, BriefFailed, BriefOff, ContextChip, Conversation, Message, PendingBrief,
@@ -40,6 +42,7 @@ pub use facts::{
 pub use fold::ChipFoldLabels;
 pub use icon::{ItemIcon, StateTag};
 pub use linked::{ItemMark, LinkedItem};
+pub use plan_card::PlanCard;
 pub use question::{QuestionEvent, QuestionForm, QuestionFormState, QuestionLabels};
 pub use reference::{ItemCard, ItemChip};
 pub use row::ItemRow;

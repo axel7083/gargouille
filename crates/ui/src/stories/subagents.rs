@@ -1,4 +1,4 @@
-//! A session's sub-agents above its composer, and the bar of a plan.
+//! A session's work above its composer: its plan, its sub-agents, and the bar of a plan.
 
 #![expect(
     clippy::disallowed_methods,
@@ -11,7 +11,10 @@ use gpui_kit::{AnyElement, App, Window, div, rems, size};
 
 use super::Story;
 use crate::tokens::{Space, Width};
-use crate::{Label, LineStatus, PlanBar, SubagentList, SubagentRow};
+use crate::{
+    BackgroundTask, BackgroundTasks, Composer, ComposerState, Label, LineStatus, PlanBar, PlanCard, SubagentList,
+    SubagentRow,
+};
 
 pub(super) fn stories() -> Vec<Story> {
     vec![
@@ -62,6 +65,27 @@ pub(super) fn stories() -> Vec<Story> {
             name: "subagent-list-many",
             size: size(rems(48.), rems(30.)),
             render: many,
+        },
+        // Folded, open, on the 31st of 40 steps, all done.
+        Story {
+            component: "PlanCard",
+            name: "plan-cards",
+            size: size(rems(48.), rems(42.)),
+            render: plan_cards,
+        },
+        // A busy session's cards on its composer, on the same columns.
+        Story {
+            component: "PlanCard",
+            name: "work-cards",
+            size: size(rems(48.), rems(34.)),
+            render: work_cards,
+        },
+        // All open, the pointer on a sub-agent: its cancel button takes its count's place.
+        Story {
+            component: "PlanCard",
+            name: "work-cards-open",
+            size: size(rems(48.), rems(50.)),
+            render: work_cards_open,
         },
         Story {
             component: "PlanBar",
@@ -213,6 +237,64 @@ fn long_plan(_: &mut Window, _: &mut App) -> AnyElement {
 
 fn many(_: &mut Window, _: &mut App) -> AnyElement {
     div().size_full().child(busy(12)).into_any_element()
+}
+
+/// A plan's card (done, in progress, to do).
+fn plan_card(id: &'static str, done: usize, doing: usize, rest: usize) -> PlanCard {
+    let total = done + doing + rest;
+    PlanCard::new(id, "Plan", format!("{done} of {total} steps done"))
+        .entries(&todos(done, doing, rest))
+        .done(format!("{total} steps done"))
+}
+
+fn plan_cards(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .gap(Space::Md)
+        .child(plan_card("plan-folded", 3, 1, 2))
+        .child(plan_card("plan-open", 3, 1, 2).open(true))
+        .child(plan_card("plan-long", 30, 1, 9).open(true))
+        .child(plan_card("plan-done", 6, 0, 0))
+        .into_any_element()
+}
+
+/// The plan, the sub-agents and the background work of a session, on its composer.
+fn cards(open: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+    let input = window.use_keyed_state("work-composer", cx, |window, cx| {
+        ComposerState::new("Ask Claude about acme/infra!88", window, cx)
+    });
+    let task = |id: &'static str, name: &'static str, time: &'static str| {
+        BackgroundTask::new(id, name, LineStatus::Running)
+            .detail(time)
+            .on_stop("Stop", |_, _, _| {})
+    };
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .gap(Space::Xs)
+        .child(plan_card("plan", 3, 1, 2).open(open))
+        .child(five().max_rows(3, |count| format!("+{count} more").into(), "Show fewer"))
+        .child(
+            BackgroundTasks::new("background", "Background")
+                .summary("2 running")
+                .open(open)
+                .task(task("bg-tests", "cargo test --workspace", "2m 10s").on_output("Output", |_, _, _| {}))
+                .task(task("bg-checks", "Watch the checks of !103", "5m")),
+        )
+        .child(Composer::new("work-box", &input, "Message to Claude", "Send", "Stop"))
+        .into_any_element()
+}
+
+fn work_cards(window: &mut Window, cx: &mut App) -> AnyElement {
+    cards(false, window, cx)
+}
+
+fn work_cards_open(window: &mut Window, cx: &mut App) -> AnyElement {
+    cards(true, window, cx)
 }
 
 /// Bars of 3, 7, 24 and 60 steps, and one whose steps are not in order: past 24, the pieces of

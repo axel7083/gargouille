@@ -2092,6 +2092,26 @@ session.details.cost:
   en: Cost
 session.subagents:
   en: Sub-agents
+session.subagents.needs_you:
+  en: "%{count} needs you"
+session.subagents.running:
+  en: "%{count} running"
+session.subagents.failed:
+  en: "%{count} failed"
+session.subagents.done:
+  en: "%{count} done"
+session.subagents.more:
+  en: "+%{count} more"
+session.subagents.fewer:
+  en: Show fewer
+session.subagent.running:
+  en: Running
+session.subagent.needs_you:
+  en: Needs you
+session.subagent.failed:
+  en: Failed
+session.subagent.progress:
+  en: "%{title}: %{done} of %{total} steps done"
 session.subagent.label:
   en: "%{title}, %{state}"
 session.subagent.cancel:
@@ -2142,8 +2162,6 @@ session.background.read_again:
   en: Read the output again
 session.background.earlier:
   en: Earlier output is not shown.
-session.background.subagent:
-  en: A sub-agent at work
 session.background.other:
   en: "Work of another kind (%{kind})"
 session.background.other_detail:

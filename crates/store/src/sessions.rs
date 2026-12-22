@@ -46,9 +46,9 @@ use gargouille_model::agent::{
     MAX_PROMPT_BYTES, MessageRole, Patch, PermissionAnswer, PermissionCommand, PermissionOption, PermissionRequest,
     Plan, PlanEntry, PlanStatus, PromptBlock, PromptContent, Question, QuestionAnswer, RequestAnswer, RequestId,
     ResourceBody, SessionAbout, SessionContent, SessionId, SessionKey, SessionMessage, SessionState, SessionStatus,
-    SessionSummary, Subagent, SubagentCapabilities, SubagentState, SubagentUpdate, SummaryContent, SystemPromptSent,
-    Terminal, TerminalCapabilities, TerminalUpdate, ToolCall, ToolCallContent, ToolCapabilities, ToolContent, ToolKind,
-    ToolStatus, Transcript, TranscriptEntry, Update, Usage, Window,
+    SessionSummary, Subagent, SubagentCapabilities, SubagentProgress, SubagentState, SubagentUpdate, SummaryContent,
+    SystemPromptSent, Terminal, TerminalCapabilities, TerminalUpdate, ToolCall, ToolCallContent, ToolCapabilities,
+    ToolContent, ToolKind, ToolStatus, Transcript, TranscriptEntry, Update, Usage, Window,
 };
 use gargouille_model::{ItemEvent, ItemKey, Timestamp};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
@@ -746,8 +746,8 @@ impl Writer<'_> {
             .prepare_cached(
                 "INSERT INTO sessions (agent, agent_session, folder, additional_directories, created_at, updated_at,
                                        status, rev, parent, subagent_title, subagent_description, subagent_cwd,
-                                       subagent_directories, subagent_cancel, subagent_state)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                                       subagent_directories, subagent_cancel, subagent_state, unread)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             )?
             .execute(params![
                 agent,
@@ -764,6 +764,7 @@ impl Writer<'_> {
                 told_directories,
                 cancel,
                 state,
+                matches!(&update.state, Patch::Set(state) if state.failed()),
             ])?;
         let key = SessionKey(self.transaction.last_insert_rowid());
         self.touch(Entity::Session, key.0.to_string());
@@ -837,11 +838,14 @@ impl Writer<'_> {
             Patch::Unchanged => {}
         }
         match &update.state {
-            Patch::Set(state) => set(
-                &mut sets,
-                "subagent_state = ?",
-                Some(Box::new(to_json(state, "sessions.subagent_state")?)),
-            ),
+            Patch::Set(state) => {
+                let state_text = to_json(state, "sessions.subagent_state")?;
+                // It just failed: to be seen. Told again, the user may have seen it already.
+                if state.failed() && self.subagent_state(child)?.as_deref() != Some(state_text.as_str()) {
+                    set(&mut sets, "unread = 1", None);
+                }
+                set(&mut sets, "subagent_state = ?", Some(Box::new(state_text)));
+            }
             Patch::Cleared => set(&mut sets, "subagent_state = NULL", None),
             Patch::Unchanged => {}
         }
@@ -860,6 +864,16 @@ impl Writer<'_> {
             self.inherited(child, "additional_directories", "subagent_directories")?;
         }
         Ok(())
+    }
+
+    /// The state stored of sub-agent `child`, as JSON text.
+    fn subagent_state(&self, child: SessionKey) -> Result<Option<String>> {
+        Ok(self
+            .transaction
+            .prepare_cached("SELECT subagent_state FROM sessions WHERE id = ?1")?
+            .query_row([child.0], |row| row.get(0))
+            .optional()?
+            .flatten())
     }
 
     /// `column` of `session`'s descendants that inherit it (their `told` is not set, nor that of
@@ -2294,6 +2308,38 @@ impl Reader<'_> {
         rows.map(|row| row?).collect()
     }
 
+    /// The sub-agents `parent` announced, in the order it did, each with how far it is.
+    ///
+    /// # Errors
+    ///
+    /// When a query fails or a stored value is corrupt.
+    pub fn subagents_progress(&self, parent: SessionKey) -> Result<Vec<SubagentProgress>> {
+        let children = self.subagents(parent)?;
+        if children.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wrote = self.last_prompt(parent)?;
+        children
+            .into_iter()
+            .map(|summary| {
+                Ok(SubagentProgress {
+                    plan: self.session_plan(summary.key)?,
+                    since_prompt: wrote.is_none_or(|at| summary.updated_at >= at),
+                    summary,
+                })
+            })
+            .collect()
+    }
+
+    /// When the user last wrote in session `key`.
+    fn last_prompt(&self, key: SessionKey) -> Result<Option<Timestamp>> {
+        Ok(self
+            .connection
+            .prepare_cached(sql::LAST_PROMPT)?
+            .query_row([key.0], |row| row.get(0).map(Timestamp))
+            .optional()?)
+    }
+
     /// The session at the top of session `key`'s tree: itself for one without a parent. `None`
     /// when it is not stored.
     ///
@@ -2555,12 +2601,7 @@ impl Reader<'_> {
         if steps.iter().any(|step| step.status != PlanStatus::Completed) {
             return Ok(steps);
         }
-        let wrote: Option<i64> = self
-            .connection
-            .prepare_cached(sql::LAST_PROMPT)?
-            .query_row([key.0], |row| row.get(0))
-            .optional()?;
-        Ok(if wrote.is_some_and(|at| at > changed) {
+        Ok(if self.last_prompt(key)?.is_some_and(|at| at.0 > changed) {
             Vec::new()
         } else {
             steps

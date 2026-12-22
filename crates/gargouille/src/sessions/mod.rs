@@ -21,6 +21,7 @@ mod plan;
 mod push;
 mod session_start;
 mod start;
+mod subagents;
 mod workplace;
 
 use std::cmp::Reverse;
@@ -28,16 +29,20 @@ use std::sync::Arc;
 
 use gargouille_engine::{AgentFailure, Engine, Error};
 use gargouille_model::agent::{
-    BackgroundWork, ConfiguredAgent, SessionKey, SessionState, SessionStatus, StopReason, SubagentState, UnsavedWork,
+    BackgroundWork, ConfiguredAgent, SessionKey, SessionState, SessionStatus, StopReason, SubagentProgress,
+    SubagentState, UnsavedWork,
 };
 use gargouille_model::{ItemKey, ItemState, ItemType, SourceIdentity, Timestamp};
 use gargouille_ui::{
-    AgentState, AlertDialog, AlertVariant, Dialog, Empty, Field, Form, GroupedList, IconName, Input, InputState,
+    AgentState, Alert, AlertDialog, AlertVariant, Dialog, Empty, Field, Form, GroupedList, IconName, Input, InputState,
     ItemMark, ListBox, ListGroup, Menu, MenuItem, Notification, SessionRow as SessionRowView, SessionSetting,
     open_alert_dialog, open_dialog, push_notification,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Task, Window, div};
+use gpui_kit::{
+    App, Context, Entity, EventEmitter, FocusHandle, Role, SharedString, Subscription, Task, TestSupportExt as _,
+    Window, div,
+};
 
 pub(crate) use self::attachments::bytes_said;
 pub use self::background::SessionBackground;
@@ -118,6 +123,17 @@ pub fn agent_state(
     (state, label)
 }
 
+/// What went wrong, `error`, said under what it is about. Found by its id and named by its words:
+/// the design system's alert is neither.
+fn problem_alert(id: &'static str, error: SharedString) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Alert)
+        .aria_label(error.clone())
+        .child(Alert::new((id, 0usize), AlertVariant::Destructive, error))
+}
+
 /// What a tab showing `session` says of its agent, in a dot and words: it waits for the user (a
 /// request of it or of a sub-agent of it is open), or it works (its turn, or work in the
 /// background); otherwise nothing.
@@ -135,12 +151,10 @@ pub fn tab_status(session: &SessionModel) -> Option<(AgentState, SharedString)> 
 /// How much of a session runs in the background: what its agent lists (`background`), and its
 /// `subagents` running (open, an agent running for them) that the list does not name.
 #[must_use]
-pub fn running_in_background(
-    background: &[BackgroundWork],
-    subagents: &[gargouille_model::agent::SessionSummary],
-) -> usize {
+pub fn running_in_background(background: &[BackgroundWork], subagents: &[SubagentProgress]) -> usize {
     let unlisted = subagents
         .iter()
+        .map(|child| &child.summary)
         .filter(|subagent| {
             subagent.status == SessionStatus::Open
                 && subagent
@@ -165,14 +179,14 @@ fn tab_said(
     state: Option<&SessionState>,
     waits: bool,
     background: &[BackgroundWork],
-    subagents: &[gargouille_model::agent::SessionSummary],
+    subagents: &[SubagentProgress],
 ) -> Option<(AgentState, SharedString)> {
     if status != Some(SessionStatus::Open) {
         return None;
     }
     // A sub-agent's state counts only while an agent runs for it.
     let subagent_in = |wanted: fn(&SubagentState) -> bool| {
-        subagents.iter().filter(move |subagent| {
+        subagents.iter().map(|child| &child.summary).filter(move |subagent| {
             subagent.status == SessionStatus::Open
                 && subagent
                     .subagent
@@ -797,8 +811,8 @@ mod tests {
     }
 
     /// Sub-agent `id` of a session, open or not, in `state`.
-    fn subagent(id: &str, status: SessionStatus, state: SubagentState) -> gargouille_model::agent::SessionSummary {
-        gargouille_model::agent::SessionSummary {
+    pub(super) fn subagent(id: &str, status: SessionStatus, state: SubagentState) -> SubagentProgress {
+        let summary = gargouille_model::agent::SessionSummary {
             key: SessionKey(2),
             agent: "fake".into(),
             agent_session: gargouille_model::agent::SessionId(id.into()),
@@ -823,6 +837,11 @@ mod tests {
             }),
             background: None,
             linked: Vec::new(),
+        };
+        SubagentProgress {
+            summary,
+            plan: Vec::new(),
+            since_prompt: true,
         }
     }
 

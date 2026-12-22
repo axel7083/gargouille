@@ -3,27 +3,27 @@
 use std::rc::Rc;
 
 use gargouille_model::agent::{PlanEntry, PlanStatus};
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Div, ElementId, FontWeight, Pixels, Role, SharedString, StyleRefinement, TestSupportExt as _,
-    Window, div,
+    App, ClickEvent, Div, ElementId, FontWeight, Pixels, Rems, Role, SharedString, StyleRefinement,
+    TestSupportExt as _, Window, div,
 };
 
 use crate::display::CutText;
 use crate::measure::natural_width;
-use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, Width};
+use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography};
 use crate::{
     Button, ButtonVariant, Collapsible, HoverCard, IconName, Item, ItemGroup, ItemSize, Label, LineStatus, Plan,
 };
 
-use super::work_card::{ToggleHandler, card, text_column};
+use super::work_card::{ToggleHandler, bar_width, card, text_column};
 
 type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// The words of a count: "+2 more".
 type CountLabel = Rc<dyn Fn(usize) -> SharedString>;
 
-/// The most steps drawn one piece each: past it, at [`Width::PlanBar`], the gaps between the
+/// The most steps drawn one piece each: past it, at [`Width::PlanBar`](crate::tokens::Width::PlanBar), the gaps between the
 /// pieces would take as much room as the pieces.
 const PIECES: usize = 24;
 
@@ -219,15 +219,19 @@ impl SubagentRow {
             .map(|(_, steps)| format!("{}/{}", done(steps.iter().map(|step| step.status)), steps.len()).into())
     }
 
-    /// The row, the place of its count `count_width` wide whether it has one or not, so that the
+    /// The row, its bar `bar_width` wide, the place of its count `count_width` wide whether it has one or not, so that the
     /// bars of a list line up; its cancel button takes that place.
-    fn into_item(self, count_width: Pixels, window: &mut Window, cx: &mut App) -> Item {
+    fn into_item(self, (bar_width, count_width): (Rems, Pixels), window: &mut Window, cx: &mut App) -> Item {
         let id = self.id.clone();
         let count = self.count();
         let success = cx.theme().success;
-        let mark = self
-            .status
-            .mark((id.clone(), "status"), self.title.clone(), success, cx);
+        let mark = match self.status {
+            // It waits for the user, not for its turn: a pause would say nothing is asked of them.
+            LineStatus::Paused => Icon::new(IconName::TriangleAlert)
+                .text_color(cx.theme().warning)
+                .into_any_element(),
+            status => status.mark((id.clone(), "status"), self.title.clone(), success, cx),
+        };
         // One slot whatever the mark, a spinner or an icon, so the titles line up.
         let mark = div().w(Space::Lg).flex().justify_center().child(mark);
         let name = format!("{}, {}", self.title, self.status_label);
@@ -266,7 +270,7 @@ impl SubagentRow {
         if let Some((label, steps)) = self.plan {
             let (id, title) = (id.clone(), title_text);
             item = item.value_with(move |keyboard, escape| {
-                plan_value(&id, title, label, steps)
+                plan_value(&id, title, label, steps, bar_width)
                     .keyboard(keyboard, escape)
                     // The bar shrinks with the row.
                     .min_w_0()
@@ -302,14 +306,20 @@ const CARD_LINES: u16 = 16;
 
 /// The bar of the row `id`'s plan, named `label`; over it, the plan's `steps` under the
 /// sub-agent's `title`.
-fn plan_value(id: &ElementId, title: SharedString, label: SharedString, steps: Vec<PlanEntry>) -> HoverCard {
+fn plan_value(
+    id: &ElementId,
+    title: SharedString,
+    label: SharedString,
+    steps: Vec<PlanEntry>,
+    width: Rems,
+) -> HoverCard {
     let bar = PlanBar::new((id.clone(), "plan"), label, steps.iter().map(|step| step.status));
     // As high as a small control: a bar alone is too thin to rest the pointer on.
     let trigger = div()
         .h(ControlSize::Sm.height())
         .flex()
         .items_center()
-        .child(bar.w(Width::PlanBar.rems()));
+        .child(bar.w(width));
     let card = id.clone();
     HoverCard::new((id.clone(), "plan-hover"), trigger, move |_, _| {
         // The card is its frame.
@@ -449,6 +459,7 @@ impl RenderOnce for SubagentList {
         // Over every row, folded away or not, so unfolding moves no bar.
         let counts: Vec<_> = self.rows.iter().filter_map(SubagentRow::count).collect();
         let count_width = count_width(&id, counts, window, cx);
+        let (bar_width, measure) = bar_width(&id, window, cx);
 
         let unfolded = window.use_keyed_state((id.clone(), "unfolded"), cx, |_, _| false);
         let open = *unfolded.read(cx);
@@ -472,7 +483,7 @@ impl RenderOnce for SubagentList {
         let items: Vec<Item> = self
             .rows
             .into_iter()
-            .map(|row| row.into_item(count_width, window, cx))
+            .map(|row| row.into_item((bar_width, count_width), window, cx))
             .collect();
 
         let rows = div()
@@ -499,6 +510,7 @@ impl RenderOnce for SubagentList {
         card(self.id, cx)
             .role(Role::Group)
             .aria_label(self.title)
+            .child(measure)
             .child(strip)
             .refine_style(&style)
     }

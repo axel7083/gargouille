@@ -12,9 +12,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gargouille_engine::Engine;
-use gargouille_model::agent::{
-    BackgroundWork, Entry, ExitStatus, SessionState, Terminal, ToolCall, ToolStatus, TranscriptEntry,
-};
+use gargouille_model::agent::{BackgroundWork, Entry, ExitStatus, Terminal, ToolCall, ToolStatus, TranscriptEntry};
 use gargouille_ui::{
     Alert, AlertVariant, BackgroundTask, BackgroundTasks, Button, ButtonVariant, Label, LineStatus, Markdown,
     tokens::{ControlSize, Space},
@@ -24,8 +22,8 @@ use gpui_kit::{
     AnyElement, Context, ElementId, Entity, Role, SharedString, Subscription, Task, TestSupportExt as _, Window, div,
 };
 
-use super::explain;
-use crate::state::{SessionModel, session_title};
+use super::{explain, problem_alert};
+use crate::state::SessionModel;
 use crate::text;
 
 /// The most of a terminal's output drawn, in bytes of text: its end.
@@ -276,8 +274,9 @@ impl SessionBackground {
         self.cancelling(format!("terminal:{id}"), call, cx);
     }
 
-    /// One piece of background work: what it is, where it stands, and what may be done to it.
-    fn shown(&self, index: usize, work: &BackgroundWork, cx: &mut Context<Self>) -> Shown {
+    /// One piece of background work: what it is, where it stands, and what may be done to it;
+    /// nothing for a sub-agent.
+    fn shown(&self, index: usize, work: &BackgroundWork, cx: &mut Context<Self>) -> Option<Shown> {
         let model = self.model.read(cx);
         let entry = |is: &dyn Fn(&Entry) -> bool| -> Option<TranscriptEntry> {
             model
@@ -286,7 +285,7 @@ impl SessionBackground {
                 .find(|entry| is(&entry.entry))
                 .cloned()
         };
-        match work {
+        Some(match work {
             BackgroundWork::ToolCall(id) => {
                 let call = entry(&|entry| matches!(entry, Entry::ToolCall(call) if &call.id == id))
                     .and_then(|entry| match entry.entry {
@@ -319,34 +318,8 @@ impl SessionBackground {
                     },
                 }
             }
-            BackgroundWork::Subagent(session) => {
-                let child = model
-                    .subagents()
-                    .and_then(|children| children.iter().find(|child| child.agent_session == *session));
-                let title: SharedString = child
-                    .map_or_else(|| session.0.clone(), |child| session_title(&self.engine, child))
-                    .into();
-                // Opened and cancelled from the details' sub-agents.
-                let state = child
-                    .and_then(|child| child.subagent.as_ref())
-                    .and_then(|subagent| subagent.state.as_ref())
-                    .map(crate::state::subagent_state);
-                let status = match state {
-                    Some(SessionState::RequiresAction) => LineStatus::Paused,
-                    Some(SessionState::Idle { .. }) => LineStatus::Done,
-                    _ => LineStatus::Running,
-                };
-                Shown {
-                    task: BackgroundTask::new(
-                        ElementId::Name(format!("background-subagent-{}", session.0).into()),
-                        title,
-                        status,
-                    )
-                    .detail(text("session.background.subagent")),
-                    status,
-                    output: None,
-                }
-            }
+            // On their own card (`SessionSubagents`).
+            BackgroundWork::Subagent(_) => return None,
             BackgroundWork::Other { kind, .. } => Shown {
                 task: BackgroundTask::new(
                     ("background-other", index),
@@ -357,7 +330,7 @@ impl SessionBackground {
                 status: LineStatus::Running,
                 output: None,
             },
-        }
+        })
     }
 
     /// Tool call `call`'s row; `stopping` while its cancel is on its way.
@@ -513,8 +486,9 @@ impl Render for SessionBackground {
         let shown: Vec<Shown> = listed
             .iter()
             .enumerate()
-            .map(|(index, work)| self.shown(index, work, cx))
+            .filter_map(|(index, work)| self.shown(index, work, cx))
             .collect();
+        let nothing = shown.is_empty();
         let statuses: Vec<LineStatus> = shown.iter().map(|shown| shown.status).collect();
         let mut strip = BackgroundTasks::new("session-background", text("session.background"))
             .summary(summary(&statuses))
@@ -525,7 +499,7 @@ impl Render for SessionBackground {
             strip = strip.task(shown.task);
             outputs.extend(shown.output);
         }
-        if listed.is_empty() && self.error.is_none() {
+        if nothing && self.error.is_none() {
             // Nothing to say: no room taken either (no gap above the composer).
             return gpui_kit::Empty.into_any_element();
         }
@@ -534,18 +508,14 @@ impl Render for SessionBackground {
             .flex()
             .flex_col()
             .gap(Space::Xs)
-            .when(!listed.is_empty(), |column| {
+            .when(!nothing, |column| {
                 column.child(strip).when(open, |column| column.children(outputs))
             })
-            .children(self.error.clone().map(|error| {
-                // Found by its id and named by its words: the design system's alert is neither.
-                div()
-                    .id("session-background-problem")
-                    .test_support()
-                    .role(Role::Alert)
-                    .aria_label(error.clone())
-                    .child(Alert::new("session-background-alert", AlertVariant::Destructive, error))
-            }))
+            .children(
+                self.error
+                    .clone()
+                    .map(|error| problem_alert("session-background-problem", error)),
+            )
             .into_any_element()
     }
 }

@@ -11,7 +11,9 @@
 //! has its own result: one that fails (a transcript that does not read) leaves the others; the
 //! round fails only when the store cannot be read at all (its revision, the feeds' entries).
 
-use gargouille_model::agent::{BackgroundWork, SessionKey, SessionSummary, Transcript, TranscriptEntry, Window};
+use gargouille_model::agent::{
+    BackgroundWork, SessionKey, SessionSummary, SubagentProgress, Transcript, TranscriptEntry, Window,
+};
 use gargouille_model::{Container, Item, ItemKey, Revision};
 use gargouille_source::ReferenceContext;
 use gargouille_store::EntryRow;
@@ -73,8 +75,8 @@ pub struct Round {
     pub items: Vec<(ItemKey, Result<Option<ItemView>>)>,
     /// The sessions' list.
     pub sessions: Option<Result<Vec<SessionSummary>>>,
-    /// Each session's sub-agents.
-    pub subagents: Vec<(SessionKey, Result<Vec<SessionSummary>>)>,
+    /// Each session's sub-agents, with how far each one is.
+    pub subagents: Vec<(SessionKey, Result<Vec<SubagentProgress>>)>,
     /// Each session's transcript over its window.
     pub windows: Vec<SessionWindow>,
     /// What the command palette found.
@@ -108,7 +110,7 @@ struct StoreState {
     stored_items: Result<Vec<Item>>,
     items: Vec<(ItemKey, Result<StoredItem>)>,
     sessions: Option<Result<Vec<SessionSummary>>>,
-    subagents: Vec<(SessionKey, Result<Vec<SessionSummary>>)>,
+    subagents: Vec<(SessionKey, Result<Vec<SubagentProgress>>)>,
     windows: Vec<SessionWindow>,
     palette: Option<Result<palette::Stored>>,
 }
@@ -283,7 +285,7 @@ fn read_stored(
     let subagents = query
         .subagents
         .iter()
-        .map(|parent| (*parent, r.subagents(*parent).map_err(Error::from)))
+        .map(|parent| (*parent, r.subagents_progress(*parent).map_err(Error::from)))
         .collect();
     let windows = query
         .windows

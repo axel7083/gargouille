@@ -84,6 +84,19 @@ pub enum SubagentState {
     },
 }
 
+impl SubagentState {
+    /// Whether its work ended on a failure: an error, or a refusal.
+    #[must_use]
+    pub fn failed(&self) -> bool {
+        matches!(
+            self,
+            Self::Idle {
+                stop_reason: Some(SubagentStop::Error { .. } | SubagentStop::Reason(StopReason::Refusal))
+            }
+        )
+    }
+}
+
 /// Why a child's work stopped.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]

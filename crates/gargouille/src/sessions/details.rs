@@ -182,7 +182,7 @@ impl SessionDetails {
 
 /// Whether sub-agent `child` may be cancelled: its parent says it may be, and it works (as its
 /// tab says: only while an agent runs for it, never on a state stored before a detach or close).
-fn subagent_cancellable(child: &SessionSummary) -> bool {
+pub(super) fn subagent_cancellable(child: &SessionSummary) -> bool {
     if child.status != SessionStatus::Open {
         return false;
     }
@@ -251,7 +251,9 @@ impl Render for SessionDetails {
             (
                 model.summary().cloned(),
                 model.usage().cloned(),
-                model.subagents().map(<[SessionSummary]>::to_vec),
+                model
+                    .subagents()
+                    .map(|children| children.iter().map(|child| child.summary.clone()).collect::<Vec<_>>()),
                 model
                     .worktree()
                     .cloned()

@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 use gargouille_model::Timestamp;
 use gargouille_model::agent::{
-    Cost, Entry, MessageChunk, MessageRole, Patch, PermissionRequest, SessionContent, SessionId, SessionKey,
-    SessionMessage, SessionStatus, SessionSummary, Subagent, SubagentCapabilities, SubagentState, SubagentStop,
-    SubagentUpdate, ToolCall, Update, Window,
+    Cost, Entry, MessageChunk, MessageRole, Patch, PermissionRequest, Plan, PlanEntry, PlanPriority, PlanStatus,
+    SessionContent, SessionId, SessionKey, SessionMessage, SessionStatus, SessionSummary, Subagent,
+    SubagentCapabilities, SubagentState, SubagentStop, SubagentUpdate, ToolCall, Update, Window,
 };
 
 use super::{TempDir, open};
@@ -669,4 +669,60 @@ fn a_database_at_the_fourth_migration_gains_sub_agents_and_keeps_its_transcripts
     assert!(deleted);
     assert_eq!(store.read(|r| r.session(child)).unwrap(), None);
     assert_eq!(store.read(|r| r.tool_call_content(session, 2)).unwrap(), None);
+}
+
+#[test]
+fn a_sub_agents_progress_has_its_plan_and_whether_it_changed_since_the_user_wrote() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let parent = root(&store, "s-1");
+    let early = announce(&store, parent, &told("c-1"), 2).unwrap();
+    let prompt = Update::Message(MessageChunk {
+        role: MessageRole::User,
+        id: Some("u-1".into()),
+        text: "Go on".into(),
+        replaces: false,
+    });
+    apply(&store, parent, &[prompt], 5);
+    let late = announce(&store, parent, &told("c-2"), 6).unwrap();
+    let step = PlanEntry {
+        content: "Look".into(),
+        priority: PlanPriority::Medium,
+        status: PlanStatus::InProgress,
+    };
+    let plan = Update::Plan {
+        id: "plan-1".into(),
+        plan: Plan::Items(vec![step.clone()]),
+    };
+    apply(&store, late, &[plan], 7);
+
+    let progress = store.read(|r| r.subagents_progress(parent)).unwrap();
+    let said: Vec<_> = progress
+        .iter()
+        .map(|child| (child.summary.key, child.plan.clone(), child.since_prompt))
+        .collect();
+    assert_eq!(said, [(early, vec![], false), (late, vec![step], true)]);
+}
+
+#[test]
+fn a_sub_agent_that_failed_is_unread_until_read_even_told_again() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let parent = root(&store, "s-1");
+    let ended = |stop_reason| SubagentUpdate {
+        state: Patch::Set(SubagentState::Idle {
+            stop_reason: Some(stop_reason),
+        }),
+        ..told("c-1")
+    };
+    let failed = ended(SubagentStop::Error {
+        code: Some(-32000),
+        message: Some("no credit".into()),
+    });
+    let child = announce(&store, parent, &failed, 2).unwrap();
+    assert!(summary(&store, child).unread);
+    assert!(!summary(&store, parent).unread, "its parent goes on");
+    store.write(|w| w.set_session_unread(child, false)).unwrap();
+    announce(&store, parent, &failed, 3).unwrap();
+    assert!(!summary(&store, child).unread, "seen already");
 }

@@ -8,8 +8,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Role, SharedString, StyleRefinement, Window, div};
 
 use super::subagents::{count_slot, count_width};
-use super::work_card::{ToggleHandler, card, line};
-use crate::tokens::{Space, Typography, Width};
+use super::work_card::{ToggleHandler, bar_width, card, line};
+use crate::tokens::{Space, Typography};
 use crate::{Collapsible, IconName, Plan, PlanBar};
 
 /// The most lines of an unfolded plan in sight: a longer one scrolls, from the step it is on, so
@@ -96,6 +96,7 @@ impl RenderOnce for PlanCard {
         let style = std::mem::take(&mut self.style);
         let id = self.id.clone();
         let current = self.current();
+        let (bar_width, measure) = bar_width(&id, window, cx);
         let strip = Collapsible::new((id.clone(), "strip"), self.title.clone())
             .columns()
             .open(self.open);
@@ -114,7 +115,7 @@ impl RenderOnce for PlanCard {
                         .flex()
                         .items_center()
                         .gap(Space::Sm)
-                        .child(PlanBar::new((id.clone(), "bar"), self.progress, steps).w(Width::PlanBar.rems()))
+                        .child(PlanBar::new((id.clone(), "bar"), self.progress, steps).w(bar_width))
                         .child(count_slot(Some(count), (id.clone(), "count").into(), width)),
                 )
             }
@@ -137,6 +138,7 @@ impl RenderOnce for PlanCard {
         card(self.id, cx)
             .role(Role::Group)
             .aria_label(self.title)
+            .child(measure)
             .child(strip)
             .refine_style(&style)
             .into_any_element()

@@ -49,6 +49,10 @@ Read this to work on the Agents place, a session's tab, the composer and its att
   session's sub-agents (`engine.subagents`) are read with its first read and on a
   `Changed::Session` of it or of a session not in the list (a sub-agent's); an open sub-agent's
   session is kept current by its parent's read, never by the list, which holds the top level only.
+  Each is read with its plan and whether it changed since the user last wrote to its parent
+  (`SubagentProgress`): `sessions::subagents` draws from them the card above the composer (at
+  work, waiting for the user, or failed and not opened yet; those done are counted), the details
+  every one, the background card none.
   A sub-agent's tab has no composer (it takes no prompt) and offers no close, delete or resume; it
   is cancelled only while its parent says it may be.
 

@@ -30,6 +30,7 @@ use super::changes::SessionChanges;
 use super::conversation::{self, ConvRow};
 use super::details::{context_said, cost_said};
 use super::push::open_push;
+use super::subagents::SessionSubagents;
 use super::{OpenSession, SessionAction, act, agent_state, explain};
 use crate::inbox::OpenItem;
 use crate::item::ItemPanel;
@@ -95,6 +96,8 @@ pub struct SessionPanel {
     view: SessionView,
     /// What its worktree changed.
     changes: Entity<SessionChanges>,
+    /// Its sub-agents at work, above its composer.
+    subagents: Entity<SessionSubagents>,
     /// What it runs in the background, above its composer.
     background: Entity<SessionBackground>,
     /// Whether its plan's card is open: folded until the user opens it.
@@ -241,6 +244,10 @@ impl SessionPanel {
             let model = model.clone();
             cx.new(|cx| SessionChanges::new(model, cx))
         };
+        let subagents = {
+            let (engine, model) = (Arc::clone(&engine), model.clone());
+            cx.new(|cx| SessionSubagents::new(engine, model, cx))
+        };
         let background = {
             let (engine, model) = (Arc::clone(&engine), model.clone());
             cx.new(|cx| SessionBackground::new(engine, model, cx))
@@ -249,6 +256,7 @@ impl SessionPanel {
         let subscriptions = vec![
             cx.observe_in(&model, window, |panel, _, window, cx| panel.model_changed(window, cx)),
             cx.subscribe_in(&composer, window, Self::composer_event),
+            cx.subscribe(&subagents, |_, _, open: &OpenSession, cx| cx.emit(OpenSession(open.0))),
             cx.subscribe(&attachments, |_, _, AttachmentsChanged, cx| cx.notify()),
         ];
         let context = Rc::new(conversation::Context {
@@ -290,6 +298,7 @@ impl SessionPanel {
             cancelling_subagent: None,
             view: SessionView::Conversation,
             changes,
+            subagents,
             background,
             plan_open: false,
             pushed: None,
@@ -1673,7 +1682,11 @@ impl Render for SessionPanel {
                         |bottom, composer| {
                             // Without steps, no card: no gap above the composer either.
                             let plan = (!self.model.read(cx).plan().is_empty()).then(|| self.render_plan(cx));
-                            bottom.children(plan).child(self.background.clone()).child(composer)
+                            bottom
+                                .children(plan)
+                                .child(self.subagents.clone())
+                                .child(self.background.clone())
+                                .child(composer)
                         },
                     ),
             )

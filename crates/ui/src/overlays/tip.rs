@@ -59,6 +59,20 @@ impl Escape {
         }
     }
 
+    /// Whether Escape hid what the keyboard sees, until the keys move or leave.
+    pub(crate) fn dismissed(&self) -> bool {
+        self.0.get().dismissed
+    }
+
+    /// Something else than a [`Tip`] shows to the keyboard (a [`HoverCard`](crate::HoverCard)):
+    /// Escape hides it too.
+    pub(crate) fn shows(&self) {
+        self.0.set(Escaped {
+            open: true,
+            ..self.0.get()
+        });
+    }
+
     /// The keys moved (another row) or left: its tooltip shows again.
     pub(crate) fn reset(&self) {
         self.0.set(Escaped::default());

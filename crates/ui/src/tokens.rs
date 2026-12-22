@@ -304,6 +304,9 @@ pub enum Width {
     /// Narrower, it gives way whole rather than show a few words. The narrowest a chip is cut to
     /// beside a fold's "+N more", too.
     RowBrief,
+    /// A plan's steps as a bar at a row's end ([`PlanBar`](crate::PlanBar)), narrower only when
+    /// the row is: 160 px.
+    PlanBar,
 }
 
 impl Width {
@@ -322,7 +325,7 @@ impl Width {
             Self::Reading => 760.,
             Self::Page => 1100.,
             Self::HoverCard | Self::RowTitle => 360.,
-            Self::Field => 160.,
+            Self::Field | Self::PlanBar => 160.,
             Self::RowSummary => 200.,
             Self::RowBrief => 120.,
         })

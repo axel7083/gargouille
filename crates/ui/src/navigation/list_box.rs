@@ -804,24 +804,28 @@ impl RenderOnce for ListBox {
                     // Over the rows' end, at the list's edge, in the theme's colours: thin at
                     // rest, wider under the pointer. The rows keep its reach clear at their end
                     // ([`ScrollbarWidth`]), so it hides none of what they show.
-                    .child(
-                        Scrollbar::vertical(&scroll.rows)
-                            .id("scrollbar")
-                            .styles(|styles| {
-                                let width = |width: ScrollbarWidth| width.rems().to_pixels(rem);
-                                let hover = width(ScrollbarWidth::Hover);
-                                styles
-                                    .track(|track| track.width(width(ScrollbarWidth::Reach)))
-                                    .thumb(|bar| bar.width(width(ScrollbarWidth::Rest)).inset(Pixels::ZERO))
-                                    .thumb_hover(|bar| bar.width(hover))
-                                    .thumb_active(|bar| bar.width(hover))
-                            })
-                            .when_some(scrollbar, Scrollbar::mode),
-                    ),
+                    .child(rows_scrollbar(&scroll.rows, rem).when_some(scrollbar, Scrollbar::mode)),
                 None => list.children(self.children),
             }))
         .refine_style(&style)
     }
+}
+
+/// The scrollbar over the end of a list's rows, scrolled by `scroll`, in a window of rem `rem`:
+/// [`ScrollbarWidth`]'s widths. Put after the rows in a box of their height, `relative`.
+pub(crate) fn rows_scrollbar<H: gpui_kit::component::scroll::ScrollbarHandle + Clone>(
+    scroll: &H,
+    rem: Pixels,
+) -> Scrollbar {
+    Scrollbar::vertical(scroll).id("scrollbar").styles(|styles| {
+        let width = |width: ScrollbarWidth| width.rems().to_pixels(rem);
+        let hover = width(ScrollbarWidth::Hover);
+        styles
+            .track(|track| track.width(width(ScrollbarWidth::Reach)))
+            .thumb(|bar| bar.width(width(ScrollbarWidth::Rest)).inset(Pixels::ZERO))
+            .thumb_hover(|bar| bar.width(hover))
+            .thumb_active(|bar| bar.width(hover))
+    })
 }
 
 /// What a [`ListBox`]'s keys do, as it drew.

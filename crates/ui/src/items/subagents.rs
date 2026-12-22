@@ -23,7 +23,7 @@ type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// The words of a count: "+2 more".
 type CountLabel = Rc<dyn Fn(usize) -> SharedString>;
 
-/// The most steps drawn one piece each: past it, at [`Width::PlanBar`], the gaps between the
+/// The most steps drawn one piece each: past it, at [`Width::PlanBar`](crate::tokens::Width::PlanBar), the gaps between the
 /// pieces would take as much room as the pieces.
 const PIECES: usize = 24;
 

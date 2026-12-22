@@ -22,7 +22,7 @@ ashpd = { version = "0.14", default-features = false, features = ["async-io", "b
 base64 = "0.23"
 # A git revision for the updater's version-in-signature check (anti-rollback), not released yet.
 # The signing CLI in CI is installed from the same revision (docs/updates.md).
-cargo-packager-updater = { git = "https://github.com/crabnebula-dev/cargo-packager", rev = "71df42d47335461371412a21a2f051d57f95f26d", default-features = false, features = ["rustls-tls"] }
+cargo-packager-updater = { git = "https://github.com/crabnebula-dev/cargo-packager", rev = "45928aa4282cb03ed3ac9d7cee97266ca4c19a70", default-features = false, features = ["rustls-tls"] }
 cargo_metadata = "0.23"
 clap = { version = "4", features = ["derive"] }
 # Windows: compiling the icon into the executable; the version gpui already builds with.

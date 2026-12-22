@@ -1394,6 +1394,65 @@ mod sessions {
     }
 
     #[test]
+    fn a_sessions_plan_is_its_checklist_changed_last_until_done_and_the_user_writes_again() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        let steps = |statuses: &[PlanStatus]| {
+            statuses
+                .iter()
+                .map(|status| PlanEntry {
+                    content: "Read".into(),
+                    priority: PlanPriority::High,
+                    status: *status,
+                })
+                .collect::<Vec<_>>()
+        };
+        let plan = |id: &str, statuses: &[PlanStatus]| Update::Plan {
+            id: id.into(),
+            plan: Plan::Items(steps(statuses)),
+        };
+        // As an open transcript reads it: its last entry only.
+        let shown = || {
+            store
+                .read(|r| r.transcript_window(session, Window::Last(1)))
+                .unwrap()
+                .unwrap()
+                .plan
+        };
+        let (done, doing) = (PlanStatus::Completed, PlanStatus::InProgress);
+        assert_eq!(shown(), [], "none yet");
+
+        apply(&store, session, &[plan("one", &[done, doing])], 10);
+        apply(&store, session, &[plan("two", &[doing])], 11);
+        let document = Update::Plan {
+            id: "three".into(),
+            plan: Plan::Markdown {
+                content: "# Plan".into(),
+                path: None,
+            },
+        };
+        let said = chunk(MessageRole::Agent, Some("m"), "On it");
+        apply(&store, session, &[document, said], 12);
+        assert_eq!(shown(), steps(&[doing]), "the last begun, out of the window");
+        apply(&store, session, &[plan("one", &[done, doing])], 13);
+        assert_eq!(shown(), steps(&[done, doing]), "changed since");
+
+        apply(&store, session, &[chunk(MessageRole::User, Some("u1"), "And?")], 14);
+        assert_eq!(shown(), steps(&[done, doing]), "not done: it stays");
+        apply(&store, session, &[plan("one", &[done, done])], 15);
+        assert_eq!(shown(), steps(&[done, done]), "done: until the user writes");
+        apply(&store, session, &[chunk(MessageRole::Agent, Some("m2"), "Done")], 16);
+        assert_eq!(shown(), steps(&[done, done]));
+        apply(&store, session, &[chunk(MessageRole::User, Some("u2"), "Thanks")], 17);
+        assert_eq!(shown(), []);
+        apply(&store, session, &[plan("one", &[doing])], 18);
+        assert_eq!(shown(), steps(&[doing]), "taken up again");
+        apply(&store, session, &[plan("one", &[])], 19);
+        assert_eq!(shown(), [], "emptied");
+    }
+
+    #[test]
     fn a_request_keeps_its_answer_and_how_it_closed_and_the_session_turns_unread() {
         let dir = TempDir::new();
         let store = open(&dir.db());
@@ -1950,6 +2009,8 @@ mod sessions {
         assert_uses(&db, crate::sessions::sql::LATEST, "session_entries_ref");
         assert_uses(&db, crate::sessions::sql::ENTRY_BY_REF, "session_entries_ref");
         assert_uses(&db, crate::sessions::sql::LAST_MESSAGE, "session_entries_kind");
+        assert_uses(&db, crate::sessions::sql::PLANS, "session_entries_kind");
+        assert_uses(&db, crate::sessions::sql::LAST_PROMPT, "session_entries_kind");
         assert_uses(&db, crate::sessions::sql::MESSAGE, "session_entries_ref");
         assert_uses(
             &db,

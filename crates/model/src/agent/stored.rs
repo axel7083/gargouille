@@ -11,8 +11,8 @@ use crate::{ItemKey, Timestamp};
 
 use super::{
     Attachment, BackgroundWork, CloseReason, Command, CompactionStatus, ConfigOption, Cost, MessageRole,
-    NoticeSeverity, PermissionAnswer, PermissionRequest, Plan, PromptBlock, Question, QuestionAnswer, SessionContent,
-    SessionId, Subagent, SummaryContent, Terminal, ToolCall, ToolContent, Update,
+    NoticeSeverity, PermissionAnswer, PermissionRequest, Plan, PlanEntry, PromptBlock, Question, QuestionAnswer,
+    SessionContent, SessionId, Subagent, SummaryContent, Terminal, ToolCall, ToolContent, Update,
 };
 
 /// A stored session, as Gargouille names it: never reused, even once deleted.
@@ -262,6 +262,11 @@ pub struct Transcript {
     pub system_prompt: Option<String>,
     /// What was said and done, in order: every entry, or the window's.
     pub entries: Vec<TranscriptEntry>,
+    /// The steps of the checklist it is on, wherever its entry is in the transcript (a window may
+    /// not hold it): of its [`Plan::Items`](super::Plan::Items), the one that changed last. Empty
+    /// without one, when the agent emptied it, and once every step is done and the user wrote
+    /// again.
+    pub plan: Vec<PlanEntry>,
     /// Its config options, as the agent last told: not their history.
     pub config_options: Vec<ConfigOption>,
     /// The slash commands the agent last offered. A sub-agent's are for display only: never

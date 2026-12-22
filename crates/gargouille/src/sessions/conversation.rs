@@ -56,8 +56,8 @@ pub(crate) enum ConvRow {
         /// The turn still runs and this is its last part.
         running: bool,
     },
-    /// The agent's plan.
-    Plan { seq: i64, plan: Plan },
+    /// A plan the agent wrote in Markdown. Its checklist is above the composer instead.
+    Plan { seq: i64, content: SharedString },
     /// A permission the agent asks for.
     Permission {
         seq: i64,
@@ -174,6 +174,10 @@ pub(crate) fn rows(
     };
     for entry in entries {
         match &entry.entry {
+            // Above the composer (`super::plan`): it neither shows here nor parts the steps around it.
+            Entry::Plan {
+                plan: Plan::Items(_), ..
+            } => continue,
             Entry::Message {
                 role: MessageRole::Thought,
                 ..
@@ -265,9 +269,12 @@ fn row_of(
         Entry::Message {
             role, text, content, ..
         } => message_row(seq, *role, text, content),
-        Entry::Plan { plan, .. } => ConvRow::Plan {
+        Entry::Plan {
+            plan: Plan::Markdown { content, .. },
+            ..
+        } => ConvRow::Plan {
             seq,
-            plan: plan.clone(),
+            content: content.clone().into(),
         },
         Entry::Permission {
             request,
@@ -325,7 +332,11 @@ fn row_of(
             icon: event_icon(&event.action),
             text: event_text(&event.action, named(&event.item).as_deref()),
         },
-        Entry::ToolCall(_) | Entry::Terminal(_) => unreachable!("a step, gathered above"),
+        Entry::Plan {
+            plan: Plan::Items(_), ..
+        }
+        | Entry::ToolCall(_)
+        | Entry::Terminal(_) => unreachable!("left out or gathered above"),
     }
 }
 
@@ -575,12 +586,7 @@ pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, _window: &mut Window,
                 .into_any_element()
         }
         ConvRow::Trace { seq, steps, running } => trace(*seq, steps, *running, context, cx).into_any_element(),
-        ConvRow::Plan { seq, plan } => match plan {
-            Plan::Items(entries) => gargouille_ui::Plan::new(entry_id("plan", *seq), text("session.plan"))
-                .entries(entries)
-                .into_any_element(),
-            Plan::Markdown { content, .. } => markdown_plan(*seq, content, context, cx).into_any_element(),
-        },
+        ConvRow::Plan { seq, content } => markdown_plan(*seq, content, context, cx).into_any_element(),
         ConvRow::Permission {
             seq,
             request,
@@ -696,8 +702,8 @@ fn entry_id(kind: &str, seq: i64) -> ElementId {
 }
 
 /// The plan of entry `seq`, written as Markdown ([`agent_text`]).
-fn markdown_plan(seq: i64, plan: &str, context: &Context, cx: &App) -> Markdown {
-    agent_text(entry_id("plan", seq), plan.to_owned(), context, cx)
+fn markdown_plan(seq: i64, plan: &SharedString, context: &Context, cx: &App) -> Markdown {
+    agent_text(entry_id("plan", seq), plan.clone(), context, cx)
 }
 
 /// What was said in entry `seq` ([`agent_text`]).
@@ -1164,6 +1170,28 @@ mod tests {
         let rows = rows(&entries, false, false, false, &HashMap::new(), &|_| None);
         assert_eq!(rows.len(), 3);
         assert!(matches!(&rows[1], ConvRow::Trace { seq: 2, steps, running: false } if steps.len() == 3));
+    }
+
+    #[test]
+    fn a_checklist_is_no_row_and_does_not_part_the_steps_around_it_a_document_is_one() {
+        let plan = |seq, plan| {
+            entry(
+                seq,
+                Entry::Plan {
+                    id: format!("plan-{seq}"),
+                    plan,
+                },
+            )
+        };
+        let document = Plan::Markdown {
+            content: "# Plan".into(),
+            path: None,
+        };
+        let entries = [call(1), plan(2, Plan::Items(Vec::new())), call(3), plan(4, document)];
+        let rows = rows(&entries, false, false, false, &HashMap::new(), &|_| None);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(matches!(&rows[0], ConvRow::Trace { seq: 1, steps, .. } if steps.len() == 2));
+        assert!(matches!(&rows[1], ConvRow::Plan { seq: 4, content } if content.as_ref() == "# Plan"));
     }
 
     #[test]

@@ -15,7 +15,7 @@ use gargouille_model::agent::{
 use gargouille_ui::{
     AgentStatus, Alert, AlertVariant, Button, ButtonVariant, Composer, ComposerEvent, ComposerState, ComposerStatus,
     ConfigMenu, ContextUsage, Conversation, ConversationStart, DocumentHead, DropdownMenu, IconName, Menu, MenuItem,
-    MessageScrollerState, Prompt, QuestionEvent, QuestionFormState,
+    MessageScrollerState, PlanCard, Prompt, QuestionEvent, QuestionFormState,
     tokens::{ControlSize, Space, Width},
 };
 use gpui_kit::prelude::*;
@@ -97,6 +97,8 @@ pub struct SessionPanel {
     changes: Entity<SessionChanges>,
     /// What it runs in the background, above its composer.
     background: Entity<SessionBackground>,
+    /// Whether its plan's card is open: folded until the user opens it.
+    plan_open: bool,
     /// The last push the user asked for, done.
     pushed: Option<gargouille_model::agent::Pushed>,
     /// In an item's tab: its events or its brief changing, the rows leading the conversation change.
@@ -289,6 +291,7 @@ impl SessionPanel {
             view: SessionView::Conversation,
             changes,
             background,
+            plan_open: false,
             pushed: None,
             lead_changes: None,
             unlinking: HashMap::new(),
@@ -1526,6 +1529,16 @@ impl SessionPanel {
         )
     }
 
+    /// The checklist its agent is on.
+    fn render_plan(&self, cx: &mut Context<Self>) -> PlanCard {
+        super::plan::card(self.model.read(cx).plan())
+            .open(self.plan_open)
+            .on_toggle(cx.listener(|panel, open: &bool, _, cx| {
+                panel.plan_open = *open;
+                cx.notify();
+            }))
+    }
+
     /// What went wrong, said above the composer: reading the session, what the user did, the file
     /// chooser, the turn's end.
     fn problems(&self, cx: &Context<Self>) -> Vec<SharedString> {
@@ -1657,7 +1670,11 @@ impl Render for SessionPanel {
                     .children(pushed)
                     .when_some(
                         composer.filter(|_| self.view == SessionView::Conversation),
-                        |bottom, composer| bottom.child(self.background.clone()).child(composer),
+                        |bottom, composer| {
+                            // Without steps, no card: no gap above the composer either.
+                            let plan = (!self.model.read(cx).plan().is_empty()).then(|| self.render_plan(cx));
+                            bottom.children(plan).child(self.background.clone()).child(composer)
+                        },
                     ),
             )
     }

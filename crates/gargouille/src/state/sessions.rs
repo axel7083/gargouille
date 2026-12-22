@@ -12,9 +12,9 @@ use std::sync::Arc;
 
 use gargouille_engine::Engine;
 use gargouille_model::agent::{
-    BackgroundWork, Command, ConfigOption, ConfiguredAgent, SessionAbout, SessionKey, SessionLink, SessionState,
-    SessionStatus, SessionSummary, Snapshot, SnapshotPoint, StopReason, SubagentState, SubagentStop, Transcript,
-    TranscriptEntry, TurnError, Usage, Window, Worktree,
+    BackgroundWork, Command, ConfigOption, ConfiguredAgent, PlanEntry, SessionAbout, SessionKey, SessionLink,
+    SessionState, SessionStatus, SessionSummary, Snapshot, SnapshotPoint, StopReason, SubagentState, SubagentStop,
+    Transcript, TranscriptEntry, TurnError, Usage, Window, Worktree,
 };
 use gargouille_model::{Container, ItemKey, Timestamp};
 use gpui_kit::{AppContext as _, Context, SharedString, Task};
@@ -322,6 +322,8 @@ pub struct SessionModel {
     entries: Vec<TranscriptEntry>,
     /// Whether entries older than the first ones read may exist.
     more_before: bool,
+    /// The steps of the checklist it is on.
+    plan: Vec<PlanEntry>,
     loaded: bool,
     deleted: bool,
     state: Option<SessionState>,
@@ -363,6 +365,7 @@ impl SessionModel {
             summary,
             entries: Vec::new(),
             more_before: false,
+            plan: Vec::new(),
             loaded: false,
             deleted: false,
             state: None,
@@ -448,6 +451,12 @@ impl SessionModel {
     #[must_use]
     pub fn is_subagent(&self) -> bool {
         self.summary.as_ref().is_some_and(|summary| summary.parent.is_some())
+    }
+
+    /// The steps of the checklist it is on ([`Transcript::plan`]); empty without one.
+    #[must_use]
+    pub fn plan(&self) -> &[PlanEntry] {
+        &self.plan
     }
 
     /// Its config options, in the agent's order, as the agent last told.
@@ -769,6 +778,7 @@ impl SessionModel {
     /// The session's row from a read of its transcript.
     fn head(&mut self, transcript: Transcript) {
         self.summary = Some(transcript.summary);
+        self.plan = transcript.plan;
         self.config_options = transcript.config_options;
         self.commands = transcript.commands;
         self.usage = transcript.usage;

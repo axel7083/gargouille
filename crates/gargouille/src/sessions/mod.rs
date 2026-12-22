@@ -17,6 +17,7 @@ mod details;
 mod draft;
 mod links;
 mod panel;
+mod plan;
 mod push;
 mod session_start;
 mod start;

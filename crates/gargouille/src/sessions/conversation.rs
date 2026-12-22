@@ -26,6 +26,8 @@ use gpui_kit::{
 
 use super::attachments::{self, SentAttachment};
 use super::panel::SessionPanel;
+use crate::images::Origin;
+use crate::images::preview::{Gallery, Shows};
 use crate::item::{BriefCard, EventShown, ItemPanel, Lead};
 use crate::text;
 
@@ -408,15 +410,54 @@ fn given(seq: i64, links: &[(SharedString, SharedString)], cx: &mut App) -> impl
         .children(chips)
 }
 
+/// The images of the user's message `seq`, opened together: those `said` shows, then those it
+/// `attached`, once read. With them, where each attached one is among what shows them, by its
+/// block.
+fn message_images(
+    seq: i64,
+    said: &SharedString,
+    attached: &[SentAttachment],
+    context: &Context,
+) -> (Gallery, HashMap<usize, usize>) {
+    let mut places = HashMap::new();
+    let mut shows = vec![Shows::Text {
+        text: said.clone(),
+        home: context.about.clone(),
+    }];
+    for sent in attached.iter().filter(|sent| sent.image) {
+        if let Some(image) = context.images.get(&(seq, sent.index)) {
+            places.insert(sent.index, shows.len());
+            shows.push(Shows::Image {
+                name: sent.name.clone(),
+                origin: Origin::Held(Arc::clone(image)),
+            });
+        }
+    }
+    (Gallery::new(shows), places)
+}
+
 /// What a message attached, as the chips the composer showed: an image as its thumbnail once
-/// read.
-fn sent(seq: i64, attached: &[SentAttachment], context: &Context) -> impl IntoElement + use<> {
+/// read, which opens it among the message's (`gallery`, at its place in `places`).
+fn sent(
+    seq: i64,
+    attached: &[SentAttachment],
+    gallery: &Gallery,
+    places: &HashMap<usize, usize>,
+    context: &Context,
+) -> impl IntoElement + use<> {
     let chips: Vec<AttachmentChip> = attached
         .iter()
         .map(|sent| {
             let id = ElementId::Name(format!("sent-{seq}-{}", sent.index).into());
-            match context.images.get(&(seq, sent.index)) {
-                Some(image) if sent.image => AttachmentChip::image(id, sent.name.clone(), Arc::clone(image)),
+            let image = context.images.get(&(seq, sent.index));
+            match (image, places.get(&sent.index)) {
+                (Some(image), Some(place)) => {
+                    let (gallery, place) = (gallery.clone(), *place);
+                    AttachmentChip::image(id, sent.name.clone(), Arc::clone(image)).on_open(
+                        rust_i18n::t!("session.attachment.open", name = sent.name).into_owned(),
+                        move |_, window, cx| gallery.open(place, 0, window, cx),
+                    )
+                }
                 _ => AttachmentChip::file(id, sent.name.clone()),
             }
             .detail(sent.detail.clone())
@@ -517,13 +558,14 @@ pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, _window: &mut Window,
             links,
             attachments,
         } => {
+            let (gallery, places) = message_images(*seq, said, attachments, context);
             let mut message = Message::new(entry_id("message", *seq), Author::You, text("session.you"))
-                .body(markdown(*seq, said, context, cx));
+                .body(shown_text(entry_id("text", *seq), said.clone(), &gallery, context, cx));
             if !links.is_empty() {
                 message = message.body(given(*seq, links, cx));
             }
             if !attachments.is_empty() {
-                message = message.body(sent(*seq, attachments, context));
+                message = message.body(sent(*seq, attachments, &gallery, &places, context));
             }
             message.into_any_element()
         }
@@ -663,11 +705,28 @@ fn markdown(seq: i64, said: &SharedString, context: &Context, cx: &App) -> Markd
     agent_text(entry_id("text", seq), said.clone(), context, cx)
 }
 
-/// Markdown the agent wrote (a message, a plan, a thought): its bare references read in
-/// the session's repository, as its messages', its images drawn through the app's ([`crate::images`]).
+/// Markdown the agent wrote (a message, a plan, a thought), its images opened together.
 fn agent_text(id: impl Into<ElementId>, said: impl Into<SharedString>, context: &Context, cx: &App) -> Markdown {
+    let said = said.into();
+    let gallery = Gallery::new([Shows::Text {
+        text: said.clone(),
+        home: context.about.clone(),
+    }]);
+    shown_text(id, said, &gallery, context, cx)
+}
+
+/// Markdown of the conversation: its bare references read in the session's repository, its images
+/// drawn through the app's ([`crate::images`]) and opened among `gallery`'s, whose first text it
+/// is.
+fn shown_text(
+    id: impl Into<ElementId>,
+    said: SharedString,
+    gallery: &Gallery,
+    context: &Context,
+    cx: &App,
+) -> Markdown {
     Markdown::new(id, said)
-        .when_some(crate::images::loader(context.about.as_ref(), cx), Markdown::images)
+        .when_some(gallery.loader(0, cx), Markdown::images)
         .when_some(context.home.clone(), Markdown::home)
 }
 

@@ -1,11 +1,14 @@
 //! The images of the Markdown the app shows (descriptions, comments, agents' messages): the
-//! kit's [`ImageLoader`] on the engine ([`Engine::image`]), which reads them in the background
+//! kit's [`ImageLoader`](gargouille_ui::ImageLoader) on the engine ([`Engine::image`]), which reads them in the background
 //! with the right credentials, keeps them and checks them.
 //!
 //! An image a connection claims as its attachment comes as soon as it is shown; one on another
 //! host shows its alt text until the user activates it (a click, Enter), which reads that one
-//! ([`ImageOutcome::AskFirst`]: the engine's one policy). Activating an image that is here opens
-//! it in the browser.
+//! ([`ImageOutcome::AskFirst`]: the engine's one policy). Activating any other opens the
+//! `preview` over the window, on it, the others shown with it a step away.
+//!
+//! **Not on the web.** What the user attaches to a message (an image pasted, a file) and what
+//! their messages sent (`Origin`) are kept, decoded and previewed the same way.
 //!
 //! **Two steps.** Once read, an image's size is known from its header: enough to lay the text
 //! out. Its pixels are decoded only when the kit draws it, on screen or a screen away, off the UI
@@ -23,19 +26,23 @@
 //! when none starts): it holds the engine, which stops only once nothing holds it.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Cursor;
+use std::io::{Cursor, Read as _};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use gargouille_engine::{Engine, Error, IMAGE_RETRY, Image, ImageFormat, ImageOutcome, ImageProblem};
 use gargouille_model::ItemKey;
-use gargouille_ui::{ImageLoad, ImageLoader};
+use gargouille_model::agent::MAX_ATTACHMENT_BYTES;
+use gargouille_ui::ImageLoad;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, DevicePixels, EntityId, Global, RenderImage, SharedString, SharedUri, Size,
-    Window, size,
+    AnyWindowHandle, App, AppContext as _, DevicePixels, EntityId, Global, RenderImage, SharedString, Size, Window,
+    size,
 };
 use image::metadata::Orientation;
 use image::{AnimationDecoder as _, ImageDecoder as _};
+
+pub(crate) mod preview;
 
 /// What the images kept decoded may weigh together (bytes), but for those on screen.
 pub const DECODED_BYTES: usize = 256 * 1024 * 1024;
@@ -59,14 +66,27 @@ pub struct Images(pub Arc<AppImages>);
 
 impl Global for Images {}
 
-/// A [`Markdown`](gargouille_ui::Markdown)'s loader for text about `home` (its connections'
-/// attachments read with their token first), or about no item: `None` when no engine runs.
-pub fn loader(home: Option<&ItemKey>, cx: &App) -> Option<Arc<dyn ImageLoader>> {
-    let images = cx.try_global::<Images>()?;
-    Some(Arc::new(Loader {
-        images: Arc::clone(&images.0),
-        home: home.cloned(),
-    }))
+/// Where an image comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// Named by a text about `home`, or about no item: the engine reads it, a connection's
+    /// attachment with its token (those of `home` asked first).
+    Web { url: SharedString, home: Option<ItemKey> },
+    /// Held already: pasted in a composer, or sent with a message.
+    Held(Arc<gpui_kit::Image>),
+    /// A file the user attached.
+    File(PathBuf),
+}
+
+impl Origin {
+    /// What its slot is kept by: its address on the web, what no address reads as otherwise.
+    fn key(&self) -> String {
+        match self {
+            Self::Web { url, .. } => url.to_string(),
+            Self::Held(image) => format!("held:{}", image.id()),
+            Self::File(path) => format!("file:{}", path.display()),
+        }
+    }
 }
 
 /// Sets the global on `engine`, or takes it away (`None`: no engine runs).
@@ -95,7 +115,7 @@ impl std::fmt::Debug for AppImages {
     }
 }
 
-/// The images by URL, and what their pixels weigh.
+/// The images by what they are kept by ([`Origin::key`]), and what their pixels weigh.
 struct Slots {
     by_url: HashMap<String, Slot>,
     weight: usize,
@@ -142,12 +162,21 @@ enum Slot {
 
 /// An image that was read.
 struct Here {
-    /// Its own size, in pixels.
-    size: (u32, u32),
+    /// What it is, as its header says.
+    read: Read,
     /// Its pixels, while kept.
     pixels: Option<Pixels>,
     /// The views waiting for pixels being decoded.
     decoding: Option<Vec<EntityId>>,
+}
+
+/// What reading an image said of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Read {
+    /// Its own size, in pixels.
+    size: (u32, u32),
+    /// What it weighs undecoded, in bytes.
+    bytes: usize,
 }
 
 /// An image's pixels, kept.
@@ -182,7 +211,7 @@ impl Slots {
     /// for it.
     fn now(&mut self, url: &str, view: EntityId) -> (ImageLoad, bool) {
         let load = match self.by_url.get_mut(url) {
-            Some(Slot::Here(here)) => ImageLoad::Ready(size(side(here.size.0), side(here.size.1))),
+            Some(Slot::Here(here)) => ImageLoad::Ready(size(side(here.read.size.0), side(here.read.size.1))),
             Some(Slot::Failed(at, problem)) if at.elapsed() < IMAGE_RETRY => ImageLoad::Failed(why(*problem)),
             Some(Slot::AskFirst) => ImageLoad::Waiting(rust_i18n::t!("image.ask").into_owned().into()),
             Some(Slot::Reading(views, _)) => {
@@ -209,7 +238,7 @@ impl Slots {
         let Some(Slot::Here(here)) = self.by_url.get_mut(url) else {
             return (None, None);
         };
-        let wanted = level(here.size.0, drawn);
+        let wanted = level(here.read.size.0, drawn);
         let kept = here.pixels.as_mut().map(|pixels| {
             pixels.drawn = stamp;
             (Arc::clone(&pixels.image), pixels.width)
@@ -242,11 +271,43 @@ impl Slots {
         true
     }
 
+    /// What the image at `url` weighs undecoded, once it is here.
+    fn bytes(&self, url: &str) -> Option<usize> {
+        match self.by_url.get(url) {
+            Some(Slot::Here(here)) => Some(here.read.bytes),
+            _ => None,
+        }
+    }
+
+    /// Forgets the image at `url`, which may have changed since it was read: what waited for it,
+    /// and its pixels, to let go.
+    fn forget(&mut self, url: &str) -> Settled {
+        match self.by_url.remove(url) {
+            Some(Slot::Here(here)) => {
+                let mut settled = Settled {
+                    views: here.decoding.unwrap_or_default(),
+                    ..Settled::default()
+                };
+                if let Some(pixels) = here.pixels {
+                    self.weight -= weight(&pixels.image);
+                    settled.dropped.push(pixels.image);
+                }
+                settled
+            }
+            Some(Slot::Reading(views, windows)) => Settled {
+                views,
+                windows,
+                dropped: Vec::new(),
+            },
+            Some(Slot::Failed(..) | Slot::AskFirst) | None => Settled::default(),
+        }
+    }
+
     /// Keeps what reading `url` gave, its size: what waited for it.
-    fn settle(&mut self, url: &str, read: &Outcome<(u32, u32)>) -> Settled {
+    fn settle(&mut self, url: &str, read: &Outcome<Read>) -> Settled {
         let slot = match *read {
-            Outcome::Got(size) => Slot::Here(Here {
-                size,
+            Outcome::Got(read) => Slot::Here(Here {
+                read,
                 pixels: None,
                 decoding: None,
             }),
@@ -428,38 +489,95 @@ impl AppImages {
         self.slots.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The engine's image at `url` (about `home`), asked for by the user if they ever did.
-    fn bytes(&self, url: &str, home: Option<ItemKey>) -> gargouille_engine::Handle<ImageOutcome> {
-        let asked = self.slots().asked.contains(url);
-        self.engine.image(url.to_owned(), home, asked)
+    /// The image `origin` says, undecoded: the engine's for one on the web, as asked for by the
+    /// user if they ever did. To await off the UI thread.
+    fn bytes(&self, origin: &Origin) -> impl Future<Output = Outcome<Image>> + Send + use<> {
+        let reading = match origin {
+            Origin::Web { url, home } => {
+                let asked = self.slots().asked.contains(url.as_ref());
+                Ok(self.engine.image(url.to_string(), home.clone(), asked))
+            }
+            Origin::Held(_) | Origin::File(_) => Err(origin.clone()),
+        };
+        async move {
+            match reading {
+                Ok(reading) => outcome(reading.await),
+                Err(Origin::Held(image)) => held(&image.bytes).into(),
+                Err(Origin::File(path)) => file(&path).into(),
+                Err(Origin::Web { .. }) => Outcome::Failed(ImageProblem::Unavailable),
+            }
+        }
     }
 
-    /// Reads the image at `url` (about `home`) in the background, for its size, then draws again
-    /// who waited.
-    fn read(self: &Arc<Self>, url: String, home: Option<ItemKey>, cx: &mut App) {
-        let reading = self.bytes(&url, home);
+    /// The image `origin` says now, for the view being drawn: read if it was not, the view drawn
+    /// again once it has come.
+    fn now(self: &Arc<Self>, origin: &Origin, window: &Window, cx: &mut App) -> ImageLoad {
+        let (load, read) = self.slots().now(&origin.key(), window.current_view());
+        if read {
+            self.read(origin.clone(), cx);
+        }
+        load
+    }
+
+    /// Its pixels, to draw it `size` large in the view being drawn: decoded if those kept are too
+    /// few, the view drawn again once they are.
+    fn pixels(
+        self: &Arc<Self>,
+        origin: &Origin,
+        size: Size<DevicePixels>,
+        window: &Window,
+        cx: &mut App,
+    ) -> Option<Arc<RenderImage>> {
+        let (pixels, decode) = self
+            .slots()
+            .pixels(&origin.key(), unsigned(size.width), window.current_view());
+        if let Some(width) = decode {
+            self.decode(origin.clone(), width, cx);
+        }
+        pixels
+    }
+
+    /// The user asked for the image `origin` says, in `window`: read, if it was waiting to be
+    /// asked for. Whether it was.
+    fn ask(self: &Arc<Self>, origin: &Origin, window: &Window, cx: &mut App) -> bool {
+        let asked = self.slots().ask(&origin.key(), window.window_handle());
+        if asked {
+            self.read(origin.clone(), cx);
+        }
+        asked
+    }
+
+    /// Reads the image `origin` says in the background, for its size, then draws again who waited.
+    fn read(self: &Arc<Self>, origin: Origin, cx: &mut App) {
+        let reading = self.bytes(&origin);
         let images = Arc::clone(self);
         #[allow(clippy::disallowed_methods, reason = "one-shot read; it settles its slot either way")]
         cx.spawn(async move |cx| {
             let read = cx
                 .background_spawn(async move {
-                    match outcome(reading.await) {
-                        Outcome::Got(image) => measure(image.format, &image.bytes).into(),
+                    match reading.await {
+                        Outcome::Got(image) => measure(image.format, &image.bytes)
+                            .map(|size| Read {
+                                size,
+                                bytes: image.bytes.len(),
+                            })
+                            .into(),
                         Outcome::Failed(problem) => Outcome::Failed(problem),
                         Outcome::AskFirst => Outcome::AskFirst,
                     }
                 })
                 .await;
-            let settled = images.slots().settle(&url, &read);
+            let settled = images.slots().settle(&origin.key(), &read);
             cx.update(|cx| settled.apply(cx));
         })
         .detach();
     }
 
-    /// Decodes the image at `url`, which was read, off the UI thread, `width` pixels wide, then
-    /// draws again who waited. Its bytes are the engine's, kept in memory or on disk.
-    fn decode(self: &Arc<Self>, url: String, home: Option<ItemKey>, width: u32, cx: &mut App) {
-        let reading = self.bytes(&url, home);
+    /// Decodes the image `origin` says, which was read, off the UI thread, `width` pixels wide,
+    /// then draws again who waited. Its bytes are read again: the engine keeps those of the web,
+    /// in memory or on disk.
+    fn decode(self: &Arc<Self>, origin: Origin, width: u32, cx: &mut App) {
+        let reading = self.bytes(&origin);
         let images = Arc::clone(self);
         #[allow(
             clippy::disallowed_methods,
@@ -469,7 +587,7 @@ impl AppImages {
             let alone = Arc::clone(&images);
             let decoded = cx
                 .background_spawn(async move {
-                    match outcome(reading.await) {
+                    match reading.await {
                         Outcome::Got(image) => {
                             let _guard = alone.decoding.lock().await;
                             decode(image.format, &image.bytes, width)
@@ -481,11 +599,39 @@ impl AppImages {
                     }
                 })
                 .await;
-            let settled = images.slots().settle_pixels(&url, decoded);
+            let settled = images.slots().settle_pixels(&origin.key(), decoded);
             cx.update(|cx| settled.apply(cx));
         })
         .detach();
     }
+}
+
+/// An image held: what its first bytes say it is.
+fn held(bytes: &[u8]) -> Result<Image, ImageProblem> {
+    let format = ImageFormat::of(bytes).ok_or(ImageProblem::NotDrawn)?;
+    Ok(Image {
+        format,
+        bytes: bytes.into(),
+    })
+}
+
+/// The image in the file at `path`: a regular one, no larger than what may be attached.
+fn file(path: &Path) -> Result<Image, ImageProblem> {
+    let unavailable = |_| ImageProblem::Unavailable;
+    // Not opened when it is no file: opening a named pipe waits.
+    if !std::fs::metadata(path).map_err(unavailable)?.is_file() {
+        return Err(ImageProblem::NotDrawn);
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(unavailable)?
+        .take(MAX_ATTACHMENT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unavailable)?;
+    if bytes.len() > MAX_ATTACHMENT_BYTES {
+        return Err(ImageProblem::TooLarge);
+    }
+    held(&bytes)
 }
 
 /// What the engine's answer gives.
@@ -675,47 +821,6 @@ fn shrunk(mut pixels: image::RgbaImage, width: u32) -> image::RgbaImage {
 fn to_bgra(pixels: &mut image::RgbaImage) {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
-    }
-}
-
-/// One Markdown's loader: the app's images, for text about `home`.
-struct Loader {
-    images: Arc<AppImages>,
-    home: Option<ItemKey>,
-}
-
-impl ImageLoader for Loader {
-    fn image(&self, url: &SharedUri, window: &mut Window, cx: &mut App) -> ImageLoad {
-        let (load, read) = self.images.slots().now(url, window.current_view());
-        if read {
-            self.images.read(url.to_string(), self.home.clone(), cx);
-        }
-        load
-    }
-
-    fn pixels(
-        &self,
-        url: &SharedUri,
-        size: Size<DevicePixels>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<Arc<RenderImage>> {
-        let drawn = unsigned(size.width);
-        let (pixels, decode) = self.images.slots().pixels(url, drawn, window.current_view());
-        if let Some(width) = decode {
-            self.images.decode(url.to_string(), self.home.clone(), width, cx);
-        }
-        pixels
-    }
-
-    /// Asked for while it waits to be: read, in place. Otherwise opened in the browser.
-    fn open(&self, url: &SharedUri, window: &mut Window, cx: &mut App) {
-        let asked = self.images.slots().ask(url, window.window_handle());
-        if asked {
-            self.images.read(url.to_string(), self.home.clone(), cx);
-        } else {
-            cx.open_url(url);
-        }
     }
 }
 

@@ -1638,6 +1638,7 @@ impl ItemPanel {
                 },
             )),
             writing: self.writing.is_some(),
+            images: sections::ItemImages::of(&shown.parts, order, seen),
             fold: Some(Self::fold_handler(cx)),
             ..Extras::default()
         };
@@ -1934,6 +1935,10 @@ impl ItemPanel {
                 None => parts.push(Part::Facts(view_facts.collect())),
             }
         }
+        let mut extras = Extras {
+            images: sections::ItemImages::of(&parts, self.order, None),
+            ..Extras::default()
+        };
         div()
             .flex()
             .flex_col()
@@ -1942,7 +1947,7 @@ impl ItemPanel {
                 parts
                     .iter()
                     .enumerate()
-                    .map(|(index, part)| sections::render(index, part, &mut Extras::default(), cx)),
+                    .map(|(index, part)| sections::render(index, part, &mut extras, cx)),
             )
             .into_any_element()
     }
@@ -1998,7 +2003,7 @@ impl Render for ItemPanel {
                         Some(editor),
                         sections::DiscussionActions::default(),
                         None,
-                        None,
+                        |_| None,
                     )
                 });
                 div()

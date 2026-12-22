@@ -34,6 +34,8 @@ struct Fake {
     drawn: Mutex<Vec<(String, (i32, i32))>>,
     asked: Mutex<Vec<String>>,
     opened: Mutex<Vec<String>>,
+    /// The places in the text of those opened.
+    places: Mutex<Vec<usize>>,
 }
 
 impl Fake {
@@ -71,7 +73,8 @@ impl ImageLoader for Fake {
         self.pixels.lock().expect("pixels").clone()
     }
 
-    fn open(&self, url: &SharedUri, _: &mut Window, _: &mut App) {
+    fn open(&self, url: &SharedUri, place: usize, _: &mut Window, _: &mut App) {
+        self.places.lock().expect("places").push(place);
         self.opened.lock().expect("opened").push(url.to_string());
     }
 }
@@ -442,6 +445,13 @@ fn a_click_or_enter_opens_it_through_the_loader(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.click(link.clone(), cx));
     cx.run_until_parked();
     assert_eq!(fake.opened(), [URL]);
+    // What it opens keeps the focus it takes: the press starts no selection, which would give the
+    // text the focus.
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(link.clone()).focused(), Some(true), "not the text");
+        window.blur(cx);
+    });
     // From the keyboard: a tab stop, Enter opens it, Space doesn't (it scrolls).
     cx.simulate_keystrokes("tab");
     cx.update(|window, cx| {
@@ -612,6 +622,34 @@ fn images_in_two_pieces_of_text_are_two_tab_stops(cx: &mut TestAppContext) {
     });
     assert_eq!(ids.len(), 2);
     assert_ne!(ids[0], ids[1]);
+}
+
+/// The same image four times, one of them in a fold, and another between: each says which it is.
+#[gpui_kit::test]
+fn an_image_opened_says_its_place_in_the_text(cx: &mut TestAppContext) {
+    let other = "https://github.com/user-attachments/assets/other";
+    let text = format!(
+        "![a]({URL}) among words\n\n![b]({URL})\n\n<details open><summary>More</summary>\n\n\
+         ![c]({URL}) ![d]({other})\n\n</details>\n\n| x |\n|---|\n| ![e]({URL}) |"
+    );
+    let listed: Vec<_> = Markdown::images_in(&text)
+        .into_iter()
+        .map(|image| image.alt.expect("an alt").to_string())
+        .collect();
+    assert_eq!(listed, ["a", "b", "c", "d", "e"]);
+    let fake = Arc::new(Fake::default());
+    let (view, cx) = open(&text, Width::Reading, Some(fake.clone()), cx);
+    let size = shot(cx).size(0);
+    fake.set(other, ImageLoad::Ready(size));
+    arrives(&fake, &view, cx);
+    for name in ["e", "c", "a", "d", "b"] {
+        let at = images(cx)
+            .into_iter()
+            .find_map(|(drawn, bounds)| (drawn == name).then_some(bounds))
+            .unwrap_or_else(|| panic!("{name} is drawn"));
+        cx.simulate_click(at.center(), gpui_kit::Modifiers::none());
+    }
+    assert_eq!(*fake.places.lock().expect("places"), [4, 2, 0, 3, 1]);
 }
 
 /// A key down and up: a link acts as the key comes up.

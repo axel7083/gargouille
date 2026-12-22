@@ -26,6 +26,7 @@ use crate::{Button, ButtonVariant, Icon, IconName, IconTone, ImageLoad, Label, S
 
 type Load = Rc<dyn Fn(&mut Window, &mut App) -> ImageLoad>;
 type LoadPixels = Rc<dyn Fn(Size<DevicePixels>, &mut Window, &mut App) -> Option<Arc<RenderImage>>>;
+type Detail = Rc<dyn Fn(&App) -> Option<SharedString>>;
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// How much of the window the preview takes, each way: large, the page still in sight around it.
@@ -41,7 +42,7 @@ const THUMBNAIL_ASPECT: f32 = 1.6;
 #[derive(Clone)]
 pub struct PreviewImage {
     name: SharedString,
-    detail: Option<SharedString>,
+    detail: Option<Detail>,
     load: Load,
     pixels: LoadPixels,
     on_ask: Option<Handler>,
@@ -73,10 +74,11 @@ impl PreviewImage {
         }
     }
 
-    /// What is said after its size in pixels: its weight ("113 KB").
+    /// What is said after its size in pixels, as it is known now: its weight ("113 KB"), once it
+    /// is read. Asked while drawing.
     #[must_use]
-    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
-        self.detail = Some(detail.into());
+    pub fn detail(mut self, detail: impl Fn(&App) -> Option<SharedString> + 'static) -> Self {
+        self.detail = Some(Rc::new(detail));
         self
     }
 
@@ -512,7 +514,7 @@ impl ImagePreview {
         if let Some((width, height)) = self.natural {
             facts.push(format!("{width} × {height}"));
         }
-        facts.extend(image.detail.as_ref().map(ToString::to_string));
+        facts.extend(image.detail.as_ref().and_then(|detail| detail(cx)).map(String::from));
         let facts = facts.join(" · ");
         let name = image.name.clone();
         let said = if facts.is_empty() {

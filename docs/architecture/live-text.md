@@ -48,6 +48,17 @@ Read this to work on live item chips and references in text, Markdown images, or
   covers it), and again when drawn larger. Those kept are bounded: the least recently drawn let
   go and come back when drawn, those on screen stay; room is never why an image fails.
 
+- **An image opens over the window** (`images::preview`, #1000), in the kit's `ImagePreview`,
+  never in the browser unless asked there. Those shown together step together, a `Gallery`: an
+  item's description's then its comments' (in the order the page has them, those waiting to be
+  drawn left out), a message's (its text's, then those it sent), what a composer has attached.
+  Which images a text shows is the kit's to say, read as it draws it (`Markdown::images_in`);
+  the one activated says its place among them (`ImageLoader::open`), so the same image twice is
+  two. The preview draws from the same slots, each image kept by its `Origin` (on the web, held,
+  a file), so nothing is read or decoded twice, and one on another host is still read only when
+  the user asks for that one, with the preview's button: stepping to it, or its thumbnail, asks
+  nothing. Copy and Save as… take the bytes as they were served, from the engine.
+
 - **People to mention** (what follows an `@` in a comment): `Engine::people(item, text)` asks
   `Connector::people` through the first connection of the item's kind and host that may be
   asked, never stored. Asked as the user types: one at a time per connection, never taking an

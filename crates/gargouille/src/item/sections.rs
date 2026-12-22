@@ -27,6 +27,7 @@ use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, TestSupportExt as
 
 use super::actions::{ActionShown, CheckMenu, Entry};
 use crate::app_settings::DiscussionOrder;
+use crate::images::preview::{Gallery, Shows};
 use crate::text;
 
 /// The description lines shown (blank ones aside); the rest is in the browser.
@@ -806,6 +807,82 @@ pub(crate) struct Extras {
     pub(crate) check_act: Option<ActHandler>,
     /// Whether a write is in flight: one at a time, the menus' writes wait.
     pub(crate) writing: bool,
+    /// The images of its texts, opened together.
+    pub(crate) images: ItemImages,
+}
+
+/// The images an item shows, opened together: its description's, then its comments', in the
+/// order the page has them; those of the comments not drawn yet left out.
+pub(crate) struct ItemImages {
+    /// Which texts they are in, in that order.
+    texts: Vec<Shown>,
+    gallery: Gallery,
+}
+
+impl Default for ItemImages {
+    fn default() -> Self {
+        Self::of(&[], DiscussionOrder::default(), None)
+    }
+}
+
+/// A text of an item's page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// The description, the section so many.
+    Description(usize),
+    /// The comment so many from the oldest.
+    Comment(usize),
+}
+
+impl ItemImages {
+    /// Those of `parts`, its discussion in `order`, the comments after `seen` not drawn.
+    pub(crate) fn of(parts: &[Part], order: DiscussionOrder, seen: Option<Timestamp>) -> Self {
+        let mut texts = Vec::new();
+        let mut shows = Vec::new();
+        let mut push = |shown, text: &SharedString, home: &ItemKey| {
+            texts.push(shown);
+            shows.push(Shows::Text {
+                text: text.clone(),
+                home: Some(home.clone()),
+            });
+        };
+        for (index, part) in parts.iter().enumerate() {
+            if let Part::Description(text, home) = part {
+                push(Shown::Description(index), text, home);
+            }
+        }
+        for part in parts {
+            if let Part::Discussion(comments) = part {
+                for (index, comment) in drawn(comments, order, seen) {
+                    push(Shown::Comment(index), &comment.body, &comment.home);
+                }
+            }
+        }
+        Self {
+            texts,
+            gallery: Gallery::new(shows),
+        }
+    }
+
+    /// The loader of the images of the text `shown`.
+    fn loader(&self, shown: Shown, cx: &App) -> Option<Arc<dyn ImageLoader>> {
+        let at = self.texts.iter().position(|text| *text == shown)?;
+        self.gallery.loader(at, cx)
+    }
+}
+
+/// `comments` (given oldest first) as drawn in `order`, each with its place from the oldest, but
+/// those said after `seen`.
+fn drawn(comments: &[CommentShown], order: DiscussionOrder, seen: Option<Timestamp>) -> Vec<(usize, &CommentShown)> {
+    let mut drawn: Vec<(usize, &CommentShown)> = comments
+        .iter()
+        .enumerate()
+        .filter(|(_, comment)| seen.is_none_or(|seen| comment.at <= seen))
+        .collect();
+    if order == DiscussionOrder::NewestFirst {
+        drawn.reverse();
+    }
+    drawn
 }
 
 /// Performs an action as the panel offers it.
@@ -832,11 +909,13 @@ pub(crate) fn render(index: usize, part: &Part, extras: &mut Extras, cx: &App) -
                 review: extras.review.as_ref(),
             },
             extras.show_held.take(),
-            crate::images::loader(comments.first().map(|comment| &comment.home), cx).as_ref(),
+            |comment| extras.images.loader(Shown::Comment(comment), cx),
         ),
         Part::Links(links) => render_links(index, links),
         Part::Facts(facts) => render_facts(index, facts, extras.review.as_ref(), cx),
-        Part::Description(text, home) => render_description(index, text, home, crate::images::loader(Some(home), cx)),
+        Part::Description(text, home) => {
+            render_description(index, text, home, extras.images.loader(Shown::Description(index), cx))
+        }
     }
 }
 
@@ -1075,7 +1154,8 @@ fn reviewer_group(id: &'static str, label: &str, prefix: &str, rows: &[ReviewSho
 /// counts them all. The order is chosen in Settings › Appearance. A comment's id is its place
 /// from the oldest, so one that comes later moves no other's (one taken away does). Each folds and
 /// opens with `fold`, a folded one drawn on one line. Drawn for the editor alone when nobody said
-/// anything yet. Their images are drawn through `images`, when given.
+/// anything yet. A comment's images are drawn through what `images` gives for its place from the
+/// oldest.
 pub(crate) fn render_discussion(
     comments: &[CommentShown],
     order: DiscussionOrder,
@@ -1083,19 +1163,11 @@ pub(crate) fn render_discussion(
     editor: Option<AnyElement>,
     actions: DiscussionActions<'_>,
     show_held: Option<AnyElement>,
-    images: Option<&Arc<dyn ImageLoader>>,
+    images: impl Fn(usize) -> Option<Arc<dyn ImageLoader>>,
 ) -> AnyElement {
     let DiscussionActions { reply, fold, review } = actions;
     let count = comments.len();
-    let mut drawn: Vec<(usize, &CommentShown)> = comments
-        .iter()
-        .enumerate()
-        .filter(|(_, comment)| seen.is_none_or(|seen| comment.at <= seen))
-        .collect();
-    if order == DiscussionOrder::NewestFirst {
-        drawn.reverse();
-    }
-    let comments = drawn.into_iter().map(|(index, comment)| {
+    let comments = drawn(comments, order, seen).into_iter().map(|(index, comment)| {
         let id = format!("comment-{index}");
         let mut view = gargouille_ui::Comment::new(ElementId::Name(id.clone().into()), comment.author.clone())
             .size(ControlSize::Sm)
@@ -1139,7 +1211,7 @@ pub(crate) fn render_discussion(
             view.body(
                 Markdown::new(ElementId::Name(format!("{id}-body").into()), comment.body.clone())
                     .home(comment.home.clone())
-                    .when_some(images.cloned(), Markdown::images),
+                    .when_some(images(index), Markdown::images),
             )
         };
         let view = match comment

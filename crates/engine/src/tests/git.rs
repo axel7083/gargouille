@@ -17,8 +17,8 @@ use gargouille_model::agent::{
 };
 use gargouille_model::{Item, ItemKey, ItemState, ItemType, Timestamp};
 use gargouille_source::{
-    Account, ChangeRequest, ConnectionConfig, Connector, FeedConfig, FeedKind, FeedState, GitAccess, Lookup, Poll,
-    PollReport, Secrets, SourceKind,
+    Account, ChangeRequest, ConnectionConfig, Connector, FeedConfig, FeedKind, FeedState, GitAccess, Poll, PollReport,
+    Secrets, SourceKind,
 };
 
 use super::{TempDir, fake_agent};
@@ -37,7 +37,6 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
 #[derive(Default)]
 struct Forge {
     base_url: String,
-    lookups: Mutex<Vec<Lookup>>,
     opened: Mutex<Vec<(String, ChangeRequest)>>,
     /// How many times its repositories were listed.
     listed: std::sync::atomic::AtomicUsize,
@@ -134,19 +133,6 @@ impl Connector for ForgeConnector {
         _report: &'a dyn PollReport,
     ) -> BoxFuture<'a, gargouille_source::Result<Poll>> {
         Box::pin(async { Err(gargouille_source::Error::Unsupported) })
-    }
-
-    /// The branch `agent-branch` has pull request 21.
-    fn lookup<'a>(&'a self, query: &'a Lookup) -> BoxFuture<'a, gargouille_source::Result<Vec<Item>>> {
-        Box::pin(async move {
-            self.0.lookups.lock().unwrap().push(query.clone());
-            Ok(match query {
-                Lookup::Branch { branch, .. } if branch == "agent-branch" => vec![item(21)],
-                // A reused branch name: many pull requests over time.
-                Lookup::Branch { branch, .. } if branch == "reused-branch" => (100..180).map(item).collect(),
-                _ => Vec::new(),
-            })
-        })
     }
 
     /// `acme/widget`, and a path Gargouille's git would refuse (left out).
@@ -879,9 +865,9 @@ fn pushing_and_opening_a_change_on_the_users_click() {
     );
 }
 
-/// At a turn's end, the pull requests named in its tool calls and those of the branches pushed
-/// from the worktree are offered, stored, and published as a change of the session; the user
-/// links or dismisses each; one dismissed is not offered again; none is linked by itself.
+/// At a turn's end, the pull requests named in its tool calls are offered, stored, and published
+/// as a change of the session; the user links or dismisses each; one dismissed is not offered
+/// again; none is linked by itself.
 #[test]
 fn links_found_at_a_turns_end_wait_for_the_user() {
     let setup = Setup::new();
@@ -907,22 +893,14 @@ fn links_found_at_a_turns_end_wait_for_the_user() {
         .any(|change| change.entity == Changed::Session && change.key == key.0.to_string());
     assert!(published);
 
-    said(&engine, key, "run git push origin HEAD:refs/heads/agent-branch");
+    said(&engine, key, "tool opened https://forge.test/acme/widget/pull/21");
     // Once the turn's end is done.
     let links = block_on(engine.session_links(key)).unwrap();
     assert!(
         links.iter().any(|link| link.item == change(21)
             && link.state == LinkState::Suggested
-            && link.found == LinkFound::Pushed),
+            && link.found == LinkFound::ToolCall),
         "{links:?}"
-    );
-    let lookups = setup.forge.lookups.lock().unwrap().clone();
-    assert_eq!(
-        lookups,
-        [Lookup::Branch {
-            repository: "acme/widget".into(),
-            branch: "agent-branch".into(),
-        }]
     );
     block_on(engine.link_item(key, change(12))).unwrap();
     block_on(engine.dismiss_link(key, change(21))).unwrap();
@@ -935,7 +913,7 @@ fn links_found_at_a_turns_end_wait_for_the_user() {
             .collect::<Vec<_>>(),
         [
             (change(12), LinkState::Linked, LinkFound::ToolCall),
-            (change(21), LinkState::Dismissed, LinkFound::Pushed),
+            (change(21), LinkState::Dismissed, LinkFound::ToolCall),
         ]
     );
 }
@@ -1047,18 +1025,6 @@ fn a_listing_in_a_tool_s_output_is_not_offered() {
     );
 }
 
-/// What the session knows already (dismissed here) does not use up a turn's few: a branch pushed
-/// whose first pull requests were dismissed offers the next ones (#884).
-#[test]
-fn what_is_known_already_does_not_crowd_out_a_new_offer() {
-    let setup = Setup::new();
-    let engine = setup.engine();
-    let key = setup.start(&engine, "fake", WorktreeAt::Change(7)).unwrap();
-    block_on(engine.dismiss_links(key, (100..110).map(change).collect())).unwrap();
-    said(&engine, key, "run git push origin HEAD:refs/heads/reused-branch");
-    assert_eq!(offered(&engine, key), (110..120).map(change).collect::<Vec<_>>());
-}
-
 /// What a turn offered is linked, or dismissed, all at once: one write; dismissed, none comes
 /// back (#884).
 #[test]
@@ -1112,18 +1078,6 @@ fn what_a_turn_offered_is_linked_or_dismissed_all_at_once() {
         ],
         "dismissed, not offered again"
     );
-}
-
-/// Many pull requests for one branch pushed (a reused name): a turn offers a bounded number.
-#[test]
-fn a_turn_offers_a_bounded_number_of_pushed_changes() {
-    let setup = Setup::new();
-    let engine = setup.engine();
-    let key = setup.start(&engine, "fake", WorktreeAt::Change(7)).unwrap();
-    said(&engine, key, "run git push origin HEAD:refs/heads/reused-branch");
-    let links = block_on(engine.session_links(key)).unwrap();
-    // 80 found, the first few offered: a short list to choose from.
-    assert_eq!(links.len(), 10, "{links:?}");
 }
 
 /// A token store whose keychain is locked: connecting fails.
@@ -1331,15 +1285,13 @@ fn links(engine: &Engine, key: SessionKey) -> Vec<(ItemKey, LinkState, LinkFound
         .collect()
 }
 
-/// What an agent pushes in a follow-up of its own is offered once it ends, as at a turn's end;
-/// what was pushed from the same clone before it started (another session's work) is not.
+/// What an agent names to its tools in a follow-up of its own is offered once it ends, as at a
+/// turn's end.
 #[test]
-fn a_branch_pushed_in_a_follow_up_is_offered_at_its_end() {
+fn what_a_follow_up_worked_on_is_offered_at_its_end() {
     let setup = Setup::new();
     let engine = setup.engine();
-    let (key, steps) = waiting_to_follow_up(&setup, &engine, "git push origin HEAD:refs/heads/agent-branch");
-    let path = block_on(engine.worktree(key)).unwrap().unwrap().path;
-    setup.git(&path, &["push", "--quiet", "origin", "HEAD:refs/heads/reused-branch"]);
+    let (key, steps) = waiting_to_follow_up(&setup, &engine, "echo https://forge.test/acme/widget/pull/21");
 
     std::fs::write(steps.join("start"), "").unwrap();
     assert!(eventually(|| engine.shared.sessions.follows_up(key)));
@@ -1349,7 +1301,7 @@ fn a_branch_pushed_in_a_follow_up_is_offered_at_its_end() {
     assert!(eventually(|| !links(&engine, key).is_empty()));
     assert_eq!(
         links(&engine, key),
-        [(change(21), LinkState::Suggested, LinkFound::Pushed)]
+        [(change(21), LinkState::Suggested, LinkFound::ToolCall)]
     );
 }
 

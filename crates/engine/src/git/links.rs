@@ -1,23 +1,18 @@
-//! What a turn opened or pushed: the pull and merge requests named in its tool calls (each
-//! source's own [`find_references`](gargouille_source::find_references), on their content and
-//! input: nothing parses an agent's output), and those of the branches pushed from the worktree
-//! during it, looked up at the source. Offered for linking, never linked.
+//! What a turn worked on: the pull and merge requests named in its tool calls (each source's own
+//! [`find_references`](gargouille_source::find_references), on their content and input: nothing
+//! parses an agent's output). Offered for linking, never linked.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
-use gargouille_model::agent::{Entry, SessionAbout, SessionKey, ToolContent, Window, Worktree};
+use gargouille_model::agent::{Entry, SessionAbout, SessionKey, ToolContent, Window};
 use gargouille_model::{ItemKey, ItemRef};
-use gargouille_source::{Lookup, ReferenceContext};
+use gargouille_source::ReferenceContext;
 
-use super::repo;
 use crate::agents::home;
 use crate::{Result, Shared};
 
-/// How many branches pushed in a turn are looked up at the source, at most.
-const LOOKED_UP: usize = 10;
-
 /// How many items one turn offers, at most: a short list to choose from.
-pub(crate) const OFFERED: usize = 10;
+const OFFERED: usize = 10;
 
 /// How many pull or merge requests a tool's output may name and still be the agent's work on
 /// them (one it created, one it viewed, its base): more is a listing (`gh pr list`, a log).
@@ -121,70 +116,4 @@ pub(crate) async fn known(shared: &Shared, key: SessionKey) -> Result<HashSet<It
             })
         })
         .await
-}
-
-/// The pull and merge requests of the branches pushed from `worktree` since its remote-tracking
-/// refs were `before`, looked up at its source, none of those `known` already, [`OFFERED`] at
-/// most; a failure is logged.
-pub(crate) async fn pushed(
-    shared: &Shared,
-    worktree: &Worktree,
-    before: &BTreeMap<String, String>,
-    known: &HashSet<ItemKey>,
-) -> Vec<ItemKey> {
-    let git = &shared.git.git;
-    let branches = match (
-        repo::remote_refs(git, &worktree.path).await,
-        repo::remotes(git, &worktree.path).await,
-    ) {
-        (Ok(after), Ok(remotes)) => repo::pushed_branches(before, &after, &remotes),
-        (Err(error), _) | (_, Err(error)) => {
-            tracing::warn!(path = %worktree.path.display(), "cannot read what was pushed: {error}");
-            return Vec::new();
-        }
-    };
-    if branches.is_empty() {
-        return Vec::new();
-    }
-    let connector = match crate::ready(shared)
-        .await
-        .and_then(|()| shared.connector(&worktree.connection))
-    {
-        Ok(connector) => connector,
-        Err(error) => {
-            tracing::warn!(
-                connection = worktree.connection,
-                "cannot look up what was pushed: {error}"
-            );
-            return Vec::new();
-        }
-    };
-    let mut found: Vec<ItemKey> = Vec::new();
-    for branch in branches.into_iter().take(LOOKED_UP) {
-        let query = Lookup::Branch {
-            repository: worktree.repository.clone(),
-            branch,
-        };
-        match connector.lookup(&query).await {
-            Ok(items) => {
-                for item in items {
-                    if found.len() >= OFFERED {
-                        return found;
-                    }
-                    if matches!(item.key.item(), ItemRef::Change(_))
-                        && !known.contains(&item.key)
-                        && !found.contains(&item.key)
-                    {
-                        found.push(item.key);
-                    }
-                }
-            }
-            Err(gargouille_source::Error::Unsupported) => return found,
-            Err(error) => tracing::warn!(
-                connection = worktree.connection,
-                "cannot look up a branch pushed: {error}"
-            ),
-        }
-    }
-    found
 }

@@ -1,8 +1,8 @@
 //! When a session's agent worked, whoever asked it to. A turn of Gargouille's ends when its
 //! prompt is answered ([`super::accepted`]). An agent may also work on its own (ACP v2): it wakes
 //! when its background work ends (the checks it waited for passed, say) and goes on, no prompt
-//! sent: a follow-up. What it does then counts as much as in a turn: once it ends, what it opened
-//! or pushed is offered for linking ([`crate::git::follow_up_ended`]) and the session's items are
+//! sent: a follow-up. What it does then counts as much as in a turn: once it ends, what it worked
+//! on is offered for linking ([`crate::git::follow_up_ended`]) and the session's items are
 //! read again ([`crate::items::work_ended`]), as at a turn's end. (The worktree's snapshots
 //! follow the background work itself: `git::background`.)
 //!
@@ -17,7 +17,6 @@ use gargouille_model::agent::{SessionKey, SessionState, Update};
 use tokio::task::JoinHandle;
 
 use crate::Shared;
-use crate::git::Before;
 
 /// What one agent's session does, from when its agent is attached: shared by its publisher
 /// ([`Follower`]) and the prompts sent to it.
@@ -33,8 +32,8 @@ struct Now {
     prompts: usize,
     /// The agent last told it works (or waits for the user, working).
     working: bool,
-    /// The follow-up running: what its end compares with, being read since it started.
-    follow_up: Option<JoinHandle<Option<Before>>>,
+    /// A follow-up runs.
+    follow_up: bool,
     /// The last follow-up's end, done once it holds the session's git lock.
     ending: Option<JoinHandle<()>>,
 }
@@ -62,34 +61,24 @@ impl Work {
         if !working {
             self.end(&mut now);
         } else if now.prompts == 0 {
-            self.start(&mut now);
-        }
-    }
-
-    /// A follow-up starts.
-    fn start(&self, now: &mut Now) {
-        // Neither: the engine is stopping.
-        if let (Some(shared), Ok(runtime)) = (self.shared.upgrade(), tokio::runtime::Handle::try_current()) {
-            let key = self.key;
-            now.follow_up = Some(runtime.spawn(async move { crate::git::before(&shared, key).await }));
+            now.follow_up = true;
         }
     }
 
     /// The follow-up running, if one is, ends: the rest in the background, after the one before.
     fn end(&self, now: &mut Now) {
-        let Some(before) = now.follow_up.take() else {
+        if !std::mem::take(&mut now.follow_up) {
             return;
-        };
+        }
         if let (Some(shared), Ok(runtime)) = (self.shared.upgrade(), tokio::runtime::Handle::try_current()) {
             let (key, previous) = (self.key, now.ending.take());
             now.ending = Some(runtime.spawn(async move {
                 if let Some(previous) = previous {
                     let _ = previous.await;
                 }
-                let before = before.await.ok().flatten();
-                // What it told, written: read for what it opened.
+                // What it told, written: read for what it worked on.
                 shared.transcripts.flush().await;
-                crate::git::follow_up_ended(&shared, key, before).await;
+                crate::git::follow_up_ended(&shared, key).await;
                 crate::items::work_ended(&shared, key);
             }));
         }
@@ -111,10 +100,10 @@ impl Work {
         guard
     }
 
-    /// Whether a follow-up runs, what its end compares with read.
+    /// Whether a follow-up runs.
     #[cfg(test)]
     pub(super) fn follows_up(&self) -> bool {
-        self.lock().follow_up.as_ref().is_some_and(JoinHandle::is_finished)
+        self.lock().follow_up
     }
 }
 
@@ -127,7 +116,7 @@ impl Drop for Prompted {
         now.prompts -= 1;
         // It went on at once, before this was dropped: a follow-up.
         if now.prompts == 0 && now.working {
-            self.0.start(&mut now);
+            now.follow_up = true;
         }
     }
 }

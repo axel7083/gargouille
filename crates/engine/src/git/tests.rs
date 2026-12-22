@@ -544,47 +544,6 @@ fn a_push_is_never_forced() {
     assert!(block_on(repo::valid_branch(&git, &clone, "fix/cache")).unwrap());
 }
 
-/// The branches pushed during a turn: remote-tracking refs new or moved, by name at their remote.
-#[test]
-fn branches_pushed_are_the_remote_tracking_refs_new_or_moved() {
-    let refs = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
-        pairs
-            .iter()
-            .map(|(name, id)| ((*name).to_owned(), (*id).to_owned()))
-            .collect()
-    };
-    let before = refs(&[
-        ("refs/remotes/origin/main", "a"),
-        ("refs/remotes/origin/HEAD", "a"),
-        ("refs/remotes/my/fork/old", "b"),
-    ]);
-    let after = refs(&[
-        ("refs/remotes/origin/main", "a"),
-        ("refs/remotes/origin/HEAD", "a"),
-        ("refs/remotes/my/fork/old", "c"),
-        ("refs/remotes/origin/fix/cache", "d"),
-    ]);
-    let remotes = ["origin".to_owned(), "my/fork".to_owned()];
-    assert_eq!(repo::pushed_branches(&before, &after, &remotes), ["old", "fix/cache"]);
-    assert_eq!(repo::pushed_branches(&before, &before, &remotes), Vec::<String>::new());
-}
-
-/// The remote-tracking refs of a clone, and its remotes: what a turn's pushes are told by.
-#[test]
-fn the_remote_tracking_refs_and_remotes_are_read() {
-    let scratch = Scratch::new();
-    let base = scratch.forge();
-    let clone = scratch.clone_of(&base);
-    let git = scratch.git();
-    let before = block_on(repo::remote_refs(&git, &clone)).unwrap();
-    assert!(before.contains_key("refs/remotes/origin/main"), "{before:?}");
-    scratch.run(&clone, &["push", "-q", "origin", "HEAD:refs/heads/pushed"]);
-    let after = block_on(repo::remote_refs(&git, &clone)).unwrap();
-    let remotes = block_on(repo::remotes(&git, &clone)).unwrap();
-    assert_eq!(remotes, ["origin"]);
-    assert_eq!(repo::pushed_branches(&before, &after, &remotes), ["pushed"]);
-}
-
 /// What git is given, as the process sees it: a wrapper standing for git writes its environment
 /// down, then runs git. The token is there for the fetch only, as the header.
 #[cfg(unix)]
@@ -621,7 +580,7 @@ fn the_process_receives_the_token_as_a_header_only_when_it_talks_to_the_forge() 
         Some(&credentials),
     ))
     .unwrap();
-    block_on(repo::remote_refs(&git, &clone)).unwrap();
+    assert!(block_on(repo::valid_branch(&git, &clone, "fix/cache")).unwrap());
 
     let logged = std::fs::read_to_string(&log).unwrap();
     let mut runs = logged.split("--- ").filter(|run| !run.is_empty());

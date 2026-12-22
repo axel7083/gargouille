@@ -4,7 +4,7 @@
 //! as a [`Changed::Snapshot`](crate::Changed::Snapshot)), removed with its session when Gargouille
 //! created it (never the clone);
 //! pushing its branch and opening a pull or merge request on the user's click, logged like every
-//! write; the pull or merge requests a turn opened or pushed offered for linking.
+//! write; the pull or merge requests a turn worked on offered for linking.
 //!
 //! Git runs as a subprocess (`process`): no git library. Gargouille's own git operations that talk
 //! to a forge (a clone, a fetch, a push) get the connection's token in their environment only,
@@ -13,10 +13,10 @@
 //! ([`GitOptions::root`]): `clones/<connection>/<repository>` and `worktrees/<name>`.
 //!
 //! - `process`: running git, the token in its environment, what it says redacted;
-//! - `repo`: worktrees, fetching, pushing, cloning, remote-tracking refs;
+//! - `repo`: worktrees, fetching, pushing, cloning;
 //! - `snapshot`: snapshots under `refs/gargouille/<session>/<n>` and diffs between them;
 //! - `background`: snapshots when an idle session's background work ends (ACP v2);
-//! - `links`: what a turn opened or pushed, found;
+//! - `links`: what a turn worked on, found;
 //! - `clones`: the clones already on this machine, the user's and Gargouille's own, matched to
 //!   the connections' repositories, for a new session to work in.
 //!
@@ -33,7 +33,7 @@ mod snapshot;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
@@ -347,16 +347,14 @@ pub(crate) async fn session_started(shared: &Shared, key: SessionKey, worktree: 
     }
 }
 
-/// What a turn's end compares with: the session's worktree when it has one, and its
-/// remote-tracking refs before the turn.
+/// What a turn's end needs: the session's worktree when it started, if it had one.
 pub(crate) struct Turn {
     worktree: Option<Worktree>,
-    remote_refs: Option<BTreeMap<String, String>>,
     /// Counted as running for background snapshots until its end, or until dropped.
     turning: background::Turning,
 }
 
-/// Session `key` starts a turn: once the previous turn's end is done, what its end compares with.
+/// Session `key` starts a turn: once the previous turn's end is done, what its end needs.
 pub(crate) async fn turn_starts(shared: &Shared, key: SessionKey) -> Turn {
     // A background snapshot waiting is cancelled: the turn's end snapshots the worktree. First,
     // so that this returning or not (dropped meanwhile), the turn stops counting once it goes.
@@ -376,45 +374,13 @@ pub(crate) async fn turn_starts(shared: &Shared, key: SessionKey) -> Turn {
         // Marked when it started; but for a start that could not.
         tracing::warn!(%key, "cannot mark where the session starts: {error}");
     }
-    let remote_refs = match &worktree {
-        Some(worktree) => remote_refs(shared, key, worktree).await,
-        None => None,
-    };
-    Turn {
-        worktree,
-        remote_refs,
-        turning,
-    }
+    Turn { worktree, turning }
 }
 
-/// The remote-tracking refs of `worktree`, session `key`'s; a failure is logged.
-async fn remote_refs(shared: &Shared, key: SessionKey, worktree: &Worktree) -> Option<BTreeMap<String, String>> {
-    repo::remote_refs(&shared.git.git, &worktree.path)
-        .await
-        .inspect_err(|error| tracing::warn!(%key, "cannot read the worktree's remote-tracking refs: {error}"))
-        .ok()
-}
-
-/// What a follow-up's end compares with: the session's worktree, and its remote-tracking refs
-/// when it started. Not those of the work before: the clone's other worktrees share them, and
-/// what their sessions pushed meanwhile is not this one's.
-pub(crate) struct Before {
-    worktree: Worktree,
-    remote_refs: BTreeMap<String, String>,
-}
-
-/// Session `key`'s agent starts a follow-up of its own: what its end compares with, when it works
-/// in a worktree.
-pub(crate) async fn before(shared: &Shared, key: SessionKey) -> Option<Before> {
-    let worktree = worktree_of(shared, key).await?;
-    let remote_refs = remote_refs(shared, key, &worktree).await?;
-    Some(Before { worktree, remote_refs })
-}
-
-/// Session `key`'s follow-up ended (what it told written): the pull or merge requests it opened
-/// or pushed offered for linking, as at a turn's end ([`turn_ended`]): in the background, this
+/// Session `key`'s follow-up ended (what it told written): the pull or merge requests it worked
+/// on offered for linking, as at a turn's end ([`turn_ended`]): in the background, this
 /// returning once it holds the session's lock. Nothing for a session deleted meanwhile.
-pub(crate) async fn follow_up_ended(shared: &Arc<Shared>, key: SessionKey, before: Option<Before>) {
+pub(crate) async fn follow_up_ended(shared: &Arc<Shared>, key: SessionKey) {
     match shared.store(move |store| store.read(|r| r.session(key))).await {
         Ok(Some(_)) => {}
         Ok(None) => return,
@@ -427,13 +393,12 @@ pub(crate) async fn follow_up_ended(shared: &Arc<Shared>, key: SessionKey, befor
     let shared = Arc::clone(shared);
     tokio::spawn(async move {
         let _held = held;
-        let pushed_from = before.as_ref().map(|before| (&before.worktree, &before.remote_refs));
-        offer_links(&shared, key, pushed_from).await;
+        offer_links(&shared, key).await;
     });
 }
 
 /// Session `key`'s turn ended (its agent idle; what it told written): its worktree snapshotted,
-/// the pull or merge requests it opened or pushed offered for linking. Done in the background,
+/// the pull or merge requests it worked on offered for linking. Done in the background,
 /// before anything else of the session's git work: this returns once it holds the session's lock.
 pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn) {
     // Background work ending from now on is snapshotted after this one.
@@ -453,20 +418,19 @@ pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn
                 tracing::warn!(%key, "cannot snapshot the worktree: {error}");
             }
         }
-        offer_links(&shared, key, worktree.as_ref().zip(turn.remote_refs.as_ref())).await;
+        offer_links(&shared, key).await;
     });
 }
 
 /// Offers for linking the pull or merge requests session `key`'s agent named in its tool calls
-/// since the user's last message, and those of the branches pushed from a worktree since its
-/// remote-tracking refs were as given (`pushed_from`), the session's lock held.
-async fn offer_links(shared: &Shared, key: SessionKey, pushed_from: Option<(&Worktree, &BTreeMap<String, String>)>) {
+/// since the user's last message, the session's lock held.
+async fn offer_links(shared: &Shared, key: SessionKey) {
     // What the session knows already uses up none of these few.
     let known = links::known(shared, key).await.unwrap_or_else(|error| {
         tracing::warn!(%key, "cannot read the session's links: {error}");
         std::collections::HashSet::new()
     });
-    let mut found: Vec<(ItemKey, LinkFound)> = links::in_tool_calls(shared, key, &known)
+    let found: Vec<(ItemKey, LinkFound)> = links::in_tool_calls(shared, key, &known)
         .await
         .unwrap_or_else(|error| {
             tracing::warn!(%key, "cannot read the turn's tool calls: {error}");
@@ -475,24 +439,12 @@ async fn offer_links(shared: &Shared, key: SessionKey, pushed_from: Option<(&Wor
         .into_iter()
         .map(|item| (item, LinkFound::ToolCall))
         .collect();
-    if let Some((worktree, before)) = pushed_from
-        && found.len() < links::OFFERED
-    {
-        for item in links::pushed(shared, worktree, before, &known).await {
-            if found.len() >= links::OFFERED {
-                break;
-            }
-            if !known.contains(&item) && !found.iter().any(|(listed, _)| *listed == item) {
-                found.push((item, LinkFound::Pushed));
-            }
-        }
-    }
     if found.is_empty() {
         return;
     }
     let now = Timestamp::now();
     if let Err(error) = crate::agents::written(shared, move |w| w.suggest_links(key, &found, now)).await {
-        tracing::warn!(%key, "cannot offer what the agent opened or pushed: {error}");
+        tracing::warn!(%key, "cannot offer what the agent worked on: {error}");
     }
 }
 
@@ -1144,9 +1096,8 @@ impl Engine {
     }
 
     /// The pull and merge requests linked to `session`, offered for linking at the end of its
-    /// turns (found in its tool calls, or as the change of a branch pushed from its worktree), or
-    /// dismissed; once the last turn's end is done. A new offer is published as a
-    /// [`Changed::Session`](crate::Changed::Session).
+    /// turns (found in its tool calls), or dismissed; once the last turn's end is done. A new
+    /// offer is published as a [`Changed::Session`](crate::Changed::Session).
     pub fn session_links(&self, session: SessionKey) -> Handle<Vec<SessionLink>> {
         self.spawn(move |shared| {
             Box::pin(async move {

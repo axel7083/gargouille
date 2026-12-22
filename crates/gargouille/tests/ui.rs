@@ -458,9 +458,6 @@ impl Connector for FakeConnector {
                     }
                 });
             }
-            gargouille_source::Lookup::Branch { .. } => {
-                return Box::pin(async { Err(gargouille_source::Error::Unsupported) });
-            }
         };
         self.0.looked_up.lock().unwrap().push(key.clone());
         let found = self

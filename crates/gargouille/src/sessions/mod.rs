@@ -3,7 +3,7 @@
 //! commands, usage and background work; for a session working in git, its changes
 //! ([`SessionChanges`]) and pushing its worktree) and its details ([`SessionDetails`]: where it
 //! works, its sub-agents), the items linked to
-//! it ([`Margin`]: those its turns opened or pushed offered first), where a session not started
+//! it ([`Margin`]: those its turns worked on offered first), where a session not started
 //! yet runs (`WhereItRuns`: a scratch folder, a clone, a repository to clone; a new worktree,
 //! the clone itself, a pull request's head), and what
 //! can be done to one ([`act`]: rename, mark done, close, delete). Every change goes through the

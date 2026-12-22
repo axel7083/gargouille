@@ -562,24 +562,10 @@ impl Connector for GitLabConnector {
 
     fn lookup<'a>(&'a self, query: &'a Lookup) -> BoxFuture<'a, Result<Vec<Item>>> {
         Box::pin(async move {
-            let (repository, branch) = match query {
-                Lookup::Branch { repository, branch } => (repository, branch),
-                Lookup::Reference(key) => return self.read_item(key).await,
-                Lookup::Search(said) => return feeds::search(self, said).await,
-            };
-            let requests: Vec<api::Target> = self
-                .read
-                .send(
-                    Request::get(format!("/projects/{}/merge_requests", project_id(repository)))
-                        .query("source_branch", branch.as_str())
-                        .query("state", "all"),
-                )
-                .await?
-                .json()?;
-            Ok(requests
-                .into_iter()
-                .map(|request| feeds::item(self, gargouille_model::ItemType::MergeRequest, repository, request))
-                .collect())
+            match query {
+                Lookup::Reference(key) => self.read_item(key).await,
+                Lookup::Search(said) => feeds::search(self, said).await,
+            }
         })
     }
 

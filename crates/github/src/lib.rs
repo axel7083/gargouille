@@ -468,23 +468,10 @@ impl Connector for GitHubConnector {
 
     fn lookup<'a>(&'a self, query: &'a Lookup) -> BoxFuture<'a, Result<Vec<Item>>> {
         Box::pin(async move {
-            let (repository, branch) = match query {
-                Lookup::Branch { repository, branch } => (repository, branch),
-                Lookup::Reference(key) => return self.read_item(key).await,
-                Lookup::Search(said) => return search::lookup(self, said).await,
-            };
-            // GitHub names a head `owner:branch`: the repository's own branches, not a fork's.
-            let owner = repository.split('/').next().unwrap_or_default();
-            let pulls: Vec<api::PullSummary> = self
-                .read
-                .send(
-                    Request::get(format!("/repos/{repository}/pulls"))
-                        .query("head", format!("{owner}:{branch}"))
-                        .query("state", "all"),
-                )
-                .await?
-                .json()?;
-            Ok(pulls.into_iter().map(|pull| self.pull_item(repository, pull)).collect())
+            match query {
+                Lookup::Reference(key) => self.read_item(key).await,
+                Lookup::Search(said) => search::lookup(self, said).await,
+            }
         })
     }
 

@@ -925,35 +925,6 @@ fn gargouilles_git_reaches_projects_where_gitlab_is_served() {
 }
 
 #[test]
-fn the_merge_requests_of_a_branch_are_looked_up_in_its_project() {
-    let (connector, read, _) = connector();
-    read.on(
-        Method::Get,
-        "/projects/acme%2Ftools%2Fcli/merge_requests",
-        ok(fixture!("merge-requests-of-branch.json"), &[]),
-    );
-
-    let found = block_on(connector.lookup(&gargouille_source::Lookup::Branch {
-        repository: "acme/tools/cli".into(),
-        branch: "fix-cache".into(),
-    }))
-    .unwrap();
-
-    assert_eq!(
-        read.sent()[0].query,
-        [
-            ("source_branch".to_owned(), "fix-cache".to_owned()),
-            ("state".to_owned(), "all".to_owned())
-        ]
-    );
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].key, request(41));
-    assert_eq!(found[0].state, ItemState::Merged);
-    assert_eq!(found[0].item_type, ItemType::MergeRequest);
-    assert_eq!(found[0].connection, "work");
-}
-
-#[test]
 fn a_merge_request_is_opened_with_the_write_token() {
     let (connector, read, write) = connector();
     write.on(

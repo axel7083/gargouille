@@ -21,7 +21,7 @@
 //! snapshotted at the end of each turn and when its background work ends while idle
 //! ([`Engine::snapshots`], [`Engine::snapshot_diff`]; each snapshot published as a
 //! [`Changed::Snapshot`]), pushed on the user's click with the connection's token, which the agent never gets
-//! ([`Engine::push`]); what a turn opened or pushed is offered for linking
+//! ([`Engine::push`]); what a turn worked on is offered for linking
 //! ([`Engine::session_links`]).
 //!
 //! The LLM providers are in `providers.toml` ([`ProvidersConfig`]), their keys in the keychain:

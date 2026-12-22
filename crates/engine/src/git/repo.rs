@@ -1,8 +1,7 @@
 //! Git operations on a clone and its worktrees: where a repository's top is, fetching a ref into
-//! a local one, adding and removing a worktree, pushing, cloning, the remote-tracking refs. Those
+//! a local one, adding and removing a worktree, pushing, cloning. Those
 //! talking to a forge take its [`Credentials`].
 
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
@@ -276,63 +275,6 @@ pub(crate) async fn clone(git: &Git, url: &str, path: &Path, credentials: Option
     let args: Vec<OsString> = vec!["clone".into(), "--quiet".into(), "--".into(), url.into(), path.into()];
     git.output(Run::new(parent, args).credentials(credentials)).await?;
     Ok(())
-}
-
-/// The remote-tracking refs of the repository at `dir`, by name, with their commit.
-pub(crate) async fn remote_refs(git: &Git, dir: &Path) -> Result<BTreeMap<String, String>> {
-    let refs = git
-        .output(Run::new(
-            dir,
-            ["for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes/"],
-        ))
-        .await?;
-    Ok(refs
-        .lines()
-        .filter_map(|line| line.rsplit_once(' '))
-        .map(|(name, id)| (name.to_owned(), id.to_owned()))
-        .collect())
-}
-
-/// The branches whose remote-tracking ref is new or moved from `before` to `after`, by name at
-/// their remote (`refs/remotes/origin/fix` is `fix`; a remote's `HEAD` is none), each once, in
-/// the order of their refs' names. `remotes` tells where a remote's name ends (it may hold a
-/// `/`): the longest that fits.
-pub(crate) fn pushed_branches(
-    before: &BTreeMap<String, String>,
-    after: &BTreeMap<String, String>,
-    remotes: &[String],
-) -> Vec<String> {
-    let mut branches: Vec<String> = Vec::new();
-    for (name, id) in after {
-        if before.get(name) == Some(id) {
-            continue;
-        }
-        let Some(rest) = name.strip_prefix("refs/remotes/") else {
-            continue;
-        };
-        let branch = remotes
-            .iter()
-            .filter_map(|remote| rest.strip_prefix(remote.as_str())?.strip_prefix('/'))
-            .min_by_key(|branch| branch.len());
-        if let Some(branch) = branch
-            && branch != "HEAD"
-            && !branches.iter().any(|known| known == branch)
-        {
-            branches.push(branch.to_owned());
-        }
-    }
-    branches
-}
-
-/// The remotes of the repository at `dir`.
-pub(crate) async fn remotes(git: &Git, dir: &Path) -> Result<Vec<String>> {
-    Ok(git
-        .output(Run::new(dir, ["remote"]))
-        .await?
-        .lines()
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-        .collect())
 }
 
 /// What the working tree at `dir` would lose were it removed: its tracked files changed and not

@@ -17,6 +17,8 @@ pub struct Stopped {
     /// The Settings place is shown: its sections in the list.
     showing: bool,
     tabs: Tabs<SettingsTab>,
+    /// The pages of the tabs it was brought, to say which closed.
+    brought: Vec<SettingsPage>,
     /// Where the focus goes once the last tab closes: the Settings action.
     focus: CenterFocus,
     _settings: Subscription,
@@ -50,6 +52,13 @@ impl Stopped {
         });
         let mut tabs = Tabs::default();
         let active = carry.active;
+        // Restarted without ever running: what closed before stays closed.
+        let brought = carry
+            .tabs
+            .iter()
+            .map(|tab| tab.page().clone())
+            .chain(carry.closed)
+            .collect();
         for tab in carry.tabs {
             tabs.push(tab);
         }
@@ -61,6 +70,7 @@ impl Stopped {
             settings,
             showing: carry.showing,
             tabs,
+            brought,
             focus: CenterFocus::new(cx),
             _settings: observe,
         }
@@ -69,10 +79,15 @@ impl Stopped {
     /// Takes the settings' tabs, to carry them to the next frame.
     pub fn take_settings(&mut self) -> SettingsCarry {
         let (tabs, active) = std::mem::take(&mut self.tabs).into_parts();
+        let closed = std::mem::take(&mut self.brought)
+            .into_iter()
+            .filter(|page| tabs.iter().all(|tab| tab.page() != page))
+            .collect();
         SettingsCarry {
             showing: self.showing,
             tabs,
             active,
+            closed,
         }
     }
 

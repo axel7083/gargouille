@@ -33,7 +33,7 @@ by it; it has a required `version` too.
 
 ## `ui.toml`
 
-[ui.toml](configuration/ui.md): how the window was left (side panel width, collapsed list, dismissed notices); the app's own file, in the state directory.
+[ui.toml](configuration/ui.md): how the window was left (side panel width, collapsed list, dismissed notices, open tabs); the app's own file, in the state directory.
 
 ## Clones and worktrees
 

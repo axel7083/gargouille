@@ -127,6 +127,46 @@ impl SettingsPage {
             Self::Agent(_) => Section::Agents,
         }
     }
+
+    /// Its name: the section's, the connection's host, or the agent's.
+    #[must_use]
+    pub fn name(&self, settings: &Settings) -> SharedString {
+        match self {
+            SettingsPage::Section(section) => section.name(),
+            SettingsPage::Agent(id) => settings
+                .agent(id)
+                .map_or_else(|| id.clone(), |agent| agent.name.clone())
+                .into(),
+            SettingsPage::Connection(id) => settings
+                .connection(id)
+                .map_or_else(|| id.clone(), |connection| host(&connection.url))
+                .into(),
+        }
+    }
+
+    /// Its tab, as its row in the side panel shows it: the section's icon, the connection's mark,
+    /// an agent's icon.
+    #[must_use]
+    pub fn tab(&self, settings: &Settings) -> Tab {
+        let name = self.name(settings);
+        match self {
+            SettingsPage::Section(section) => Tab::new(name).icon(section.icon()),
+            SettingsPage::Agent(_) => Tab::new(name).icon(IconName::Bot),
+            SettingsPage::Connection(id) => {
+                let id = id.clone();
+                let source = settings
+                    .connection(&id)
+                    .and_then(|connection| settings.setup.kind(&connection.kind))
+                    .map(|kind| kind.identity());
+                match source {
+                    Some(source) => Tab::new(name).leading(move |_, _| {
+                        SourceMark::new(format!("settings-tab-mark-{id}"), source).into_any_element()
+                    }),
+                    None => Tab::new(name).icon(IconName::Plug),
+                }
+            }
+        }
+    }
 }
 
 /// Whether a connection has a token in the vault.
@@ -714,44 +754,16 @@ impl SettingsTab {
         &self.view
     }
 
-    /// Its name: the section's, the connection's host, or the agent's.
+    /// Its name ([`SettingsPage::name`]).
     #[must_use]
     pub fn name(&self, settings: &Settings) -> SharedString {
-        match &self.page {
-            SettingsPage::Section(section) => section.name(),
-            SettingsPage::Agent(id) => settings
-                .agent(id)
-                .map_or_else(|| id.clone(), |agent| agent.name.clone())
-                .into(),
-            SettingsPage::Connection(id) => settings
-                .connection(id)
-                .map_or_else(|| id.clone(), |connection| host(&connection.url))
-                .into(),
-        }
+        self.page.name(settings)
     }
 
-    /// Its tab, as its row in the side panel shows it: the section's icon, the connection's mark,
-    /// an agent's icon.
+    /// Its tab ([`SettingsPage::tab`]).
     #[must_use]
     pub fn tab(&self, settings: &Settings) -> Tab {
-        let name = self.name(settings);
-        match &self.page {
-            SettingsPage::Section(section) => Tab::new(name).icon(section.icon()),
-            SettingsPage::Agent(_) => Tab::new(name).icon(IconName::Bot),
-            SettingsPage::Connection(id) => {
-                let id = id.clone();
-                let source = settings
-                    .connection(&id)
-                    .and_then(|connection| settings.setup.kind(&connection.kind))
-                    .map(|kind| kind.identity());
-                match source {
-                    Some(source) => Tab::new(name).leading(move |_, _| {
-                        SourceMark::new(format!("settings-tab-mark-{id}"), source).into_any_element()
-                    }),
-                    None => Tab::new(name).icon(IconName::Plug),
-                }
-            }
-        }
+        self.page.tab(settings)
     }
 }
 

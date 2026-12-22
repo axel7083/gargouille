@@ -967,6 +967,13 @@ impl Engine {
         self.spawn(move |shared| Box::pin(async move { views::delete(&shared, id).await }))
     }
 
+    /// Whether a connection is configured for `key`'s source and host, reached now or not: without
+    /// one, nothing keeps the item current any more.
+    #[must_use]
+    pub fn has_connection_for(&self, key: &ItemKey) -> bool {
+        fetch::connections_of(&self.shared, key).next().is_some()
+    }
+
     /// Item `key`: stored, or read from its source by its key and stored, for what names an item
     /// no feed brought (a linked item, a reference, a pasted link). It joins no feed, so no inbox
     /// group; the change is published. `None` when no connection reads it, its source does not

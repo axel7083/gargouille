@@ -364,6 +364,8 @@ views.reason.approval_reset:
   en: Your approval is out of date
 tabs.label:
   en: Open tabs
+tabs.loading:
+  en: Loading…
 tabs.close:
   en: "Close %{tab}"
 tabs.tip.about:

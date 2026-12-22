@@ -1211,8 +1211,8 @@ pub(crate) async fn accepted(
             delivered(&shared, key, *stop, instructed, events.last().map(|event| event.seq)).await;
         }
         shared.transcripts.flush().await;
-        // The turn ended (the agent idle, or gone): its worktree snapshotted, what it opened or
-        // pushed offered for linking, in the background.
+        // The turn ended (the agent idle, or gone): its worktree snapshotted, what it worked
+        // on offered for linking, in the background.
         crate::git::turn_ended(&shared, key, turn).await;
         // Whatever it ended with, the session's own item and the items linked to it read again,
         // in the background: what its agent did to them shows.

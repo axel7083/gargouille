@@ -243,7 +243,8 @@ impl std::str::FromStr for LinkState {
 pub enum LinkFound {
     /// Named in a tool call of a turn: its content or its input.
     ToolCall,
-    /// The pull or merge request of a branch pushed from the worktree during a turn.
+    /// The pull or merge request of a branch pushed from the worktree during a turn: found so by
+    /// earlier versions, in the links stored then; none is any more.
     Pushed,
     /// Opened by Gargouille when the user pushed ([`PushOptions::open_change`]).
     Opened,

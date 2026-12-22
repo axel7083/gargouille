@@ -427,13 +427,6 @@ pub struct LiveSpec {
 pub enum Lookup {
     /// A known item (a pasted link, a reference in a body).
     Reference(ItemKey),
-    /// The pull or merge request of a branch.
-    Branch {
-        /// The repository (`acme/widget`).
-        repository: String,
-        /// The branch.
-        branch: String,
-    },
     /// A search in the source's own syntax (GitHub's issue search, GitLab's, JQL): one page, in
     /// the order each kind says, asked only when the user chooses it; nothing is asked for a blank
     /// text.
@@ -726,11 +719,8 @@ mod tests {
                 connector.open_change("acme/widget", &change).await,
                 Err(Error::Unsupported)
             ));
-            let branch = Lookup::Branch {
-                repository: "acme/widget".into(),
-                branch: "fix".into(),
-            };
-            assert!(matches!(connector.lookup(&branch).await, Err(Error::Unsupported)));
+            let search = Lookup::Search("crash".into());
+            assert!(matches!(connector.lookup(&search).await, Err(Error::Unsupported)));
         });
         assert!(connector.live(&key, &[]).is_none());
     }

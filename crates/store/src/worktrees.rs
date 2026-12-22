@@ -1,6 +1,6 @@
 //! Sessions working in git: the worktree each runs in, and the items linked to it or offered for
 //! linking (migration 7, `sql/user/0007.sql`; their order, migration 15): the pull or merge
-//! requests its turns opened or pushed, any item the user linked, those it was started with.
+//! requests its turns worked on, any item the user linked, those it was started with.
 
 use std::path::{Path, PathBuf};
 

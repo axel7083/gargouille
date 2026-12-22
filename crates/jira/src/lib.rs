@@ -355,7 +355,6 @@ impl Connector for JiraConnector {
             let key = match query {
                 gargouille_source::Lookup::Reference(key) => key,
                 gargouille_source::Lookup::Search(said) => return feeds::found(self, said).await,
-                gargouille_source::Lookup::Branch { .. } => return Err(Error::Unsupported),
             };
             match key.item() {
                 // The key may come from untrusted text: a ticket's key, nothing else.

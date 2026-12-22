@@ -1787,36 +1787,6 @@ fn gargouilles_git_reaches_repositories_on_the_connections_host() {
 }
 
 #[test]
-fn the_pull_requests_of_a_branch_are_looked_up_in_its_repository() {
-    let (connector, read, _) = connector();
-    read.on(
-        Method::Get,
-        "/repos/acme/widget/pulls",
-        ok(fixture!("pulls-of-branch.json"), &[]),
-    );
-
-    let found = block_on(connector.lookup(&gargouille_source::Lookup::Branch {
-        repository: "acme/widget".into(),
-        branch: "fix-cache".into(),
-    }))
-    .unwrap();
-
-    let sent = read.sent();
-    assert_eq!(
-        sent[0].query,
-        [
-            ("head".to_owned(), "acme:fix-cache".to_owned()),
-            ("state".to_owned(), "all".to_owned())
-        ]
-    );
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].key, pull(31));
-    assert_eq!(found[0].state, ItemState::Draft);
-    assert_eq!(found[0].url, "https://github.com/acme/widget/pull/31");
-    assert_eq!(found[0].connection, "github");
-}
-
-#[test]
 fn a_pull_request_is_opened_with_the_write_token() {
     let (connector, read, write) = connector();
     write.on(

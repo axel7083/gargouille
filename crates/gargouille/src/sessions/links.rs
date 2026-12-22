@@ -1,5 +1,5 @@
 //! The items linked to what a tab shows, on top of its page's margin: the item the tab is about
-//! first, the items it links, then those a session's turns opened or pushed (offered in a section
+//! first, the items it links, then those a session's turns worked on (offered in a section
 //! of their own, each linked or dismissed by the user, never linked by itself) and those linked
 //! to the session. Choosing one shows it under the list, which does not move. A row opens its
 //! item in a tab and in the browser and has its menu on hover and focus.

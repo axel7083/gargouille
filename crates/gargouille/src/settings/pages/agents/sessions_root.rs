@@ -2,7 +2,7 @@
 //! page: a row saying where, its pencil opening a dialog that changes it. A session started with
 //! several items chosen together gets a new empty folder there.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
@@ -10,81 +10,67 @@ use gargouille_ui::{
     open_dialog,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Entity, SharedString, WeakEntity, Window};
+use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Window};
 
-use super::layout::{column, file_refused, form_section, surface};
-use super::{Settings, SettingsPageView};
 use crate::app_settings::{AppSettings, default_sessions_root};
+use crate::settings::components::{column, file_refused, form_section, surface};
+use crate::shared_settings::SharedSettings;
 use crate::text;
 
-impl Settings {
-    /// Where they are made when `settings.toml` does not say.
-    fn default_sessions_root(&self) -> PathBuf {
-        default_sessions_root(&self.setup.data())
-    }
-
-    /// Where new sessions' folders are made: the root `settings.toml` sets, or the default.
-    fn sessions_root(&self, cx: &App) -> PathBuf {
-        self.app.read(cx).settings().sessions_root(&self.setup.data())
-    }
-
-    /// Makes `root` where new sessions' folders are made (`None`: the default), written to
-    /// `settings.toml`. It holds for this run even when the file cannot be written; why it was
-    /// not is the error.
-    fn set_sessions_root(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) -> Result<(), SharedString> {
-        let written = self.app.update(cx, |shared, cx| {
-            let settings = AppSettings {
-                sessions_root: root,
-                ..shared.settings().clone()
-            };
-            shared.save(settings, cx)
-        });
-        cx.notify();
-        written.map_err(|error| {
-            tracing::warn!("cannot write {}: {error}", self.app.read(cx).file().path().display());
+/// Makes `root` where new sessions' folders are made (`None`: the default), written to
+/// `settings.toml`. It holds for this run even when the file cannot be written; why it was not is
+/// the error.
+fn set_root(settings: &Entity<SharedSettings>, root: Option<PathBuf>, cx: &mut App) -> Result<(), SharedString> {
+    settings.update(cx, |shared, cx| {
+        let settings = AppSettings {
+            sessions_root: root,
+            ..shared.settings().clone()
+        };
+        shared.save(settings, cx).map_err(|error| {
+            tracing::warn!("cannot write {}: {error}", shared.file().path().display());
             rust_i18n::t!("settings.sessions.root.unwritten", error = error.to_string())
                 .into_owned()
                 .into()
         })
-    }
+    })
 }
 
-impl SettingsPageView {
-    /// The Agents page's Sessions section: where new sessions' folders are made.
-    pub(super) fn sessions_section(&self, settings: &Settings, cx: &App) -> AnyElement {
-        let root = settings.sessions_root(cx).display().to_string();
-        let entity = self.settings.clone();
-        let row = Item::new("sessions-root")
-            .size(ItemSize::Sm)
-            .title(text("settings.sessions.root"))
-            .value(root)
-            .description(text("settings.sessions.root.row"))
-            .action(
-                Button::icon(
-                    "sessions-root-edit",
-                    IconName::Pencil,
-                    text("settings.sessions.root.edit"),
-                )
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm)
-                .on_click(move |_, window, cx| edit_sessions_root(&entity, window, cx)),
-            );
-        let rows = ItemGroup::new("sessions-rows", text("settings.sessions")).item(row);
-        let refused = file_refused("sessions-file-refused", settings.app.read(cx).file());
-        form_section(
-            "sessions-section",
-            text("settings.sessions"),
-            column()
-                .gap(Space::Sm)
-                .child(surface("sessions", text("settings.sessions"), rows, cx))
-                .children(refused),
-        )
-    }
+/// The Agents page's Sessions section: where new sessions' folders are made, in the data
+/// directory `data` unless `settings` say elsewhere.
+pub(super) fn sessions_section(settings: &Entity<SharedSettings>, data: &Path, cx: &App) -> AnyElement {
+    let shared = settings.read(cx);
+    let (settings, data) = (settings.clone(), data.to_owned());
+    let row = Item::new("sessions-root")
+        .size(ItemSize::Sm)
+        .title(text("settings.sessions.root"))
+        .value(shared.settings().sessions_root(&data).display().to_string())
+        .description(text("settings.sessions.root.row"))
+        .action(
+            Button::icon(
+                "sessions-root-edit",
+                IconName::Pencil,
+                text("settings.sessions.root.edit"),
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .on_click(move |_, window, cx| edit_root(&settings, &data, window, cx)),
+        );
+    let rows = ItemGroup::new("sessions-rows", text("settings.sessions")).item(row);
+    form_section(
+        "sessions-section",
+        text("settings.sessions"),
+        column()
+            .gap(Space::Sm)
+            .child(surface("sessions", text("settings.sessions"), rows, cx))
+            .children(file_refused("sessions-file-refused", shared.file())),
+    )
 }
 
 /// The dialog changing where new sessions' folders are made: the path, what was wrong with it.
 struct RootForm {
-    settings: WeakEntity<Settings>,
+    settings: Entity<SharedSettings>,
+    /// Where they are made when `settings.toml` does not say.
+    default: PathBuf,
     path: Entity<InputState>,
     error: Option<SharedString>,
 }
@@ -99,12 +85,9 @@ impl RootForm {
             cx.notify();
             return false;
         }
-        let Some(settings) = self.settings.upgrade() else {
-            return false;
-        };
         // The default written out is the default: no key.
-        let root = root.filter(|root| *root != settings.read(cx).default_sessions_root());
-        match settings.update(cx, |settings, cx| settings.set_sessions_root(root, cx)) {
+        let root = root.filter(|root| *root != self.default);
+        match set_root(&self.settings, root, cx) {
             Ok(()) => true,
             Err(error) => {
                 self.error = Some(error);
@@ -117,18 +100,17 @@ impl RootForm {
 
 /// Opens the dialog changing where new sessions' folders are made, the path as it is now in its
 /// field.
-fn edit_sessions_root(settings: &Entity<Settings>, window: &mut Window, cx: &mut App) {
-    let (now, default) = {
-        let settings = settings.read(cx);
-        (settings.sessions_root(cx), settings.default_sessions_root())
-    };
+fn edit_root(settings: &Entity<SharedSettings>, data: &Path, window: &mut Window, cx: &mut App) {
+    let now = settings.read(cx).settings().sessions_root(data);
+    let default = default_sessions_root(data);
     let path = cx.new(|cx| {
         InputState::new(window, cx)
             .default_value(now.display().to_string())
             .placeholder(default.display().to_string())
     });
     let form = cx.new(|_| RootForm {
-        settings: settings.downgrade(),
+        settings: settings.clone(),
+        default: default.clone(),
         path: path.clone(),
         error: None,
     });

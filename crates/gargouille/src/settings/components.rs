@@ -1,13 +1,37 @@
-//! How a settings page is laid out: sections one under the other at a page's width, each a quiet
+//! What the settings pages share: how a page is laid out, sections one under the other, each a quiet
 //! label and a rule over its rows on one muted surface. Two of these the catalogue lacks; each is
 //! one helper here, built from `gargouille-ui` components, until the catalogue has it.
 
-use gargouille_ui::tokens::{Radius, Space, Width};
+use gargouille_ui::theme::ActiveColors as _;
+use gargouille_ui::tokens::{Radius, Space, Typography, TypographyExt as _, Width};
 use gargouille_ui::{Alert, AlertVariant, Item, ItemGroup, ItemVariant, Label, Separator};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, ElementId, Role, SharedString, TestSupportExt as _, div};
 
 use crate::toml_file::{Refused, TomlFile};
+
+/// An element id made of a name and a connection's or a feed's id.
+pub(super) fn eid(name: &str, id: &str) -> ElementId {
+    ElementId::Name(format!("{name}-{id}").into())
+}
+
+/// A quiet fact at the end of a row: "Read only".
+pub(super) fn note(id: ElementId, line: SharedString) -> Label {
+    Label::secondary(line).id(id)
+}
+
+/// A line saying what is wrong, in the row it is about.
+pub(super) fn problem_line(id: ElementId, line: SharedString, cx: &App) -> Label {
+    Label::new(line)
+        .id(id)
+        .typography(Typography::Sm)
+        .text_color(cx.colors().danger)
+}
+
+/// What fills a settings tab: its page, or what stands for it (gone, unreadable).
+pub(super) fn frame(content: impl IntoElement) -> Div {
+    div().size_full().flex().child(content)
+}
 
 /// A column, filling its parent.
 pub(super) fn column() -> Div {

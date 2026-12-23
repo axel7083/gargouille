@@ -22,8 +22,8 @@ use gpui_kit::{
 };
 
 use super::Settings;
+use super::components::column;
 use super::feeds::id_from;
-use super::layout::column;
 use crate::open_tabs::{Section, SettingsPage};
 use crate::text;
 

@@ -22,7 +22,7 @@ pub use secrets::{Keychain, SecretsError};
 
 /// The app's identity. One id names the app everywhere: the Flatpak, the desktop file and icon,
 /// the macOS bundle, the Windows `AppUserModelID`, notifications, the keyring service and the
-/// data directories ([decision](https://github.com/axel7083/gargouille/blob/main/docs/decisions/0002-app-id.md)).
+/// data directories ([decision](https://github.com/gargouille-dev/gargouille/blob/main/docs/decisions/0002-app-id.md)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AppIdentity {
     /// Reverse-DNS id: `qualifier.organization.name`.

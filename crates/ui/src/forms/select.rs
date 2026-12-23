@@ -20,7 +20,7 @@ use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _, Width};
 /// [`SelectGroup`](crate::SelectGroup)s: each group's title heads its items and is never chosen,
 /// the keyboard steps over it, and a search hides the items, and the groups, with no matching
 /// item (a group's title alone doesn't match yet,
-/// [#508](https://github.com/axel7083/gargouille/issues/508)). Values must be unique across
+/// [#508](https://github.com/gargouille-dev/gargouille/issues/508)). Values must be unique across
 /// groups (a provider and a model, not the model alone), and the closed select shows only the
 /// item's title: put the group in it if it matters.
 ///

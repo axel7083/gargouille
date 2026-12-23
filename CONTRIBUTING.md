@@ -2,8 +2,8 @@
 
 Start with [docs/architecture.md](docs/architecture.md) for the map and
 [docs/guidelines.md](docs/guidelines.md) for the rules. Planned work lives in
-[issues](https://github.com/axel7083/gargouille/issues) and
-[milestones](https://github.com/axel7083/gargouille/milestones), not in `docs/`.
+[issues](https://github.com/gargouille-dev/gargouille/issues) and
+[milestones](https://github.com/gargouille-dev/gargouille/milestones), not in `docs/`.
 
 ## Build
 

@@ -10,7 +10,7 @@ What changed in each release of Gargouille, from the titles of its pull requests
 """
 body = """
 {% if version -%}
-## [{{ version | trim_start_matches(pat="v") }}](https://github.com/axel7083/gargouille/releases/tag/{{ version }}) - {{ timestamp | date(format="%Y-%m-%d") }}
+## [{{ version | trim_start_matches(pat="v") }}](https://github.com/gargouille-dev/gargouille/releases/tag/{{ version }}) - {{ timestamp | date(format="%Y-%m-%d") }}
 {% else -%}
 ## Unreleased
 {% endif -%}
@@ -32,7 +32,7 @@ tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
 sort_commits = "oldest"
 commit_preprocessors = [
   # `(#45)` becomes a link to the pull request.
-  { pattern = '\(#([0-9]+)\)', replace = "([#${1}](https://github.com/axel7083/gargouille/pull/${1}))" },
+  { pattern = '\(#([0-9]+)\)', replace = "([#${1}](https://github.com/gargouille-dev/gargouille/pull/${1}))" },
 ]
 # What users of the app see. The first matching parser wins; a skipped commit does not release.
 commit_parsers = [

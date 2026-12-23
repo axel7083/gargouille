@@ -31,7 +31,7 @@ enum Choices {
 /// [`Width::RowTitle`] is cut in its middle (both ends of `owner/name` stay), whole in its
 /// tooltip. To assistive technology it is named by what it sets and its value ("Worktree: New
 /// worktree"): the value alone doesn't say what it sets. It doesn't shrink below that cut yet
-/// ([#725](https://github.com/axel7083/gargouille/issues/725)): a column narrower than one
+/// ([#725](https://github.com/gargouille-dev/gargouille/issues/725)): a column narrower than one
 /// setting overflows.
 ///
 /// Given to [`ConversationStart::setting`]; the agent is the first one.
@@ -101,7 +101,7 @@ impl SessionSetting {
     /// Off for `reason` ("Can't be changed while the session starts"): drawn dimmed, its caret
     /// kept, it opens nothing (a click, Enter, Space); said disabled, its tooltip and description
     /// its whole value, then the reason. It is no tab stop (gpui-kit's disabled button) until
-    /// [#723](https://github.com/axel7083/gargouille/issues/723); keep what it waits for in sight
+    /// [#723](https://github.com/gargouille-dev/gargouille/issues/723); keep what it waits for in sight
     /// nearby (the composer's status, "Starting the session…").
     #[must_use]
     pub fn disabled(mut self, reason: impl Into<SharedString>) -> Self {

@@ -541,7 +541,7 @@ pub fn close_sheet(window: &mut Window, cx: &mut App) {
 /// Makes Enter on the focused dialog control `element` press it (`press`), rather than confirm
 /// the dialog: gpui-kit binds Enter to `Confirm` across a dialog, and a binding runs before
 /// gpui's Enter on the focused control
-/// ([#788](https://github.com/axel7083/gargouille/issues/788)). Handling `Confirm` on the
+/// ([#788](https://github.com/gargouille-dev/gargouille/issues/788)). Handling `Confirm` on the
 /// control itself, deeper on the focus path than the dialog, wins. Space still reaches its click.
 pub(super) fn enter_presses<E: InteractiveElement>(element: E, press: ConfirmHandler) -> E {
     element.on_action(move |_: &Confirm, window, cx| press(window, cx))
@@ -613,7 +613,7 @@ impl AlertDialog {
 
     /// The kit's alert, its footer its own: gpui-kit's binds Enter to confirm anywhere in the
     /// dialog, even on a focused Cancel, and a confirm closes it after a fixed delay, the focus
-    /// on nothing until then ([#788](https://github.com/axel7083/gargouille/issues/788): drop
+    /// on nothing until then ([#788](https://github.com/gargouille-dev/gargouille/issues/788): drop
     /// this when the kit no longer does). Here each button takes Enter for itself, and both close at once,
     /// the focus handed back ([`AlertDialog`]). `open` holds the dialog's id while it is open
     /// and not answered: taken by the first answer, so a press while it leaves does nothing.

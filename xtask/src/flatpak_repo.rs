@@ -26,7 +26,7 @@ const REF: &str = "app/dev.gargouille.Gargouille/x86_64/stable";
 /// (docs/packaging.md#the-flatpak-repository).
 const KEEP_PARENTS: u32 = 4;
 const TITLE: &str = "Gargouille";
-const HOMEPAGE: &str = "https://github.com/axel7083/gargouille";
+const HOMEPAGE: &str = "https://github.com/gargouille-dev/gargouille";
 const ICON: &str = "assets/icon/dev.gargouille.Gargouille.png";
 /// The repository's signing key, armored and passphrase-protected (a secret of the `release`
 /// environment), or a file holding it.
@@ -737,7 +737,7 @@ grp:::::::::2222222222222222222222222222222222222222:
             "[Flatpak Repo]
 Title=Gargouille
 Url=https://example.org/gargouille/repo/
-Homepage=https://github.com/axel7083/gargouille
+Homepage=https://github.com/gargouille-dev/gargouille
 Comment=Gargouille's own Flatpak repository
 Icon=https://example.org/gargouille/gargouille.png
 DefaultBranch=stable
@@ -757,7 +757,7 @@ Branch=stable
 Title=Gargouille
 Url=https://example.org/gargouille/repo/
 SuggestRemoteName=gargouille
-Homepage=https://github.com/axel7083/gargouille
+Homepage=https://github.com/gargouille-dev/gargouille
 Icon=https://example.org/gargouille/gargouille.png
 IsRuntime=false
 RuntimeRepo=https://dl.flathub.org/repo/flathub.flatpakrepo

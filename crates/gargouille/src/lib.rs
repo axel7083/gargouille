@@ -247,7 +247,7 @@ pub fn open_main_window(setup: Arc<Setup>, cx: &mut App) -> Task<anyhow::Result<
 /// beside its margin, its reading column at its least (the list gives its room first); no lower
 /// than a dialog is wide. gpui takes it as the window opens only: a text size changed while a
 /// window is open holds for the windows opened after
-/// ([#757](https://github.com/axel7083/gargouille/issues/757)).
+/// ([#757](https://github.com/gargouille-dev/gargouille/issues/757)).
 fn main_window_least_size(appearance: &app_settings::Appearance) -> gpui_kit::Size<gpui_kit::Pixels> {
     let rem = gpui_kit::Pixels::from(f32::from(appearance.text_size));
     gpui_kit::size(shell::page_least_width(rem), Width::Dialog.rems().to_pixels(rem))

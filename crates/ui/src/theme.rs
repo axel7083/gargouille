@@ -153,7 +153,7 @@ pub fn set_text_size(size: Pixels, cx: &mut App) {
 /// gpui-kit's radii stay at their pixels: its switch is drawn in pixels and takes its pill shape
 /// only from a 4 px radius, so it would lose it below 14 px. The kit's own corners
 /// ([`Radius::get`]) are in rems and scale. Until the switch is sized in rems
-/// ([#711](https://github.com/axel7083/gargouille/issues/711)), when these radii can scale too.
+/// ([#711](https://github.com/gargouille-dev/gargouille/issues/711)), when these radii can scale too.
 fn scale(theme: &mut Theme, size: Pixels) {
     theme.font_size = size;
     theme.mono_font_size = tokens::Typography::Mono.size().to_pixels(size);

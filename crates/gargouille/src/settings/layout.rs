@@ -44,7 +44,7 @@ pub(super) fn page(
 /// A titled part of a form: its name and a rule, then its body.
 ///
 /// Stands in for the catalogue's form section (shadcn's field set legend), which it lacks:
-/// [#271](https://github.com/axel7083/gargouille/issues/271). Swap it for that component once it
+/// [#271](https://github.com/gargouille-dev/gargouille/issues/271). Swap it for that component once it
 /// exists.
 pub(super) fn form_section(id: &str, title: impl Into<SharedString>, body: impl IntoElement) -> AnyElement {
     column()
@@ -68,7 +68,7 @@ pub(super) fn form_section(id: &str, title: impl Into<SharedString>, body: impl 
 /// Fields side by side, sharing the row's width.
 ///
 /// Stands in for the catalogue's multi-field row, which it lacks:
-/// [#272](https://github.com/axel7083/gargouille/issues/272). Swap it for that component once it
+/// [#272](https://github.com/gargouille-dev/gargouille/issues/272). Swap it for that component once it
 /// exists.
 pub(super) fn field_row(fields: impl IntoIterator<Item = AnyElement>) -> AnyElement {
     div()

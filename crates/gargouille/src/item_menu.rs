@@ -134,7 +134,7 @@ impl ItemMenu {
     }
 
     /// The inbox's group of the item (`None`: the inbox does not hold it, a list's item alone is
-    /// in none, [#418](https://github.com/axel7083/gargouille/issues/418)), whether it is marked
+    /// in none, [#418](https://github.com/gargouille-dev/gargouille/issues/418)), whether it is marked
     /// done, and whether the inbox is sorted by the agent.
     #[must_use]
     pub fn place(mut self, group: Option<Group>, done: bool, agent_sorted: bool) -> Self {

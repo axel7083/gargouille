@@ -149,9 +149,9 @@ next prompts after a session's turn are **not** made over ACP:
 - Not ACP, on purpose: an ACP agent has tools and the user's credentials, and ACP has no
   structured output or way to turn tools off.
 
-Gargouille plans the same split: [#40](https://github.com/axel7083/gargouille/issues/40) (LLM
+Gargouille plans the same split: [#40](https://github.com/gargouille-dev/gargouille/issues/40) (LLM
 providers, bring your own key, OpenAI-compatible endpoints such as LiteLLM, a `claude` CLI
-backend) and [#41](https://github.com/axel7083/gargouille/issues/41) (briefs on it). So one
+backend) and [#41](https://github.com/gargouille-dev/gargouille/issues/41) (briefs on it). So one
 provider configured in Gargouille can serve two paths: briefs through #40 directly, and agent
 sessions through `providers/set` when the agent supports it.
 
@@ -173,6 +173,6 @@ A company's LiteLLM behind claude-agent-acp, run on 2026-12-07 (run):
 ## What follows
 
 What to do with these findings is tracked in issues: LLM providers
-([#40](https://github.com/axel7083/gargouille/issues/40)), briefs
-([#41](https://github.com/axel7083/gargouille/issues/41)) and the agents' settings
-([#178](https://github.com/axel7083/gargouille/issues/178)).
+([#40](https://github.com/gargouille-dev/gargouille/issues/40)), briefs
+([#41](https://github.com/gargouille-dev/gargouille/issues/41)) and the agents' settings
+([#178](https://github.com/gargouille-dev/gargouille/issues/178)).

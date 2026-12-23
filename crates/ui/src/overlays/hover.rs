@@ -166,7 +166,7 @@ fn surface(
 ///
 /// gpui-kit's own hover card keeps its state private, so nothing outside it can close it: this
 /// closes as a menu opens and opens again only after its whole delay (tracked in
-/// [#915](https://github.com/axel7083/gargouille/issues/915)).
+/// [#915](https://github.com/gargouille-dev/gargouille/issues/915)).
 struct CardState {
     open: bool,
     delay: Option<Task<()>>,

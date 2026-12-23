@@ -36,7 +36,7 @@ The packages are described in [packaging](packaging.md).
 
 | Channel | Endpoint | Key | Key id |
 |---|---|---|---|
-| Release | `https://github.com/axel7083/gargouille/releases/latest/download/latest.json` | `crates/update/keys/release.pub` | `55495E00C5E4DEA7` |
+| Release | `https://github.com/gargouille-dev/gargouille/releases/latest/download/latest.json` | `crates/update/keys/release.pub` | `55495E00C5E4DEA7` |
 | End-to-end test (feature `e2e-key`) | `http://127.0.0.1:38917/latest.json` | `crates/update/keys/e2e-test.pub` | `12719E2CC679EAA0` |
 
 - The endpoint and the key are in the source, never read from the environment.

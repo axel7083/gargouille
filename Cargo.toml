@@ -8,7 +8,7 @@ edition = "2024"
 # The minor version of rust-toolchain.toml: we support the toolchain we build with.
 rust-version = "1.100"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/axel7083/gargouille"
+repository = "https://github.com/gargouille-dev/gargouille"
 publish = false
 
 [workspace.dependencies]

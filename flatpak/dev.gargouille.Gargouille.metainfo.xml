@@ -12,8 +12,8 @@
     <p>Gargouille is in early development: it opens an empty window.</p>
   </description>
   <launchable type="desktop-id">dev.gargouille.Gargouille.desktop</launchable>
-  <url type="homepage">https://github.com/axel7083/gargouille</url>
-  <url type="bugtracker">https://github.com/axel7083/gargouille/issues</url>
+  <url type="homepage">https://github.com/gargouille-dev/gargouille</url>
+  <url type="bugtracker">https://github.com/gargouille-dev/gargouille/issues</url>
   <content_rating type="oars-1.1"/>
   <releases>
     <release version="0.1.0" date="2026-12-02"/>

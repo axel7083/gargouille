@@ -34,4 +34,4 @@ draft release, as a GitHub App. Details: [releasing](../releasing.md).
 - The changelog is the squash-merge titles: they are written for it.
 - `CHANGELOG.md` is regenerated; hand edits are lost.
 - Every release-worthy merge to `main` updates the release pull request, which runs CI again.
-- Evaluated again in [#73](https://github.com/axel7083/gargouille/issues/73).
+- Evaluated again in [#73](https://github.com/gargouille-dev/gargouille/issues/73).

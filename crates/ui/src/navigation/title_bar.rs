@@ -159,7 +159,7 @@ impl CaptionButton {
 /// macOS's window buttons, the traffic lights, as `AppKit` draws them since macOS 11: each 14
 /// points wide and 16 high, 6 apart. gpui moves them together to gpui-kit's
 /// `traffic_light_position` and never says how big they are
-/// ([#773](https://github.com/axel7083/gargouille/issues/773)); points are the
+/// ([#773](https://github.com/gargouille-dev/gargouille/issues/773)); points are the
 /// window's pixels, whatever the app's text size.
 struct TrafficLights;
 

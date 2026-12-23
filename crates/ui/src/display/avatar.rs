@@ -68,7 +68,7 @@ impl Avatar {
     /// The kit draws a picture it is given instead of the initials from the start (an empty
     /// circle until it loads), so it is given one only once gpui's image cache, the one `img`
     /// reads from, has it; asking subscribes the view, drawn again when it is there. Until the
-    /// kit shows the initials while loading itself: [#550](https://github.com/axel7083/gargouille/issues/550).
+    /// kit shows the initials while loading itself: [#550](https://github.com/gargouille-dev/gargouille/issues/550).
     fn into_kit(self, size: ControlSize, window: &mut Window, cx: &mut App) -> KitAvatar {
         let avatar = KitAvatar::new().name(self.name).with_size(size.avatar());
         let Some(file) = self.src else {

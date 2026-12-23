@@ -18,7 +18,7 @@ pub struct Channel {
 impl Channel {
     /// The release channel: GitHub releases, signed with the release key.
     pub const RELEASE: Self = Self {
-        endpoint: "https://github.com/axel7083/gargouille/releases/latest/download/latest.json",
+        endpoint: "https://github.com/gargouille-dev/gargouille/releases/latest/download/latest.json",
         public_key: include_str!("../keys/release.pub"),
     };
 

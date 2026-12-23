@@ -11,8 +11,7 @@ use gargouille_model::agent::{SessionKey, SessionState};
 use gargouille_platform::tray::{TrayEntry, TrayMenu};
 use gpui_kit::{App, SharedString};
 
-use crate::inbox::Group;
-use crate::state::{Bridge, Row};
+use crate::state::{Bridge, Group, Row};
 use crate::text;
 
 /// How many items the "Needs you" submenu lists; the inbox has the rest.

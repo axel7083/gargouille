@@ -4033,11 +4033,11 @@ fn sorted_by_the_agent_an_item_is_in_the_same_group_wherever_it_is_shown(cx: &mu
     });
     // Where a live item's menu, a linked item's and a view's row say it is.
     wait_until(cx, window, |_, _| {
-        live.place(&key(2)).map(|(group, _)| group) == Some(gargouille::inbox::Group::Dismissed)
+        live.place(&key(2)).map(|(group, _)| group) == Some(gargouille::state::Group::Dismissed)
     });
     assert_eq!(
         live.place(&key(3)).map(|(group, _)| group),
-        Some(gargouille::inbox::Group::Dismissed),
+        Some(gargouille::state::Group::Dismissed),
         "ruled out by the rules: dismissed"
     );
 }
@@ -21807,10 +21807,10 @@ fn inbox_rows_are_chosen_with_ctrl_shift_and_the_keys_and_the_bar_shows_while_tw
         let shell = workspace.read(cx).shell().unwrap().read(cx);
         let inbox = shell.inbox().clone();
         inbox.update(cx, |inbox, cx| {
-            inbox.set_open(gargouille::inbox::Group::NeedsMe, false, cx);
+            inbox.set_open(gargouille::state::Group::NeedsMe, false, cx);
         });
         inbox.update(cx, |inbox, cx| {
-            inbox.set_open(gargouille::inbox::Group::NeedsMe, true, cx);
+            inbox.set_open(gargouille::state::Group::NeedsMe, true, cx);
         });
     });
     assert_eq!(chosen_in_inbox(cx, &workspace), [3, 2]);

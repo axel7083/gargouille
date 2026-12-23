@@ -16,10 +16,10 @@ use gargouille_model::{Container, ItemKey};
 use gargouille_ui::{ComposerStatus, ConversationStart, DocumentHead, IconName};
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window};
 
+use super::start_picker_label;
 use super::workplace::{self, Chose, ItemAbout, Place, WhereItRuns, WorkIn};
-use super::{explain, start_picker_label};
 use crate::settings::Settings;
-use crate::state::Bridge;
+use crate::state::{Bridge, explain};
 use crate::text;
 
 /// What a start tells its owner.

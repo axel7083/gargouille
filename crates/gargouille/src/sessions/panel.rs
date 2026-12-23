@@ -31,10 +31,10 @@ use super::conversation::{self, ConvRow};
 use super::details::{context_said, cost_said};
 use super::push::open_push;
 use super::subagents::SessionSubagents;
-use super::{OpenSession, SessionAction, act, agent_state, explain};
+use super::{OpenSession, SessionAction, act, agent_state};
 use crate::inbox::OpenItem;
 use crate::item::ItemPanel;
-use crate::state::{Bridge, SessionModel};
+use crate::state::{Bridge, SessionModel, explain};
 use crate::text;
 
 /// The largest tool call body read to show it in the conversation; larger ones are not shown.

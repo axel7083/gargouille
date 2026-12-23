@@ -15,8 +15,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Context, ElementId, Entity, EventEmitter, SharedString, Subscription, Task, Window, div};
 
 use super::details::subagent_cancellable;
-use super::{OpenSession, explain, problem_alert};
-use crate::state::{SessionModel, session_title};
+use super::{OpenSession, problem_alert};
+use crate::state::{SessionModel, explain, session_title};
 use crate::text;
 
 /// The most rows shown before "+2 more".

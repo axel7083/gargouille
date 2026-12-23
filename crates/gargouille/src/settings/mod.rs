@@ -155,19 +155,11 @@ impl std::fmt::Debug for Settings {
 }
 
 impl Settings {
-    /// The settings of `setup`; their pages open others through `open`. [`EngineFilesChanged`]
+    /// The settings of `setup` and of `agents`; their pages open others through `open`. [`EngineFilesChanged`]
     /// says when the engine has to start again.
-    pub fn new(setup: Arc<Setup>, open: OpenPage, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(setup: Arc<Setup>, agents: Entity<AgentsStore>, open: OpenPage, cx: &mut Context<Self>) -> Self {
         let app = SharedSettings::install(setup.settings.clone(), cx);
         let app_changes = cx.observe(&app, |_, _, cx| cx.notify());
-        let agents = cx.new(|cx| {
-            AgentsStore::new(
-                setup.agents.clone(),
-                Arc::clone(&setup.vault),
-                setup.programs.clone(),
-                cx,
-            )
-        });
         let agents_changes = cx.observe(&agents, |_, _, cx| cx.notify());
         let mut settings = Self {
             setup,
@@ -202,8 +194,6 @@ impl Settings {
 
     /// The engine started (`bridge` is on it), or did not: what was asked of the last one goes.
     pub fn set_engine(&mut self, bridge: Option<Entity<Bridge>>, cx: &mut Context<Self>) {
-        self.agents
-            .update(cx, |agents, cx| agents.set_engine(bridge.clone(), cx));
         self.engine = bridge.map(|bridge| (Arc::clone(bridge.read(cx).engine()), bridge));
         self.status_changes = self
             .status(cx)
@@ -338,11 +328,9 @@ impl Settings {
             .filter(move |feed| feed.connection == id)
     }
 
-    /// Reads `sources.toml` and `agents.toml` again, which tokens are stored and which agents
-    /// are installed.
+    /// Reads `sources.toml` again, and which tokens are stored.
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.sources = SourcesConfig::load(&self.setup.sources).map_err(|error| error.to_string().into());
-        self.agents.update(cx, AgentsStore::reload);
         let asks: Vec<(String, bool)> = self
             .connections()
             .iter()
@@ -377,7 +365,7 @@ impl Settings {
         cx.notify();
     }
 
-    /// `sources.toml`, `agents.toml` or a token changed: read them again, and ask for the engine
+    /// `sources.toml` or a token changed: read them again, and ask for the engine
     /// to start again on them ([`EngineFilesChanged`]).
     pub(crate) fn changed(&mut self, cx: &mut Context<Self>) {
         self.reload(cx);
@@ -710,13 +698,6 @@ impl SettingsTab {
     pub fn tab(&self, settings: &Settings, cx: &App) -> Tab {
         settings.page_tab(&self.page, cx)
     }
-}
-
-/// What `outcome` gave; else tells why it failed, in a notification.
-fn told<T>(outcome: Result<T, SharedString>, window: &mut Window, cx: &mut App) -> Option<T> {
-    outcome
-        .map_err(|why| push_notification(window, cx, Notification::new(AlertVariant::Destructive, why)))
-        .ok()
 }
 
 /// The settings' sections, `active`'s highlighted; choosing one opens its tab through `open`.

@@ -27,8 +27,9 @@ use gpui_kit::{
 
 use super::layout::{column, form_section, surface};
 use super::page::eid;
-use super::{Settings, SettingsPageView, told};
-use crate::state::{AgentsStore, Unkept};
+use super::{Settings, SettingsPageView};
+use crate::state::{AgentsStore, Unwritten};
+use crate::tell::{once, told};
 use crate::text;
 
 /// The row of "How it starts" edited in place, if one is: the others offer no edit meanwhile.
@@ -617,14 +618,14 @@ fn variable_menu(
             Origin::BuiltIn => menu,
             Origin::Changed => menu.item(MenuItem::new(text("settings.agent.start.reset_built_in")).on_click(
                 move |_, window, cx| {
-                    set_variable(&agents, (&id, &name), None, window, cx);
+                    take_off(&agents, &id, &name, window, cx);
                 },
             )),
             Origin::Yours => menu.separator().item(
                 MenuItem::new(text("settings.agent.start.variable.remove"))
                     .destructive()
                     .on_click(move |_, window, cx| {
-                        set_variable(&agents, (&id, &name), None, window, cx);
+                        take_off(&agents, &id, &name, window, cx);
                     }),
             ),
         }
@@ -653,7 +654,7 @@ fn variable_row(
     let reset = {
         let (agents, id, name) = (entity.clone(), agent.id.clone(), name.to_owned());
         move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
-            set_variable(&agents, (&id, &name), None, window, cx);
+            take_off(&agents, &id, &name, window, cx);
         }
     };
     let row = KeyValueItem::new(eid("agent-variable", name), name.to_owned())
@@ -686,33 +687,27 @@ fn variable_row(
 
 // Writing variables.
 
-/// Writes agent `id`'s variable `name` (none: takes it off), and removes the value the keychain
-/// kept for it; a failure is told. Whether `agents.toml` was written.
-fn set_variable(
-    agents: &Entity<AgentsStore>,
-    (id, name): (&str, &str),
-    value: Option<&str>,
-    window: &mut Window,
-    cx: &mut App,
-) -> bool {
-    let written = agents.update(cx, |agents, cx| agents.set_variable(id, name, value, cx));
-    let Some(forgetting) = told(written, window, cx) else {
-        return false;
-    };
-    // One-shot: it ends with the keychain's answer; only a failure is told.
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "one-shot keychain call; it runs to its end, whatever the page shows next"
-    )]
-    window
-        .spawn(cx, async move |cx| {
-            if let Err(error) = forgetting.await {
-                let said = rust_i18n::t!("settings.agent.variable.error.forget", error = error).into_owned();
-                let _ = cx.update(|window, cx| told::<()>(Err(said.into()), window, cx));
-            }
-        })
-        .detach();
-    true
+/// Why an agent's variables, or the secrets kept for them, are not what was asked.
+pub(super) fn unwritten(why: Unwritten) -> SharedString {
+    match why {
+        Unwritten::Keychain(why) | Unwritten::File(why) => why,
+        Unwritten::Left(why) => rust_i18n::t!("settings.agent.variable.error.forget", error = why)
+            .into_owned()
+            .into(),
+    }
+}
+
+/// Takes agent `id`'s variable `name` off (a built-in one comes back as it is); a failure is told.
+fn take_off(agents: &Entity<AgentsStore>, id: &str, name: &str, window: &mut Window, cx: &mut App) {
+    let written = agents.update(cx, |agents, cx| agents.set_variable(id, name, None, cx));
+    once(
+        written,
+        |written, window, cx| {
+            told(written.map_err(unwritten), window, cx);
+        },
+        window,
+        cx,
+    );
 }
 
 /// The dialog adding a variable, or editing one.
@@ -730,8 +725,8 @@ struct VariableForm {
     name_error: Option<SharedString>,
     /// What went wrong writing.
     error: Option<SharedString>,
-    /// Writing (the keychain first).
-    writing: Option<Task<()>>,
+    /// Being written: the store does it to its end, the dialog closed or not.
+    writing: bool,
     _name_changes: Subscription,
 }
 
@@ -747,10 +742,14 @@ impl VariableForm {
         cx.notify();
     }
 
-    /// Checks the fields and writes the variable: a secret's value to the keychain, then its
+    /// Checks the fields and has the variable written: a secret's value to the keychain, then its
     /// reference to `agents.toml`; a plain one to `agents.toml`, and a value the keychain kept
-    /// for it removed. True once written (the dialog closes).
+    /// for it removed. The dialog closes once it is ([`Self::wait`]); true when it has nothing
+    /// to wait for.
     fn write(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.writing {
+            return false;
+        }
         let Some(agents) = self.agents.upgrade() else {
             return true;
         };
@@ -781,34 +780,60 @@ impl VariableForm {
             if self.was_secret && value.is_empty() {
                 return true;
             }
-            let writing = agents.update(cx, |agents, cx| agents.keep_secret((id, name, value), cx));
-            let window_handle = window.window_handle();
-            self.writing = Some(cx.spawn(async move |form, cx| {
-                let written = writing.await;
-                let _ = window_handle.update(cx, |_, window, cx| match written {
-                    Ok(()) => close_dialog(window, cx),
-                    Err(unkept) => {
-                        let error = match unkept {
-                            Unkept::Keychain(why) => why,
-                            Unkept::File(why) => {
-                                told::<()>(Err(why), window, cx);
-                                text("settings.agent.variable.error.not_saved")
-                            }
-                        };
-                        let _ = form.update(cx, |form, cx| {
-                            form.error = Some(error);
-                            cx.notify();
-                        });
-                    }
-                });
-            }));
+            let written = agents.update(cx, |agents, cx| agents.keep_secret((id, name, value), cx));
+            self.wait(written, window, cx);
             return false;
         }
         // The built-in agent's value is no change: the file's goes.
         let back_to_built_in =
             built_in.and_then(|built_in| built_in.env.get(&name).cloned()) == Some(EnvValue::Plain(value.clone()));
-        let value = (!back_to_built_in).then_some(value.as_str());
-        set_variable(&agents, (&id, &name), value, window, cx)
+        let value = (!back_to_built_in).then_some(value);
+        let written = agents.update(cx, |agents, cx| agents.set_variable(&id, &name, value, cx));
+        self.wait(written, window, cx);
+        false
+    }
+
+    /// Waits for what the store answers of the variable being written.
+    fn wait(
+        &mut self,
+        written: impl Future<Output = Result<(), Unwritten>> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.writing = true;
+        let form = cx.weak_entity();
+        let say = move |written: Result<(), Unwritten>, window: &mut Window, cx: &mut App| {
+            let Some(form) = form.upgrade() else {
+                // The dialog was closed meanwhile.
+                told(written.map_err(unwritten), window, cx);
+                return;
+            };
+            let error = match written {
+                Ok(()) => None,
+                // Written: the dialog has nothing more to do.
+                Err(left @ Unwritten::Left(_)) => {
+                    told::<()>(Err(unwritten(left)), window, cx);
+                    None
+                }
+                Err(Unwritten::Keychain(why)) => Some(why),
+                Err(Unwritten::File(why)) => {
+                    told::<()>(Err(why), window, cx);
+                    Some(text("settings.agent.variable.error.not_saved"))
+                }
+            };
+            if error.is_none() {
+                close_dialog(window, cx);
+                return;
+            }
+            form.update(cx, |form, cx| {
+                form.writing = false;
+                form.error = error;
+                cx.notify();
+            });
+            window.refresh();
+        };
+        once(written, say, window, cx);
+        cx.notify();
     }
 }
 
@@ -856,7 +881,7 @@ pub(super) fn open_variable(
         secret: was_secret,
         name_error: None,
         error: None,
-        writing: None,
+        writing: false,
         _name_changes: cx.subscribe(&name, |form: &mut VariableForm, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 form.name_error = None;
@@ -877,13 +902,18 @@ pub(super) fn open_variable(
             text("settings.agent.variable.add.ok"),
         )
     };
-    open_dialog(window, cx, move |_, _| {
+    open_dialog(window, cx, move |_, cx| {
         let (body, write) = (form.clone(), form.clone());
+        let ok = if form.read(cx).writing {
+            text("settings.agent.variable.writing")
+        } else {
+            ok.clone()
+        };
         Dialog::new(title.clone())
             .description(description.clone())
             .body(move |_, cx| render_variable(&body, cx))
             .action(text("dialog.cancel"), false, |_, _, _| {})
-            .checked_action(ok.clone(), true, move |_, window, cx| {
+            .checked_action(ok, true, move |_, window, cx| {
                 let written = write.update(cx, |form, cx| form.write(window, cx));
                 window.refresh();
                 written

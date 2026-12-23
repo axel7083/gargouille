@@ -1531,7 +1531,7 @@ settings.agent.remove.open:
 settings.agent.remove.title:
   en: "Remove %{agent}?"
 settings.agent.remove.description:
-  en: It is taken out of agents.toml.
+  en: It is taken out of agents.toml, and its secrets out of the system keychain.
 settings.agent.start:
   en: How it starts
 settings.agent.start.applies:
@@ -1624,6 +1624,8 @@ settings.agent.variable.edit.description:
   en: "For %{agent}'s next session. A running session keeps the old value until it restarts."
 settings.agent.variable.edit.ok:
   en: Save
+settings.agent.variable.writing:
+  en: Saving…
 settings.agent.variable.name:
   en: Name
 settings.agent.variable.value:

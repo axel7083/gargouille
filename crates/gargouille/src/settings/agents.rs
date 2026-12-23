@@ -10,10 +10,11 @@ use gargouille_ui::{AlertDialog, Dialog, Field, Input, InputState, close_dialog,
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, Focusable as _, SharedString, WeakEntity, Window};
 
+use super::agent_start::unwritten;
 use super::feeds::id_from;
 use super::layout::column;
-use super::told;
 use crate::state::AgentsStore;
+use crate::tell::{once, told};
 use crate::text;
 
 /// Asks before removing agent `id` from `agents`, then removes it.
@@ -34,7 +35,14 @@ pub(super) fn confirm_remove_agent(agents: &Entity<AgentsStore>, id: &str, windo
         .destructive()
         .on_confirm(move |window, cx| {
             if let Ok(removed) = agents.update(cx, |agents, cx| agents.remove(&id, cx)) {
-                told(removed, window, cx);
+                once(
+                    removed,
+                    |removed, window, cx| {
+                        told(removed.map_err(unwritten), window, cx);
+                    },
+                    window,
+                    cx,
+                );
             }
         })
     });

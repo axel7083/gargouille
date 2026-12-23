@@ -21,9 +21,10 @@ use super::agents::{
 use super::layout::{column, form_section, page, surface};
 use super::page::{eid, note, problem_line};
 use super::providers::{ProviderCheck, form_name};
-use super::{Settings, SettingsPageView, told};
+use super::{Settings, SettingsPageView};
 use crate::open_tabs::SettingsPage;
 use crate::state::{AgentCheck, AgentsStore};
+use crate::tell::told;
 use crate::text;
 
 /// "`command` not found".

@@ -44,7 +44,7 @@ use gargouille_model::{Care, ItemKey, ItemState, ItemType, Revision, Timestamp};
 use gargouille_ui::Tone;
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity};
 
-pub(crate) use self::agents::{AgentCheck, AgentsStore, Unkept};
+pub(crate) use self::agents::{AgentCheck, AgentsStore, Unwritten};
 pub use self::clones::{ChoicesRead, RepositoryChoices};
 pub use self::errors::explain;
 pub use self::git::{DiffPair, DiffRead, FileChange};

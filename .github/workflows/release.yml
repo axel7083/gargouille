@@ -42,7 +42,7 @@ env:
   # it, and the fingerprint of its GPG key, whose public half is flatpak/repository.asc. Empty
   # until the maintainer generates the key (docs/releasing.md#the-flatpak-repository-key): a
   # release fails without it, a dry run starts an empty repository.
-  FLATPAK_SITE: https://axel7083.github.io/gargouille
+  FLATPAK_SITE: https://gargouille-dev.github.io/gargouille
   FLATPAK_KEY_FINGERPRINT: E73BC0DDC4C7115C9473F00915886A92613DCF52
 
 jobs:
@@ -148,7 +148,7 @@ jobs:
 
   publish:
     name: publish
-    if: github.event_name == 'push' && github.repository == 'axel7083/gargouille'
+    if: github.event_name == 'push' && github.repository == 'gargouille-dev/gargouille'
     needs: [package, flatpak]
     runs-on: ubuntu-26.04
     timeout-minutes: 40

@@ -2,7 +2,7 @@
 //!
 //! gpui-kit's tooltips show on hover only, and the overlay that draws them is private to
 //! gpui-component: this draws gpui-kit's own `Tooltip` view for the keyboard too, until gpui-kit
-//! does (tracked in [#631](https://github.com/axel7083/gargouille/issues/631)).
+//! does (tracked in [#631](https://github.com/gargouille-dev/gargouille/issues/631)).
 
 use std::cell::Cell;
 use std::rc::Rc;

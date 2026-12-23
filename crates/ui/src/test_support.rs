@@ -1,5 +1,5 @@
 //! Renders stories offscreen and compares them with reviewed golden images
-//! ([docs/testing.md](https://github.com/axel7083/gargouille/blob/main/docs/testing.md)).
+//! ([docs/testing.md](https://github.com/gargouille-dev/gargouille/blob/main/docs/testing.md)).
 //!
 //! Offscreen rendering needs GPUI's headless renderer: WGPU on Linux (Mesa's lavapipe in CI).
 

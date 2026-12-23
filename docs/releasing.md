@@ -141,8 +141,8 @@ echo "$fingerprint"                    # FLATPAK_KEY_FINGERPRINT
 gpg --armor --export --export-options export-minimal "$fingerprint" > flatpak/repository.asc
 
 # The private half and its passphrase, secrets of the `release` environment:
-gpg --armor --export-secret-keys "$fingerprint" | gh secret set FLATPAK_GPG_PRIVATE_KEY --env release --repo axel7083/gargouille
-gh secret set FLATPAK_GPG_PASSPHRASE --env release --repo axel7083/gargouille    # prompts for it
+gpg --armor --export-secret-keys "$fingerprint" | gh secret set FLATPAK_GPG_PRIVATE_KEY --env release --repo gargouille-dev/gargouille
+gh secret set FLATPAK_GPG_PASSPHRASE --env release --repo gargouille-dev/gargouille    # prompts for it
 
 # Kept offline, with the private key: a revocation certificate.
 gpg --output gargouille-flatpak-revoke.asc --gen-revoke "$fingerprint"
@@ -185,7 +185,7 @@ writes it) by the release key, and a build provenance attestation.
 
 ```sh
 # The release key (from the repository, or crates/update/keys/release.pub of a checkout).
-curl -fsSLO https://raw.githubusercontent.com/axel7083/gargouille/main/crates/update/keys/release.pub
+curl -fsSLO https://raw.githubusercontent.com/gargouille-dev/gargouille/main/crates/update/keys/release.pub
 base64 -d < release.pub > release.minisign.pub      # key id 55495E00C5E4DEA7
 file=gargouille_0.2.0_x64-setup.exe
 base64 -d < "$file.sig" > "$file.minisig"
@@ -194,6 +194,6 @@ minisign -V -p release.minisign.pub -m "$file" -x "$file.minisig"
 # Trusted comment: timestamp:…	file:gargouille_0.2.0_x64-setup.exe	version:0.2.0
 
 # Built by this repository's release workflow, from the tag:
-gh attestation verify "$file" --repo axel7083/gargouille \
-  --signer-workflow axel7083/gargouille/.github/workflows/release.yml --source-ref refs/tags/v0.2.0
+gh attestation verify "$file" --repo gargouille-dev/gargouille \
+  --signer-workflow gargouille-dev/gargouille/.github/workflows/release.yml --source-ref refs/tags/v0.2.0
 ```

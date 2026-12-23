@@ -5,8 +5,8 @@ Date: 2026-12-09. Status: accepted.
 ## Context
 
 Gargouille calls a model for its own work (briefs, suggested actions, next prompts:
-[#41](https://github.com/axel7083/gargouille/issues/41)): one prompt, one JSON value back matching
-a schema. [#40](https://github.com/axel7083/gargouille/issues/40) decided that these calls go to
+[#41](https://github.com/gargouille-dev/gargouille/issues/41)): one prompt, one JSON value back matching
+a schema. [#40](https://github.com/gargouille-dev/gargouille/issues/40) decided that these calls go to
 model APIs in the two forms a provider speaks (OpenAI-compatible chat completions, Anthropic's
 Messages), generic wire formats only, nothing vendor-specific beyond them, and accepted `genai` as
 an exception to the dependency rules ([dependencies](../dependencies.md)) if it was worth it.

@@ -73,13 +73,13 @@ Gargouille as they update anything from Flathub.
 
 ```sh
 # Install (the runtime comes from Flathub, added if missing):
-flatpak install --user https://axel7083.github.io/gargouille/gargouille.flatpakref
+flatpak install --user https://gargouille-dev.github.io/gargouille/gargouille.flatpakref
 # Or add the repository, then install from it:
-flatpak remote-add --user --if-not-exists gargouille https://axel7083.github.io/gargouille/gargouille.flatpakrepo
+flatpak remote-add --user --if-not-exists gargouille https://gargouille-dev.github.io/gargouille/gargouille.flatpakrepo
 flatpak install --user gargouille dev.gargouille.Gargouille
 ```
 
-| URL (`https://axel7083.github.io/gargouille/…`) | What it is |
+| URL (`https://gargouille-dev.github.io/gargouille/…`) | What it is |
 |---|---|
 | `gargouille.flatpakref` | installs the app and adds the repository as the remote `gargouille`; `RuntimeRepo` is Flathub's |
 | `gargouille.flatpakrepo` | the repository alone, for `flatpak remote-add` |

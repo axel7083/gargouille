@@ -9,7 +9,7 @@ repository: their changes snapshot by snapshot, pushed and opened as a pull requ
 click. An early inbox and item panel read the sources configured in `sources.toml`
 ([Configuration](docs/configuration.md)). Run it with `cargo run -p gargouille` (see
 [Contributing](CONTRIBUTING.md)). The work is tracked in the
-[1.0.0 milestone](https://github.com/axel7083/gargouille/milestone/1).
+[1.0.0 milestone](https://github.com/gargouille-dev/gargouille/milestone/1).
 
 - [Architecture](docs/architecture.md) · [Guidelines](docs/guidelines.md) · [Testing](docs/testing.md) · [Packaging](docs/packaging.md) · [Updates](docs/updates.md) · [Releasing](docs/releasing.md) · [Configuration](docs/configuration.md) ·
   [Dependencies](docs/dependencies.md) · [Decisions](docs/decisions/)

@@ -53,7 +53,7 @@ impl MenuItem {
     /// detached copy, your clone untouched", "You can't write to acme/infra". Its label stays
     /// its name. The line is drawn only: it isn't the entry's accessible description yet, and the
     /// arrow keys skip a disabled entry, so keep a reason in the label too until
-    /// [#706](https://github.com/axel7083/gargouille/issues/706).
+    /// [#706](https://github.com/gargouille-dev/gargouille/issues/706).
     #[must_use]
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
@@ -69,7 +69,7 @@ impl MenuItem {
 
     /// The action it dispatches; its key binding shows at the end of the entry, except on an
     /// entry with a [`description`](Self::description), where it runs but isn't drawn yet
-    /// ([#717](https://github.com/axel7083/gargouille/issues/717)).
+    /// ([#717](https://github.com/gargouille-dev/gargouille/issues/717)).
     #[must_use]
     pub fn action(mut self, action: impl Action) -> Self {
         self.action = Some(Rc::new(action));
@@ -280,7 +280,7 @@ impl Menu {
 /// label alone, so this one draws both, at the size of a plain entry's label, and keeps the label
 /// as its name. At rest, a destructive one has its label and icon in the danger colour and a
 /// disabled one its label dimmed, as a plain one. Not yet the same: the highlight of a
-/// destructive one, and its key binding ([#717](https://github.com/axel7083/gargouille/issues/717)).
+/// destructive one, and its key binding ([#717](https://github.com/gargouille-dev/gargouille/issues/717)).
 fn described_item(label: SharedString, description: SharedString, destructive: bool, disabled: bool) -> PopupMenuItem {
     let name = label.clone();
     let id = ElementId::Name(format!("menu-described-{label}").into());

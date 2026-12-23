@@ -372,7 +372,7 @@ where
     /// Gives its options, the loading row gone, and asks for none at the next opening. What is
     /// typed still finds among them; the choice stays chosen if they have it, and the arrows go
     /// to it. Only a choice the search hides empties the search, to keep the choice
-    /// ([#771](https://github.com/axel7083/gargouille/issues/771)).
+    /// ([#771](https://github.com/gargouille-dev/gargouille/issues/771)).
     pub fn set_options(&mut self, options: D, window: &mut Window, cx: &mut Context<Self>) {
         self.waiting.on.set(false);
         self.load = false;

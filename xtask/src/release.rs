@@ -461,7 +461,7 @@ mod tests {
             root: PathBuf::from("/root"),
             target: PathBuf::from("/root/target"),
             version: "0.1.0".to_owned(),
-            repository: "https://github.com/axel7083/gargouille".to_owned(),
+            repository: "https://github.com/gargouille-dev/gargouille".to_owned(),
         }
     }
 
@@ -504,7 +504,7 @@ mod tests {
     fn the_endpoint_is_the_latest_release_of_the_repository() {
         assert_eq!(
             workspace().endpoint(),
-            "https://github.com/axel7083/gargouille/releases/latest/download/latest.json"
+            "https://github.com/gargouille-dev/gargouille/releases/latest/download/latest.json"
         );
     }
 
@@ -525,12 +525,12 @@ mod tests {
                 "notes": "Notes",
                 "platforms": {
                     "macos-aarch64": {
-                        "url": "https://github.com/axel7083/gargouille/releases/download/v0.1.0/Gargouille_0.1.0_aarch64.app.tar.gz",
+                        "url": "https://github.com/gargouille-dev/gargouille/releases/download/v0.1.0/Gargouille_0.1.0_aarch64.app.tar.gz",
                         "signature": "mac-sig",
                         "format": "app",
                     },
                     "windows-x86_64": {
-                        "url": "https://github.com/axel7083/gargouille/releases/download/v0.1.0/Gargouille_0.1.0_x64-setup.exe",
+                        "url": "https://github.com/gargouille-dev/gargouille/releases/download/v0.1.0/Gargouille_0.1.0_x64-setup.exe",
                         "signature": "win-sig",
                         "format": "nsis",
                     },

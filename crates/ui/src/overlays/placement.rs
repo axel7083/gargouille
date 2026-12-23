@@ -6,7 +6,7 @@
 //! that keeps it inside, along the trigger's edge (shadcn-svelte's `avoidCollisions` shift), but a
 //! popup too tall for the room under its trigger is pushed up over it. gpui-base has the rule
 //! (`Positioner::side`: flip, then shift), but gpui-kit's popup host can't be given it
-//! ([#841](https://github.com/axel7083/gargouille/issues/841), which removes this module). So
+//! ([#841](https://github.com/gargouille-dev/gargouille/issues/841), which removes this module). So
 //! the corner is chosen here before gpui-kit lays the popup out: the popup is measured as it
 //! opens, and its side kept while it is open, so it doesn't jump as it grows or shrinks.
 //!

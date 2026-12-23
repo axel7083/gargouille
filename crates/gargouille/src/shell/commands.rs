@@ -5,7 +5,9 @@ use gargouille_ui::IconName;
 use gpui_kit::{Action, App, Context, KeyContext, Keystroke, SharedString, Window};
 
 use super::{OpenTab, Place, Shell, SidePanelCollapsed};
-use crate::actions::{CloseTab, NewSession, NextTab, PreviousTab, Quit, SearchInbox, ToggleSidePanel, WORKSPACE};
+use crate::common::actions::{
+    CloseTab, NewSession, NextTab, PreviousTab, Quit, SearchInbox, ToggleSidePanel, WORKSPACE,
+};
 use crate::text;
 
 /// What a command does.

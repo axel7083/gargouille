@@ -20,7 +20,6 @@ use gpui_kit::{
     AnyWindowHandle, App, Context, Entity, FocusHandle, Rems, Subscription, Task, Window, WindowOptions, div,
 };
 
-pub mod actions;
 pub mod app_settings;
 pub mod background;
 mod common;
@@ -29,6 +28,7 @@ pub mod images;
 pub mod inbox;
 pub mod item;
 pub mod item_menu;
+mod keymap;
 pub mod live;
 pub mod notifications;
 pub mod open_tabs;
@@ -48,20 +48,19 @@ pub mod ui_state;
 pub mod update;
 pub mod views;
 
-pub use actions::{
+pub use common::actions::{
     CloseTab, NewSession, NextTab, OpenSettings, PreviousTab, Quit, SearchInbox, ShowAgents, ShowInbox, ShowViews,
     ToggleSidePanel,
 };
 pub(crate) use common::words::text;
 pub use setup::{Setup, Vault};
 
-use crate::actions::WORKSPACE;
 use crate::background::Background;
+use crate::common::actions::WORKSPACE;
 use crate::open_tabs::{OpenTabs, SettingsPage};
 use crate::settings::{EngineFilesChanged, OpenPage, Settings};
 use crate::shared_settings::SharedSettings;
-use crate::shell::title_bar;
-use crate::shell::{Place, SettingsCarry, Shell, SidePanelCollapsed, Stopped, TabsChanged};
+use crate::shell::{LastFrame, Place, SettingsCarry, Shell, SidePanelCollapsed, Stopped, TabsChanged, WindowChrome};
 use crate::state::Bridge;
 use crate::ui_state::{BriefsOffDismissed, UiState, UiStateFile};
 
@@ -90,7 +89,7 @@ pub fn init(cx: &mut App) -> anyhow::Result<()> {
     // to it. gpui keeps one handler: this one replaces gpui-kit's, whose notifications reach the
     // system only from a window (the app posts none of those).
     cx.on_system_notification_response(|response, cx| Background::respond(&response, cx));
-    actions::init(cx);
+    keymap::init(cx);
     Ok(())
 }
 
@@ -239,6 +238,8 @@ fn open_workspace_window(
                 settings,
                 window: window.window_handle(),
                 focus: cx.focus_handle(),
+                // Closing it may keep Gargouille running, or ask first.
+                chrome: cx.new(|cx| WindowChrome::new(Background::should_close, window, cx)),
                 count: Vec::new(),
                 counted: None,
                 ui_state,
@@ -263,9 +264,6 @@ fn open_workspace_window(
             };
             // Something has the focus, so the window's shortcuts reach the workspace.
             window.focus(&workspace.focus, cx);
-            // Closing it may keep Gargouille running, or ask first.
-            window.on_window_should_close(cx, Background::should_close);
-            title_bar::close_asks(Background::should_close, cx);
             workspace.start(window, cx);
             workspace
         })
@@ -301,6 +299,8 @@ pub struct Workspace {
     settings: Entity<Settings>,
     /// The main window, which `restart` starts again in.
     window: AnyWindowHandle,
+    /// Its title bar, and what closing it asks first.
+    chrome: Entity<WindowChrome>,
     focus: FocusHandle,
     /// Following the frame: what needs the user, for the window's title, and its tabs; dropped
     /// with the engine.
@@ -378,8 +378,12 @@ impl Workspace {
                 let setup = Arc::clone(&self.setup);
                 let settings = self.settings.clone();
                 let shell = {
-                    let open = self.open.clone();
-                    cx.new(|cx| Shell::new(setup, bridge.clone(), settings, open, carry, window, cx))
+                    let last = LastFrame {
+                        open: self.open.clone(),
+                        settings: carry,
+                    };
+                    let chrome = self.chrome.clone();
+                    cx.new(|cx| Shell::new(setup, bridge.clone(), settings, last, chrome, window, cx))
                 };
                 // Set before the bridge's first round applies: the items it reads show at once.
                 let items = Rc::clone(bridge.read(cx).live());
@@ -414,7 +418,8 @@ impl Workspace {
             }
             Err(error) => {
                 let settings = self.settings.clone();
-                self.content = Content::Failed(cx.new(|cx| Stopped::new(error, settings, carry, window, cx)));
+                let chrome = self.chrome.clone();
+                self.content = Content::Failed(cx.new(|cx| Stopped::new(error, settings, carry, chrome, window, cx)));
                 self.show_count(None, window, cx);
             }
         }
@@ -581,10 +586,8 @@ impl Workspace {
         }
         self.counted = Some(count);
         let title = window_title(count);
-        window.set_window_title(&title);
-        // The title bar the app draws says it too.
-        title_bar::set_title(title.into(), cx);
-        cx.notify();
+        self.chrome
+            .update(cx, |chrome, cx| chrome.set_title(title.into(), window, cx));
     }
 }
 
@@ -611,7 +614,7 @@ impl Render for Workspace {
             Content::Failed(stopped) => stopped.clone().into_any_element(),
             Content::Starting => AppFrame::new("window")
                 .label(text("app.name"))
-                .title_bar(title_bar::title_bar(cx))
+                .title_bar(self.chrome.read(cx).title_bar())
                 .into_any_element(),
         };
         div()

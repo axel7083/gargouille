@@ -25,9 +25,12 @@ const ROOT: &str = "lib";
 /// layer or the ones below.
 const LAYERS: &[(&str, &[&str])] = &[
     // What runs: starting, the windows, the background.
-    ("app", &[ROOT, "background", "live", "tray", "diagnostics", "update"]),
+    (
+        "app",
+        &[ROOT, "keymap", "background", "live", "tray", "diagnostics", "update"],
+    ),
     // The window's frame and what is around its pages.
-    ("shell", &["shell", "status", "actions"]),
+    ("shell", &["shell", "status"]),
     // What a tab or a list shows, and what the pages share.
     (
         "pages",

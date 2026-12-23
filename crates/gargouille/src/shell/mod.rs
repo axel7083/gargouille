@@ -18,8 +18,8 @@ mod commands;
 mod palette;
 mod stopped;
 mod tabs;
-pub(crate) mod title_bar;
 mod waiting;
+mod window_chrome;
 
 use std::sync::Arc;
 
@@ -45,7 +45,8 @@ use self::palette::Palette;
 pub use self::stopped::Stopped;
 use self::tabs::{CenterFocus, TabId, Tabs};
 use self::waiting::Waiting;
-use crate::actions::{OpenSettings, ShowAgents, ShowInbox, ShowViews, ToggleSidePanel};
+pub use self::window_chrome::WindowChrome;
+use crate::common::actions::{OpenSettings, ShowAgents, ShowInbox, ShowViews, ToggleSidePanel};
 use crate::inbox::{AddConnection, InboxView, OpenItem, StartWith};
 use crate::item::{ItemPanel, Placement};
 use crate::item_menu::ActiveConversation;
@@ -338,12 +339,23 @@ pub struct SettingsCarry {
     pub closed: Vec<SettingsPage>,
 }
 
+/// What a frame leaves to the next one in its window.
+#[derive(Debug, Default)]
+pub struct LastFrame {
+    /// The tabs it had open.
+    pub open: OpenTabs,
+    /// Its settings' tabs, as they were.
+    pub settings: SettingsCarry,
+}
+
 /// The tabs changed: one opened, closed, or came to the front ([`Shell::open_tabs`]).
 #[derive(Debug, Clone, Copy)]
 pub struct TabsChanged;
 
 /// The frame of a running engine: the places, their lists, the tabs.
 pub struct Shell {
+    /// The title bar, the window's.
+    chrome: Entity<WindowChrome>,
     setup: Arc<Setup>,
     bridge: Entity<Bridge>,
     settings: Entity<Settings>,
@@ -384,11 +396,12 @@ impl Shell {
         setup: Arc<Setup>,
         bridge: Entity<Bridge>,
         settings: Entity<Settings>,
-        open: OpenTabs,
-        carry: SettingsCarry,
+        last: LastFrame,
+        chrome: Entity<WindowChrome>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let LastFrame { open, settings: carry } = last;
         let sources: Vec<SourceIdentity> = setup.kinds.iter().map(|kind| kind.identity()).collect();
         let no_connections = settings.read(cx).connections().is_empty();
         let inbox = cx.new(|cx| InboxView::new(&bridge, sources.clone(), no_connections, cx));
@@ -425,6 +438,8 @@ impl Shell {
             cx.subscribe_in(&sessions, window, |shell, _, StartSession, window, cx| {
                 shell.new_session(window, cx);
             }),
+            // The frame draws the window's title.
+            cx.observe(&chrome, |_, _, cx| cx.notify()),
             // Its count and whether something needs the user show in the frame.
             cx.observe(&inbox, |_, _, cx| cx.notify()),
             // The frame draws the status bar it says.
@@ -453,6 +468,7 @@ impl Shell {
         });
         let mut frame = Self {
             setup,
+            chrome,
             bridge,
             settings,
             place: if showing { Place::Settings } else { Place::Inbox },
@@ -2755,7 +2771,7 @@ impl Render for Shell {
             status
         };
         let frame = frame.center(self.render_center(window, cx)).status(status);
-        frame.title_bar(title_bar::title_bar(cx).center(self.palette.clone()))
+        frame.title_bar(self.chrome.read(cx).title_bar().center(self.palette.clone()))
     }
 }
 

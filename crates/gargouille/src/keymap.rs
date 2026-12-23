@@ -1,39 +1,13 @@
-//! What the user can ask the app for from anywhere: its actions, their keys, and the menu of the
-//! platforms that have one. The window's frame lists them in its palette; the workspace does them.
+//! The keys of the app's actions and of the pages', and the menu of the platforms that have one.
 
 use gargouille_ui::FocusCommandPalette;
 use gpui_kit::{App, KeyBinding, Menu, MenuItem};
 
+use crate::common::actions::{
+    CloseTab, NextTab, OpenSettings, PreviousTab, Quit, SearchInbox, ShowAgents, ShowInbox, ShowViews, ToggleSidePanel,
+    WORKSPACE,
+};
 use crate::{inbox, text};
-
-gpui_kit::actions!(
-    gargouille,
-    [
-        /// Quits the app.
-        Quit,
-        /// Shows the Settings place.
-        OpenSettings,
-        /// Shows the Inbox place.
-        ShowInbox,
-        /// Shows the Agents place.
-        ShowAgents,
-        /// Shows the Views place.
-        ShowViews,
-        /// Activates the next tab.
-        NextTab,
-        /// Activates the previous tab.
-        PreviousTab,
-        /// Closes the active tab.
-        CloseTab,
-        /// Collapses the side panel, or shows it collapsed.
-        ToggleSidePanel,
-        /// Starts a new session, in the form that asks where and with which agent.
-        NewSession,
-        /// Puts the focus in the inbox's search, opened if it was not, its text selected: while
-        /// the inbox is shown.
-        SearchInbox
-    ]
-);
 
 /// The platform's quit shortcut (`KeyBinding::new` takes no `secondary-` modifier).
 #[cfg(target_os = "macos")]
@@ -67,9 +41,6 @@ const SEARCH_INBOX_KEYS: &str = "ctrl-f";
 const PALETTE_KEYS: [&str; 2] = ["cmd-k", "cmd-shift-p"];
 #[cfg(not(target_os = "macos"))]
 const PALETTE_KEYS: [&str; 2] = ["ctrl-k", "ctrl-shift-p"];
-/// The key context of the main window, where its shortcuts apply.
-pub(crate) const WORKSPACE: &str = "Workspace";
-
 /// Binds the keys and sets the menu. Once, before the first window.
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([

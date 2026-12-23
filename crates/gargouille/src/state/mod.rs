@@ -67,7 +67,8 @@ pub fn explain_git(error: &gargouille_engine::Error) -> SharedString {
     }
 }
 
-use crate::text;
+use crate::common::links::web_url;
+use crate::common::words::{full_time, short_time, text};
 
 /// How long the asks for items not held must stop before the bridge reads them: a text being
 /// typed asks for every reference it holds on the way.
@@ -124,10 +125,7 @@ impl Row {
             reason: facts::reason(row),
             author: item.author.clone().map(SharedString::from),
             author_picture: row.author_picture.as_deref().map(Arc::from),
-            time: (
-                crate::item::short_time(item.updated_at, now),
-                crate::item::full_time(item.updated_at),
-            ),
+            time: (short_time(item.updated_at, now), full_time(item.updated_at)),
             group: row.brief.as_ref().and_then(|brief| brief.group),
             moved: row.moved,
             key: item.key.clone(),
@@ -137,7 +135,7 @@ impl Row {
             care: row.care,
             reference: engine.reference(&item.key).into(),
             done: row.done,
-            url: crate::item::web_url(&item.url),
+            url: web_url(&item.url),
         }
     }
 }

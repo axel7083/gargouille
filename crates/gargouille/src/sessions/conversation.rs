@@ -637,7 +637,7 @@ pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, window: &mut Window, 
             Marker::new(entry_id("note", *seq), *icon, said.clone()).into_any_element()
         }
         ConvRow::Event { seq, at, icon, text } => Marker::new(entry_id("event", *seq), *icon, text.clone())
-            .time(crate::item::short_time(*at, Timestamp::now()))
+            .time(crate::common::words::short_time(*at, Timestamp::now()))
             .into_any_element(),
         ConvRow::Compaction { seq, text: said } => {
             Marker::divider(entry_id("compaction", *seq), said.clone()).into_any_element()

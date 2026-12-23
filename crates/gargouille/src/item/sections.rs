@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use gargouille_engine::{CommentFold, Engine};
 use gargouille_model::{
-    ApprovalRule, ApprovalRuleKind, ChangeSize, Check, CheckConclusion, CheckStatus, Comment, Fact, ItemKey, ItemRef,
-    ItemState, ItemType, Link, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, Reviews,
-    RuleState, Section, Timestamp,
+    ApprovalRule, ApprovalRuleKind, ChangeSize, Check, CheckConclusion, CheckStatus, Comment, Fact, ItemKey, ItemState,
+    ItemType, Link, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, Reviews, RuleState,
+    Section, Timestamp,
 };
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
@@ -27,8 +27,9 @@ use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, TestSupportExt as
 
 use super::actions::{ActionShown, CheckMenu, Entry};
 use crate::app_settings::DiscussionOrder;
+use crate::common::links::web_url;
+use crate::common::words::{full_time, short_time, text};
 use crate::images::preview::{Gallery, Shows};
-use crate::text;
 
 /// The description lines shown (blank ones aside); the rest is in the browser.
 const DESCRIPTION_LINES: usize = 40;
@@ -615,12 +616,6 @@ fn reviews_requirement(reviews: &Reviews) -> Option<(CheckState, SharedString)> 
     }
 }
 
-/// `url` when it is a web page ([`gargouille_model::is_web_url`]): the only links a click may
-/// open.
-pub(crate) fn web_url(url: &str) -> Option<SharedString> {
-    gargouille_model::is_web_url(url).then(|| SharedString::from(url.to_owned()))
-}
-
 /// `comment` as drawn: folded or open as the user left it (`folds`), a bot's folded otherwise.
 fn comment_shown(
     comment: &Comment,
@@ -672,18 +667,9 @@ fn comment_shown(
 
 fn link_shown(link: &Link, engine: &Engine) -> LinkShown {
     LinkShown {
-        item_type: item_type_of(&link.key),
+        item_type: link.key.item_type(),
         reference: engine.reference(&link.key).into(),
         relation: relation_word(link.relation),
-    }
-}
-
-/// What a key names, before it is read.
-pub(crate) fn item_type_of(key: &ItemKey) -> ItemType {
-    match key.item() {
-        ItemRef::Issue(_) => ItemType::Issue,
-        ItemRef::Change(_) => ItemType::PullRequest,
-        ItemRef::Ticket(_) => ItemType::Ticket,
     }
 }
 
@@ -748,29 +734,6 @@ fn cut(text: &str, most: usize) -> String {
         lines.pop();
     }
     lines.join("\n")
-}
-
-/// How long ago `at` was, short: "now", "5m", "3h", "2d", "4mo", "1y".
-pub(crate) fn short_time(at: Timestamp, now: Timestamp) -> SharedString {
-    let minutes = (now.0 - at.0).max(0) / 60_000;
-    let (key, count) = match minutes {
-        0 => return text("time.now"),
-        1..=59 => ("time.minutes", minutes),
-        60..=1439 => ("time.hours", minutes / 60),
-        1440..=43_199 => ("time.days", minutes / 1440),
-        43_200..=525_599 => ("time.months", minutes / 43_200),
-        _ => ("time.years", minutes / 525_600),
-    };
-    rust_i18n::t!(key, count = count).into_owned().into()
-}
-
-/// `at` in full, in UTC: "2026-11-24 12:13 UTC".
-pub(crate) fn full_time(at: Timestamp) -> SharedString {
-    let rfc = at.to_rfc3339();
-    match rfc.split_once('T') {
-        Some((date, time)) => format!("{date} {} UTC", time.get(..5).unwrap_or(time)).into(),
-        None => rfc.into(),
-    }
 }
 
 /// What a comment's Reply does, given its author and its words.
@@ -1726,23 +1689,6 @@ mod tests {
     }
 
     #[test]
-    fn times_are_short() {
-        let now = Timestamp(400 * 24 * 3_600_000);
-        let ago = |minutes: i64| short_time(Timestamp(now.0 - minutes * 60_000), now);
-        assert_eq!(ago(0), "now");
-        assert_eq!(ago(5), "5m");
-        assert_eq!(ago(3 * 60), "3h");
-        assert_eq!(ago(2 * 1440), "2d");
-        assert_eq!(ago(65 * 1440), "2mo");
-        assert_eq!(ago(399 * 1440), "1y");
-        assert_eq!(
-            short_time(Timestamp(now.0 + 60_000), now),
-            "now",
-            "a clock ahead is now"
-        );
-    }
-
-    #[test]
     fn a_fact_starts_with_a_capital() {
         let fact = Fact {
             label: "fix version".into(),
@@ -1753,26 +1699,7 @@ mod tests {
     }
 
     #[test]
-    fn only_web_links_open() {
-        for url in [
-            "https://github.com/acme/widget/actions/runs/1",
-            "http://ci.example.com/job/7",
-            "HTTPS://Example.com",
-        ] {
-            assert_eq!(web_url(url).as_deref(), Some(url), "{url}");
-        }
-        for url in [
-            "javascript:alert(1)",
-            "file:///etc/passwd",
-            "ftp://example.com/log",
-            "vscode://open?file=x",
-            "https:",
-            "https://",
-            " https://example.com",
-            "",
-        ] {
-            assert_eq!(web_url(url), None, "{url:?}");
-        }
+    fn a_check_opens_only_a_web_page() {
         let mut local = check(CheckStatus::Completed, Some(CheckConclusion::Failure));
         local.url = Some("file:///tmp/log".into());
         assert_eq!(

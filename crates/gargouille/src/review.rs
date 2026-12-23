@@ -34,9 +34,8 @@ use gpui_kit::{
     TestSupportExt as _, WeakEntity, Window, div,
 };
 
-use crate::item::{full_time, short_time};
+use crate::common::words::{full_time, short_time, text};
 use crate::state::{Bridge, ChangesRead, ReviewFiles, ReviewModel};
-use crate::text;
 
 /// What a text written in a dialog is for, once sent.
 type Send = Rc<dyn Fn(&mut ReviewPage, String, &mut Context<ReviewPage>)>;

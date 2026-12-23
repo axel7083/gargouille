@@ -28,27 +28,17 @@ use gpui_kit::{
 };
 
 use crate::app_settings::DiscussionOrder;
+use crate::common::links::web_url;
+use crate::common::words::{short_time, text};
 use crate::shared_settings::SharedSettings;
 use crate::state::{Bridge, ItemModel, LiveQuery};
-use crate::text;
 use crate::ui_state::{BriefsOffDismissed, briefs_off_shown};
 use actions::{ActionShown, Place};
 pub use events::EventShown;
 use sections::{Extras, FactValue, Part, TimeShown};
-pub(crate) use sections::{full_time, short_time};
 
 /// The id of the header's Done (or Not done), and of the palette's command doing the same.
 pub(crate) const DONE: &str = "item-done";
-
-/// The kind an item's key says, before the item is read.
-pub(crate) fn kind_of(key: &gargouille_model::ItemKey) -> gargouille_model::ItemType {
-    use gargouille_model::{ItemRef, ItemType};
-    match key.item() {
-        ItemRef::Issue(_) => ItemType::Issue,
-        ItemRef::Change(_) => ItemType::PullRequest,
-        ItemRef::Ticket(_) => ItemType::Ticket,
-    }
-}
 
 /// Item `key`'s mark, as `bridge` knows it: its kind and state (as read, or its key's kind), its
 /// source's mark when the engine knows its source.
@@ -62,7 +52,7 @@ pub(crate) fn mark_of(
         let item = item.read(cx);
         (item.item_type, item.state)
     });
-    let (item_type, state) = known.unwrap_or_else(|| (kind_of(key), gargouille_model::ItemState::Unknown));
+    let (item_type, state) = known.unwrap_or_else(|| (key.item_type(), gargouille_model::ItemState::Unknown));
     let source = bridge
         .engine()
         .identities()
@@ -87,13 +77,6 @@ pub fn links(view: &ItemView) -> Vec<(gargouille_model::ItemKey, SharedString)> 
         .flatten()
         .map(|link| (link.key.clone(), sections::relation_word(link.relation)))
         .collect()
-}
-
-/// `url` when it is a page on the web (`http` or `https`): the only links opened, or given to
-/// an agent.
-#[must_use]
-pub fn web_url(url: &str) -> Option<SharedString> {
-    sections::web_url(url)
 }
 
 /// Things to ask about `view` before a conversation starts, as the translation keys of their
@@ -495,7 +478,7 @@ impl Shown {
             )
             .into_owned()
             .into(),
-            url: sections::web_url(&item.url),
+            url: web_url(&item.url),
             byline: byline(item.author.as_deref(), sections),
             author: item.author.as_ref().map(|author| {
                 (
@@ -1521,7 +1504,7 @@ impl ItemPanel {
                     Ok(()) => {
                         panel.notice = Some(done);
                         // Only a page on the web is linked.
-                        panel.notice_link = link.as_deref().and_then(sections::web_url);
+                        panel.notice_link = link.as_deref().and_then(web_url);
                     }
                     Err(error) => {
                         panel.error = Some(text("item.action_failed").replace("{}", &error.to_string()).into());
@@ -1962,7 +1945,7 @@ impl Render for ItemPanel {
             // Not read (yet): its reference still opens it in its tab.
             None => {
                 let key = self.model.read(cx).key().clone();
-                let mark = ItemMark::new(sections::item_type_of(&key), ItemState::Unknown, self.source);
+                let mark = ItemMark::new(key.item_type(), ItemState::Unknown, self.source);
                 let reference = self.bridge.read(cx).engine().reference(&key);
                 let mut header = ItemHeader::new(
                     "item-header",

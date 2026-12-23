@@ -23,8 +23,7 @@ use gargouille_ui::{
 use gpui_kit::{App, ClipboardItem, DevicePixels, RenderImage, SharedString, SharedUri, Size, Window};
 
 use super::{AppImages, Images, Origin, Outcome, loading, why};
-use crate::sessions::bytes_said;
-use crate::text;
+use crate::common::words::{bytes_said, text};
 
 /// What shows images: a text, or an image on its own.
 #[derive(Debug, Clone, PartialEq, Eq)]

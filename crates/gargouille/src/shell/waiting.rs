@@ -202,7 +202,7 @@ impl Shell {
                 };
                 let (item_type, state) = self
                     .listed(key, cx)
-                    .unwrap_or_else(|| (crate::item::kind_of(key), ItemState::Unknown));
+                    .unwrap_or_else(|| (key.item_type(), ItemState::Unknown));
                 let source = self.source(key);
                 let tab = Tab::new(name.clone()).leading(move |_, _| match source {
                     Some(source) => ItemMark::new(item_type, state, source).into_any_element(),

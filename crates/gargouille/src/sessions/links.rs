@@ -15,7 +15,7 @@ use gargouille_ui::{
 };
 use gpui_kit::{App, ElementId, Entity, SharedString, Window};
 
-use super::{kind_of, run};
+use super::run;
 use crate::item_menu::ItemMenu;
 use crate::state::{LiveItems, SessionModel};
 use crate::text;
@@ -131,7 +131,7 @@ impl Margin<'_> {
         let known = self.live.item(key).map(|item| item.read(cx).clone());
         let (item_type, state, title) = match known {
             Some(item) => (item.item_type, item.state, item.title),
-            None => (kind_of(key), ItemState::Unknown, otherwise),
+            None => (key.item_type(), ItemState::Unknown, otherwise),
         };
         let id: SharedString = format!("link-{key}").into();
         let reference: SharedString = self.engine.reference(key).into();
@@ -314,7 +314,7 @@ impl Margin<'_> {
         let (linking, dismissing) = (Arc::clone(self.engine), Arc::clone(self.engine));
         LinkedItem::new(
             id.clone(),
-            ItemMark::new(kind_of(&link.item), ItemState::Unknown, source),
+            ItemMark::new(link.item.item_type(), ItemState::Unknown, source),
             name.clone(),
             found_said(link.found),
         )

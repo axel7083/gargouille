@@ -671,7 +671,7 @@ impl Palette {
             facts.push(text(&format!("state.{}", item.state.as_str())));
         }
         facts.extend(item.author.clone().map(SharedString::from));
-        facts.push(crate::item::short_time(item.updated_at, now));
+        facts.push(crate::common::words::short_time(item.updated_at, now));
         let detail = facts.iter().map(SharedString::as_ref).collect::<Vec<_>>().join(" · ");
         let row = SearchListRow::new(item.title.clone())
             .detail(detail)

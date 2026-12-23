@@ -1979,7 +1979,7 @@ impl Shell {
             .view()
             .map(|view| (view.row.item.item_type, view.row.item.state))
             .or(tab.known)
-            .unwrap_or_else(|| (crate::item::kind_of(&tab.key), ItemState::Unknown));
+            .unwrap_or_else(|| (tab.key.item_type(), ItemState::Unknown));
         (item_type, state, self.source(&tab.key))
     }
 

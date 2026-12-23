@@ -5,8 +5,7 @@ use gargouille_model::{Happened, ReviewState, Section, SourceEvent, Timestamp};
 use gargouille_ui::{IconName, Marker};
 use gpui_kit::SharedString;
 
-use super::sections::short_time;
-use crate::text;
+use crate::common::words::{short_time, text};
 
 /// An event, in the words and icon its line takes.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -11,16 +11,16 @@ use gargouille_engine::Engine;
 use gargouille_platform::instance::{self, Instance};
 use gargouille_platform::{AppIdentity, Paths};
 use gargouille_ui::{
-    AlertVariant, AppFrame, FocusCommandPalette, Notification, SidePanelWidth, TitleBar, WindowControlLabels,
-    push_notification, theme, tokens::Width,
+    AlertVariant, AppFrame, FocusCommandPalette, Notification, SidePanelWidth, TitleBar, push_notification, theme,
+    tokens::Width,
 };
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, Context, Entity, FocusHandle, Global, KeyBinding, Menu, MenuItem, Rems, SharedString,
-    Subscription, Task, Window, WindowOptions, div,
+    AnyWindowHandle, App, Context, Entity, FocusHandle, Rems, Subscription, Task, Window, WindowOptions, div,
 };
 
+pub mod actions;
 pub mod app_settings;
 pub mod background;
 mod common;
@@ -32,7 +32,6 @@ pub mod item_menu;
 pub mod live;
 pub mod notifications;
 pub mod open_tabs;
-pub mod palette;
 pub mod review;
 pub mod sessions;
 pub mod settings;
@@ -49,82 +48,25 @@ pub mod ui_state;
 pub mod update;
 pub mod views;
 
+pub use actions::{
+    CloseTab, NewSession, NextTab, OpenSettings, PreviousTab, Quit, SearchInbox, ShowAgents, ShowInbox, ShowViews,
+    ToggleSidePanel,
+};
 pub(crate) use common::words::text;
 pub use setup::{Setup, Vault};
 
+use crate::actions::WORKSPACE;
 use crate::background::Background;
 use crate::open_tabs::{OpenTabs, SettingsPage};
 use crate::settings::{EngineFilesChanged, OpenPage, Settings};
 use crate::shared_settings::SharedSettings;
+use crate::shell::title_bar;
 use crate::shell::{Place, SettingsCarry, Shell, SidePanelCollapsed, Stopped, TabsChanged};
 use crate::state::Bridge;
 use crate::ui_state::{BriefsOffDismissed, UiState, UiStateFile};
 
 rust_i18n::i18n!("locales", fallback = "en");
 
-gpui_kit::actions!(
-    gargouille,
-    [
-        /// Quits the app.
-        Quit,
-        /// Shows the Settings place.
-        OpenSettings,
-        /// Shows the Inbox place.
-        ShowInbox,
-        /// Shows the Agents place.
-        ShowAgents,
-        /// Shows the Views place.
-        ShowViews,
-        /// Activates the next tab.
-        NextTab,
-        /// Activates the previous tab.
-        PreviousTab,
-        /// Closes the active tab.
-        CloseTab,
-        /// Collapses the side panel, or shows it collapsed.
-        ToggleSidePanel,
-        /// Starts a new session, in the form that asks where and with which agent.
-        NewSession,
-        /// Puts the focus in the inbox's search, opened if it was not, its text selected: while
-        /// the inbox is shown.
-        SearchInbox
-    ]
-);
-
-/// The platform's quit shortcut (`KeyBinding::new` takes no `secondary-` modifier).
-#[cfg(target_os = "macos")]
-const QUIT_KEYS: &str = "cmd-q";
-#[cfg(not(target_os = "macos"))]
-const QUIT_KEYS: &str = "ctrl-q";
-#[cfg(target_os = "macos")]
-const SETTINGS_KEYS: &str = "cmd-,";
-#[cfg(not(target_os = "macos"))]
-const SETTINGS_KEYS: &str = "ctrl-,";
-/// The places' shortcuts, in the rail's order.
-#[cfg(target_os = "macos")]
-const PLACE_KEYS: [&str; 3] = ["cmd-1", "cmd-2", "cmd-3"];
-#[cfg(not(target_os = "macos"))]
-const PLACE_KEYS: [&str; 3] = ["ctrl-1", "ctrl-2", "ctrl-3"];
-#[cfg(target_os = "macos")]
-const CLOSE_TAB_KEYS: &str = "cmd-w";
-#[cfg(not(target_os = "macos"))]
-const CLOSE_TAB_KEYS: &str = "ctrl-w";
-#[cfg(target_os = "macos")]
-const SIDE_PANEL_KEYS: &str = "cmd-b";
-#[cfg(not(target_os = "macos"))]
-const SIDE_PANEL_KEYS: &str = "ctrl-b";
-/// The inbox search's shortcut (#809).
-#[cfg(target_os = "macos")]
-const SEARCH_INBOX_KEYS: &str = "cmd-f";
-#[cfg(not(target_os = "macos"))]
-const SEARCH_INBOX_KEYS: &str = "ctrl-f";
-/// The command palette's shortcuts: the first is the one its field shows.
-#[cfg(target_os = "macos")]
-const PALETTE_KEYS: [&str; 2] = ["cmd-k", "cmd-shift-p"];
-#[cfg(not(target_os = "macos"))]
-const PALETTE_KEYS: [&str; 2] = ["ctrl-k", "ctrl-shift-p"];
-/// The key context of the main window, where its shortcuts apply.
-const WORKSPACE: &str = "Workspace";
 /// How long the window waits after the side panels stop being resized before it saves their width.
 const SAVE_UI_STATE_AFTER: Duration = Duration::from_millis(500);
 
@@ -148,35 +90,7 @@ pub fn init(cx: &mut App) -> anyhow::Result<()> {
     // to it. gpui keeps one handler: this one replaces gpui-kit's, whose notifications reach the
     // system only from a window (the app posts none of those).
     cx.on_system_notification_response(|response, cx| Background::respond(&response, cx));
-    cx.bind_keys([
-        KeyBinding::new(QUIT_KEYS, Quit, None),
-        KeyBinding::new(SETTINGS_KEYS, OpenSettings, None),
-        KeyBinding::new(PLACE_KEYS[0], ShowInbox, Some(WORKSPACE)),
-        KeyBinding::new(PLACE_KEYS[1], ShowAgents, Some(WORKSPACE)),
-        KeyBinding::new(PLACE_KEYS[2], ShowViews, Some(WORKSPACE)),
-        KeyBinding::new("ctrl-tab", NextTab, Some(WORKSPACE)),
-        KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(WORKSPACE)),
-        KeyBinding::new(CLOSE_TAB_KEYS, CloseTab, Some(WORKSPACE)),
-        KeyBinding::new(SIDE_PANEL_KEYS, ToggleSidePanel, Some(WORKSPACE)),
-        KeyBinding::new(SEARCH_INBOX_KEYS, SearchInbox, Some(WORKSPACE)),
-        // The second first: of an action's bindings, the last bound is the one shown.
-        KeyBinding::new(PALETTE_KEYS[1], FocusCommandPalette, Some(WORKSPACE)),
-        KeyBinding::new(PALETTE_KEYS[0], FocusCommandPalette, Some(WORKSPACE)),
-        // On the inbox's row selected, as its menu's entries.
-        KeyBinding::new("n", inbox::MoveToNeedsMe, Some(inbox::KEY_CONTEXT)),
-        KeyBinding::new("l", inbox::MoveToLater, Some(inbox::KEY_CONTEXT)),
-        KeyBinding::new("d", inbox::ToggleDone, Some(inbox::KEY_CONTEXT)),
-    ]);
-    cx.set_menus([Menu {
-        name: text("app.name"),
-        items: vec![
-            MenuItem::action(text("menu.settings"), OpenSettings),
-            MenuItem::action(text("menu.side_panel"), ToggleSidePanel),
-            MenuItem::separator(),
-            MenuItem::action(text("menu.quit"), Quit),
-        ],
-        disabled: false,
-    }]);
+    actions::init(cx);
     Ok(())
 }
 
@@ -351,6 +265,7 @@ fn open_workspace_window(
             window.focus(&workspace.focus, cx);
             // Closing it may keep Gargouille running, or ask first.
             window.on_window_should_close(cx, Background::should_close);
+            title_bar::close_asks(Background::should_close, cx);
             workspace.start(window, cx);
             workspace
         })
@@ -668,7 +583,7 @@ impl Workspace {
         let title = window_title(count);
         window.set_window_title(&title);
         // The title bar the app draws says it too.
-        cx.set_global(WindowTitle(title.into()));
+        title_bar::set_title(title.into(), cx);
         cx.notify();
     }
 }
@@ -678,33 +593,6 @@ impl Drop for Workspace {
     fn drop(&mut self) {
         self.save_ui_state();
     }
-}
-
-/// The main window's title, for the title bar the app draws: [`window_title`].
-struct WindowTitle(SharedString);
-
-impl Global for WindowTitle {}
-
-/// The title bar of every window, as its platform has it (the kit picks: the app's decorations
-/// on Linux, over the system's on macOS and Windows, a slim strip under the system's where the
-/// desktop decorates the window). Dragging it moves the window, a double click maximises it;
-/// its Close, where it draws one, closes as the system's would, so Gargouille may keep running or
-/// ask.
-pub(crate) fn title_bar(cx: &App) -> TitleBar {
-    let title = cx
-        .try_global::<WindowTitle>()
-        .map_or_else(|| text("app.name"), |title| title.0.clone());
-    let labels = WindowControlLabels {
-        minimize: text("window.minimize"),
-        maximize: text("window.maximize"),
-        restore: text("window.restore"),
-        close: text("window.close"),
-    };
-    TitleBar::new("window-bar", title, labels).on_close(|_, window, cx| {
-        if Background::should_close(window, cx) {
-            window.remove_window();
-        }
-    })
 }
 
 /// The window's title, with how many things need the user when some do.
@@ -723,7 +611,7 @@ impl Render for Workspace {
             Content::Failed(stopped) => stopped.clone().into_any_element(),
             Content::Starting => AppFrame::new("window")
                 .label(text("app.name"))
-                .title_bar(title_bar(cx))
+                .title_bar(title_bar::title_bar(cx))
                 .into_any_element(),
         };
         div()

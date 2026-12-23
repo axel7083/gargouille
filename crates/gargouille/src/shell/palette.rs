@@ -30,9 +30,10 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, SharedString, Subscription, Task, WeakEntity, Window};
 
+use super::Shell;
+use super::commands::{Command, Run, keys_of};
 use crate::Setup;
 use crate::settings::Settings;
-use crate::shell::{Command, Run, Shell, keys_of};
 use crate::text;
 
 /// How many outlines of results a forge's section shows while it searches.
@@ -164,12 +165,6 @@ impl Palette {
     /// Puts the focus in its field, its results open.
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| state.focus(window, cx));
-    }
-
-    /// Its field's state.
-    #[must_use]
-    pub fn state(&self) -> &Entity<SearchListState> {
-        &self.state
     }
 
     /// `query` is typed: the stored items are searched for it, what was searched or read for the

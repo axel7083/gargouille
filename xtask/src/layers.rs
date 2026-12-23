@@ -27,7 +27,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     // What runs: starting, the windows, the background.
     ("app", &[ROOT, "background", "live", "tray", "diagnostics", "update"]),
     // The window's frame and what is around its pages.
-    ("shell", &["shell", "palette", "status"]),
+    ("shell", &["shell", "status", "actions"]),
     // What a tab or a list shows, and what the pages share.
     (
         "pages",
@@ -67,13 +67,7 @@ const LAYERS: &[(&str, &[&str])] = &[
 /// ([#1048](https://github.com/gargouille-dev/gargouille/issues/1048)): the module importing, the one it
 /// imports. An entry no longer needed is an error: remove it. Never add one: move what is shared
 /// to a layer both reach.
-const NOT_YET_CUT: &[(&str, &str)] = &[
-    ("background", ROOT),
-    ("palette", "shell"),
-    ("sessions", "settings"),
-    ("shell", ROOT),
-    ("ui_state", "state"),
-];
+const NOT_YET_CUT: &[(&str, &str)] = &[("background", ROOT), ("sessions", "settings")];
 
 /// A name taken from the crate's root: `crate::name…`, one of `crate::{name, …}`, or either through
 /// as many `super` as it takes to climb there.

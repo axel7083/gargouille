@@ -15,8 +15,10 @@
 //! tab waits until it is looked at (the `waiting` module).
 
 mod commands;
+mod palette;
 mod stopped;
 mod tabs;
+pub(crate) mod title_bar;
 mod waiting;
 
 use std::sync::Arc;
@@ -39,15 +41,15 @@ use gpui_kit::{
     SharedString, Subscription, TestSupportExt as _, WeakEntity, Window, div,
 };
 
-pub(crate) use self::commands::{Command, Run, keys_of};
+use self::palette::Palette;
 pub use self::stopped::Stopped;
 use self::tabs::{CenterFocus, TabId, Tabs};
 use self::waiting::Waiting;
+use crate::actions::{OpenSettings, ShowAgents, ShowInbox, ShowViews, ToggleSidePanel};
 use crate::inbox::{AddConnection, InboxView, OpenItem, StartWith};
 use crate::item::{ItemPanel, Placement};
 use crate::item_menu::ActiveConversation;
 use crate::open_tabs::{OpenTabs, Opened, Section, SettingsPage};
-use crate::palette::Palette;
 use crate::review::{ReviewPage, SendToAgent};
 use crate::sessions::{
     DraftEvent, DraftPanel, ItemAbout, Listed, Margin, OpenHandler, OpenSession, Reads, SessionDetails, SessionPanel,
@@ -55,11 +57,11 @@ use crate::sessions::{
     start_problem,
 };
 use crate::settings::{OpenPage, Settings, SettingsTab, add_connection, sections_list};
-use crate::state::{Bridge, ItemModel, SessionModel, session_title};
+use crate::state::{Bridge, ItemModel, SessionModel, briefs_off_shown, session_title};
 use crate::status::StatusBarView;
-use crate::ui_state::{BriefsOffDismissed, briefs_off_shown};
+use crate::ui_state::BriefsOffDismissed;
 use crate::views::{FormDone, FormOpening, ItemHandler, OpenView, ViewPage, ViewsPanel, open_view_form};
-use crate::{OpenSettings, Setup, ToggleSidePanel, text};
+use crate::{Setup, text};
 
 #[cfg(doc)]
 use gargouille_ui::SidePanelWidth;
@@ -108,9 +110,9 @@ impl Place {
     /// The action that shows it, its keys bound in `init`.
     fn action(self) -> &'static dyn Action {
         match self {
-            Self::Inbox => &crate::ShowInbox,
-            Self::Agents => &crate::ShowAgents,
-            Self::Views => &crate::ShowViews,
+            Self::Inbox => &ShowInbox,
+            Self::Agents => &ShowAgents,
+            Self::Views => &ShowViews,
             Self::Settings => &OpenSettings,
         }
     }
@@ -2753,7 +2755,7 @@ impl Render for Shell {
             status
         };
         let frame = frame.center(self.render_center(window, cx)).status(status);
-        frame.title_bar(crate::title_bar(cx).center(self.palette.clone()))
+        frame.title_bar(title_bar::title_bar(cx).center(self.palette.clone()))
     }
 }
 

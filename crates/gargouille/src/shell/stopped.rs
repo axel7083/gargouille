@@ -5,10 +5,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, Context, Entity, Role, SharedString, Subscription, TestSupportExt as _, Window, div};
 
 use super::tabs::{CenterFocus, Tabs};
-use super::{SettingsCarry, SidePanelCollapsed, rail, settings_entry, settings_panel};
+use super::{SettingsCarry, SidePanelCollapsed, rail, settings_entry, settings_panel, title_bar};
+use crate::actions::OpenSettings;
 use crate::open_tabs::{Section, SettingsPage};
 use crate::settings::{OpenPage, Settings, SettingsTab};
-use crate::{OpenSettings, text};
+use crate::text;
 
 /// The frame of an engine that could not start: why, in the centre, until a settings page opens
 /// there; the Settings place in the rail.
@@ -177,7 +178,7 @@ impl Render for Stopped {
         let frame = AppFrame::new("window")
             .label(text("app.name"))
             .rail(rail().bottom(settings_entry(self.showing && !SidePanelCollapsed::get(cx))));
-        let frame = frame.title_bar(crate::title_bar(cx));
+        let frame = frame.title_bar(title_bar::title_bar(cx));
         let frame = if self.showing && !SidePanelCollapsed::get(cx) {
             let active = self.tabs.active().map(|tab| tab.page().section());
             frame.left(settings_panel(active, &self.opener(cx)))

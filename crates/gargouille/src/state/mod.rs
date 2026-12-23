@@ -74,6 +74,7 @@ pub fn explain_git(error: &gargouille_engine::Error) -> SharedString {
 
 use crate::common::links::web_url;
 use crate::common::words::{full_time, short_time, text};
+use crate::ui_state::BriefsOffDismissed;
 
 /// How long the asks for items not held must stop before the bridge reads them: a text being
 /// typed asks for every reference it holds on the way.
@@ -143,6 +144,14 @@ impl Row {
             url: web_url(&item.url),
         }
     }
+}
+
+/// Whether the notice that briefs are off shows, the inbox's hint and an item page's card alike:
+/// no model briefs the items, as `inbox` (the whole inbox) read it, and the user did not dismiss
+/// it. The one rule for both.
+#[must_use]
+pub fn briefs_off_shown(inbox: &LiveQuery, cx: &App) -> bool {
+    inbox.rules_only() && !BriefsOffDismissed::get(cx)
 }
 
 /// The store's revision what a model shows was read at. An answer read at an earlier one is

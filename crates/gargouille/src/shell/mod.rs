@@ -430,7 +430,7 @@ impl Shell {
             }),
             // A connection removed takes its tab with it; the tabs say what the settings say.
             cx.observe_in(&settings, window, |shell, settings, window, cx| {
-                let gone = settings.read(cx).gone(shell.tabs.iter().map(OpenTab::settings));
+                let gone = settings.read(cx).gone(shell.tabs.iter().map(OpenTab::settings), cx);
                 shell.close_with(window, cx, |tabs| {
                     gone.into_iter().rev().filter_map(|index| tabs.close(index)).count() > 0
                 });
@@ -2161,8 +2161,8 @@ impl Shell {
                 }
                 OpenTab::Settings(tab) => {
                     let settings = self.settings.read(cx);
-                    let close = rust_i18n::t!("tabs.close", tab = tab.name(settings)).into_owned();
-                    tab.tab(settings).on_close(close, on_close)
+                    let close = rust_i18n::t!("tabs.close", tab = tab.name(settings, cx)).into_owned();
+                    tab.tab(settings, cx).on_close(close, on_close)
                 }
                 OpenTab::Waiting(waiting) => {
                     let (name, tab) = self.waiting_tab(waiting, cx);
@@ -2269,7 +2269,7 @@ impl Shell {
                         .child(tab.page.clone())
                 }
                 // A settings page lays itself out: it takes the width, no margin.
-                OpenTab::Settings(tab) => Document::new("document", tab.name(self.settings.read(cx)))
+                OpenTab::Settings(tab) => Document::new("document", tab.name(self.settings.read(cx), cx))
                     .wide(true)
                     .child(tab.view().clone()),
                 // Until the list naming what it shows is read, right after the start.

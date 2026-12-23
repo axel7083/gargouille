@@ -28,7 +28,7 @@ Within a layer the order counts too: `xtask/src/layers.rs` lists the modules top
 - `notifications` (`notifications.toml`: what closing the window does, the tray icon, starting at login).
 - `shared_notifications` (that file shared by the background, the tray and its settings page, with a pause and what the desktop allows: running with no window, starting at login).
 - `tray` (the tray icon's menu: what needs the user, each item's own submenu, the agents working, pausing notifications, sync, open, quit).
-- `state` (the bridge to the engine, see [the bridge](bridge.md)).
+- `state` (the bridge to the engine, see [the bridge](bridge.md); the coding agents, `AgentsStore`: `agents.toml`, their programs, what each said of itself, their secrets; it knows no window, and returns what went wrong for the page to say).
 - `review` (a pull or merge request's review in a tab of its own: its files, its changes with their threads and the user's drafts, the commits covered, the review submitted).
 - `live` (`gargouille-ui`'s item directory and reference resolver on the engine: live item chips in text, their menu and opening them, `@` suggestions; an item named but not held, a linked item or a reference, read by its key once the asks settle, a few at a time).
 - `images` (`gargouille-ui`'s Markdown image loader on the engine: `Engine::image` reads, the app decodes off the UI thread at the size each draws at, only near the screen, and keeps them decoded, bounded, the view that asked drawn again once one comes; one that fails says why; activating one waiting to be asked for reads it in place, one here opens it in the browser).

@@ -84,7 +84,7 @@ impl Shell {
                 let views = bridge.views().read(cx);
                 views.loaded() && views.get(id).is_none()
             }
-            Opened::Settings(page) => !self.settings.read(cx).gone(std::iter::once(Some(page))).is_empty(),
+            Opened::Settings(page) => !self.settings.read(cx).gone(std::iter::once(Some(page)), cx).is_empty(),
             // Its answer closes it: the list does not hold every session.
             Opened::Session(_) => false,
         }
@@ -232,7 +232,7 @@ impl Shell {
             }
             Opened::Settings(page) => {
                 let settings = self.settings.read(cx);
-                (settings.page_name(page), settings.page_tab(page))
+                (settings.page_name(page, cx), settings.page_tab(page, cx))
             }
         }
     }

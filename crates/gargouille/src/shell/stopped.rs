@@ -50,7 +50,9 @@ impl Stopped {
     ) -> Self {
         // A connection removed takes its tab with it, as in a running frame.
         let followed = cx.observe_in(&settings, window, |frame, settings, window, cx| {
-            let gone = settings.read(cx).gone(frame.tabs.iter().map(|tab| Some(tab.page())));
+            let gone = settings
+                .read(cx)
+                .gone(frame.tabs.iter().map(|tab| Some(tab.page())), cx);
             frame.focus.close(&mut frame.tabs, window, cx, |tabs| {
                 gone.into_iter().rev().filter_map(|index| tabs.close(index)).count() > 0
             });
@@ -162,9 +164,9 @@ impl Stopped {
                     cx.notify();
                 }));
             for (index, tab) in self.tabs.iter().enumerate() {
-                let close = rust_i18n::t!("tabs.close", tab = tab.name(settings)).into_owned();
+                let close = rust_i18n::t!("tabs.close", tab = tab.name(settings, cx)).into_owned();
                 let on_close = cx.listener(move |frame, _: &ClickEvent, window, cx| frame.close(index, window, cx));
-                bar = bar.tab(tab.tab(settings).on_close(close, on_close));
+                bar = bar.tab(tab.tab(settings, cx).on_close(close, on_close));
             }
             island = island.child(DocumentHead::new("head", bar));
         }

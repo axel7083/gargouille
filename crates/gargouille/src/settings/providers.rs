@@ -314,19 +314,14 @@ impl Settings {
 
     /// What uses provider `id`: the briefs, when their model is one of its; the agents reaching
     /// their model through it.
-    pub(super) fn provider_users(&self, id: &str) -> Vec<String> {
+    pub(super) fn provider_users(&self, id: &str, cx: &App) -> Vec<String> {
         let briefs = self
             .brief_model()
             .filter(|choice| choice.provider == id)
             .map(|_| text("settings.provider.used.briefs").to_string());
         briefs
             .into_iter()
-            .chain(
-                self.agents()
-                    .iter()
-                    .filter(|agent| agent.provider.as_deref() == Some(id))
-                    .map(|agent| agent.name.clone()),
-            )
+            .chain(self.agents.read(cx).through(id).map(|agent| agent.name.clone()))
             .collect()
     }
 
@@ -426,17 +421,7 @@ impl Settings {
             }
         }
         self.list_providers(cx);
-        // What the agents through it said is of the provider as it was: asked again.
-        let through: Vec<String> = self
-            .agents()
-            .iter()
-            .filter(|agent| agent.provider.as_deref() == Some(id))
-            .map(|agent| agent.id.clone())
-            .filter(|agent| self.agent_checks.contains_key(agent))
-            .collect();
-        for agent in through {
-            self.check_agent(&agent, cx);
-        }
+        self.agents.update(cx, |agents, cx| agents.provider_changed(id, cx));
     }
 
     /// The sign-in under way, or why the last one gave no key.

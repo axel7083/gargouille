@@ -27,8 +27,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gargouille_engine::{
-    AgentsConfig, ConfiguredProvider, ConnectionCheck, ConnectionStatus, Engine, ModelChoice, Models, SourcesConfig,
-    SourcesFile, account,
+    ConfiguredProvider, ConnectionCheck, ConnectionStatus, Engine, ModelChoice, Models, SourcesConfig, SourcesFile,
+    account,
 };
 use gargouille_model::Timestamp;
 use gargouille_source::{Auth, ConnectionConfig, FeedConfig, TokenUse};
@@ -40,8 +40,6 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div};
 
-use self::agents::AgentCheck;
-pub use self::agents::{add_agent, confirm_remove_agent};
 pub use self::connection::{add_connection, replace_token, write_token};
 pub use self::feeds::add_feed;
 pub use self::page::SettingsPageView;
@@ -51,7 +49,7 @@ pub use self::providers::{add_provider, confirm_remove_provider};
 use crate::open_tabs::{Section, SettingsPage};
 use crate::setup::off_the_ui;
 use crate::shared_settings::SharedSettings;
-use crate::state::{Bridge, SyncStatus};
+use crate::state::{AgentsStore, Bridge, SyncStatus};
 use crate::{Setup, text};
 
 /// The icon of `section`, in the side panel and on its tab.
@@ -108,25 +106,11 @@ pub struct Settings {
     /// Removing tokens, by what goes (a connection's tokens, a write token): each runs to its
     /// end, another removal does not cancel it.
     removing: HashMap<String, Task<()>>,
-    /// Following the running engine: its status, and its sessions (how many run with old settings).
-    engine_changes: Vec<Subscription>,
-    /// What `agents.toml` says, with Gargouille's own agents, or why it cannot be read.
-    agents: Result<AgentsConfig, SharedString>,
-    /// Where each agent's program was found, on the login shell's `PATH`.
-    found: HashMap<String, std::path::PathBuf>,
-    /// Waiting for the login shell's `PATH`, or asking it again.
-    resolving: Option<Task<()>>,
-    /// What each agent said about itself, asked to the running engine.
-    agent_checks: HashMap<String, AgentCheck>,
-    /// The agent checks in flight, by agent; a new one replaces (cancels) the last.
-    agent_checking: HashMap<String, Task<()>>,
-    /// Giving the running engine `agents.toml` as written.
-    applying_agents: Option<Task<()>>,
-    /// Reading an agent's secret the user asked to see, or removing one, by keychain account.
-    agent_secrets: HashMap<String, Task<()>>,
-    /// The agents' secrets the user asked to see, by keychain account: read then, dropped once
-    /// hidden, or once written again.
-    shown_secrets: HashMap<String, SharedString>,
+    /// Following the running engine's status.
+    status_changes: Option<Subscription>,
+    /// The coding agents.
+    agents: Entity<AgentsStore>,
+    _agents_changes: Subscription,
     /// The AI providers, as the running engine read them, or why it could not; `None` until it
     /// answered.
     providers: Option<Result<Vec<ConfiguredProvider>, SharedString>>,
@@ -176,6 +160,15 @@ impl Settings {
     pub fn new(setup: Arc<Setup>, open: OpenPage, cx: &mut Context<Self>) -> Self {
         let app = SharedSettings::install(setup.settings.clone(), cx);
         let app_changes = cx.observe(&app, |_, _, cx| cx.notify());
+        let agents = cx.new(|cx| {
+            AgentsStore::new(
+                setup.agents.clone(),
+                Arc::clone(&setup.vault),
+                setup.programs.clone(),
+                cx,
+            )
+        });
+        let agents_changes = cx.observe(&agents, |_, _, cx| cx.notify());
         let mut settings = Self {
             setup,
             open,
@@ -187,15 +180,9 @@ impl Settings {
             checking: HashMap::new(),
             lookup: None,
             removing: HashMap::new(),
-            engine_changes: Vec::new(),
-            agents: Err(SharedString::default()),
-            found: HashMap::new(),
-            resolving: None,
-            agent_checks: HashMap::new(),
-            agent_checking: HashMap::new(),
-            applying_agents: None,
-            agent_secrets: HashMap::new(),
-            shown_secrets: HashMap::new(),
+            status_changes: None,
+            agents,
+            _agents_changes: agents_changes,
             providers: None,
             listing_providers: None,
             provider_checks: HashMap::new(),
@@ -210,29 +197,20 @@ impl Settings {
             _app_changes: app_changes,
         };
         settings.reload(cx);
-        settings.follow_programs(cx);
         settings
     }
 
     /// The engine started (`bridge` is on it), or did not: what was asked of the last one goes.
     pub fn set_engine(&mut self, bridge: Option<Entity<Bridge>>, cx: &mut Context<Self>) {
+        self.agents
+            .update(cx, |agents, cx| agents.set_engine(bridge.clone(), cx));
         self.engine = bridge.map(|bridge| (Arc::clone(bridge.read(cx).engine()), bridge));
-        let sessions = self
-            .engine
-            .as_ref()
-            .map(|(_, bridge)| bridge.read(cx).sessions().clone());
-        self.engine_changes.clear();
-        if let Some(status) = self.status(cx).cloned() {
-            self.engine_changes.push(cx.observe(&status, |_, _, cx| cx.notify()));
-        }
-        if let Some(sessions) = sessions {
-            self.engine_changes.push(cx.observe(&sessions, |_, _, cx| cx.notify()));
-        }
+        self.status_changes = self
+            .status(cx)
+            .cloned()
+            .map(|status| cx.observe(&status, |_, _, cx| cx.notify()));
         self.checks.clear();
         self.checking.clear();
-        self.agent_checks.clear();
-        self.agent_checking.clear();
-        self.applying_agents = None;
         self.providers = None;
         self.listing_providers = None;
         self.provider_checks.clear();
@@ -255,12 +233,15 @@ impl Settings {
 
     /// Where, among tabs showing `pages` in order, those of connections no longer in
     /// `sources.toml`, and of agents no longer configured, are: to close them.
-    pub(crate) fn gone<'a>(&self, pages: impl Iterator<Item = Option<&'a SettingsPage>>) -> Vec<usize> {
+    pub(crate) fn gone<'a>(&self, pages: impl Iterator<Item = Option<&'a SettingsPage>>, cx: &App) -> Vec<usize> {
+        let agents = self.agents.read(cx);
         pages
             .enumerate()
             .filter_map(|(index, page)| match page {
                 Some(SettingsPage::Connection(id)) if self.connection(id).is_none() => Some(index),
-                Some(SettingsPage::Agent(id)) if self.agents.is_ok() && self.agent(id).is_none() => Some(index),
+                Some(SettingsPage::Agent(id)) if agents.unreadable().is_none() && agents.get(id).is_none() => {
+                    Some(index)
+                }
                 _ => None,
             })
             .collect()
@@ -268,11 +249,13 @@ impl Settings {
 
     /// The name of `page`: the section's, the connection's host, or the agent's.
     #[must_use]
-    pub fn page_name(&self, page: &SettingsPage) -> SharedString {
+    pub fn page_name(&self, page: &SettingsPage, cx: &App) -> SharedString {
         match page {
             SettingsPage::Section(section) => section.name(),
             SettingsPage::Agent(id) => self
-                .agent(id)
+                .agents
+                .read(cx)
+                .get(id)
                 .map_or_else(|| id.clone(), |agent| agent.name.clone())
                 .into(),
             SettingsPage::Connection(id) => self
@@ -285,8 +268,8 @@ impl Settings {
     /// The tab of `page`, as its row in the side panel shows it: the section's icon, the
     /// connection's mark, an agent's icon.
     #[must_use]
-    pub fn page_tab(&self, page: &SettingsPage) -> Tab {
-        let name = self.page_name(page);
+    pub fn page_tab(&self, page: &SettingsPage, cx: &App) -> Tab {
+        let name = self.page_name(page, cx);
         match page {
             SettingsPage::Section(section) => Tab::new(name).icon(section_icon(*section)),
             SettingsPage::Agent(_) => Tab::new(name).icon(IconName::Bot),
@@ -304,6 +287,11 @@ impl Settings {
                 }
             }
         }
+    }
+
+    /// The coding agents.
+    pub(crate) fn agents(&self) -> &Entity<AgentsStore> {
+        &self.agents
     }
 
     /// The running engine, when it started.
@@ -354,7 +342,7 @@ impl Settings {
     /// are installed.
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.sources = SourcesConfig::load(&self.setup.sources).map_err(|error| error.to_string().into());
-        self.reload_agents();
+        self.agents.update(cx, AgentsStore::reload);
         let asks: Vec<(String, bool)> = self
             .connections()
             .iter()
@@ -457,7 +445,11 @@ impl Settings {
     /// what each speaks).
     pub(crate) fn shown(&mut self, page: &SettingsPage, cx: &mut Context<Self>) {
         self.check_all_once(cx);
-        self.check_agents_once(page, cx);
+        self.agents.update(cx, |agents, cx| match page {
+            SettingsPage::Section(Section::Agents) => agents.check_once(None, cx),
+            SettingsPage::Agent(id) => agents.check_once(Some(id), cx),
+            _ => {}
+        });
         self.providers_once(page, cx);
     }
 
@@ -709,15 +701,22 @@ impl SettingsTab {
 
     /// Its name ([`Settings::page_name`]).
     #[must_use]
-    pub fn name(&self, settings: &Settings) -> SharedString {
-        settings.page_name(&self.page)
+    pub fn name(&self, settings: &Settings, cx: &App) -> SharedString {
+        settings.page_name(&self.page, cx)
     }
 
     /// Its tab ([`Settings::page_tab`]).
     #[must_use]
-    pub fn tab(&self, settings: &Settings) -> Tab {
-        settings.page_tab(&self.page)
+    pub fn tab(&self, settings: &Settings, cx: &App) -> Tab {
+        settings.page_tab(&self.page, cx)
     }
+}
+
+/// What `outcome` gave; else tells why it failed, in a notification.
+fn told<T>(outcome: Result<T, SharedString>, window: &mut Window, cx: &mut App) -> Option<T> {
+    outcome
+        .map_err(|why| push_notification(window, cx, Notification::new(AlertVariant::Destructive, why)))
+        .ok()
 }
 
 /// The settings' sections, `active`'s highlighted; choosing one opens its tab through `open`.

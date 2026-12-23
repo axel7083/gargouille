@@ -16,6 +16,7 @@
 //! on. What the agents are doing (running, waiting for the user, idle) is not stored: it comes
 //! from the engine's agent events, as they say it.
 
+mod agents;
 mod clones;
 mod errors;
 mod facts;
@@ -43,6 +44,7 @@ use gargouille_model::{Care, ItemKey, ItemState, ItemType, Revision, Timestamp};
 use gargouille_ui::Tone;
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity};
 
+pub(crate) use self::agents::{AgentCheck, AgentsStore, Unkept};
 pub use self::clones::{ChoicesRead, RepositoryChoices};
 pub use self::errors::explain;
 pub use self::git::{DiffPair, DiffRead, FileChange};

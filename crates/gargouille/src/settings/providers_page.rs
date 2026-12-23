@@ -379,7 +379,7 @@ impl SettingsPageView {
                 edit_provider(&settings, &id, Focus::Name, window, cx);
             }
         };
-        let users = settings.provider_users(id);
+        let users = settings.provider_users(id, cx);
         let used: SharedString = if users.is_empty() {
             text("settings.provider.not_used")
         } else {

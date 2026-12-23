@@ -53,11 +53,12 @@ use crate::item_menu::ActiveConversation;
 use crate::open_tabs::{OpenTabs, Opened, Section, SettingsPage};
 use crate::review::{ReviewPage, SendToAgent};
 use crate::sessions::{
-    DraftEvent, DraftPanel, ItemAbout, Listed, Margin, OpenHandler, OpenSession, Reads, SessionDetails, SessionPanel,
-    SessionStart, SessionsView, StartEvent, StartSession, StartedSession, conversation_start, item_about, listed_in,
-    start_problem,
+    DraftEvent, DraftPanel, ItemAbout, Listed, Margin, OpenHandler, OpenSession, Reads, SessionDetails, SessionFolders,
+    SessionPanel, SessionStart, SessionsView, StartEvent, StartSession, StartedSession, conversation_start, item_about,
+    listed_in, start_problem,
 };
 use crate::settings::{OpenPage, Settings, SettingsTab, add_connection, sections_list};
+use crate::shared_settings::SharedSettings;
 use crate::state::{Bridge, ItemModel, SessionModel, briefs_off_shown, session_title};
 use crate::status::StatusBarView;
 use crate::ui_state::BriefsOffDismissed;
@@ -357,6 +358,8 @@ pub struct Shell {
     /// The title bar, the window's.
     chrome: Entity<WindowChrome>,
     setup: Arc<Setup>,
+    /// Where new sessions are made.
+    folders: SessionFolders,
     bridge: Entity<Bridge>,
     settings: Entity<Settings>,
     place: Place,
@@ -402,6 +405,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let LastFrame { open, settings: carry } = last;
+        let shared = SharedSettings::install(setup.settings.clone(), cx);
+        let folders = SessionFolders::new(shared, setup.data(), setup.home.clone());
         let sources: Vec<SourceIdentity> = setup.kinds.iter().map(|kind| kind.identity()).collect();
         let no_connections = settings.read(cx).connections().is_empty();
         let inbox = cx.new(|cx| InboxView::new(&bridge, sources.clone(), no_connections, cx));
@@ -410,8 +415,7 @@ impl Shell {
         let status = cx.new(|cx| StatusBarView::new(bridge.clone(), cx));
         let palette = {
             let (shell, engine) = (cx.weak_entity(), Arc::clone(bridge.read(cx).engine()));
-            let (setup, settings) = (Arc::clone(&setup), settings.clone());
-            cx.new(|cx| Palette::new(shell, engine, setup, settings, window, cx))
+            cx.new(|cx| Palette::new(shell, engine, window, cx))
         };
         let listed = bridge.read(cx).sessions().clone();
         let subscriptions = vec![
@@ -468,6 +472,7 @@ impl Shell {
         });
         let mut frame = Self {
             setup,
+            folders,
             chrome,
             bridge,
             settings,
@@ -1146,8 +1151,8 @@ impl Shell {
             })
         };
         let about = self.item_about(&key, cx);
-        let (bridge, setup) = (self.bridge.clone(), Arc::clone(&self.setup));
-        let session = cx.new(|cx| SessionStart::new(&bridge, setup, about, window, cx));
+        let (bridge, folders) = (self.bridge.clone(), self.folders.clone());
+        let session = cx.new(|cx| SessionStart::new(&bridge, folders, about, window, cx));
         let started = {
             let key = key.clone();
             cx.subscribe_in(&session, window, move |shell, _, event: &StartEvent, window, cx| {
@@ -1400,8 +1405,8 @@ impl Shell {
             self.focus_draft(window, cx);
             return;
         }
-        let (bridge, setup) = (self.bridge.clone(), Arc::clone(&self.setup));
-        let panel = cx.new(|cx| DraftPanel::new(&bridge, setup, items, window, cx));
+        let (bridge, folders) = (self.bridge.clone(), self.folders.clone());
+        let panel = cx.new(|cx| DraftPanel::new(&bridge, folders, items, window, cx));
         let events = cx.subscribe_in(
             &panel,
             window,

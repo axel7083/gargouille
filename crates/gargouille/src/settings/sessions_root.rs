@@ -23,6 +23,11 @@ impl Settings {
         default_sessions_root(&self.setup.data())
     }
 
+    /// Where new sessions' folders are made: the root `settings.toml` sets, or the default.
+    fn sessions_root(&self, cx: &App) -> PathBuf {
+        self.app.read(cx).settings().sessions_root(&self.setup.data())
+    }
+
     /// Makes `root` where new sessions' folders are made (`None`: the default), written to
     /// `settings.toml`. It holds for this run even when the file cannot be written; why it was
     /// not is the error.
@@ -47,7 +52,7 @@ impl Settings {
 impl SettingsPageView {
     /// The Agents page's Sessions section: where new sessions' folders are made.
     pub(super) fn sessions_section(&self, settings: &Settings, cx: &App) -> AnyElement {
-        let root = settings.setup.sessions_root(cx).display().to_string();
+        let root = settings.sessions_root(cx).display().to_string();
         let entity = self.settings.clone();
         let row = Item::new("sessions-root")
             .size(ItemSize::Sm)
@@ -115,7 +120,7 @@ impl RootForm {
 fn edit_sessions_root(settings: &Entity<Settings>, window: &mut Window, cx: &mut App) {
     let (now, default) = {
         let settings = settings.read(cx);
-        (settings.setup.sessions_root(cx), settings.default_sessions_root())
+        (settings.sessions_root(cx), settings.default_sessions_root())
     };
     let path = cx.new(|cx| {
         InputState::new(window, cx)

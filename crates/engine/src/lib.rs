@@ -884,14 +884,21 @@ impl Engine {
     /// connection, or its kind is not of this build.
     #[must_use]
     pub fn connection_identity(&self, id: &str) -> Option<SourceIdentity> {
-        let connection = self
-            .shared
-            .sources
-            .connections
-            .iter()
-            .find(|connection| connection.id == id)?;
-        let kind = self.shared.kinds.iter().find(|kind| kind.id() == connection.kind)?;
+        let connection = self.connections().iter().find(|connection| connection.id == id)?;
+        self.identity(&connection.kind)
+    }
+
+    /// How the source of kind `kind` is shown; none when this build has no such kind.
+    #[must_use]
+    pub fn identity(&self, kind: &str) -> Option<SourceIdentity> {
+        let kind = self.shared.kinds.iter().find(|known| known.id() == kind)?;
         Some(kind.identity())
+    }
+
+    /// The connections this engine runs on, in `sources.toml`'s order as it was read.
+    #[must_use]
+    pub fn connections(&self) -> &[ConnectionConfig] {
+        &self.shared.sources.connections
     }
 
     /// The items `text` names, read in `context`: each source finds its own

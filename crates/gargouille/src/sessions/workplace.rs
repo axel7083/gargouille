@@ -26,8 +26,9 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window};
 
+use super::folders::SessionFolders;
 use crate::state::{Bridge, ChoicesRead, RepositoryChoices};
-use crate::{Setup, text};
+use crate::text;
 
 /// Where a new session works.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -798,7 +799,7 @@ impl Decided {
 /// session starts ([`WhereItRuns::hold`]). What it decides is [`Decided`]'s.
 pub struct WhereItRuns {
     engine: Arc<Engine>,
-    setup: Arc<Setup>,
+    folders: SessionFolders,
     decided: Decided,
     /// The field its places are found in, and what is typed there.
     places: Entity<SearchListState>,
@@ -823,7 +824,7 @@ impl WhereItRuns {
     /// (at its pull or merge request's head, when it is one).
     pub fn new(
         bridge: &Entity<Bridge>,
-        setup: Arc<Setup>,
+        folders: SessionFolders,
         about: ItemAbout,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -847,7 +848,7 @@ impl WhereItRuns {
         ];
         let mut this = Self {
             engine,
-            setup,
+            folders,
             decided: Decided::new(about),
             places,
             query: SharedString::default(),
@@ -987,7 +988,7 @@ impl WhereItRuns {
         let retrying = state.choices.clone();
         let source = |connection: &str| state.engine.connection_identity(connection);
         let shown = Shown {
-            home: state.setup.home.as_deref(),
+            home: state.folders.home(),
             source: &source,
             note: state.decided.note.clone(),
         };

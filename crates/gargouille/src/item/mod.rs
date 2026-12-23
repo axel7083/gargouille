@@ -53,12 +53,7 @@ pub(crate) fn mark_of(
         (item.item_type, item.state)
     });
     let (item_type, state) = known.unwrap_or_else(|| (key.item_type(), gargouille_model::ItemState::Unknown));
-    let source = bridge
-        .engine()
-        .identities()
-        .into_iter()
-        .find(|identity| identity.id == key.kind());
-    match source {
+    match bridge.engine().identity(key.kind()) {
         Some(source) => gargouille_ui::ItemMark::new(item_type, state, source).into_any_element(),
         None => gargouille_ui::ItemIcon::new(item_type, state).into_any_element(),
     }

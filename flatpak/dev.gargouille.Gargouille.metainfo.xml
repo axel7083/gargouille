@@ -9,7 +9,8 @@
     <name>The Gargouille authors</name>
   </developer>
   <description>
-    <p>Gargouille is in early development: it opens an empty window.</p>
+    <p>Gargouille gathers what needs you on GitHub, GitLab and Jira, and lets you work on it with coding agents.</p>
+    <p>It is in early development.</p>
   </description>
   <launchable type="desktop-id">dev.gargouille.Gargouille.desktop</launchable>
   <url type="homepage">https://github.com/gargouille-dev/gargouille</url>

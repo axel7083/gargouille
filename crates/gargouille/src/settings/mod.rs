@@ -108,8 +108,8 @@ pub struct Settings {
     /// Removing tokens, by what goes (a connection's tokens, a write token): each runs to its
     /// end, another removal does not cancel it.
     removing: HashMap<String, Task<()>>,
-    /// Following the running engine's status.
-    status_changes: Option<Subscription>,
+    /// Following the running engine: its status, and its sessions (how many run with old settings).
+    engine_changes: Vec<Subscription>,
     /// What `agents.toml` says, with Gargouille's own agents, or why it cannot be read.
     agents: Result<AgentsConfig, SharedString>,
     /// Where each agent's program was found, on the login shell's `PATH`.
@@ -187,7 +187,7 @@ impl Settings {
             checking: HashMap::new(),
             lookup: None,
             removing: HashMap::new(),
-            status_changes: None,
+            engine_changes: Vec::new(),
             agents: Err(SharedString::default()),
             found: HashMap::new(),
             resolving: None,
@@ -217,10 +217,17 @@ impl Settings {
     /// The engine started (`bridge` is on it), or did not: what was asked of the last one goes.
     pub fn set_engine(&mut self, bridge: Option<Entity<Bridge>>, cx: &mut Context<Self>) {
         self.engine = bridge.map(|bridge| (Arc::clone(bridge.read(cx).engine()), bridge));
-        self.status_changes = self
-            .status(cx)
-            .cloned()
-            .map(|status| cx.observe(&status, |_, _, cx| cx.notify()));
+        let sessions = self
+            .engine
+            .as_ref()
+            .map(|(_, bridge)| bridge.read(cx).sessions().clone());
+        self.engine_changes.clear();
+        if let Some(status) = self.status(cx).cloned() {
+            self.engine_changes.push(cx.observe(&status, |_, _, cx| cx.notify()));
+        }
+        if let Some(sessions) = sessions {
+            self.engine_changes.push(cx.observe(&sessions, |_, _, cx| cx.notify()));
+        }
         self.checks.clear();
         self.checking.clear();
         self.agent_checks.clear();

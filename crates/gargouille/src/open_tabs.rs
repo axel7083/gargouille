@@ -49,7 +49,7 @@ impl Section {
         Self::Notifications,
     ];
 
-    /// Its id, in element ids and translation keys.
+    /// Its id, in element ids.
     #[must_use]
     pub fn id(self) -> &'static str {
         match self {
@@ -64,7 +64,13 @@ impl Section {
     /// What it is called.
     #[must_use]
     pub fn name(self) -> SharedString {
-        text(&format!("settings.section.{}", self.id()))
+        text(match self {
+            Self::Connections => "settings.section.connections",
+            Self::Providers => "settings.section.providers",
+            Self::Agents => "settings.section.agents",
+            Self::Appearance => "settings.section.appearance",
+            Self::Notifications => "settings.section.notifications",
+        })
     }
 }
 

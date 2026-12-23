@@ -1,4 +1,4 @@
-# The RPM (docs/packaging.md). `.copr/Makefile` makes the source package: it fills in the version
+# The RPM (docs/packaging.md). `.copr/srpm.sh` makes the source package: it fills in the version
 # and the release from Cargo.toml and git, and bundles every crate, so the build needs no network.
 # The compiler is Fedora's own Rust, which must not be older than rust-version in Cargo.toml.
 

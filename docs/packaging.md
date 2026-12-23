@@ -53,10 +53,11 @@ Linux moves from the Flatpak to an RPM ([#1035](https://github.com/gargouille-de
 served by [COPR](https://copr.fedorainfracloud.org), Fedora's build service. Both are here until the
 Flatpak is removed.
 
-- `.copr/Makefile` makes the source package (COPR's "make srpm", which has the network): the
-  sources of the commit, every crate of `Cargo.lock` (`cargo vendor`), and `rpm/gargouille.spec`
-  with its version and release filled in. A commit with its version's tag is release `1`; any other
-  is a snapshot, `0.<commit's date>.git<hash>`, which the release replaces.
+- `.copr/Makefile` is COPR's "make srpm", which has the network. It runs `.copr/srpm.sh`, which
+  makes the source package: the sources of the commit, every crate of `Cargo.lock`
+  (`cargo vendor`), and `rpm/gargouille.spec` with its version and release filled in. A commit
+  with its version's tag is release `1`; any other is a snapshot, `0.<commit's date>.git<hash>`,
+  which the release replaces.
 - `rpm/gargouille.spec` builds it **without the network**, with `--no-default-features` (no
   updater: `dnf` updates it).
 

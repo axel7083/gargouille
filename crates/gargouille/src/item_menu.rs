@@ -12,7 +12,8 @@ use gargouille_ui::{IconName, Menu, MenuItem};
 use gpui_kit::{App, ClipboardItem, Global, SharedString, WeakEntity, Window};
 
 use crate::shell::{ActiveConversation, Shell};
-use crate::state::{Group, move_to, moves, run};
+use crate::state::{Group, move_to, moves};
+use crate::tell::run;
 use crate::text;
 
 /// The session the user is in (the active tab's), where an item can be linked.

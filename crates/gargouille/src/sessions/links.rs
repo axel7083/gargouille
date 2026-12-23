@@ -16,7 +16,8 @@ use gargouille_ui::{
 use gpui_kit::{App, ElementId, Entity, SharedString, Window};
 
 use crate::item_menu::ItemMenu;
-use crate::state::{LiveItems, SessionModel, run};
+use crate::state::{LiveItems, SessionModel};
+use crate::tell::run;
 use crate::text;
 
 /// What opens an item: in the margin, or in its tab.

@@ -47,7 +47,8 @@ gpui_kit::actions!(
 /// The key context of the inbox's list, where its row shortcuts apply.
 pub const KEY_CONTEXT: &str = "Inbox";
 
-use crate::state::{Bridge, GROUPS, Group, LiveQuery, Row, move_to, moves, run};
+use crate::state::{Bridge, GROUPS, Group, LiveQuery, Row, move_to, moves};
+use crate::tell::run;
 use crate::text;
 
 mod selection;
@@ -215,7 +216,7 @@ impl InboxView {
             totals: [0; GROUPS],
             sources,
             groups: Default::default(),
-            open: [Group::NeedsMe, Group::Dismissed, Group::Later, Group::Done].map(|group| opens(group, false)),
+            open: Group::ALL.map(|group| opens(group, false)),
             shown: [PAGE; GROUPS],
             agent: false,
             selected: None,
@@ -342,7 +343,7 @@ impl InboxView {
 
     /// Opens or folds `group`.
     pub fn set_open(&mut self, group: Group, open: bool, cx: &mut Context<Self>) {
-        let at = group as usize;
+        let at = group.index();
         if self.open[at] != open {
             self.open[at] = open;
             cx.notify();
@@ -351,7 +352,7 @@ impl InboxView {
 
     /// Draws the next page of `group`'s rows.
     pub fn show_more(&mut self, group: Group, cx: &mut Context<Self>) {
-        self.shown[group as usize] += PAGE;
+        self.shown[group.index()] += PAGE;
         cx.notify();
     }
 
@@ -360,29 +361,29 @@ impl InboxView {
     #[must_use]
     pub fn count(&self) -> usize {
         if self.agent {
-            self.totals[Group::NeedsMe as usize]
+            self.totals[Group::NeedsMe.index()]
         } else {
-            self.totals[Group::NeedsMe as usize] + self.totals[Group::Later as usize]
+            self.totals[Group::NeedsMe.index()] + self.totals[Group::Later.index()]
         }
     }
 
     /// How many items need the user, in the whole inbox.
     #[must_use]
     pub fn needs_me(&self) -> usize {
-        self.totals[Group::NeedsMe as usize]
+        self.totals[Group::NeedsMe.index()]
     }
 
     fn regroup(&mut self, cx: &mut Context<Self>) {
         let agent = self.inbox.read(cx).agent_sorted();
         let mut totals = [0; GROUPS];
         for row in self.inbox.read(cx).rows() {
-            totals[Group::sorted(row, agent) as usize] += 1;
+            totals[Group::sorted(row, agent).index()] += 1;
         }
         self.totals = totals;
         let rows = self.live_query().read(cx).rows();
         let mut groups: [Vec<usize>; GROUPS] = Default::default();
         for (at, row) in rows.iter().enumerate() {
-            groups[Group::sorted(row, agent) as usize].push(at);
+            groups[Group::sorted(row, agent).index()].push(at);
         }
         self.group_keys = groups.each_ref().map(|group| {
             group
@@ -395,7 +396,7 @@ impl InboxView {
             // Sorted anew: each group opens as it starts.
             self.agent = agent;
             for group in Group::order(true) {
-                self.open[*group as usize] = opens(*group, agent);
+                self.open[group.index()] = opens(*group, agent);
             }
         }
         self.rechoose(cx);
@@ -488,7 +489,7 @@ impl InboxView {
     fn selected_place(&self, rows: &[Row]) -> Option<(usize, usize)> {
         let selected = self.selected.as_ref()?;
         Group::order(self.agent).iter().enumerate().find_map(|(shown, group)| {
-            self.groups[*group as usize]
+            self.groups[group.index()]
                 .iter()
                 .position(|&at| rows.get(at).is_some_and(|row| &row.key == selected))
                 .map(|place| (shown, place))
@@ -498,7 +499,7 @@ impl InboxView {
     /// The item at `place` in the group at `shown` in the list, as the list holds it now.
     fn key_at(&self, shown: usize, place: usize, cx: &App) -> Option<ItemKey> {
         let group = Group::order(self.agent).get(shown)?;
-        let at = *self.groups[*group as usize].get(place)?;
+        let at = *self.groups[group.index()].get(place)?;
         self.live_query().read(cx).rows().get(at).map(|row| row.key.clone())
     }
 
@@ -606,7 +607,7 @@ impl InboxView {
         keyboard: bool,
         cx: &mut Context<Self>,
     ) -> ListGroup {
-        let at = group as usize;
+        let at = group.index();
         let count = self.groups[at].len();
         let open = self.open[at];
         let hidden = count.saturating_sub(self.shown[at]);
@@ -761,7 +762,7 @@ impl InboxView {
         let drawn: Vec<Vec<Row>> = order
             .iter()
             .map(|&group| {
-                let at = group as usize;
+                let at = group.index();
                 if self.open[at] {
                     self.groups[at]
                         .iter()
@@ -774,7 +775,7 @@ impl InboxView {
             })
             .collect();
         // What the rules put in Dismissed, apart from what briefs did.
-        let by_rules = self.groups[Group::Dismissed as usize]
+        let by_rules = self.groups[Group::Dismissed.index()]
             .iter()
             .filter(|&&at| inbox.rows().get(at).is_some_and(|row| row.care == Care::Dismissed))
             .count();

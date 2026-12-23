@@ -17,7 +17,8 @@ use gargouille_ui::tokens::ControlSize;
 use gargouille_ui::{Button, ButtonVariant, DropdownMenu, IconName, Menu, MenuItem, SelectionBar};
 use gpui_kit::{App, SharedString, Window};
 
-use crate::state::{Group, move_to, moves, run};
+use crate::state::{Group, move_to, moves};
+use crate::tell::run;
 use crate::text;
 
 /// The user asked to start one session with these items, chosen together, in their list's order.

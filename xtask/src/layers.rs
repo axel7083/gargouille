@@ -40,6 +40,7 @@ const LAYERS: &[(&str, &[&str])] = &[
             "item",
             "item_menu",
             "images",
+            "tell",
         ],
     ),
     // The bridge to the engine and the models the pages draw.

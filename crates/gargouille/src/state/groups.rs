@@ -28,6 +28,20 @@ pub enum Group {
 pub(crate) const GROUPS: usize = 4;
 
 impl Group {
+    /// Its place in what is kept by group, an array of [`GROUPS`]: not its place in the list
+    /// ([`Self::order`]).
+    pub(crate) fn index(self) -> usize {
+        match self {
+            Self::NeedsMe => 0,
+            Self::Dismissed => 1,
+            Self::Later => 2,
+            Self::Done => 3,
+        }
+    }
+
+    /// Every group, each at its [`Self::index`].
+    pub(crate) const ALL: [Self; GROUPS] = [Self::NeedsMe, Self::Dismissed, Self::Later, Self::Done];
+
     /// The groups, in the list's order: sorted by the agent (`agent`), or by care.
     #[must_use]
     pub fn order(agent: bool) -> &'static [Self] {
@@ -169,6 +183,13 @@ mod tests {
             group,
             moved,
             ..row(care, false)
+        }
+    }
+
+    #[test]
+    fn each_group_is_at_its_index() {
+        for (at, group) in Group::ALL.into_iter().enumerate() {
+            assert_eq!(group.index(), at, "{group:?}");
         }
     }
 

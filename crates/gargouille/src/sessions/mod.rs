@@ -53,7 +53,8 @@ pub use self::panel::{SessionPanel, SessionView};
 pub(crate) use self::session_start::{SessionStart, StartEvent};
 pub(crate) use self::start::{Reads, conversation_start, start_column, start_problem};
 pub(crate) use self::workplace::{ItemAbout, item_about};
-use crate::state::{Bridge, SessionList, SessionModel, SessionRow, explain, run};
+use crate::state::{Bridge, SessionList, SessionModel, SessionRow, explain};
+use crate::tell::run;
 use crate::text;
 
 /// What can be done to a session, from its tab or its row.

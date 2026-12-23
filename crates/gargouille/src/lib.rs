@@ -27,6 +27,7 @@ pub mod diagnostics;
 pub mod images;
 pub mod inbox;
 pub mod item;
+pub mod item_list;
 pub mod item_menu;
 mod keymap;
 pub mod live;

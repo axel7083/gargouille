@@ -23,8 +23,8 @@ use gpui_kit::{
     Subscription, TestSupportExt as _, Window, div,
 };
 
-use crate::inbox::{Choice, ChosenItem, Selection, StartWith, with_facts};
 use crate::item::ItemPanel;
+use crate::item_list::{Choice, ChosenItem, Selection, StartWith, with_facts};
 use crate::item_menu::ItemMenu;
 use crate::state::{Bridge, ViewItem, ViewModel};
 use crate::text;

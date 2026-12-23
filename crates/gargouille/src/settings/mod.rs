@@ -61,6 +61,17 @@ fn section_icon(section: Section) -> IconName {
     }
 }
 
+/// What `section` is called, in the side panel and on its tab.
+fn section_name(section: Section) -> SharedString {
+    text(match section {
+        Section::Connections => "settings.section.connections",
+        Section::Providers => "settings.section.providers",
+        Section::Agents => "settings.section.agents",
+        Section::Appearance => "settings.section.appearance",
+        Section::Notifications => "settings.section.notifications",
+    })
+}
+
 /// Whether a connection has a token in the vault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Token {
@@ -239,7 +250,7 @@ impl Settings {
     #[must_use]
     pub fn page_name(&self, page: &SettingsPage, cx: &App) -> SharedString {
         match page {
-            SettingsPage::Section(section) => section.name(),
+            SettingsPage::Section(section) => section_name(*section),
             SettingsPage::Agent(id) => self
                 .agents
                 .read(cx)
@@ -709,7 +720,7 @@ pub fn sections_list(active: Option<Section>, open: &OpenPage) -> impl IntoEleme
         .fold(div().flex().flex_col().p(Space::Xs), |list, section| {
             let open = Rc::clone(open);
             list.child(
-                SidebarItem::new(format!("settings-section-{}", section.id()), section.name())
+                SidebarItem::new(format!("settings-section-{}", section.id()), section_name(section))
                     .icon(section_icon(section))
                     .active(Some(section) == active)
                     .on_click(move |_, window, cx| open(SettingsPage::Section(section), window, cx)),

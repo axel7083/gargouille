@@ -21,37 +21,52 @@ const APP: &str = "crates/gargouille/src";
 /// The crate root, `lib.rs`: what no module declares nor the root re-exports from one is its own.
 const ROOT: &str = "lib";
 
+/// Some of the app's modules, at one height.
+struct Layer {
+    name: &'static str,
+    /// Top to bottom: one may import those after it, unless they are `apart`.
+    modules: &'static [&'static str],
+    /// None imports another: what two of them need is in a layer below.
+    apart: bool,
+}
+
 /// The app's modules by layer, top to bottom. A module imports only from those after it, in its
 /// layer or the ones below.
-const LAYERS: &[(&str, &[&str])] = &[
+const LAYERS: &[Layer] = &[
     // What runs: starting, the windows, the background.
-    (
-        "app",
-        &[ROOT, "keymap", "background", "live", "tray", "diagnostics", "update"],
-    ),
+    Layer {
+        name: "app",
+        modules: &[ROOT, "keymap", "background", "live", "tray", "diagnostics", "update"],
+        apart: false,
+    },
     // The window's frame and what is around its pages.
-    ("shell", &["shell", "status"]),
-    // What a tab or a list shows, and what the pages share.
-    (
-        "pages",
-        &[
-            "settings",
-            "views",
-            "sessions",
-            "review",
-            "inbox",
-            "item",
-            "item_menu",
-            "images",
-            "tell",
-        ],
-    ),
+    Layer {
+        name: "shell",
+        modules: &["shell", "status"],
+        apart: false,
+    },
+    // What a tab or a list shows. The shell puts them together: a page knows no other.
+    Layer {
+        name: "pages",
+        modules: &["settings", "views", "sessions", "review", "inbox"],
+        apart: true,
+    },
+    // What the pages are made of.
+    Layer {
+        name: "parts",
+        modules: &["item", "item_list", "item_menu", "images", "tell"],
+        apart: false,
+    },
     // The bridge to the engine and the models the pages draw.
-    ("state", &["state"]),
+    Layer {
+        name: "state",
+        modules: &["state"],
+        apart: false,
+    },
     // The app's files.
-    (
-        "config",
-        &[
+    Layer {
+        name: "config",
+        modules: &[
             "setup",
             "shared_notifications",
             "shared_settings",
@@ -61,9 +76,14 @@ const LAYERS: &[(&str, &[&str])] = &[
             "open_tabs",
             "toml_file",
         ],
-    ),
+        apart: false,
+    },
     // What knows none of the above.
-    ("common", &["common"]),
+    Layer {
+        name: "common",
+        modules: &["common"],
+        apart: false,
+    },
 ];
 
 /// The imports that break the order, until they go
@@ -208,8 +228,13 @@ fn re_exports(lib: &str) -> BTreeMap<String, String> {
 }
 
 /// What breaks the order `layers`, but for `known`: `sources` is each source's module, path and text.
-fn problems(layers: &[&str], known: &[(&str, &str)], sources: &[(String, String, String)]) -> Vec<String> {
-    let place = |module: &str| layers.iter().position(|listed| *listed == module);
+fn problems(layers: &[Layer], known: &[(&str, &str)], sources: &[(String, String, String)]) -> Vec<String> {
+    let listed: Vec<(&str, usize)> = layers
+        .iter()
+        .enumerate()
+        .flat_map(|(at, layer)| layer.modules.iter().map(move |module| (*module, at)))
+        .collect();
+    let place = |module: &str| listed.iter().position(|(listed, _)| *listed == module);
     let re_exported = sources
         .iter()
         .find(|(module, ..)| module == ROOT)
@@ -223,7 +248,7 @@ fn problems(layers: &[&str], known: &[(&str, &str)], sources: &[(String, String,
             ));
         }
     }
-    for listed in layers {
+    for (listed, _) in &listed {
         if !modules.contains(listed) {
             problems.push(format!("LAYERS lists `{listed}`, which is no module: remove it"));
         }
@@ -237,15 +262,25 @@ fn problems(layers: &[&str], known: &[(&str, &str)], sources: &[(String, String,
             } else {
                 re_exported.get(&name).map_or(ROOT, String::as_str)
             };
-            if target == module || place(target).is_none_or(|to| to > from) {
+            let Some(to) = place(target).filter(|to| *to != from) else {
                 continue;
-            }
+            };
+            let why = if to < from {
+                "which is above it".to_owned()
+            } else if listed[to].1 == listed[from].1 && layers[listed[to].1].apart {
+                format!(
+                    "another of the {}, which know none of each other",
+                    layers[listed[to].1].name
+                )
+            } else {
+                continue;
+            };
             if let Some(known) = known.iter().find(|known| **known == (module.as_str(), target)) {
                 met.insert(*known);
                 continue;
             }
             problems.push(format!(
-                "{path}:{line}: `{module}` imports `{name}` from `{target}`, which is above it"
+                "{path}:{line}: `{module}` imports `{name}` from `{target}`, {why}"
             ));
         }
     }
@@ -278,17 +313,17 @@ pub fn check_layers(root: &Path) -> Result<()> {
         let relative = format!("{APP}/{}", inside.to_string_lossy().replace('\\', "/"));
         sources.push((module, relative, text));
     }
-    let layers: Vec<&str> = LAYERS.iter().flat_map(|(_, modules)| *modules).copied().collect();
-    let problems = problems(&layers, NOT_YET_CUT, &sources);
+    let problems = problems(LAYERS, NOT_YET_CUT, &sources);
     if problems.is_empty() {
         return Ok(());
     }
     let mut order = String::new();
-    for (layer, modules) in LAYERS {
-        let _ = write!(order, "\n    {layer}: {}", modules.join(", "));
+    for layer in LAYERS {
+        let _ = write!(order, "\n    {}: {}", layer.name, layer.modules.join(", "));
     }
     bail!(
-        "the app's modules import only from those after them (docs/architecture/app-crate.md):{order}\n{}",
+        "the app's modules import only from those after them, and the pages from none of each other \
+         (docs/architecture/app-crate.md):{order}\n{}",
         problems.join("\n")
     );
 }
@@ -299,6 +334,15 @@ mod tests {
 
     fn names(text: &str) -> Vec<String> {
         imports(text, 1).into_iter().map(|import| import.name).collect()
+    }
+
+    /// `modules` in one layer, in order.
+    fn one_layer(modules: &'static [&'static str]) -> [Layer; 1] {
+        [Layer {
+            name: "app",
+            modules,
+            apart: false,
+        }]
     }
 
     /// `(module, text)` sources, each in a file of its module's name.
@@ -384,7 +428,7 @@ mod tests {
 
     #[test]
     fn a_module_imports_only_from_those_after_it() {
-        let layers = [ROOT, "page", "state"];
+        let layers = one_layer(&[ROOT, "page", "state"]);
         let good = sources(&[
             (ROOT, "use crate::page::Page;"),
             ("page", "use crate::state::Row;"),
@@ -401,8 +445,29 @@ mod tests {
     }
 
     #[test]
+    fn the_modules_of_a_layer_apart_import_none_of_each_other() {
+        let layer = |name, modules, apart| Layer { name, modules, apart };
+        let layers = [
+            layer("app", &[ROOT][..], false),
+            layer("pages", &["one", "other"][..], true),
+            layer("parts", &["part", "piece"][..], false),
+        ];
+        let crossed = sources(&[
+            (ROOT, "use crate::one::One;"),
+            ("one", "use crate::{other::Other, part::Part};"),
+            ("other", "use crate::piece::Piece;"),
+            ("part", "use crate::piece::Piece;"),
+            ("piece", ""),
+        ]);
+        assert_eq!(
+            problems(&layers, &[], &crossed),
+            ["one.rs:1: `one` imports `other` from `other`, another of the pages, which know none of each other"]
+        );
+    }
+
+    #[test]
     fn what_the_root_re_exports_is_its_modules() {
-        let layers = [ROOT, "page", "common"];
+        let layers = one_layer(&[ROOT, "page", "common"]);
         let re_exported = sources(&[
             (ROOT, "pub(crate) use common::{text, other};\npub struct Workspace;"),
             ("page", "use crate::{other, text};"),
@@ -432,7 +497,7 @@ mod tests {
     #[test]
     fn a_link_cut_leaves_the_list_and_a_module_enters_it() {
         let cut = sources(&[(ROOT, ""), ("page", ""), ("new", "")]);
-        let said = problems(&[ROOT, "page", "gone"], &[("page", ROOT)], &cut);
+        let said = problems(&one_layer(&[ROOT, "page", "gone"]), &[("page", ROOT)], &cut);
         assert_eq!(said.len(), 3, "{said:?}");
         assert!(said[0].contains("`new` is in no layer"), "{said:?}");
         assert!(said[1].contains("LAYERS lists `gone`"), "{said:?}");

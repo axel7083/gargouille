@@ -18,19 +18,25 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::item_menu::ItemMenu;
 use gargouille_engine::{Engine, Search};
 use gargouille_model::{Care, ItemKey, SourceIdentity};
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
     Button, ButtonVariant, Empty, GroupedList, IconName, InfoTip, Input, InputEvent, InputState, ItemRow, Label,
-    ListBox, ListGroup, RelativeTime,
+    ListBox, ListGroup,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Role, SharedString, Subscription,
     TestSupportExt as _, Window, div,
 };
+
+use crate::item::OpenItem;
+use crate::item_list::{Choice, ChosenItem, Selection, StartWith, with_facts};
+use crate::item_menu::ItemMenu;
+use crate::state::{Bridge, GROUPS, Group, LiveQuery, Row, move_to, moves};
+use crate::tell::run;
+use crate::text;
 
 gpui_kit::actions!(
     inbox,
@@ -46,15 +52,6 @@ gpui_kit::actions!(
 
 /// The key context of the inbox's list, where its row shortcuts apply.
 pub const KEY_CONTEXT: &str = "Inbox";
-
-use crate::state::{Bridge, GROUPS, Group, LiveQuery, Row, move_to, moves};
-use crate::tell::run;
-use crate::text;
-
-mod selection;
-
-pub use selection::StartWith;
-pub(crate) use selection::{Choice, ChosenItem, Selection};
 
 /// Whether `row`, in `group`, is drawn quieter: what is marked done, and what was dismissed.
 /// What is not for the user ([`Care::Dismissed`]) is in Done too, by care, but keeps its colour,
@@ -84,10 +81,6 @@ fn by_rules_text(count: usize) -> String {
 /// How many rows of a group are drawn at first, and how many more each "Show more" draws: the
 /// list draws every row it holds, so a long group is drawn a page at a time.
 pub const PAGE: usize = 100;
-
-/// An item chosen in the list, to open in its tab.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OpenItem(pub ItemKey);
 
 /// The user asked to add a connection, from an inbox that has none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -575,25 +568,6 @@ impl InboxView {
             .build(window, cx)
         })
     }
-}
-
-/// `item`, the row `id` of `row`, told what is known of it: its state in words, where it is, who
-/// wrote it, why it is here and what the model made of it, when it changed. Never its checks nor
-/// its comment count: they would cost a read per item (#797). The inbox's rows and a view's say the same.
-pub(crate) fn with_facts(item: ItemRow, row: &Row, id: &str) -> ItemRow {
-    let (short, full) = row.time.clone();
-    item.state_label(text(&format!("state.{}", row.state.as_str())))
-        .reference(row.reference.clone())
-        .when_some(row.author.clone(), |item, author| {
-            item.author(author, row.author_picture.clone())
-        })
-        .when_some(row.reason.clone(), |item, (reason, tone)| item.reason(reason, tone))
-        .when_some(row.brief.clone(), ItemRow::brief)
-        .time(RelativeTime::new(
-            ElementId::Name(format!("{id}-time").into()),
-            short,
-            full,
-        ))
 }
 
 impl InboxView {

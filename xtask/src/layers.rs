@@ -84,25 +84,57 @@ const NOT_YET_CUT: &[(&str, &str)] = &[
     ("ui_state", "state"),
 ];
 
-/// A name taken from another module: `crate::name…`, or one of `crate::{name, …}`.
+/// A name taken from the crate's root: `crate::name…`, one of `crate::{name, …}`, or either through
+/// as many `super` as it takes to climb there.
 #[derive(Debug, PartialEq, Eq)]
 struct Import {
     line: usize,
     name: String,
 }
 
+/// How many modules hold what the file at `path` (in the crate's sources) declares: none for the
+/// root, one for `state.rs` and `state/mod.rs`, two for `state/groups.rs`.
+fn depth(path: &str) -> usize {
+    let inside = path.strip_prefix(APP).unwrap_or(path).trim_start_matches('/');
+    match inside.strip_suffix("mod.rs") {
+        Some(folder) => folder.matches('/').count(),
+        None if inside == format!("{ROOT}.rs") => 0,
+        None => inside.matches('/').count() + 1,
+    }
+}
+
+/// How many modules written inside the file (`mod tests {`) hold what is at `at` in `code`: one
+/// ends at the first closing brace as indented as it, as rustfmt writes it.
+fn written_inside(code: &str, at: usize) -> usize {
+    let opening = Regex::new(r"(?m)^([ \t]*)(?:pub(?:\([^)]*\))? )?mod \w+ \{$").expect("the pattern is valid");
+    opening
+        .captures_iter(&code[..at])
+        .filter(|found| {
+            let closing = format!("\n{}}}\n", &found[1]);
+            !code[found.get(0).expect("the whole match").end()..at].contains(&closing)
+        })
+        .count()
+}
+
 /// The first name of every path of `text` that starts at the crate's root, tests' included: they
-/// move with their module.
-fn imports(text: &str) -> Vec<Import> {
+/// move with their module. `depth` modules hold the file's own code ([`depth`]).
+fn imports(text: &str, depth: usize) -> Vec<Import> {
     let mut in_block_comment = false;
     let code: String = text
         .lines()
         .map(|line| code_of(line, &mut in_block_comment) + "\n")
         .collect();
-    let path = Regex::new(r"\bcrate::\s*(\{|\w+)").expect("the pattern is valid");
+    let path = Regex::new(r"\b(crate|super(?:::super)*)::\s*(\{|\w+)").expect("the pattern is valid");
     let mut imports = Vec::new();
     for found in path.captures_iter(&code) {
-        let first = found.get(1).expect("the group is not optional");
+        let start = found.get(1).expect("the group is not optional");
+        // `super`, short of the root: a name of the module's own.
+        if start.as_str() != "crate"
+            && start.as_str().split("::").count() < depth + written_inside(&code, start.start())
+        {
+            continue;
+        }
+        let first = found.get(2).expect("the group is not optional");
         let mut import = |at: usize, name: &str| {
             imports.push(Import {
                 line: code[..at].matches('\n').count() + 1,
@@ -187,7 +219,7 @@ fn problems(layers: &[&str], known: &[(&str, &str)], sources: &[(String, String,
     let mut met = BTreeSet::new();
     for (module, path, text) in sources {
         let Some(from) = place(module) else { continue };
-        for Import { line, name } in imports(text) {
+        for Import { line, name } in imports(text, depth(path)) {
             let target = if modules.contains(name.as_str()) {
                 name.as_str()
             } else {
@@ -254,7 +286,7 @@ mod tests {
     use super::*;
 
     fn names(text: &str) -> Vec<String> {
-        imports(text).into_iter().map(|import| import.name).collect()
+        imports(text, 1).into_iter().map(|import| import.name).collect()
     }
 
     /// `(module, text)` sources, each in a file of its module's name.
@@ -277,6 +309,37 @@ mod tests {
     }
 
     #[test]
+    fn climbing_to_the_root_is_starting_there() {
+        assert_eq!(names("use super::shell::Shell;"), ["shell"]);
+        assert_eq!(names("use super::{shell::Shell, text};"), ["shell", "text"]);
+        // The file's tests, one module down: `super` is the module itself, until they end.
+        let tests = "mod tests {\n    use super::own;\n    use super::super::shell;\n}\n";
+        assert_eq!(names(tests), ["shell"]);
+        assert_eq!(names(&format!("{tests}use super::page;\n")), ["shell", "page"]);
+        let deep = |text| {
+            imports(text, 2)
+                .into_iter()
+                .map(|import| import.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(deep("use super::own;\nuse super::super::shell;"), ["shell"]);
+    }
+
+    #[test]
+    fn a_file_is_as_deep_as_the_modules_that_hold_it() {
+        for (path, modules) in [
+            ("lib.rs", 0),
+            ("state.rs", 1),
+            ("state/mod.rs", 1),
+            ("state/groups.rs", 2),
+            ("item/sections/mod.rs", 2),
+        ] {
+            assert_eq!(depth(path), modules, "{path}");
+            assert_eq!(depth(&format!("{APP}/{path}")), modules, "{path}");
+        }
+    }
+
+    #[test]
     fn comments_strings_and_visibilities_are_no_imports() {
         for code in [
             "// crate::shell",
@@ -292,7 +355,7 @@ mod tests {
 
     #[test]
     fn an_import_says_its_line_in_a_list_too() {
-        let lines: Vec<_> = imports("\nuse crate::{\n    a,\n    b,\n};\n")
+        let lines: Vec<_> = imports("\nuse crate::{\n    a,\n    b,\n};\n", 1)
             .into_iter()
             .map(|import| import.line)
             .collect();

@@ -37,6 +37,7 @@ pub mod review;
 pub mod sessions;
 pub mod settings;
 mod setup;
+pub mod shared_notifications;
 pub mod shared_settings;
 pub mod shell;
 pub mod state;
@@ -214,7 +215,7 @@ pub fn start(
     if let Some(instance) = instance {
         background.update(cx, |background, cx| background.listen(instance, cx));
     }
-    if at_login && background.read(cx).notifications().start_in_background {
+    if at_login && background.read(cx).notices().read(cx).settings().start_in_background {
         // No Dock icon while no window is open.
         #[cfg(target_os = "macos")]
         cx.set_activation_policy(gpui_kit::ActivationPolicy::Accessory);

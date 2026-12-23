@@ -65,14 +65,8 @@ pub(crate) async fn off_the_ui<T: Send + 'static>(
     call: impl FnOnce(&dyn Vault) -> BoxFuture<'static, Result<T, String>> + Send + 'static,
 ) -> Result<T, String> {
     let vault = Arc::clone(vault);
-    let (answer, answered) = futures::channel::oneshot::channel();
-    std::thread::Builder::new()
-        .name("keychain".to_owned())
-        .spawn(move || {
-            let _ = answer.send(futures::executor::block_on(call(vault.as_ref())));
-        })
-        .map_err(|error| error.to_string())?;
-    answered.await.map_err(|_| "the keychain call stopped".to_owned())?
+    let asked = async move { call(vault.as_ref()).await };
+    crate::common::threads::on_its_thread("keychain", asked).await?
 }
 
 /// Every source kind of this build.

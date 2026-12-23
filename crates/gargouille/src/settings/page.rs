@@ -22,6 +22,7 @@ use super::{
     write_token,
 };
 use crate::open_tabs::{Section, SettingsPage};
+use crate::shared_notifications::SharedNotifications;
 use crate::text;
 
 /// The page of a settings tab, drawn from the shared [`Settings`].
@@ -30,8 +31,8 @@ pub struct SettingsPageView {
     page: SettingsPage,
     pub(super) open: OpenPage,
     _settings: Subscription,
-    /// The Notifications page follows what runs: its settings, what the desktop allows.
-    _background: Option<Subscription>,
+    /// The Notifications page follows its settings, a pause, what the desktop allows.
+    _notices: Option<Subscription>,
     /// The AI providers' page: the select of the briefs' model.
     pub(super) model_select: Option<super::providers_page::ModelSelect>,
     /// The Appearance page: its selects.
@@ -59,10 +60,10 @@ impl SettingsPageView {
         cx: &mut Context<Self>,
     ) -> Self {
         let observe = cx.observe(&settings, |_, _, cx| cx.notify());
-        let background = (page == SettingsPage::Section(Section::Notifications))
-            .then(|| crate::background::Background::global(cx))
+        let notices = (page == SettingsPage::Section(Section::Notifications))
+            .then(|| SharedNotifications::global(cx))
             .flatten()
-            .map(|background| cx.observe(&background, |_, _, cx| cx.notify()));
+            .map(|notices| cx.observe(&notices, |_, _, cx| cx.notify()));
         let model_select = (page == SettingsPage::Section(Section::Providers))
             .then(|| super::providers_page::ModelSelect::new(&settings, window, cx));
         let appearance = (page == SettingsPage::Section(Section::Appearance))
@@ -80,7 +81,7 @@ impl SettingsPageView {
             page,
             open,
             _settings: observe,
-            _background: background,
+            _notices: notices,
             model_select,
             appearance,
             start,

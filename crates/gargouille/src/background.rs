@@ -9,14 +9,12 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gargouille_engine::{Engine, Origin};
 use gargouille_model::agent::SessionKey;
 use gargouille_model::{Care, ItemKey};
-use gargouille_platform::desktop::Asked;
 use gargouille_platform::instance::Instance;
-use gargouille_platform::login::Grant;
 use gargouille_platform::tray::Tray;
 use gargouille_ui::tokens::{Space, Typography, TypographyExt as _};
 use gargouille_ui::{Checkbox, Dialog, Label, open_dialog};
@@ -26,7 +24,9 @@ use gpui_kit::{
     SystemNotificationResponse, Task, WeakEntity, Window, WindowId, div,
 };
 
-use crate::notifications::{NotificationSettings, NotificationsFile, OnClose};
+use crate::common::threads::on_its_thread;
+use crate::notifications::{NotificationSettings, OnClose};
+use crate::shared_notifications::SharedNotifications;
 use crate::shell::{Place, Shell};
 use crate::state::{Ask, Bridge, Interrupt};
 use crate::tray::{self, TrayAction};
@@ -44,8 +44,8 @@ pub type Opened = Result<(AnyWindowHandle, Entity<Workspace>), SharedString>;
 /// What runs while Gargouille does: one per app.
 pub struct Background {
     setup: Arc<Setup>,
-    /// `notifications.toml`.
-    notifications: NotificationsFile,
+    /// `notifications.toml`, a pause, what the desktop allows.
+    notices: Entity<SharedNotifications>,
     /// The engine, or why it could not start.
     engine: Result<Running, SharedString>,
     /// The main window, while it is open.
@@ -54,18 +54,8 @@ pub struct Background {
     opening: Option<futures::future::Shared<Task<Opened>>>,
     /// What a click on each system notification told opens, oldest first.
     told: Vec<(SharedString, Told)>,
-    /// Whether the desktop shows Gargouille's tray icon now.
-    tray_shown: bool,
-    /// The tray icon, while `notifications.toml` wants one and the platform gave it.
-    tray: Option<TrayHost>,
-    /// Until when what can wait is not told.
-    paused_until: Option<Instant>,
-    /// The pause's end, which the menu says.
-    pause_over: Option<Task<()>>,
-    /// What the desktop allows: running with no window, starting at login. `None` until asked.
-    grant: Option<Result<Grant, SharedString>>,
-    /// Waiting for the desktop's answer to the last ask.
-    asking_desktop: Option<Task<()>>,
+    /// The tray icon.
+    tray: TrayIcon,
     /// Work started for the user: opening what a notification told, asking before quitting.
     work: Vec<Task<()>>,
     /// Looking for another Gargouille's request to open the window.
@@ -81,6 +71,7 @@ pub struct Background {
     /// Quitting: what runs lets go, nothing opens again.
     quitting: bool,
     _quit: Subscription,
+    _follows_notices: Subscription,
     _window_closed: Subscription,
 }
 
@@ -105,6 +96,17 @@ struct Running {
 /// How long a restart waits at most for the old engine to be dropped before it starts the next
 /// one over it.
 const RESTART_GIVES_UP: Duration = Duration::from_secs(5);
+
+/// Gargouille's tray icon: whether there is to be one, and the one there is.
+#[derive(Default)]
+struct TrayIcon {
+    /// `notifications.toml` wanted one when it was last made or taken away.
+    wanted: bool,
+    /// The desktop shows it now.
+    shown: bool,
+    /// The icon, while one is wanted and the platform gave it.
+    host: Option<TrayHost>,
+}
 
 /// The tray icon and what its menu's entries do.
 struct TrayHost {
@@ -138,7 +140,9 @@ impl Background {
             return running;
         }
         let background = cx.new(|cx| {
-            let notifications = NotificationsFile::load(setup.notifications.clone());
+            let notices = SharedNotifications::install(setup.notifications.clone(), Arc::clone(&setup.desktop), cx);
+            // The tray icon comes and goes with its setting, and its menu says a pause.
+            let follows_notices = cx.observe(&notices, |this: &mut Self, _, cx| this.notices_changed(cx));
             let window_closed = cx.on_window_closed({
                 let this: WeakEntity<Self> = cx.weak_entity();
                 move |cx, id| {
@@ -147,17 +151,12 @@ impl Background {
             });
             let mut background = Self {
                 setup,
-                notifications,
+                notices,
                 engine: Err(SharedString::default()),
                 window: None,
                 opening: None,
                 told: Vec::new(),
-                tray_shown: false,
-                tray: None,
-                paused_until: None,
-                pause_over: None,
-                grant: None,
-                asking_desktop: None,
+                tray: TrayIcon::default(),
                 work: Vec::new(),
                 instance: None,
                 last_engine: std::sync::Weak::new(),
@@ -171,13 +170,11 @@ impl Background {
                     this.let_go(cx);
                     async {}
                 }),
+                _follows_notices: follows_notices,
                 _window_closed: window_closed,
             };
             background.start_engine(cx);
             background.update_tray(cx);
-            if background.notifications().runs_in_background() {
-                background.ask_desktop(cx);
-            }
             background
         });
         cx.set_global(Installed(background.clone()));
@@ -306,94 +303,34 @@ impl Background {
         self.window.as_ref().map(|(handle, _)| *handle)
     }
 
-    /// What `notifications.toml` says.
+    /// How Gargouille runs with no window and what it tells: `notifications.toml`, a pause, what
+    /// the desktop allows.
     #[must_use]
-    pub fn notifications(&self) -> NotificationSettings {
-        *self.notifications.settings()
+    pub fn notices(&self) -> &Entity<SharedNotifications> {
+        &self.notices
     }
 
-    /// `notifications.toml` as read: where it is, and why its changes are not written, when they
-    /// are not (they hold until Gargouille quits).
-    #[must_use]
-    pub fn notifications_file(&self) -> &crate::notifications::NotificationsFile {
-        &self.notifications
-    }
-
-    /// Changes what `notifications.toml` says; they hold for this run even when the file cannot
-    /// be written, which is logged.
-    pub fn set_notifications(&mut self, settings: NotificationSettings, cx: &mut Context<Self>) {
-        let before = self.notifications();
-        if let Err(error) = self.notifications.save(settings) {
-            tracing::warn!("cannot write {}: {error}", self.notifications.path().display());
+    /// The notices changed: the tray icon comes or goes when that is what changed, and its menu
+    /// says a pause.
+    fn notices_changed(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.notices.read(cx).settings().tray;
+        if !self.quitting && wanted != self.tray.wanted {
+            self.update_tray(cx);
+        } else {
+            self.refresh_tray(cx);
         }
-        self.update_tray(cx);
-        // Asked when starting at login changes (on or off: the login item goes too), or when it
-        // starts running in the background; not when it stops: nothing is left to allow.
-        if before.open_at_login != settings.open_at_login
-            || (!before.runs_in_background() && settings.runs_in_background())
-        {
-            self.ask_desktop(cx);
-        }
-        if !settings.runs_in_background() {
-            self.grant = None;
-        }
-        cx.notify();
-    }
-
-    /// What the desktop allows: running with no window, starting at login; `None` until it
-    /// answered, an error when it could not be asked.
-    #[must_use]
-    pub fn grant(&self) -> Option<&Result<Grant, SharedString>> {
-        self.grant.as_ref()
-    }
-
-    /// Asks the desktop to let Gargouille run with no window, and to start it at login as
-    /// `notifications.toml` says (the Background portal on Linux).
-    fn ask_desktop(&mut self, cx: &mut Context<Self>) {
-        let at_login = self.notifications().open_at_login;
-        let asked = off_the_ui(
-            self.setup
-                .desktop
-                .run_in_background(at_login, text("background.reason").to_string()),
-        );
-        let answered = cx.spawn(async move |this, cx| {
-            let grant = match asked.await {
-                Some(Ok(grant)) => Ok(grant),
-                Some(Err(error)) => Err(SharedString::from(error)),
-                None => Err(text("background.unasked")),
-            };
-            match &grant {
-                Ok(grant) if !grant.background => {
-                    tracing::warn!("the desktop does not let Gargouille run with no window");
-                }
-                Ok(grant) if grant.at_login != at_login => {
-                    tracing::warn!("the desktop did not change starting at login");
-                }
-                Ok(_) => {}
-                Err(error) => tracing::warn!("cannot ask the desktop to run in the background: {error}"),
-            }
-            let _ = this.update(cx, |this, cx| {
-                // Kept to show while Gargouille runs in the background; an error always (removing
-                // the login item failed).
-                let shown = grant.is_err() || this.notifications().runs_in_background();
-                this.grant = shown.then_some(grant);
-                this.asking_desktop = None;
-                cx.notify();
-            });
-        });
-        // One ask at a time: the one before is dropped, so its answer, older, never lands.
-        self.asking_desktop = Some(answered);
     }
 
     /// Shows the tray icon when `notifications.toml` wants one, or takes it away; then what the
     /// desktop shows of it.
     fn update_tray(&mut self, cx: &mut Context<Self>) {
-        if !self.notifications().tray {
-            self.tray = None;
-            self.tray_shown = false;
+        self.tray.wanted = self.notices.read(cx).settings().tray;
+        if !self.tray.wanted {
+            self.tray.host = None;
+            self.tray.shown = false;
             return;
         }
-        if self.tray.is_none() {
+        if self.tray.host.is_none() {
             let (sender, mut chosen) = futures::channel::mpsc::unbounded();
             let desktop = Arc::clone(&self.setup.desktop);
             let tray = desktop.tray(
@@ -411,17 +348,17 @@ impl Background {
                             }
                         }
                     });
-                    self.tray = Some(TrayHost {
+                    self.tray.host = Some(TrayHost {
                         tray,
                         actions: HashMap::new(),
                         _chosen: follow,
                     });
                     // Whether the desktop shows it: asked off this thread (a bus call on Linux).
-                    let shown = off_the_ui(desktop.tray_shown());
+                    let shown = on_its_thread("desktop", desktop.tray_shown());
                     let asked = cx.spawn(async move |this, cx| {
                         let shown = shown.await.unwrap_or(false);
                         let _ = this.update(cx, |this, cx| {
-                            this.tray_shown = shown && this.tray.is_some();
+                            this.tray.shown = shown && this.tray.host.is_some();
                             cx.notify();
                         });
                     });
@@ -438,8 +375,8 @@ impl Background {
 
     /// The tray's menu says what runs now.
     fn refresh_tray(&mut self, cx: &mut Context<Self>) {
-        let paused = self.paused(Instant::now());
-        let Some(host) = &mut self.tray else { return };
+        let paused = self.notices.read(cx).is_paused();
+        let Some(host) = &mut self.tray.host else { return };
         let (menu, actions) = match &self.engine {
             Ok(running) => tray::menu(running.bridge.read(cx), &running.engine, paused, cx),
             // No engine: what happened, Open and Quit; nothing of the last one's.
@@ -451,42 +388,11 @@ impl Background {
         }
     }
 
-    /// Tells nothing that can wait for `how_long` (what the agents ask still shows); `None`
-    /// tells again. A pause replaces the one before, its end with it.
-    pub fn pause(&mut self, how_long: Option<Duration>, cx: &mut Context<Self>) {
-        self.paused_until = how_long.map(|how_long| Instant::now() + how_long);
-        self.pause_over = how_long.map(|how_long| {
-            // The menu says when it is over.
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(how_long).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.paused_until = None;
-                    this.pause_over = None;
-                    this.refresh_tray(cx);
-                    cx.notify();
-                });
-            })
-        });
-        self.refresh_tray(cx);
-        cx.notify();
-    }
-
-    /// Whether what can wait is not told now.
-    #[must_use]
-    pub fn is_paused(&self) -> bool {
-        self.paused(Instant::now())
-    }
-
-    /// Whether what can wait is not told at `now`.
-    fn paused(&self, now: Instant) -> bool {
-        self.paused_until.is_some_and(|until| now < until)
-    }
-
     /// The user chose `id` in the tray's menu, or clicked the icon (`None`).
     fn chosen(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
         let action = match id {
             None => Some(TrayAction::Open),
-            Some(id) => self.tray.as_ref().and_then(|host| host.actions.get(id).cloned()),
+            Some(id) => self.tray.host.as_ref().and_then(|host| host.actions.get(id).cloned()),
         };
         let Some(action) = action else { return };
         let engine = self.engine().cloned();
@@ -504,8 +410,10 @@ impl Background {
                 }
             }
             TrayAction::Quit => Self::quit(cx),
-            TrayAction::Pause(minutes) => self.pause(Some(Duration::from_secs(minutes * 60)), cx),
-            TrayAction::Resume => self.pause(None, cx),
+            TrayAction::Pause(minutes) => self.notices.update(cx, |notices, cx| {
+                notices.pause(Some(Duration::from_secs(minutes * 60)), cx);
+            }),
+            TrayAction::Resume => self.notices.update(cx, |notices, cx| notices.pause(None, cx)),
             TrayAction::OpenItem(key) => {
                 let this = cx.entity();
                 cx.defer(move |cx| {
@@ -580,7 +488,7 @@ impl Background {
     /// Whether the desktop shows Gargouille's tray icon now.
     #[must_use]
     pub fn tray_shown(&self) -> bool {
-        self.tray_shown
+        self.tray.shown
     }
 
     /// Follows another Gargouille's requests to open the window, while `instance` is held.
@@ -691,7 +599,7 @@ impl Background {
     /// running, quits it, or asks which, as `notifications.toml` says.
     pub fn should_close(window: &mut Window, cx: &mut App) -> bool {
         let Some(this) = Self::global(cx) else { return true };
-        match this.read(cx).notifications().on_close {
+        match this.read(cx).notices.read(cx).settings().on_close {
             OnClose::KeepRunning => true,
             OnClose::Ask => {
                 ask_on_close(this, window, cx);
@@ -773,8 +681,8 @@ impl Background {
         crate::images::install(None, cx);
         self.instance = None;
         self.opening = None;
-        self.tray = None;
-        self.asking_desktop = None;
+        self.tray.host = None;
+        self.notices.update(cx, |notices, _| notices.stop_asking());
         self.work.clear();
         cx.notify();
     }
@@ -792,7 +700,7 @@ impl Background {
             return;
         }
         // Paused, what can wait does; what an agent asks does not.
-        if matches!(interrupt, Interrupt::Item { .. }) && self.paused(Instant::now()) {
+        if matches!(interrupt, Interrupt::Item { .. }) && self.notices.read(cx).is_paused() {
             return;
         }
         let (tag, title, body, told): (SharedString, SharedString, String, Told) = match interrupt {
@@ -880,19 +788,6 @@ impl Background {
     }
 }
 
-/// Resolves with what `asked` answers, awaited on a thread of its own (a bus call may block a
-/// while); `None` when that thread could not start.
-async fn off_the_ui<T: Send + 'static>(asked: Asked<T>) -> Option<T> {
-    let (answer, answered) = futures::channel::oneshot::channel();
-    std::thread::Builder::new()
-        .name("desktop".to_owned())
-        .spawn(move || {
-            let _ = answer.send(futures::executor::block_on(asked));
-        })
-        .ok()?;
-    answered.await.ok()
-}
-
 /// `text` safe in a notification body, which some daemons read as markup.
 fn escape_markup(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
@@ -953,12 +848,14 @@ fn ask_on_close(this: Entity<Background>, window: &mut Window, cx: &mut App) {
 
 /// Writes what closing does from now on.
 fn remember_on_close(this: &WeakEntity<Background>, on_close: OnClose, cx: &mut App) {
-    let _ = this.update(cx, |this, cx| {
+    let Some(this) = this.upgrade() else { return };
+    let notices = this.read(cx).notices.clone();
+    notices.update(cx, |notices, cx| {
         let settings = NotificationSettings {
             on_close,
-            ..this.notifications()
+            ..notices.settings()
         };
-        this.set_notifications(settings, cx);
+        notices.save(settings, cx);
     });
 }
 

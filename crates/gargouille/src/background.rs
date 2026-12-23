@@ -682,7 +682,7 @@ impl Background {
         self.instance = None;
         self.opening = None;
         self.tray.host = None;
-        self.notices.update(cx, |notices, _| notices.stop_asking());
+        self.notices.update(cx, |notices, _| notices.stop());
         self.work.clear();
         cx.notify();
     }

@@ -43,9 +43,15 @@ struct Installed(Entity<SharedNotifications>);
 impl Global for Installed {}
 
 impl SharedNotifications {
-    /// Reads `notifications.toml` at `path` and shares it, in place of the one installed before;
-    /// asks `desktop` to run with no window when it says to.
+    /// Reads `notifications.toml` at `path` and shares it, asking `desktop` to run with no window
+    /// when it says to; the one already installed, on its own desktop, when it reads the same
+    /// file.
     pub fn install(path: PathBuf, desktop: Arc<dyn Desktop>, cx: &mut App) -> Entity<Self> {
+        if let Some(installed) = Self::global(cx)
+            && installed.read(cx).file.path() == path
+        {
+            return installed;
+        }
         let shared = cx.new(|cx| {
             let mut shared = Self {
                 file: NotificationsFile::load(path),
@@ -148,9 +154,10 @@ impl SharedNotifications {
         self.asking_desktop = Some(answered);
     }
 
-    /// Gargouille quits: what the desktop has not answered yet is not waited for.
-    pub(crate) fn stop_asking(&mut self) {
+    /// Gargouille quits: neither the desktop's answer nor the pause's end is waited for.
+    pub(crate) fn stop(&mut self) {
         self.asking_desktop = None;
+        self.pause_over = None;
     }
 
     /// Tells nothing that can wait for `how_long` (what the agents ask still shows); `None`

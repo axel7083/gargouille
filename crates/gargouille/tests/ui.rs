@@ -6681,6 +6681,34 @@ fn a_pause_ends_when_its_time_is_up(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn sharing_the_notifications_twice_keeps_the_first(cx: &mut TestAppContext) {
+    // The desktop answers from its own thread, in real time.
+    cx.executor().allow_parking();
+    let dir = TempDir::new();
+    let desktop = Arc::new(FakeDesktop::default());
+    let asked = Arc::clone(&desktop.asked);
+    std::fs::write(
+        dir.0.join("notifications.toml"),
+        "version = 1\ntray = true\nopen_at_login = true\n",
+    )
+    .unwrap();
+    let install = |file: &str, cx: &mut TestAppContext| {
+        let (path, desktop) = (dir.0.join(file), Arc::clone(&desktop));
+        cx.update(|cx| gargouille::shared_notifications::SharedNotifications::install(path, desktop, cx))
+    };
+    let first = install("notifications.toml", cx);
+    let asks = asked.lock().unwrap().len();
+    assert_eq!(asks, 1, "asked once");
+    assert_eq!(
+        install("notifications.toml", cx),
+        first,
+        "the same file, the same entity"
+    );
+    assert_eq!(asked.lock().unwrap().len(), asks, "the desktop is not asked again");
+    assert_ne!(install("other.toml", cx), first, "another file");
+}
+
+#[gpui_kit::test]
 fn notifications_are_paused_from_the_page(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let window = open(cx, setup(&dir, &fake, SOURCES));

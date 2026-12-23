@@ -238,13 +238,13 @@ impl ComposerState {
     /// keeps it: the owner takes it out with [`ComposerState::accept`] once it takes the message.
     /// A reference typed in full at its end is an item too. Blank text is never sent from here,
     /// whatever is attached: Send and Enter send what is attached alone.
-    pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.submit(false, window, cx);
+    pub fn send(&mut self, cx: &mut Context<Self>) {
+        self.submit(false, cx);
     }
 
     /// [`ComposerState::send`]; with blank text too when its owner has something `attached`.
-    fn submit(&mut self, attached: bool, window: &mut Window, cx: &mut Context<Self>) {
-        tokenize_references(&self.input, self.home.as_ref(), true, window, cx);
+    fn submit(&mut self, attached: bool, cx: &mut Context<Self>) {
+        tokenize_references(&self.input, self.home.as_ref(), true, cx);
         let content = self.input.read(cx).content();
         if content.text().trim().is_empty() && !attached {
             return;
@@ -287,7 +287,7 @@ impl ComposerState {
                 input.set_selected_range(shifted(selection.start)..shifted(selection.end), cx);
             });
             if !self.is_empty(cx) {
-                self.changed(window, cx);
+                self.changed(cx);
             }
         }
         cx.notify();
@@ -310,7 +310,7 @@ impl ComposerState {
             let end = input.text().offset_to_position(end);
             input.set_cursor_position(end, window, cx);
         });
-        self.changed(window, cx);
+        self.changed(cx);
     }
 
     /// Asks to stop the running turn, or the owner's stoppable progress.
@@ -322,19 +322,19 @@ impl ComposerState {
         &mut self,
         _input: &Entity<TextareaState>,
         event: &InputEvent,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // Enter is the composer's keys' (`keyboard`): the field only tells its changes.
         if let InputEvent::Change = event {
-            self.changed(window, cx);
+            self.changed(cx);
         }
     }
 
     /// After an edit: references typed in full become items, and an `@` opens the list.
-    pub(crate) fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn changed(&mut self, cx: &mut Context<Self>) {
         self.explaining = false;
-        tokenize_references(&self.input, self.home.as_ref(), false, window, cx);
+        tokenize_references(&self.input, self.home.as_ref(), false, cx);
         let (text, cursor) = {
             let input = self.input.read(cx);
             (input.value(), input.cursor())
@@ -1187,7 +1187,7 @@ fn action_button(
             .size(ControlSize::Sm)
             .disabled(disabled || blocked.is_some())
             .when_some(blocked, |button, reason| button.tooltip(reason.clone()))
-            .on_click(move |_, window, cx| state.update(cx, |state, cx| state.submit(attached, window, cx)))
+            .on_click(move |_, _, cx| state.update(cx, |state, cx| state.submit(attached, cx)))
     }
 }
 
@@ -1250,7 +1250,7 @@ fn keyboard<E: InteractiveElement>(composer: E, state: &Entity<ComposerState>, w
                     });
                     window.refresh();
                 }
-                OnEnter::Send { attached } => enter.update(cx, |state, cx| state.submit(attached, window, cx)),
+                OnEnter::Send { attached } => enter.update(cx, |state, cx| state.submit(attached, cx)),
             }
         })
         // The field passes Enter on once it has it: taken here.

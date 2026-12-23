@@ -834,7 +834,7 @@ fn composer_with(key: &'static str, text: &'static str, window: &mut Window, cx:
                 let end = u32::try_from(text.encode_utf16().count()).unwrap_or_default();
                 input.set_cursor_position(Position::new(0, end), window, cx);
             });
-            state.changed(window, cx);
+            state.changed(cx);
         });
     }
     state
@@ -1442,7 +1442,7 @@ fn composer_commands(window: &mut Window, cx: &mut App) -> AnyElement {
                 input.set_value("/re", window, cx);
                 input.set_cursor_position(Position::new(0, 3), window, cx);
             });
-            state.changed(window, cx);
+            state.changed(cx);
         });
     }
     div()

@@ -1758,3 +1758,97 @@ fn a_long_reason_gives_way_to_what_fixes_it(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// Reads each `#7` and `#8` of a text as an item.
+struct ReadsSevenAndEight;
+
+impl gargouille_ui::live::ReferenceResolver for ReadsSevenAndEight {
+    fn find(
+        &self,
+        text: &str,
+        _: Option<&gargouille_model::Container>,
+    ) -> Vec<(std::ops::Range<usize>, gargouille_model::ItemKey)> {
+        let mut found: Vec<_> = ["#7", "#8"]
+            .into_iter()
+            .flat_map(|reference| text.match_indices(reference))
+            .map(|(at, reference)| {
+                let key = format!("github:github.com/acme/widget{reference}");
+                (at..at + reference.len(), key.parse().expect("an item"))
+            })
+            .collect();
+        found.sort_by_key(|(range, _)| range.start);
+        found
+    }
+}
+
+/// A composer that reads references, with `text` pasted in it.
+fn pasted<'a>(text: &str, cx: &'a mut TestAppContext) -> (Entity<Session>, &'a mut gpui_kit::VisualTestContext) {
+    let (session, cx) = open(cx);
+    cx.update(|_, cx| cx.set_global(gargouille_ui::live::References(Rc::new(ReadsSevenAndEight))));
+    paste_text(text, cx);
+    (session, cx)
+}
+
+fn paste_text(text: &str, cx: &mut gpui_kit::VisualTestContext) {
+    cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+    cx.dispatch_action(Paste);
+    cx.run_until_parked();
+}
+
+/// The texts of the field's items.
+fn mentioned(session: &Entity<Session>, cx: &mut gpui_kit::VisualTestContext) -> Vec<String> {
+    field(session, cx).1.into_iter().map(|(_, text)| text).collect()
+}
+
+#[gpui_kit::test]
+fn the_caret_stays_after_a_paste_whose_references_become_items(cx: &mut TestAppContext) {
+    let (session, cx) = pasted("close #7 and #8 as replaced", cx);
+    assert_eq!(mentioned(&session, cx), ["#7", "#8"]);
+    cx.simulate_input("!");
+    cx.run_until_parked();
+    assert_eq!(field(&session, cx).0, "close #7 and #8 as replaced!");
+}
+
+#[gpui_kit::test]
+fn the_caret_stays_after_a_paste_in_the_middle_of_the_text(cx: &mut TestAppContext) {
+    let (session, cx) = pasted("before after", cx);
+    cx.update(|_, cx| {
+        let input = session.read(cx).composer.read(cx).input().clone();
+        input.update(cx, |input, cx| input.set_selected_range(7..7, cx));
+    });
+    paste_text("#7 and #8 then ", cx);
+    assert_eq!(mentioned(&session, cx), ["#7", "#8"]);
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    assert_eq!(field(&session, cx).0, "before #7 and #8 then xafter");
+}
+
+#[gpui_kit::test]
+fn a_reference_finished_around_the_caret_leaves_it_after_the_item(cx: &mut TestAppContext) {
+    let (session, cx) = pasted("", cx);
+    cx.update(|window, cx| {
+        let input = session.read(cx).composer.read(cx).input().clone();
+        input.update(cx, |input, cx| {
+            input.set_value("see 7 now", window, cx);
+            input.set_selected_range(4..4, cx);
+        });
+    });
+    cx.simulate_input("#");
+    cx.run_until_parked();
+    assert_eq!(mentioned(&session, cx), ["#7"]);
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    assert_eq!(field(&session, cx).0, "see #7x now");
+}
+
+#[gpui_kit::test]
+fn undo_takes_out_a_paste_whose_references_became_items(cx: &mut TestAppContext) {
+    let (session, cx) = pasted("close #7 and #8 as replaced", cx);
+    cx.dispatch_action(gpui_kit::component::input::Undo);
+    cx.run_until_parked();
+    assert_eq!(field(&session, cx), (String::new(), Vec::new()));
+    cx.dispatch_action(gpui_kit::component::input::Redo);
+    cx.run_until_parked();
+    assert_eq!(field(&session, cx).0, "close #7 and #8 as replaced");
+    assert_eq!(mentioned(&session, cx), ["#7", "#8"]);
+}

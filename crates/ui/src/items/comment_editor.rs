@@ -285,17 +285,17 @@ impl CommentEditorState {
         &mut self,
         _input: &Entity<TextareaState>,
         event: &InputEvent,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if matches!(event, InputEvent::Change) {
-            self.changed(window, cx);
+            self.changed(cx);
         }
     }
 
     /// After an edit: references typed in full become items, and a trigger opens the list.
-    pub(crate) fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        tokenize_references(&self.input, self.home.as_ref(), false, window, cx);
+    pub(crate) fn changed(&mut self, cx: &mut Context<Self>) {
+        tokenize_references(&self.input, self.home.as_ref(), false, cx);
         self.dismissed = false;
         self.offer(cx);
     }

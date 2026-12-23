@@ -23,26 +23,50 @@ pub(super) fn token(key: &ItemKey, text: &str) -> InlineToken {
 
 /// Turns the references the user has finished typing in `input` into items; with `ended`, the
 /// text is finished (sent), so a reference at its very end is too.
-pub(super) fn tokenize_references(
-    input: &Entity<TextareaState>,
-    home: Option<&Container>,
-    ended: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let (text, tokens) = {
-        let input = input.read(cx);
-        let tokens = input.tokens().iter().map(|span| span.range()).collect::<Vec<_>>();
-        (input.value(), tokens)
-    };
-    let found = live::find_references(&text, home, cx);
-    // From the end, so the ranges before stay where they are.
-    for (range, key) in finished(&text, found, &tokens, ended).into_iter().rev() {
-        let token = token(&key, &text[range.clone()]);
-        input.update(cx, |input, cx| {
-            let _ = input.replace_range_with_token(range, token, window, cx);
-        });
+///
+/// Marks them over the text without editing it: the caret stays where the user is typing (after
+/// what was just pasted), and undo takes back what they typed, not the items.
+pub(super) fn tokenize_references(input: &Entity<TextareaState>, home: Option<&Container>, ended: bool, cx: &mut App) {
+    let content = input.read(cx).content();
+    let text = content.text().clone();
+    let tokens = content.tokens().iter().map(|span| span.range()).collect::<Vec<_>>();
+    let references = finished(&text, live::find_references(&text, home, cx), &tokens, ended);
+    if references.is_empty() {
+        return;
     }
+    let content = references.iter().fold(content, |content, (range, key)| {
+        let token = token(key, &text[range.clone()]);
+        content.clone().with_token(range.clone(), token).unwrap_or(content)
+    });
+    input.update(cx, |input, cx| {
+        let selections = input.selections();
+        let outside = selections
+            .iter()
+            .map(|(selection, reversed)| (outside(selection, &references), *reversed))
+            .collect::<Vec<_>>();
+        // An item is one unit: no selection may cut through it.
+        if outside != selections {
+            input.set_selections(outside, cx);
+        }
+        // Refused while an input method composes: the edit that ends it comes here again.
+        let _ = input.set_tokens(content, cx);
+    });
+}
+
+/// `selection` without its ends inside a reference: a caret goes after it, a selection takes all
+/// of it.
+fn outside(selection: &Range<usize>, references: &[(Range<usize>, ItemKey)]) -> Range<usize> {
+    let around = |at: usize| {
+        references
+            .iter()
+            .map(|(range, _)| range)
+            .find(|range| range.start < at && at < range.end)
+    };
+    let end = around(selection.end).map_or(selection.end, |range| range.end);
+    if selection.is_empty() {
+        return end..end;
+    }
+    around(selection.start).map_or(selection.start, |range| range.start)..end
 }
 
 /// The references of `found` the user has finished typing (a space follows, or the text ends
@@ -162,6 +186,18 @@ mod tests {
         assert_eq!(finished(text, found.clone(), &[], false), vec![(4..6, key.clone())]);
         let typed = [4..6, 11..11];
         assert_eq!(finished(text, found, &typed, false), vec![]);
+    }
+
+    #[test]
+    fn a_selection_never_cuts_a_reference() {
+        let key: ItemKey = "github:github.com/acme/widget#7".parse().unwrap();
+        let references = [(4..6, key)];
+        assert_eq!(outside(&(5..5), &references), 6..6, "a caret goes after it");
+        assert_eq!(outside(&(5..9), &references), 4..9);
+        assert_eq!(outside(&(0..5), &references), 0..6);
+        for beside in [4..4, 6..6, 0..4, 6..9] {
+            assert_eq!(outside(&beside, &references), beside);
+        }
     }
 
     #[test]

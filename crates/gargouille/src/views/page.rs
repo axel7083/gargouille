@@ -548,7 +548,7 @@ impl ViewPage {
             page.select(key.clone(), window, cx);
             cx.notify();
         }))
-        .context_menu(move |_, cx| {
+        .context_menu(move |window, cx| {
             if let Some(chosen) = &chosen {
                 return chosen.menu();
             }
@@ -561,7 +561,7 @@ impl ViewPage {
             })
             .place(group, done, agent)
             .url(live.web_url(&menu_key))
-            .build(cx)
+            .build(window, cx)
         })
     }
 

@@ -2,6 +2,8 @@
 //! a margin, a chip or a reference in a text. One place decides its entries, so their labels and
 //! order never drift between surfaces.
 
+mod active;
+
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -9,36 +11,12 @@ use gargouille_engine::Engine;
 use gargouille_model::ItemKey;
 use gargouille_model::agent::{LinkState, SessionKey};
 use gargouille_ui::{IconName, Menu, MenuItem};
-use gpui_kit::{App, ClipboardItem, Global, SharedString, WeakEntity, Window};
+use gpui_kit::{App, ClipboardItem, SharedString, Window};
 
-use crate::shell::{ActiveConversation, Shell};
+pub use self::active::ActiveConversation;
 use crate::state::{Group, move_to, moves};
 use crate::tell::run;
 use crate::text;
-
-/// The session the user is in (the active tab's), where an item can be linked.
-pub struct ActiveSession(WeakEntity<Shell>);
-
-impl std::fmt::Debug for ActiveSession {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ActiveSession").finish_non_exhaustive()
-    }
-}
-
-impl Global for ActiveSession {}
-
-impl ActiveSession {
-    /// Makes the active tab's session known to every item menu: `shell`'s.
-    pub fn install(shell: WeakEntity<Shell>, cx: &mut App) {
-        cx.set_global(Self(shell));
-    }
-
-    /// The session of the active tab and its model, when the tab shows one.
-    fn of(cx: &App) -> Option<ActiveConversation> {
-        let shell = cx.try_global::<Self>()?.0.upgrade()?;
-        shell.read(cx).active_conversation(cx)
-    }
-}
 
 /// What a menu offers about linking an item to the session the user is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,10 +130,10 @@ impl ItemMenu {
         self
     }
 
-    /// The menu, as it is now: linking depends on the session the user is in.
+    /// The menu, as it is now: linking depends on the session the user is in, in `window`.
     #[must_use]
-    pub fn build(self, cx: &App) -> Menu {
-        let linking = match ActiveSession::of(cx) {
+    pub fn build(self, window: &Window, cx: &App) -> Menu {
+        let linking = match ActiveConversation::now(window, cx) {
             None => Linking::None,
             Some(active) if active.own.contains(&self.key) => Linking::None,
             Some(ActiveConversation {

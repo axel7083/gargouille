@@ -562,7 +562,7 @@ impl InboxView {
         .highlighted(selected && keyboard)
         .muted(muted(row, group))
         .on_click(cx.listener(move |view, _, _, cx| view.select(key.clone(), cx)))
-        .context_menu(move |_, cx| {
+        .context_menu(move |window, cx| {
             if let Some(chosen) = &chosen {
                 return chosen.menu();
             }
@@ -572,7 +572,7 @@ impl InboxView {
             })
             .place(Some(group), done, agent)
             .url(live.web_url(&menu_key))
-            .build(cx)
+            .build(window, cx)
         })
     }
 }

@@ -45,6 +45,7 @@ use self::tabs::{CenterFocus, TabId, Tabs};
 use self::waiting::Waiting;
 use crate::inbox::{AddConnection, InboxView, OpenItem, StartWith};
 use crate::item::{ItemPanel, Placement};
+use crate::item_menu::ActiveConversation;
 use crate::open_tabs::{OpenTabs, Opened};
 use crate::palette::Palette;
 use crate::review::{ReviewPage, SendToAgent};
@@ -229,17 +230,6 @@ enum OpenTab {
     Settings(SettingsTab),
     /// One of a frame before this one, not looked at yet.
     Waiting(Waiting),
-}
-
-/// The session the active tab shows ([`Shell::active_conversation`]).
-#[derive(Debug, Clone)]
-pub struct ActiveConversation {
-    /// The session.
-    pub key: SessionKey,
-    /// Its model: what it links.
-    pub model: Entity<SessionModel>,
-    /// The items the tab lists by what it is about, not by a link: never linked nor unlinked.
-    pub own: Vec<ItemKey>,
 }
 
 /// The first message of a session being started.

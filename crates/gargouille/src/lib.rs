@@ -458,7 +458,13 @@ impl Workspace {
                 };
                 // Set before the bridge's first round applies: the items it reads show at once.
                 let items = Rc::clone(bridge.read(cx).live());
-                live::install(Some((items, Arc::clone(&engine), shell.downgrade())), cx);
+                let frame = live::Frame {
+                    live: items,
+                    engine: Arc::clone(&engine),
+                    shell: shell.downgrade(),
+                    window: self.window,
+                };
+                live::install(Some(frame), cx);
                 images::install(Some(Arc::clone(&engine)), cx);
                 // The title counts what needs the user: the inbox's items, the agents' requests.
                 let inbox = bridge.read(cx).inbox().clone();

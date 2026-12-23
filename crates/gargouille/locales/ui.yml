@@ -2394,7 +2394,7 @@ session.link.offered:
   en: Suggested by the agent
 session.link.suggested:
   en: suggested
-session.link.tool_call:
+session.link.named:
   en: named by the agent
 session.link.pushed:
   en: pushed by the agent

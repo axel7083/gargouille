@@ -4,7 +4,7 @@
 //! as a [`Changed::Snapshot`](crate::Changed::Snapshot)), removed with its session when Gargouille
 //! created it (never the clone);
 //! pushing its branch and opening a pull or merge request on the user's click, logged like every
-//! write; the pull or merge requests a turn worked on offered for linking.
+//! write; the items a turn worked on offered for linking.
 //!
 //! Git runs as a subprocess (`process`): no git library. Gargouille's own git operations that talk
 //! to a forge (a clone, a fetch, a push) get the connection's token in their environment only,
@@ -377,7 +377,7 @@ pub(crate) async fn turn_starts(shared: &Shared, key: SessionKey) -> Turn {
     Turn { worktree, turning }
 }
 
-/// Session `key`'s follow-up ended (what it told written): the pull or merge requests it worked
+/// Session `key`'s follow-up ended (what it told written): the items it worked
 /// on offered for linking, as at a turn's end ([`turn_ended`]): in the background, this
 /// returning once it holds the session's lock. Nothing for a session deleted meanwhile.
 pub(crate) async fn follow_up_ended(shared: &Arc<Shared>, key: SessionKey) {
@@ -392,13 +392,12 @@ pub(crate) async fn follow_up_ended(shared: &Arc<Shared>, key: SessionKey) {
     let held = shared.git.lock(key).lock_owned().await;
     let shared = Arc::clone(shared);
     tokio::spawn(async move {
-        let _held = held;
-        offer_links(&shared, key).await;
+        offer_links(&shared, key, held).await;
     });
 }
 
 /// Session `key`'s turn ended (its agent idle; what it told written): its worktree snapshotted,
-/// the pull or merge requests it worked on offered for linking. Done in the background,
+/// the items it worked on offered for linking. Done in the background,
 /// before anything else of the session's git work: this returns once it holds the session's lock.
 pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn) {
     // Background work ending from now on is snapshotted after this one.
@@ -406,7 +405,6 @@ pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn
     let held = shared.git.lock(key).lock_owned().await;
     let shared = Arc::clone(shared);
     tokio::spawn(async move {
-        let _held = held;
         // Still its worktree: a session deleted meanwhile is left alone (its clone too).
         let worktree = match &turn.worktree {
             Some(worktree) => worktree_of(&shared, key).await.filter(|stored| stored == worktree),
@@ -418,30 +416,61 @@ pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn
                 tracing::warn!(%key, "cannot snapshot the worktree: {error}");
             }
         }
-        offer_links(&shared, key).await;
+        offer_links(&shared, key, held).await;
     });
 }
 
-/// Offers for linking the pull or merge requests session `key`'s agent named in its tool calls
-/// since the user's last message, the session's lock held.
-async fn offer_links(shared: &Shared, key: SessionKey) {
+/// Offers for linking what session `key`'s agent named since the user's last message: the pull or
+/// merge requests in its tool calls, the items in its last message. `held` is the session's lock,
+/// released before the items not stored are read from their source: the next prompt does not wait
+/// for a forge.
+async fn offer_links(shared: &Shared, key: SessionKey, held: tokio::sync::OwnedMutexGuard<()>) {
     // What the session knows already uses up none of these few.
-    let known = links::known(shared, key).await.unwrap_or_else(|error| {
-        tracing::warn!(%key, "cannot read the session's links: {error}");
-        std::collections::HashSet::new()
+    let known = known_links(shared, key).await;
+    let mut found = links::in_tool_calls(shared, key, &known).await.unwrap_or_else(|error| {
+        tracing::warn!(%key, "cannot read the turn's tool calls: {error}");
+        Vec::new()
     });
-    let found: Vec<(ItemKey, LinkFound)> = links::in_tool_calls(shared, key, &known)
+    let named = links::in_last_message(shared, key, &known)
         .await
         .unwrap_or_else(|error| {
-            tracing::warn!(%key, "cannot read the turn's tool calls: {error}");
-            Vec::new()
-        })
-        .into_iter()
-        .map(|item| (item, LinkFound::ToolCall))
-        .collect();
-    if found.is_empty() {
+            tracing::warn!(%key, "cannot read the agent's last message: {error}");
+            links::Named::default()
+        });
+    found.extend(named.stored);
+    suggest(shared, key, found).await;
+    drop(held);
+
+    let mut read = Vec::new();
+    for candidates in &named.unread {
+        match crate::fetch::named(shared, candidates).await {
+            Ok(item) => read.extend(item),
+            Err(error) => tracing::debug!(%key, "cannot read an item the agent named: {error}"),
+        }
+    }
+    if read.is_empty() {
         return;
     }
+    // Its source may name it otherwise (an issue moved to another repository).
+    let known = known_links(shared, key).await;
+    read.retain(|item| !known.contains(item));
+    suggest(shared, key, read).await;
+}
+
+/// What session `key` knows already ([`links::known`]); nothing when it cannot be read, logged.
+async fn known_links(shared: &Shared, key: SessionKey) -> std::collections::HashSet<ItemKey> {
+    links::known(shared, key).await.unwrap_or_else(|error| {
+        tracing::warn!(%key, "cannot read the session's links: {error}");
+        std::collections::HashSet::new()
+    })
+}
+
+/// Offers `items`, named by the agent, for linking to session `key`.
+async fn suggest(shared: &Shared, key: SessionKey, items: Vec<ItemKey>) {
+    if items.is_empty() {
+        return;
+    }
+    let found: Vec<(ItemKey, LinkFound)> = items.into_iter().map(|item| (item, LinkFound::Named)).collect();
     let now = Timestamp::now();
     if let Err(error) = crate::agents::written(shared, move |w| w.suggest_links(key, &found, now)).await {
         tracing::warn!(%key, "cannot offer what the agent worked on: {error}");
@@ -1096,7 +1125,9 @@ impl Engine {
     }
 
     /// The pull and merge requests linked to `session`, offered for linking at the end of its
-    /// turns (found in its tool calls), or dismissed; once the last turn's end is done. A new
+    /// turns (named in its tool calls, or items of any kind in its agent's last message), or
+    /// dismissed; once the last turn's end is done, but for the items still being read from their
+    /// source. A new
     /// offer is published as a [`Changed::Session`](crate::Changed::Session).
     pub fn session_links(&self, session: SessionKey) -> Handle<Vec<SessionLink>> {
         self.spawn(move |shared| {

@@ -52,6 +52,7 @@
 //!   (`config_option_update`): one option removed, one added;
 //! - `commands`: offers `/echo` (with an input hint) and `/review`, then only `/echo`;
 //! - `/echo <text>`: says `text`; `/review`: says `reviewed`;
+//! - `/say <text> | <text>…`: says each `text`, a message of its own;
 //! - `/plan <text>`: a Markdown plan `plan-md` of `text`, when the client advertised `plan`;
 //! - `usage`: tells its usage with a cost, then without;
 //! - `notice`: one notice of each severity, and one of its own (`_fake`), when the client
@@ -1229,7 +1230,7 @@ async fn scripted_turn(
             say(message(&said, "msg-1"))?;
             return Ok(Some(stop));
         }
-        told_now if TOLD.contains(&told_now) || told_now.starts_with("/plan ") => {
+        told_now if TOLD.contains(&told_now) || told_now.starts_with("/plan ") || told_now.starts_with("/say ") => {
             for update in told(&prompt, client) {
                 say(update)?;
             }
@@ -1525,6 +1526,7 @@ fn told(prompt: &str, client: Option<&InitializeRequest>) -> Vec<SessionUpdate> 
         {
             vec![plan(PlanUpdateContent::markdown("plan-md", &written["/plan ".len()..]))]
         }
+        texts if texts.starts_with("/say ") => messages(&texts["/say ".len()..]),
         _ => Vec::new(),
     }
 }
@@ -1759,6 +1761,15 @@ fn plan(advertised: bool, status: PlanEntryStatus) -> SessionUpdate {
     } else {
         SessionUpdate::Plan(Plan::new(entries))
     }
+}
+
+/// Each of `texts` (` | ` between them), a message of its own.
+fn messages(texts: &str) -> Vec<SessionUpdate> {
+    texts
+        .split(" | ")
+        .enumerate()
+        .map(|(at, text)| message(text, &format!("msg-{}", at + 1)))
+        .collect()
 }
 
 /// What prompt `env`, `tool <text>`, `read-file <path>…` or `run <command>` tells; `None` for another prompt.

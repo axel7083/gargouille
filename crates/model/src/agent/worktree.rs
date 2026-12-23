@@ -241,8 +241,9 @@ impl std::str::FromStr for LinkState {
 /// How an item came to a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkFound {
-    /// Named in a tool call of a turn: its content or its input.
-    ToolCall,
+    /// Named by the agent: in a tool call of a turn (its content or its input), or in its last
+    /// message.
+    Named,
     /// The pull or merge request of a branch pushed from the worktree during a turn: found so by
     /// earlier versions, in the links stored then; none is any more.
     Pushed,
@@ -254,11 +255,11 @@ pub enum LinkFound {
 }
 
 impl LinkFound {
-    /// As stored: `tool_call`, `pushed`, `opened`, `user`.
+    /// As stored: `tool_call` (named by the agent, there or in a message), `pushed`, `opened`, `user`.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::ToolCall => "tool_call",
+            Self::Named => "tool_call",
             Self::Pushed => "pushed",
             Self::Opened => "opened",
             Self::User => "user",
@@ -271,7 +272,7 @@ impl std::str::FromStr for LinkFound {
 
     fn from_str(text: &str) -> Result<Self, ()> {
         match text {
-            "tool_call" => Ok(Self::ToolCall),
+            "tool_call" => Ok(Self::Named),
             "pushed" => Ok(Self::Pushed),
             "opened" => Ok(Self::Opened),
             "user" => Ok(Self::User),
@@ -289,12 +290,7 @@ mod tests {
         for state in [LinkState::Suggested, LinkState::Linked, LinkState::Dismissed] {
             assert_eq!(state.as_str().parse(), Ok(state));
         }
-        for found in [
-            LinkFound::ToolCall,
-            LinkFound::Pushed,
-            LinkFound::Opened,
-            LinkFound::User,
-        ] {
+        for found in [LinkFound::Named, LinkFound::Pushed, LinkFound::Opened, LinkFound::User] {
             assert_eq!(found.as_str().parse(), Ok(found));
         }
         assert_eq!("other".parse::<LinkState>(), Err(()));

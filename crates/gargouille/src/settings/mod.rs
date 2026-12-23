@@ -422,16 +422,15 @@ impl Settings {
     }
 
     /// `page` is shown, in a tab: what it shows is asked to the running engine, once per engine
-    /// (who each connection signs in as; what the agents say of themselves; the AI providers and
-    /// what each speaks).
+    /// (who each connection signs in as; the AI providers and what each speaks). The pages that
+    /// are views of their own ask for it themselves.
     pub(crate) fn shown(&mut self, page: &SettingsPage, cx: &mut Context<Self>) {
-        self.check_all_once(cx);
-        self.agents.update(cx, |agents, cx| match page {
-            SettingsPage::Section(Section::Agents) => agents.check_once(None, cx),
-            SettingsPage::Agent(id) => agents.check_once(Some(id), cx),
-            _ => {}
-        });
-        self.providers_once(page, cx);
+        match page {
+            SettingsPage::Section(Section::Connections) | SettingsPage::Connection(_) => self.check_all_once(cx),
+            SettingsPage::Section(Section::Providers) => self.providers_once(cx),
+            SettingsPage::Section(Section::Agents | Section::Appearance | Section::Notifications)
+            | SettingsPage::Agent(_) => {}
+        }
     }
 
     /// What the running engine says of connection `id`.
@@ -664,9 +663,13 @@ impl SettingsTab {
         cx: &mut App,
     ) -> Self {
         settings.update(cx, |settings, cx| settings.shown(&page, cx));
+        let (agents, app, data) = {
+            let settings = settings.read(cx);
+            (settings.agents.clone(), settings.app.clone(), settings.setup.data())
+        };
         let view = match &page {
-            SettingsPage::Section(Section::Agents) => cx.new(|cx| AgentsPage::new(settings, open, cx)).into(),
-            SettingsPage::Agent(id) => cx.new(|cx| AgentPage::new(settings, id.clone(), cx)).into(),
+            SettingsPage::Section(Section::Agents) => cx.new(|cx| AgentsPage::new(agents, app, data, open, cx)).into(),
+            SettingsPage::Agent(id) => cx.new(|cx| AgentPage::new(agents, settings, id.clone(), cx)).into(),
             _ => cx
                 .new(|cx| SettingsPageView::new(settings.clone(), page.clone(), open, window, cx))
                 .into(),

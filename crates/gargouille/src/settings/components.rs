@@ -1,6 +1,6 @@
 //! What the settings pages share: how a page is laid out, sections one under the other, each a quiet
-//! label and a rule over its rows on one muted surface. Two of these the catalogue lacks; each is
-//! one helper here, built from `gargouille-ui` components, until the catalogue has it.
+//! label and a rule over its rows on one muted surface; and the lines their rows are made of. Built
+//! from `gargouille-ui` components; one the catalogue lacks is here until it has it.
 
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{Radius, Space, Typography, TypographyExt as _, Width};

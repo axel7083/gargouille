@@ -14,8 +14,8 @@ use super::dialogs::{add_agent, confirm_remove_agent};
 use super::sessions_root::sessions_section;
 use super::words::agent_about;
 use crate::open_tabs::SettingsPage;
+use crate::settings::OpenPage;
 use crate::settings::components::{column, eid, form_section, frame, note, page, problem_line, surface};
-use crate::settings::{OpenPage, Settings};
 use crate::shared_settings::SharedSettings;
 use crate::state::{AgentCheck, AgentsStore};
 use crate::tell::told;
@@ -34,15 +34,24 @@ pub(in crate::settings) struct AgentsPage {
 }
 
 impl AgentsPage {
-    /// The page of `settings`' agents; a row opens its agent's through `open`.
-    pub(in crate::settings) fn new(settings: &Entity<Settings>, open: OpenPage, cx: &mut Context<Self>) -> Self {
-        let (agents, settings, data) = {
-            let settings = settings.read(cx);
-            (settings.agents.clone(), settings.app.clone(), settings.setup.data())
-        };
+    /// The page of `agents`, and of where `settings` have sessions made (in the data directory
+    /// `data` unless they say elsewhere); a row opens its agent's page through `open`. Each agent
+    /// is asked what it is, once per engine.
+    pub(in crate::settings) fn new(
+        agents: Entity<AgentsStore>,
+        settings: Entity<SharedSettings>,
+        data: PathBuf,
+        open: OpenPage,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        agents.update(cx, |agents, cx| agents.check_once(None, cx));
         Self {
             _changes: [
-                cx.observe(&agents, |_, _, cx| cx.notify()),
+                cx.observe(&agents, |_, agents, cx| {
+                    // Another engine knows nothing of them yet.
+                    agents.update(cx, |agents, cx| agents.check_once(None, cx));
+                    cx.notify();
+                }),
                 cx.observe(&settings, |_, _, cx| cx.notify()),
             ],
             agents,

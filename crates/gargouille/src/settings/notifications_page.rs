@@ -9,8 +9,7 @@ use gargouille_ui::{Button, DropdownMenu, Empty, IconName, Item, ItemGroup, Item
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, SharedString, div};
 
-use super::components::eid;
-use super::components::{file_refused, form_section, page, surface, warning};
+use super::components::{eid, file_refused, form_section, page, surface, warning};
 use crate::notifications::{NotificationSettings, OnClose};
 use crate::shared_notifications::SharedNotifications;
 use crate::text;

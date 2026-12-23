@@ -1,7 +1,9 @@
 //! One agent's page: how it reaches its model, how it starts, what it is and supports, and what
 //! can be done to it.
 
-use gargouille_engine::{AgentConfig, ApiForm, FormTest, ProviderConfig, agent_route};
+use std::collections::HashMap;
+
+use gargouille_engine::{AgentConfig, ApiForm, FormTest, ProviderConfig, ProviderTest, agent_route};
 use gargouille_model::agent::{AgentReport, CheckedAgent, ModelAccess, ProviderForm};
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
@@ -10,7 +12,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, ElementId, Entity, SharedString, Subscription, Window, div};
 
 use super::dialogs::confirm_remove_agent;
-use super::start::{StartEditor, start_section};
+use super::start::{Start, StartEditor, start_section};
 use super::words::{models_line, own_sign_in, program, prompts, sessions};
 use crate::settings::Settings;
 use crate::settings::components::{column, eid, form_section, frame, page, problem_line, surface};
@@ -23,27 +25,46 @@ use crate::text;
 pub(in crate::settings) struct AgentPage {
     id: String,
     agents: Entity<AgentsStore>,
-    /// The AI providers it can be set to.
-    settings: Entity<Settings>,
+    /// The AI providers it can be set to, as the settings last knew them.
+    providers: Providers,
     /// "How it starts", a row of it edited.
     start: Entity<StartEditor>,
-    _changes: [Subscription; 2],
+    _changes: [Subscription; 3],
 }
 
 impl AgentPage {
-    /// The page of `settings`' agent `id`.
-    pub(in crate::settings) fn new(settings: &Entity<Settings>, id: String, cx: &mut Context<Self>) -> Self {
-        let agents = settings.read(cx).agents.clone();
+    /// The page of `agents`' agent `id`, which can be set to one of the AI providers `settings`
+    /// know. It is asked what it is, and they are listed, once per engine.
+    pub(in crate::settings) fn new(
+        agents: Entity<AgentsStore>,
+        settings: &Entity<Settings>,
+        id: String,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        agents.update(cx, |agents, cx| agents.check_once(Some(&id), cx));
+        settings.update(cx, Settings::providers_once);
         let start = cx.new(|_| StartEditor::new(agents.clone(), id.clone()));
         Self {
-            // The settings follow the agents: what changes there is told here too.
             _changes: [
-                cx.observe(settings, |_, _, cx| cx.notify()),
+                cx.observe(&agents, |page, agents, cx| {
+                    // Another engine knows nothing of it yet.
+                    agents.update(cx, |agents, cx| agents.check_once(Some(&page.id), cx));
+                    cx.notify();
+                }),
+                // The settings change for much this page does not show: every sync of a feed.
+                cx.observe(settings, |page, settings, cx| {
+                    settings.update(cx, Settings::providers_once);
+                    let providers = Providers::known(settings.read(cx));
+                    if page.providers != providers {
+                        page.providers = providers;
+                        cx.notify();
+                    }
+                }),
                 cx.observe(&start, |_, _, cx| cx.notify()),
             ],
             id,
             agents,
-            settings: settings.clone(),
+            providers: Providers::known(settings.read(cx)),
             start,
         }
     }
@@ -57,7 +78,7 @@ impl Render for AgentPage {
         };
         let check = agents.check_of(&self.id);
         let access = match check {
-            Some(AgentCheck::Said(checked)) => Some(Access::of(agent, checked, self.settings.read(cx))),
+            Some(AgentCheck::Said(checked)) => Some(Access::of(agent, checked, &self.providers)),
             _ => None,
         };
         let can = Can {
@@ -69,7 +90,7 @@ impl Render for AgentPage {
             .map(|access| access_section(access, &agent.id, &self.agents, cx))
             .into_iter()
             .chain([
-                start_section(&self.start, agent, cx),
+                start_section(&self.start, &Start::known(agents, agent, cx), cx),
                 about_section(check, can, &agent.id, &self.agents, cx),
             ]);
         frame(page("agent-page", agent.name.clone(), sections))
@@ -77,6 +98,43 @@ impl Render for AgentPage {
 }
 
 // How it reaches its model: what is shown.
+
+/// The AI providers an agent can be set to.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Providers {
+    /// `None`: not listed, or not yet.
+    listed: Option<Vec<ProviderConfig>>,
+    /// What each one's last test found, by provider.
+    tests: HashMap<String, ProviderTest>,
+}
+
+impl Providers {
+    /// Those `settings` know now.
+    fn known(settings: &Settings) -> Self {
+        let listed: Option<Vec<ProviderConfig>> = match settings.providers() {
+            Some(Ok(listed)) => Some(listed.iter().map(|listed| listed.provider.clone()).collect()),
+            _ => None,
+        };
+        let tests = listed.iter().flatten().filter_map(|provider| {
+            let ProviderCheck::Tested(test) = settings.provider_check(&provider.id)? else {
+                return None;
+            };
+            Some((provider.id.clone(), test.clone()))
+        });
+        Self {
+            tests: tests.collect(),
+            listed,
+        }
+    }
+
+    /// The models provider `id` listed in `form` when it was last tested.
+    fn models(&self, id: &str, form: ApiForm) -> Option<&[String]> {
+        match self.tests.get(id)?.form(form) {
+            FormTest::Speaks { models } => Some(models),
+            _ => None,
+        }
+    }
+}
 
 /// How an agent reaches its model, and what it can be set to instead.
 #[derive(Debug, PartialEq, Eq)]
@@ -111,9 +169,9 @@ struct Way {
 
 impl Access {
     /// How `agent`, which said `checked`, reaches its model: a choice between each provider of
-    /// `settings` speaking a form it takes and its own sign-in; its own sign-in only when it takes
+    /// `providers` speaking a form it takes and its own sign-in; its own sign-in only when it takes
     /// none.
-    fn of(agent: &AgentConfig, checked: &CheckedAgent, settings: &Settings) -> Self {
+    fn of(agent: &AgentConfig, checked: &CheckedAgent, providers: &Providers) -> Self {
         let report = &checked.report;
         let failure = match &checked.access {
             ModelAccess::Provider(through) => through.failure.clone().map(SharedString::from),
@@ -129,25 +187,23 @@ impl Access {
         });
         let Some(takes) = takes else {
             return Self {
-                ways: Ways::without_choice(agent, report, settings),
+                ways: Ways::without_choice(agent, report, providers),
                 why: Some(no_provider(agent, report)),
                 failure,
             };
         };
-        let providers = match settings.providers() {
-            Some(Ok(providers)) => Some(providers.as_slice()),
-            _ => None,
-        };
         let mut ways: Vec<Way> = providers
+            .listed
+            .as_deref()
             .unwrap_or_default()
             .iter()
-            .filter_map(|listed| {
-                let (_, form) = agent_route(takes, &listed.provider.forms)?;
-                Some(Way::through(&listed.provider, form, agent, checked, settings))
+            .filter_map(|provider| {
+                let (_, form) = agent_route(takes, &provider.forms)?;
+                Some(Way::through(provider, form, agent, checked, providers))
             })
             .collect();
         // Said once the providers are listed: none of them speaks a form the agent takes.
-        let none = providers.is_some() && ways.is_empty();
+        let none = providers.listed.is_some() && ways.is_empty();
         let why = none.then(|| {
             let mut forms: Vec<&str> = Vec::new();
             for form in takes.iter().flat_map(|listed| &listed.forms) {
@@ -176,13 +232,16 @@ impl Ways {
     /// Those of an agent that cannot be set to a provider now: its own sign-in. Still set to one
     /// (by hand, or before it went back to ACP 1), it is a choice: the provider, picked, and its
     /// own sign-in to go back to.
-    fn without_choice(agent: &AgentConfig, report: &AgentReport, settings: &Settings) -> Self {
+    fn without_choice(agent: &AgentConfig, report: &AgentReport, providers: &Providers) -> Self {
         let Some(chosen) = &agent.provider else {
             return Self::OwnOnly(own_sign_in(report, &agent.name));
         };
-        let name = settings
-            .provider(chosen)
-            .map_or_else(|| chosen.clone(), |listed| listed.provider.name.clone());
+        let listed = providers
+            .listed
+            .iter()
+            .flatten()
+            .find(|provider| provider.id == *chosen);
+        let name = listed.map_or(chosen, |provider| &provider.name).clone();
         Self::Choice(vec![
             Way {
                 provider: Some(chosen.clone()),
@@ -209,22 +268,15 @@ impl Way {
     }
 
     /// `provider`, reached in `form`, for `agent`, which said `checked`: with its models as it
-    /// lists them (its last test in `settings`, or the agent's check).
+    /// lists them (its last test in `providers`, or the agent's check).
     fn through(
         provider: &ProviderConfig,
         form: ApiForm,
         agent: &AgentConfig,
         checked: &CheckedAgent,
-        settings: &Settings,
+        providers: &Providers,
     ) -> Self {
-        let tested = match settings.provider_check(&provider.id) {
-            Some(ProviderCheck::Tested(test)) => match test.form(form) {
-                FormTest::Speaks { models } => Some(models),
-                _ => None,
-            },
-            _ => None,
-        };
-        let models = tested.or_else(|| match &checked.access {
+        let models = providers.models(&provider.id, form).or(match &checked.access {
             ModelAccess::Provider(through) if through.provider == provider.id => Some(&through.models),
             _ => None,
         });
@@ -415,4 +467,140 @@ fn actions(can: Can, checking: bool, id: &str, agents: &Entity<AgentsStore>) -> 
         .children(check)
         .children(make_default)
         .children(remove)
+}
+
+#[cfg(test)]
+mod tests {
+    use gargouille_engine::AgentsConfig;
+    use gargouille_model::agent::{AgentProvider, ProviderAccess};
+
+    use super::*;
+
+    /// Agent "mine", set to `provider`.
+    fn agent(provider: Option<&str>) -> AgentConfig {
+        let provider = provider.map_or_default(|provider| format!("provider = \"{provider}\"\n"));
+        let file =
+            format!("version = 2\n[[agent]]\nid = \"mine\"\nname = \"Mine\"\ncommand = \"mine-acp\"\n{provider}");
+        AgentsConfig::parse(&file).unwrap().agent("mine").unwrap().clone()
+    }
+
+    /// What it said: the forms it takes a provider in (`None`: it takes none), its access.
+    fn checked(forms: Option<&[ProviderForm]>, access: ModelAccess) -> CheckedAgent {
+        let taken = |forms: &[ProviderForm]| AgentProvider {
+            id: "main".into(),
+            forms: forms.to_vec(),
+            required: false,
+            current: None,
+        };
+        CheckedAgent {
+            report: AgentReport {
+                protocol_version: 2,
+                providers: forms.map(|forms| vec![taken(forms)]),
+                ..AgentReport::default()
+            },
+            access,
+        }
+    }
+
+    /// Reached through provider "acme", which the agent's check listed `models` of.
+    fn through_acme(models: &[&str], failure: Option<&str>) -> ModelAccess {
+        ModelAccess::Provider(ProviderAccess {
+            provider: "acme".into(),
+            name: "Acme".into(),
+            form: Some(ProviderForm::OpenAi),
+            models: models.iter().map(|model| (*model).to_owned()).collect(),
+            failure: failure.map(str::to_owned),
+        })
+    }
+
+    /// "Acme", speaking `OpenAI`'s form, and "Other", Anthropic's.
+    fn providers() -> Providers {
+        let provider = |id: &str, name: &str, form| ProviderConfig {
+            id: id.into(),
+            name: name.into(),
+            url: "https://llm.example.com".into(),
+            forms: vec![form],
+            sign_in: None,
+        };
+        Providers {
+            listed: Some(vec![
+                provider("acme", "Acme", ApiForm::OpenAi),
+                provider("other", "Other", ApiForm::Anthropic),
+            ]),
+            tests: HashMap::new(),
+        }
+    }
+
+    /// Each way of `access`: its provider, whether it is chosen, whether it is offered.
+    fn ways(access: &Access) -> Vec<(Option<&str>, bool, bool)> {
+        match &access.ways {
+            Ways::OwnOnly(_) => Vec::new(),
+            Ways::Choice(ways) => ways
+                .iter()
+                .map(|way| (way.provider.as_deref(), way.chosen, way.offered))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn only_the_providers_speaking_a_form_the_agent_takes_are_offered_then_its_own_sign_in() {
+        let checked = checked(Some(&[ProviderForm::OpenAi]), ModelAccess::Managed);
+        let access = Access::of(&agent(None), &checked, &providers());
+        assert_eq!(ways(&access), [(Some("acme"), false, true), (None, true, true)]);
+        assert_eq!((access.why, access.failure), (None, None));
+    }
+
+    #[test]
+    fn no_provider_it_can_use_is_said_once_they_are_listed() {
+        let checked = checked(Some(&[ProviderForm::Azure]), ModelAccess::Managed);
+        let before = Access::of(&agent(None), &checked, &Providers::default());
+        assert_eq!(ways(&before), [(None, true, true)]);
+        assert_eq!(before.why, None);
+        let after = Access::of(&agent(None), &checked, &providers());
+        assert!(after.why.is_some_and(|why| why.contains(ProviderForm::Azure.as_acp())));
+    }
+
+    #[test]
+    fn an_agent_taking_no_provider_has_its_own_sign_in_only() {
+        for forms in [None, Some(&[][..]), Some(&[ProviderForm::Other("_mine".into())][..])] {
+            let access = Access::of(&agent(None), &checked(forms, ModelAccess::Managed), &providers());
+            assert!(matches!(access.ways, Ways::OwnOnly(_)), "{forms:?}");
+            assert!(access.why.is_some(), "{forms:?}");
+        }
+    }
+
+    #[test]
+    fn still_set_to_a_provider_it_no_longer_takes_it_can_go_back_to_its_own_sign_in() {
+        let checked = checked(None, through_acme(&[], Some("it takes none")));
+        let access = Access::of(&agent(Some("acme")), &checked, &providers());
+        assert_eq!(ways(&access), [(Some("acme"), true, false), (None, false, true)]);
+        assert_eq!(access.failure.as_deref(), Some("it takes none"));
+        let Ways::Choice(ways) = access.ways else {
+            panic!("a choice")
+        };
+        assert_eq!(ways[0].name, "Acme");
+    }
+
+    #[test]
+    fn a_providers_models_are_its_last_tests_else_the_agents_checks() {
+        let checked = checked(Some(&[ProviderForm::OpenAi]), through_acme(&["checked"], None));
+        let about = |providers: &Providers| {
+            let access = Access::of(&agent(Some("acme")), &checked, providers);
+            let Ways::Choice(ways) = access.ways else {
+                panic!("a choice")
+            };
+            ways[0].about.clone().unwrap().to_string()
+        };
+        let mut providers = providers();
+        assert!(about(&providers).contains("checked"), "{}", about(&providers));
+        let test = ProviderTest {
+            openai: FormTest::Speaks {
+                models: vec!["tested".into()],
+            },
+            anthropic: FormTest::NotFound,
+        };
+        providers.tests.insert("acme".into(), test);
+        let about = about(&providers);
+        assert!(about.contains("tested") && !about.contains("checked"), "{about}");
+    }
 }

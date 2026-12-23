@@ -12,7 +12,7 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Window};
 
-use crate::app_settings::{AppSettings, default_sessions_root};
+use crate::app_settings::default_sessions_root;
 use crate::settings::components::{column, file_refused, form_section, surface};
 use crate::shared_settings::SharedSettings;
 use crate::text;
@@ -22,11 +22,7 @@ use crate::text;
 /// the error.
 fn set_root(settings: &Entity<SharedSettings>, root: Option<PathBuf>, cx: &mut App) -> Result<(), SharedString> {
     settings.update(cx, |shared, cx| {
-        let settings = AppSettings {
-            sessions_root: root,
-            ..shared.settings().clone()
-        };
-        shared.save(settings, cx).map_err(|error| {
+        shared.set_sessions_root(root, cx).map_err(|error| {
             tracing::warn!("cannot write {}: {error}", shared.file().path().display());
             rust_i18n::t!("settings.sessions.root.unwritten", error = error.to_string())
                 .into_owned()

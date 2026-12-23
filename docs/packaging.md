@@ -47,6 +47,33 @@ access: a test fails if the manifest asks for either.
 installs a binary compiled beforehand. Releases ship it from [our own
 repository](#the-flatpak-repository) instead.
 
+## The RPM (Fedora)
+
+Linux moves from the Flatpak to an RPM ([#1035](https://github.com/gargouille-dev/gargouille/issues/1035)), built, signed and
+served by [COPR](https://copr.fedorainfracloud.org), Fedora's build service. Both are here until the
+Flatpak is removed.
+
+- `.copr/Makefile` makes the source package (COPR's "make srpm", which has the network): the
+  sources of the commit, every crate of `Cargo.lock` (`cargo vendor`), and `rpm/gargouille.spec`
+  with its version and release filled in. A commit with its version's tag is release `1`; any other
+  is a snapshot, `0.<commit's date>.git<hash>`, which the release replaces.
+- `rpm/gargouille.spec` builds it **without the network**, with `--no-default-features` (no
+  updater: `dnf` updates it).
+
+**The compiler is Fedora's Rust**, not the toolchain of `rust-toolchain.toml`. Before raising
+`rust-version` in `Cargo.toml`, check that every Fedora version we build for ships it.
+
+Each Fedora version needs its own build: a package built on one may not install on an older one.
+
+To try it without COPR, in a container of the Fedora version wanted, brought up to date first
+(`dnf upgrade`):
+
+```sh
+make -f .copr/Makefile srpm outdir=/tmp/rpm            # needs the network
+dnf builddep /tmp/rpm/gargouille-*.src.rpm
+rpmbuild --rebuild /tmp/rpm/gargouille-*.src.rpm       # does not
+```
+
 ## A native install (developers)
 
 Linux ships as a Flatpak; for a developer's own desktop, `cargo xtask install` installs a native

@@ -1,6 +1,7 @@
-//! What a turn worked on: the pull and merge requests named in its tool calls (each source's own
-//! [`find_references`](gargouille_source::find_references), on their content and input: nothing
-//! parses an agent's output). Offered for linking, never linked.
+//! What a turn worked on: the pull and merge requests named in its tool calls (their content and
+//! input), and the items of any kind its agent names in its last message, usually its summary
+//! (#1026). Each source finds its own references
+//! ([`find_references`](gargouille_source::find_references)). Offered for linking, never linked.
 
 use std::collections::HashSet;
 
@@ -8,14 +9,15 @@ use gargouille_model::agent::{Entry, SessionAbout, SessionKey, ToolContent, Wind
 use gargouille_model::{ItemKey, ItemRef};
 use gargouille_source::ReferenceContext;
 
-use crate::agents::home;
-use crate::{Result, Shared};
+use crate::agents::{home, said};
+use crate::{Result, Shared, fetch};
 
-/// How many items one turn offers, at most: a short list to choose from.
+/// How many items one turn's tool calls offer, at most: a short list to choose from.
 const OFFERED: usize = 10;
 
-/// How many pull or merge requests a tool's output may name and still be the agent's work on
-/// them (one it created, one it viewed, its base): more is a listing (`gh pr list`, a log).
+/// How many pull or merge requests a tool's output may name, or items a message, and still be the
+/// agent's work on them (one it created, one it viewed, its base): more is a listing
+/// (`gh pr list`, a log).
 const NAMED_BY_WORK: usize = 3;
 
 /// The pull and merge requests the tool calls of session `key`'s last turn worked on, in order:
@@ -102,6 +104,78 @@ pub(crate) async fn in_tool_calls(shared: &Shared, key: SessionKey, known: &Hash
     Ok(found)
 }
 
+/// What the agent names in its last message, none of it known to the session.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Named {
+    /// The items stored.
+    pub(crate) stored: Vec<ItemKey>,
+    /// Those that are not, each as its candidates (a number may be an issue's or a pull
+    /// request's): their source tells which it is ([`fetch::named`]).
+    pub(crate) unread: Vec<Vec<ItemKey>>,
+}
+
+/// The items, of any kind, session `key`'s agent names in the last message it sent since the
+/// user's: none when it names more than [`NAMED_BY_WORK`], nor any `known` already. Reads the
+/// store only.
+pub(crate) async fn in_last_message(shared: &Shared, key: SessionKey, known: &HashSet<ItemKey>) -> Result<Named> {
+    let hosts = shared.connection_hosts().collect();
+    let (home, last) = shared
+        .store(move |store| {
+            store.read(|r| {
+                let last = said::since_prompt(r, key)?.into_iter().next();
+                Ok((home::read_in(r, key, &hosts)?, last))
+            })
+        })
+        .await?;
+    let Some(last) = last else {
+        return Ok(Named::default());
+    };
+    let context = crate::round::context(shared, home).await?;
+    let mut named = distinct(
+        gargouille_source::find_references(&shared.kinds, &last, &context)
+            .into_iter()
+            .map(|found| found.candidates),
+    );
+    if named.len() > NAMED_BY_WORK {
+        return Ok(Named::default());
+    }
+    named.retain(|candidates| !candidates.iter().any(|candidate| known.contains(candidate)));
+    if named.is_empty() {
+        return Ok(Named::default());
+    }
+    shared
+        .store(move |store| {
+            store.read(|r| {
+                let mut found = Named::default();
+                for candidates in named {
+                    match fetch::stored(r, &candidates)? {
+                        Some(item) => found.stored.push(item),
+                        None => found.unread.push(candidates),
+                    }
+                }
+                Ok(found)
+            })
+        })
+        .await
+}
+
+/// Each item of `named` once, as its candidates: two sharing one name the same item, the fewer
+/// candidates telling more (a link says it is a pull request, a number does not).
+fn distinct(named: impl IntoIterator<Item = Vec<ItemKey>>) -> Vec<Vec<ItemKey>> {
+    let mut items: Vec<Vec<ItemKey>> = Vec::new();
+    for candidates in named {
+        match items
+            .iter_mut()
+            .find(|item| item.iter().any(|key| candidates.contains(key)))
+        {
+            Some(item) if candidates.len() < item.len() => *item = candidates,
+            Some(_) => {}
+            None => items.push(candidates),
+        }
+    }
+    items
+}
+
 /// What session `key` knows already, never offered again nor counted in a turn's few: its links,
 /// whatever their state (offered, linked, dismissed), and the item it is about.
 pub(crate) async fn known(shared: &Shared, key: SessionKey) -> Result<HashSet<ItemKey>> {
@@ -116,4 +190,27 @@ pub(crate) async fn known(shared: &Shared, key: SessionKey) -> Result<HashSet<It
             })
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_item_named_twice_is_one_and_its_link_tells_what_it_is() {
+        let issue = |number| ItemKey::issue("github", "github.com", "acme/widget", number);
+        let change = |number| ItemKey::change("github", "github.com", "acme/widget", number);
+        let either = |number| vec![issue(number), change(number)];
+        assert_eq!(
+            distinct([
+                either(1),
+                vec![change(1)],
+                either(2),
+                vec![change(3)],
+                either(3),
+                either(2)
+            ]),
+            [vec![change(1)], either(2), vec![change(3)]]
+        );
+    }
 }

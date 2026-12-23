@@ -110,7 +110,7 @@ fn links_are_suggested_once_then_linked_or_dismissed_by_the_user() {
         .write(|w| {
             w.suggest_links(
                 key,
-                &[(change(1), LinkFound::ToolCall), (change(2), LinkFound::Pushed)],
+                &[(change(1), LinkFound::Named), (change(2), LinkFound::Pushed)],
                 Timestamp(10),
             )
         })
@@ -124,7 +124,7 @@ fn links_are_suggested_once_then_linked_or_dismissed_by_the_user() {
             .map(|link| (link.item.clone(), link.state, link.found, link.at))
             .collect::<Vec<_>>(),
         [
-            (change(1), LinkState::Suggested, LinkFound::ToolCall, Timestamp(10)),
+            (change(1), LinkState::Suggested, LinkFound::Named, Timestamp(10)),
             (change(2), LinkState::Suggested, LinkFound::Pushed, Timestamp(10)),
         ]
     );
@@ -143,7 +143,7 @@ fn links_are_suggested_once_then_linked_or_dismissed_by_the_user() {
         .write(|w| {
             w.suggest_links(
                 key,
-                &[(change(1), LinkFound::Pushed), (change(2), LinkFound::ToolCall)],
+                &[(change(1), LinkFound::Pushed), (change(2), LinkFound::Named)],
                 Timestamp(30),
             )
         })
@@ -162,7 +162,7 @@ fn links_are_suggested_once_then_linked_or_dismissed_by_the_user() {
             .map(|link| (link.item.clone(), link.state, link.found))
             .collect::<Vec<_>>(),
         [
-            (change(1), LinkState::Linked, LinkFound::ToolCall),
+            (change(1), LinkState::Linked, LinkFound::Named),
             (change(2), LinkState::Dismissed, LinkFound::Pushed),
             (change(3), LinkState::Linked, LinkFound::User),
         ]

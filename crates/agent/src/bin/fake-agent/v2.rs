@@ -731,8 +731,12 @@ impl Bridge {
                     if follow.command == "crash" {
                         std::process::exit(3);
                     }
-                    let (output, _) = ran(&follow.command);
-                    let told = background::ran(&follow.call, &follow.command, &output);
+                    let told = if let Some(text) = follow.command.strip_prefix("say ") {
+                        background::said(&follow.call, text)
+                    } else {
+                        let (output, _) = ran(&follow.command);
+                        background::ran(&follow.call, &follow.command, &output)
+                    };
                     let _ = outer.send_notification(session_update(&follows, told));
                     exists(&follow.steps.join("end")).await;
                     for (about, update) in follow.last {

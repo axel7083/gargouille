@@ -94,24 +94,19 @@ impl Default for Fetches {
 }
 
 impl Fetches {
-    /// Whether `key` may be read now: not being read, not missed lately. When it may, it is
-    /// being read until [`Fetches::end`].
-    fn begin(&self, key: &ItemKey) -> bool {
-        self.begin_as(key, false)
-    }
-
     /// Whether `key` may be read now: not being read and, unless the user `asked` for it, not
     /// missed lately. When it may, it is being read until [`Fetches::end`].
-    fn begin_as(&self, key: &ItemKey, asked: bool) -> bool {
+    fn begin(&self, key: &ItemKey, asked: bool) -> Begin {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.reading.contains(key) {
-            return false;
+            return Begin::Reading;
         }
         if !asked && state.missed.get(key).is_some_and(|at| at.elapsed() < MISS_FOR) {
-            return false;
+            return Begin::Missed;
         }
         state.missed.remove(key);
-        state.reading.insert(key.clone())
+        state.reading.insert(key.clone());
+        Begin::Begun
     }
 
     /// Passes `connection` by for `asking` until `until`, for `why`.
@@ -170,6 +165,17 @@ impl Fetches {
     }
 }
 
+/// Whether a read of a key begins ([`Fetches::begin`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Begin {
+    /// It does: being read until [`Fetches::end`].
+    Begun,
+    /// Another read of it is in flight.
+    Reading,
+    /// Not found lately, or its read failed.
+    Missed,
+}
+
 /// How a read ended.
 enum Read {
     /// Read and stored, under its own key (an issue number may be a pull request's).
@@ -189,7 +195,7 @@ pub(crate) async fn item(shared: &Shared, key: ItemKey) -> Result<Option<Item>> 
     if let Some(item) = shared.store(move |store| store.read(|r| r.item(&lookup))).await? {
         return Ok(Some(item));
     }
-    if !shared.fetches.begin(&key) {
+    if shared.fetches.begin(&key, false) != Begin::Begun {
         return Ok(None);
     }
     read_begun(shared, key).await
@@ -208,14 +214,64 @@ pub(crate) async fn item_asked(shared: &Shared, key: ItemKey) -> Result<Option<I
         if let Some(item) = shared.store(move |store| store.read(|r| r.item(&lookup))).await? {
             return Ok(Some(item));
         }
-        if shared.fetches.begin_as(&key, true) {
+        if shared.fetches.begin(&key, true) == Begin::Begun {
             return read_begun(shared, key).await;
         }
         ended.await;
     }
 }
 
-/// Reads `key`, whose read [`Fetches::begin_as`] let begin, and ends it.
+/// Which item a text names, of its `candidates` (a number may be an issue's or a pull request's):
+/// the stored one, or the first its source has, read and stored. One being read (a chip shows it,
+/// say) is waited for, not read twice; one missed lately is not asked again. `None` when none is
+/// found, or can be read now.
+pub(crate) async fn named(shared: &Shared, candidates: &[ItemKey]) -> Result<Option<ItemKey>> {
+    for candidate in candidates {
+        loop {
+            let ended = shared.fetches.ended.notified();
+            let mut ended = std::pin::pin!(ended);
+            // Told of every read ending from here on, before looking.
+            ended.as_mut().enable();
+            let begin = shared.fetches.begin(candidate, false);
+            // Looked for once the read may begin: one that ended just before stored it, maybe
+            // under another candidate's key.
+            let stored = {
+                let candidates = candidates.to_vec();
+                shared.store(move |store| store.read(|r| stored(r, &candidates))).await
+            };
+            match (stored, begin) {
+                (Ok(None), Begin::Begun) => match read_begun(shared, candidate.clone()).await? {
+                    Some(item) => return Ok(Some(item.key)),
+                    None => break,
+                },
+                (Ok(None), Begin::Reading) => ended.await,
+                (Ok(None), Begin::Missed) => break,
+                (stored, begin) => {
+                    if begin == Begin::Begun {
+                        shared.fetches.end(candidate, false);
+                    }
+                    return stored;
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The first of `candidates` that is stored.
+pub(crate) fn stored(
+    r: &gargouille_store::Reader<'_>,
+    candidates: &[ItemKey],
+) -> gargouille_store::Result<Option<ItemKey>> {
+    for candidate in candidates {
+        if r.item(candidate)?.is_some() {
+            return Ok(Some(candidate.clone()));
+        }
+    }
+    Ok(None)
+}
+
+/// Reads `key`, whose read [`Fetches::begin`] let begin, and ends it.
 async fn read_begun(shared: &Shared, key: ItemKey) -> Result<Option<Item>> {
     let read = read(shared, &key).await;
     let missed = match &read {

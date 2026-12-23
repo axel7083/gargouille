@@ -196,6 +196,28 @@ impl SourceKind for FakeKind {
         (kind == "pull").then(|| ItemKey::change("fake", "example.com", &format!("{owner}/{repo}"), number))
     }
 
+    /// Its links, and `acme/widget#<n>`: an issue or a pull request, the issue first.
+    fn find_references(&self, text: &str, _: &gargouille_source::ReferenceContext) -> Vec<gargouille_source::Found> {
+        let mut found: Vec<_> = gargouille_source::links(text)
+            .filter_map(|(range, link)| {
+                let candidates = vec![self.parse_link(link)?];
+                Some(gargouille_source::Found { range, candidates })
+            })
+            .collect();
+        for (at, name) in text.match_indices("acme/widget#") {
+            let digits: String = text[at + name.len()..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            let Ok(number) = digits.parse() else { continue };
+            found.push(gargouille_source::Found {
+                range: at..at + name.len() + digits.len(),
+                candidates: vec![issue(number), key(number)],
+            });
+        }
+        found
+    }
+
     fn feed_kinds(&self) -> &'static [FeedKind] {
         &[
             FeedKind {
@@ -528,6 +550,10 @@ fn poll(entries: Vec<FeedEntry>, etag: &str) -> Poll {
 
 fn key(number: u64) -> ItemKey {
     ItemKey::change("fake", "example.com", "acme/widget", number)
+}
+
+fn issue(number: u64) -> ItemKey {
+    ItemKey::issue("fake", "example.com", "acme/widget", number)
 }
 
 fn entry(number: u64, reason: Reason, updated_at: Timestamp) -> FeedEntry {
@@ -3068,6 +3094,7 @@ mod feeds;
 mod git;
 mod item_events;
 mod items;
+mod links;
 mod live;
 mod models;
 

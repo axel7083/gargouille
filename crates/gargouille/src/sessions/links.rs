@@ -92,7 +92,7 @@ impl std::fmt::Debug for Margin<'_> {
 /// How an item came to the session, in words.
 fn found_said(found: LinkFound) -> SharedString {
     text(match found {
-        LinkFound::ToolCall => "session.link.tool_call",
+        LinkFound::Named => "session.link.named",
         LinkFound::Pushed => "session.link.pushed",
         LinkFound::Opened => "session.link.opened",
         LinkFound::User => "session.link.user",

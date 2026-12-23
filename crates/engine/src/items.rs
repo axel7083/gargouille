@@ -17,11 +17,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
-use gargouille_model::agent::{Entry, LinkState, MessageRole, SessionAbout, SessionKey, Window};
+use gargouille_model::agent::{LinkState, SessionAbout, SessionKey};
 use gargouille_model::{Container, Item, ItemKey, Timestamp};
 use gargouille_source::{Connector, Error as SourceError, Fetched, Validator};
 
-use crate::agents::home;
+use crate::agents::{home, said};
 use crate::{Error, Result, Shared, details};
 
 /// An item to read again, with the validator its previous read gave.
@@ -81,26 +81,10 @@ fn worked(r: &gargouille_store::Reader<'_>, key: SessionKey, hosts: &home::Hosts
         .filter(|link| link.state == LinkState::Linked)
         .map(|link| link.item)
         .collect();
-    let turn = match r.last_user_message(key)? {
-        Some(prompt) => r.transcript_window(key, Window::From(prompt))?,
-        None => None,
-    };
-    let said = turn
-        .into_iter()
-        .flat_map(|turn| turn.entries.into_iter().rev())
-        .filter_map(|entry| match entry.entry {
-            Entry::Message {
-                role: MessageRole::Agent,
-                text,
-                ..
-            } => Some(text),
-            _ => None,
-        })
-        .collect();
     Ok(Worked {
         about,
         linked,
-        said,
+        said: said::since_prompt(r, key)?,
         home: home::read_in(r, key, hosts)?,
     })
 }

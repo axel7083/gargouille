@@ -42,6 +42,9 @@ struct Forge {
     listed: std::sync::atomic::AtomicUsize,
 }
 
+/// The one pull request its forge gives by its key.
+const READABLE: u64 = 21;
+
 struct ForgeKind(Arc<Forge>);
 struct ForgeConnector(Arc<Forge>);
 
@@ -148,6 +151,14 @@ impl Connector for ForgeConnector {
                 })
                 .collect())
         })
+    }
+
+    fn lookup<'a>(
+        &'a self,
+        query: &'a gargouille_source::Lookup,
+    ) -> BoxFuture<'a, gargouille_source::Result<Vec<Item>>> {
+        let known = matches!(query, gargouille_source::Lookup::Reference(key) if *key == change(READABLE));
+        Box::pin(async move { Ok(known.then(|| item(READABLE)).into_iter().collect()) })
     }
 
     fn open_change<'a>(
@@ -886,7 +897,7 @@ fn links_found_at_a_turns_end_wait_for_the_user() {
             .iter()
             .map(|link| (link.item.clone(), link.state, link.found))
             .collect::<Vec<_>>(),
-        [(change(12), LinkState::Suggested, LinkFound::ToolCall)]
+        [(change(12), LinkState::Suggested, LinkFound::Named)]
     );
     let published = std::iter::from_fn(|| changes.try_recv().ok())
         .flat_map(|commit| commit.changes)
@@ -899,7 +910,7 @@ fn links_found_at_a_turns_end_wait_for_the_user() {
     assert!(
         links.iter().any(|link| link.item == change(21)
             && link.state == LinkState::Suggested
-            && link.found == LinkFound::ToolCall),
+            && link.found == LinkFound::Named),
         "{links:?}"
     );
     block_on(engine.link_item(key, change(12))).unwrap();
@@ -912,8 +923,8 @@ fn links_found_at_a_turns_end_wait_for_the_user() {
             .map(|link| (link.item.clone(), link.state, link.found))
             .collect::<Vec<_>>(),
         [
-            (change(12), LinkState::Linked, LinkFound::ToolCall),
-            (change(21), LinkState::Dismissed, LinkFound::ToolCall),
+            (change(12), LinkState::Linked, LinkFound::Named),
+            (change(21), LinkState::Dismissed, LinkFound::Named),
         ]
     );
 }
@@ -1301,7 +1312,26 @@ fn what_a_follow_up_worked_on_is_offered_at_its_end() {
     assert!(eventually(|| !links(&engine, key).is_empty()));
     assert_eq!(
         links(&engine, key),
-        [(change(21), LinkState::Suggested, LinkFound::ToolCall)]
+        [(change(21), LinkState::Suggested, LinkFound::Named)]
+    );
+}
+
+/// What an agent says at the end of a follow-up of its own offers the items it names (#1026).
+#[test]
+fn what_a_follow_up_says_last_is_offered_at_its_end() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let link = format!("https://forge.test/acme/widget/pull/{READABLE}");
+    let (key, steps) = waiting_to_follow_up(&setup, &engine, &format!("say I updated {link}"));
+
+    std::fs::write(steps.join("start"), "").unwrap();
+    std::fs::write(steps.join("run"), "").unwrap();
+    std::fs::write(steps.join("end"), "").unwrap();
+
+    assert!(eventually(|| !links(&engine, key).is_empty()));
+    assert_eq!(
+        links(&engine, key),
+        [(change(READABLE), LinkState::Suggested, LinkFound::Named)]
     );
 }
 
@@ -1330,7 +1360,7 @@ fn a_prompt_during_a_follow_up_leaves_nothing_of_it_out() {
     said(&engine, key, "hello");
     assert_eq!(
         links(&engine, key),
-        [(change(12), LinkState::Suggested, LinkFound::ToolCall)]
+        [(change(12), LinkState::Suggested, LinkFound::Named)]
     );
 }
 

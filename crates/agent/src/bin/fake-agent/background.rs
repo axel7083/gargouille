@@ -18,7 +18,7 @@
 //!   own, step by step as the client says (each once its file exists): `<dir>/start`, the tool
 //!   call completes and it tells `running` with the list without it; `<dir>/run`, it runs
 //!   `<command>` in its folder (split on spaces) and tells it as tool call `follow-<n>-run` with
-//!   its output (`crash`: exits with status 3 instead); `<dir>/end`, idle, twice (the second time
+//!   its output (`crash`: exits with status 3 instead; `say <text>`: says `text`); `<dir>/end`, idle, twice (the second time
 //!   without a stop reason, as when a list changes);
 //! - `background-subagent`: child `<session>-child-<n>` announced with its state and list (its own
 //!   cancellable terminal `child-term-<n>`, still running while the child is idle), the child
@@ -107,6 +107,14 @@ pub(super) fn ran(id: &str, command: &str, output: &str) -> Json {
         "sessionUpdate": "tool_call_update", "toolCallId": id, "title": command, "kind": "execute",
         "status": "completed", "rawInput": { "command": command },
         "content": [{ "type": "content", "content": { "type": "text", "text": output } }],
+    })
+}
+
+/// Message `id`, `text`.
+pub(super) fn said(id: &str, text: &str) -> Json {
+    json!({
+        "sessionUpdate": "agent_message_chunk", "messageId": id,
+        "content": { "type": "text", "text": text },
     })
 }
 

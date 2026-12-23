@@ -426,11 +426,13 @@ pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn
 /// for a forge.
 async fn offer_links(shared: &Shared, key: SessionKey, held: tokio::sync::OwnedMutexGuard<()>) {
     // What the session knows already uses up none of these few.
-    let known = known_links(shared, key).await;
+    let mut known = known_links(shared, key).await;
     let mut found = links::in_tool_calls(shared, key, &known).await.unwrap_or_else(|error| {
         tracing::warn!(%key, "cannot read the turn's tool calls: {error}");
         Vec::new()
     });
+    // Offered already: not read from its source to tell what it is.
+    known.extend(found.iter().cloned());
     let named = links::in_last_message(shared, key, &known)
         .await
         .unwrap_or_else(|error| {

@@ -52,7 +52,8 @@
 //!   (`config_option_update`): one option removed, one added;
 //! - `commands`: offers `/echo` (with an input hint) and `/review`, then only `/echo`;
 //! - `/echo <text>`: says `text`; `/review`: says `reviewed`;
-//! - `/say <text> | <text>…`: says each `text`, a message of its own;
+//! - `/say <text> | <text>…`: says each `text`, a message of its own (`tool <text>`: a tool call
+//!   that said `text` instead);
 //! - `/plan <text>`: a Markdown plan `plan-md` of `text`, when the client advertised `plan`;
 //! - `usage`: tells its usage with a cost, then without;
 //! - `notice`: one notice of each severity, and one of its own (`_fake`), when the client
@@ -1763,12 +1764,15 @@ fn plan(advertised: bool, status: PlanEntryStatus) -> SessionUpdate {
     }
 }
 
-/// Each of `texts` (` | ` between them), a message of its own.
+/// Each of `texts` (` | ` between them), a message of its own, or a tool call (`tool <text>`).
 fn messages(texts: &str) -> Vec<SessionUpdate> {
     texts
         .split(" | ")
         .enumerate()
-        .map(|(at, text)| message(text, &format!("msg-{}", at + 1)))
+        .map(|(at, text)| match text.strip_prefix("tool ") {
+            Some(text) => tool_call(text, text.to_owned(), true),
+            None => message(text, &format!("msg-{}", at + 1)),
+        })
         .collect()
 }
 

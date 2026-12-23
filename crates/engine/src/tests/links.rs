@@ -140,6 +140,24 @@ fn an_item_not_stored_is_read_then_offered_as_what_it_is() {
     );
 }
 
+/// What a tool call offers already is not read to tell what the message's number is.
+#[test]
+fn an_item_a_tool_call_named_too_is_offered_without_being_read() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let (engine, session) = started(&dir, &script, vec![an_issue(20), a_change(21)]);
+
+    prompt(
+        &engine,
+        session,
+        "/say tool https://example.com/acme/widget/pull/21 | I opened acme/widget#21 for acme/widget#20",
+    );
+    // 20, named last, is read last.
+    eventually(|| offered(&engine, session).len() == 2);
+    assert_eq!(offered(&engine, session), [key(21), issue(20)]);
+    assert_eq!(*script.looked_up.lock().unwrap(), [issue(20)]);
+}
+
 #[test]
 fn an_item_that_cannot_be_read_is_not_offered() {
     let dir = TempDir::new();

@@ -2,16 +2,28 @@
 # Fedora. COPR gives `outdir`. The RPM is then built from it without the network.
 
 outdir ?= $(CURDIR)/target/rpm
+tools := cargo git rpmbuild zstd
+
+.PHONY: srpm package
+# COPR's Fedora has none of the tools: installed first, then read by a second make, whose
+# variables run git.
+srpm:
+	for tool in $(tools); do command -v $$tool || missing=1; done >/dev/null; \
+		[ -z "$$missing" ] || dnf install -y cargo git-core rpm-build zstd
+	$(MAKE) -f $(firstword $(MAKEFILE_LIST)) package outdir="$(outdir)"
+
+ifeq ($(MAKECMDGOALS),package)
+git := git -c safe.directory='*'
 work := $(shell mktemp -d)
 version := $(shell sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
 # A release is its tag; any other commit comes before it, in the commits' order.
-git := git -c safe.directory='*'
 tagged := $(shell $(git) tag --points-at HEAD | grep -Fx 'v$(version)')
-release := $(if $(tagged),1,0.$(shell TZ=UTC $(git) log -1 --date=format-local:%Y%m%d%H%M%S --format=%cd.git%h))
+snapshot := $(shell TZ=UTC $(git) log -1 --date=format-local:%Y%m%d%H%M%S --format=%cd.git%h)
+release := $(if $(tagged),1,0.$(snapshot))
+endif
 
-.PHONY: srpm
-srpm:
-	command -v cargo rpmbuild zstd >/dev/null || dnf install -y cargo rpm-build zstd
+package:
+	test -n "$(version)" && test -n "$(snapshot)"
 	mkdir -p "$(outdir)" "$(work)/tree/.cargo"
 	$(git) archive --prefix=gargouille-$(version)/ -o "$(work)/gargouille-$(version).tar.gz" HEAD
 	$(git) archive HEAD | tar -x -C "$(work)/tree"

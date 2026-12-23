@@ -4,8 +4,25 @@ Read this to find where something lives in the desktop app: its modules and what
 
 The app: setup (identity, fonts, theme), commands and key bindings, the main window, `gargouille update`; strings in `locales/ui.yml` ([decision](../decisions/0003-i18n.md)).
 
-Modules:
+## Layers
 
+Each module is in a layer and imports only from those below it, `cargo xtask check-layers` says so:
+
+| Layer | Its modules |
+|---|---|
+| app | `lib.rs`, `background`, `live`, `tray`, `diagnostics`, `update` |
+| shell | `shell`, `palette`, `status` |
+| pages | `settings`, `views`, `sessions`, `review`, `inbox`, `item`, `item_menu`, `images` |
+| state | `state` |
+| config | `setup`, `shared_settings`, `app_settings`, `notifications`, `ui_state`, `open_tabs`, `toml_file` |
+| common | `common` |
+
+Within a layer the order counts too: `xtask/src/layers.rs` lists the modules top to bottom, so no two of them depend on each other. It also lists the imports that still break the order ([#1048](https://github.com/gargouille-dev/gargouille/issues/1048)); that list only gets shorter. When two modules need the same thing, it goes to a layer both reach.
+
+## Modules
+
+
+- `common` (what knows nothing of the app's state nor of its pages: `words`, the UI's strings).
 - `setup` (files, keychain, source kinds).
 - `background` (what runs, window or not: the engine and its bridge, the system notifications and their clicks, the main window opened and closed, quitting; closing the window keeps Gargouille running or quits as `notifications.toml` says, the first close asks; quitting while agents work asks first; another Gargouille started asks this one to open its window; the tray icon, its menu following the inbox and the sessions; asking the desktop to run with no window and to start at login, and what it allows).
 - `notifications` (`notifications.toml`: what closing the window does, the tray icon, starting at login).

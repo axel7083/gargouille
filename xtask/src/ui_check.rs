@@ -110,7 +110,7 @@ impl Rules {
 
 /// The code of `line`: without comments, and with string literals emptied, so neither counts.
 /// `in_block_comment` carries a `/* … */` comment over lines.
-fn code_of(line: &str, in_block_comment: &mut bool) -> String {
+pub(crate) fn code_of(line: &str, in_block_comment: &mut bool) -> String {
     let mut code = String::new();
     let mut chars = line.chars().peekable();
     let mut in_string = false;
@@ -198,7 +198,7 @@ pub fn check_ui(root: &Path) -> Result<()> {
 }
 
 /// The `.rs` files under `dir`, recursively, sorted.
-fn rust_files(dir: &Path) -> Result<Vec<PathBuf>> {
+pub(crate) fn rust_files(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(dir) = pending.pop() {

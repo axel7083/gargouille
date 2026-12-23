@@ -6,6 +6,8 @@
 //!   the backend crates (they stay testable without a GPU).
 //! - `check-ui`: sizes come from the design tokens, and the app reaches gpui-kit's components
 //!   through `gargouille-ui` only (docs/design.md).
+//! - `check-layers`: the app's modules import only from those below them
+//!   (docs/architecture/app-crate.md).
 //! - `visual [--container] [--shard k/n] [cargo test arguments]`: the golden-image test of the
 //!   component stories, with the pinned Mesa (Linux); `--container` runs it in
 //!   `ci/visual.Containerfile` (podman), `--shard` draws every n-th story from the k-th.
@@ -34,6 +36,7 @@
 mod flatpak;
 mod flatpak_repo;
 mod install;
+mod layers;
 mod package;
 mod record_agent;
 mod release;
@@ -60,6 +63,7 @@ commands:
   check-docs
   check-deps
   check-ui
+  check-layers
   visual [--container] [--shard k/n] [cargo test arguments] | visual --prune
   flatpak
   flatpak-repo pull | add | bundle | verify | site …
@@ -79,6 +83,7 @@ fn main() -> ExitCode {
         ["check-docs"] => check_docs(),
         ["check-deps"] => check_deps(),
         ["check-ui"] => workspace_root().and_then(|root| ui_check::check_ui(&root)),
+        ["check-layers"] => workspace_root().and_then(|root| layers::check_layers(&root)),
         ["visual", "--prune"] => visual::prune_target_volumes(),
         ["visual", args @ ..] if args.contains(&"--container") => {
             let args: Vec<&str> = args.iter().copied().filter(|arg| *arg != "--container").collect();

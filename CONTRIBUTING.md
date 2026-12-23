@@ -41,6 +41,7 @@ cargo deny check
 cargo xtask check-docs
 cargo xtask check-deps
 cargo xtask check-ui
+cargo xtask check-layers
 ```
 
 CI ([`ci.yml`](.github/workflows/ci.yml)) runs on every pull request, on Linux only, to keep it

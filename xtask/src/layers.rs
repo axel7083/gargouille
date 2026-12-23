@@ -119,63 +119,84 @@ fn written_inside(code: &str, at: usize) -> usize {
 /// The first name of every path of `text` that starts at the crate's root, tests' included: they
 /// move with their module. `depth` modules hold the file's own code ([`depth`]).
 fn imports(text: &str, depth: usize) -> Vec<Import> {
-    let mut in_block_comment = false;
-    let code: String = text
-        .lines()
-        .map(|line| code_of(line, &mut in_block_comment) + "\n")
-        .collect();
-    let path = Regex::new(r"\b(crate|super(?:::super)*)::\s*(\{|\w+)").expect("the pattern is valid");
+    let code = code_lines(text);
+    let path = Regex::new(r"\b(crate|super)::").expect("the pattern is valid");
     let mut imports = Vec::new();
+    // Where the last path read ends: a `super` inside it is part of it.
+    let mut read = 0;
     for found in path.captures_iter(&code) {
         let start = found.get(1).expect("the group is not optional");
-        // `super`, short of the root: a name of the module's own.
-        if start.as_str() != "crate"
-            && start.as_str().split("::").count() < depth + written_inside(&code, start.start())
-        {
+        if start.start() < read {
             continue;
         }
-        let first = found.get(2).expect("the group is not optional");
-        let mut import = |at: usize, name: &str| {
-            imports.push(Import {
-                line: code[..at].matches('\n').count() + 1,
-                name: name.to_owned(),
-            });
-        };
-        if first.as_str() == "{" {
-            for (at, name) in names_in_braces(&code[first.end()..]) {
-                import(first.end() + at, name);
-            }
+        let left = if start.as_str() == "crate" {
+            0
         } else {
-            import(first.start(), first.as_str());
-        }
+            (depth + written_inside(&code, start.start())).saturating_sub(1)
+        };
+        let after = found.get(0).expect("the whole match").end();
+        let mut names = Vec::new();
+        read = names_at_the_root(&code, after, left, &mut names);
+        imports.extend(names.into_iter().map(|(at, name)| Import {
+            line: code[..at].matches('\n').count() + 1,
+            name: name.to_owned(),
+        }));
     }
     imports
 }
 
-/// The first name of each path of a `use` list, `rest` being what follows its opening brace: where
-/// it is, and what it is.
-fn names_in_braces(rest: &str) -> Vec<(usize, &str)> {
-    let mut names = Vec::new();
-    let (mut depth, mut starts) = (0_usize, true);
-    let mut chars = rest.char_indices().peekable();
-    while let Some((at, c)) = chars.next() {
-        match c {
-            '{' => depth += 1,
-            '}' if depth == 0 => break,
-            '}' => depth -= 1,
-            ',' if depth == 0 => starts = true,
-            c if starts && (c.is_alphanumeric() || c == '_') => {
-                let mut end = at + c.len_utf8();
-                while let Some((at, c)) = chars.next_if(|(_, c)| c.is_alphanumeric() || *c == '_') {
-                    end = at + c.len_utf8();
-                }
-                names.push((at, &rest[at..end]));
-                starts = false;
+/// `text` without its comments nor what its strings say, nor the blanks they leave at the end of
+/// a line.
+fn code_lines(text: &str) -> String {
+    let mut in_block_comment = false;
+    text.lines()
+        .map(|line| code_of(line, &mut in_block_comment).trim_end().to_owned() + "\n")
+        .collect()
+}
+
+/// The names taken from the crate's root by what follows a `::` at `at` in `code`, when `left`
+/// more `super` climb there: one name, or those of a list, at any depth of it. Where it ends.
+fn names_at_the_root<'a>(code: &'a str, at: usize, left: usize, names: &mut Vec<(usize, &'a str)>) -> usize {
+    let skip = |at: usize, skipped: fn(char) -> bool| {
+        code[at..]
+            .find(|c: char| !skipped(c))
+            .map_or(code.len(), |found| at + found)
+    };
+    let at = skip(at, char::is_whitespace);
+    if code[at..].starts_with('{') {
+        let mut at = at + 1;
+        loop {
+            at = skip(at, |c| c.is_whitespace() || c == ',');
+            if code[at..].starts_with('}') {
+                return at + 1;
             }
-            _ => {}
+            if at == code.len() {
+                return at;
+            }
+            at = names_at_the_root(code, at, left, names);
+            // The rest of the path: only its start says where it is from.
+            let mut depth = 0_usize;
+            let end = code[at..].find(|c| {
+                match c {
+                    '{' => depth += 1,
+                    '}' if depth > 0 => depth -= 1,
+                    ',' | '}' if depth == 0 => return true,
+                    _ => {}
+                }
+                false
+            });
+            at = end.map_or(code.len(), |end| at + end);
         }
     }
-    names
+    let end = skip(at, |c| c.is_alphanumeric() || c == '_');
+    let name = &code[at..end];
+    if name == "super" && code[end..].starts_with("::") {
+        return names_at_the_root(code, end + 2, left.saturating_sub(1), names);
+    }
+    if left == 0 && !name.is_empty() {
+        names.push((at, name));
+    }
+    end
 }
 
 /// The names `lib.rs` re-exports, and the module each comes from: importing one from the root is
@@ -183,13 +204,16 @@ fn names_in_braces(rest: &str) -> Vec<(usize, &str)> {
 fn re_exports(lib: &str) -> BTreeMap<String, String> {
     let re_export =
         Regex::new(r"(?m)^pub(?:\(crate\))? use (?:crate::)?(\w+)::([^;]+);").expect("the pattern is valid");
-    let word = Regex::new(r"\w+").expect("the pattern is valid");
+    // The name each path ends with, or the one it is given: not the modules on the way.
+    let exported = Regex::new(r"(?:\w+\s+as\s+)?(\w+)\s*(?:[,}]|$)").expect("the pattern is valid");
+    let lib = code_lines(lib);
     re_export
-        .captures_iter(lib)
+        .captures_iter(&lib)
         .flat_map(|found| {
             let module = found[1].to_owned();
-            word.find_iter(found.get(2).expect("the group is not optional").as_str())
-                .map(|name| (name.as_str().to_owned(), module.clone()))
+            exported
+                .captures_iter(found.get(2).expect("the group is not optional").as_str())
+                .map(|name| (name[1].to_owned(), module.clone()))
                 .collect::<Vec<_>>()
         })
         .collect()
@@ -316,6 +340,9 @@ mod tests {
         let tests = "mod tests {\n    use super::own;\n    use super::super::shell;\n}\n";
         assert_eq!(names(tests), ["shell"]);
         assert_eq!(names(&format!("{tests}use super::page;\n")), ["shell", "page"]);
+        // A comment after a brace hides neither the module nor its end.
+        let commented = "mod tests { // what holds\n    use super::own;\n} // tests\nuse super::page;\n";
+        assert_eq!(names(commented), ["page"]);
         let deep = |text| {
             imports(text, 2)
                 .into_iter()
@@ -323,6 +350,11 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(deep("use super::own;\nuse super::super::shell;"), ["shell"]);
+        assert_eq!(deep("use super::{Row, super::shell::Shell};"), ["shell"]);
+        assert_eq!(
+            deep("use super::{super::{page::{A, B}, text}, own::{C, D}, super::state};"),
+            ["page", "text", "state"]
+        );
     }
 
     #[test]
@@ -399,6 +431,14 @@ mod tests {
             problems(&layers, &[], &own),
             ["page.rs:1: `page` imports `Workspace` from `lib`, which is above it"]
         );
+    }
+
+    #[test]
+    fn a_re_export_is_the_name_at_its_end() {
+        let of = |lib: &str| re_exports(lib).into_keys().collect::<Vec<_>>();
+        assert_eq!(of("pub(crate) use common::words::text;"), ["text"]);
+        assert_eq!(of("pub use a::{b::C, d::{E, F as G}};"), ["C", "E", "G"]);
+        assert_eq!(of("// pub use a::B;\n/* pub use a::C; */"), Vec::<String>::new());
     }
 
     #[test]

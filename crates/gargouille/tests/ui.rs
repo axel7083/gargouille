@@ -12573,6 +12573,30 @@ fn a_sessions_state_agent_folder_and_actions_are_in_the_head(cx: &mut TestAppCon
     .unwrap();
 }
 
+#[gpui_kit::test]
+fn enter_in_the_rename_dialog_saves_the_name(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    start_in_folder(cx, window, &workspace, &dir.0);
+    wait_until(cx, window, |window, _| window.try_find("session-rename").is_some());
+
+    click(cx, window, "session-rename");
+    wait_until(cx, window, |window, _| window.try_find("rename-input").is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("rename-input", cx);
+        window.press(&format!("{SECONDARY}-a"), cx);
+        window.press("backspace", cx);
+        window.input("Cache the reader", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("rename-input").is_none());
+    wait_until(cx, window, |window, _| tabs_now(window) == ["Cache the reader"]);
+}
+
 /// Scrolls the conversation up until it reads the entries before (as a reader would, a wheel
 /// turn at a time, stopping once it does), then waits for them and a few frames more.
 fn scroll_once_to_the_top(cx: &mut TestAppContext, window: AnyWindowHandle, model: &gpui_kit::Entity<SessionModel>) {

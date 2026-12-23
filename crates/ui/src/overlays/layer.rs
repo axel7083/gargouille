@@ -391,6 +391,10 @@ impl std::fmt::Debug for Popover {
 ///
 /// Follows [shadcn-svelte's dialog](https://www.shadcn-svelte.com/docs/components/dialog). Opened
 /// with [`open_dialog`]; Escape and the close button close it.
+///
+/// Enter or Space on a focused button presses that button. Enter elsewhere in the dialog (a
+/// form's field) runs the primary action, as pressing its button does; with no primary action,
+/// it does nothing. Closing gives the focus back to what had it when the dialog opened.
 #[derive(Clone)]
 pub struct Dialog {
     title: SharedString,
@@ -426,8 +430,8 @@ impl Dialog {
         self
     }
 
-    /// Adds an action at the end; `primary` for the one it is for, added last. It closes the
-    /// dialog after `on_click`.
+    /// Adds an action at the end; `primary` for the one it is for, added last, which Enter in a
+    /// field runs too. It closes the dialog after `on_click`.
     #[must_use]
     pub fn action(
         mut self,
@@ -468,26 +472,43 @@ impl Dialog {
 
     fn into_kit(self, dialog: KitDialog, window: &mut Window, cx: &mut App) -> KitDialog {
         let width = self.width.rems().to_pixels(window.rem_size());
+        // An action ends the dialog's task, as shadcn-svelte's dialog close does, unless it says
+        // the task is not done.
+        let run = |handler: &ActionHandler| {
+            let handler = Rc::clone(handler);
+            move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                if handler(event, window, cx) {
+                    window.close_dialog(cx);
+                }
+            }
+        };
+        let confirm = self
+            .actions
+            .iter()
+            .rfind(|(_, primary, _)| *primary)
+            .map(|(_, _, handler)| run(handler));
         let actions = self
             .actions
-            .into_iter()
+            .iter()
             .enumerate()
             .map(|(index, (label, primary, handler))| {
-                let button = Button::new(("dialog-action", index), label).variant(if primary {
-                    crate::ButtonVariant::Primary
-                } else {
-                    crate::ButtonVariant::Outline
-                });
-                // An action ends the dialog's task, as shadcn-svelte's dialog close does, unless it
-                // says the task is not done.
-                button.on_click(move |event, window, cx| {
-                    if handler(event, window, cx) {
-                        window.close_dialog(cx);
-                    }
-                })
+                Button::new(("dialog-action", index), label.clone())
+                    .variant(if *primary {
+                        crate::ButtonVariant::Primary
+                    } else {
+                        crate::ButtonVariant::Outline
+                    })
+                    .on_click(run(handler))
             })
             .collect::<Vec<_>>();
         dialog
+            // Enter no button took. Never closed by the kit: only the action says when it is done.
+            .on_ok(move |event, window, cx| {
+                if let Some(confirm) = &confirm {
+                    confirm(event, window, cx);
+                }
+                false
+            })
             .w(width)
             .title(title(self.title))
             .child(

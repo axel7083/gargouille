@@ -32,12 +32,13 @@ use gargouille_engine::{
 };
 use gargouille_model::Timestamp;
 use gargouille_source::{Auth, ConnectionConfig, FeedConfig, TokenUse};
+use gargouille_ui::tokens::Space;
 use gargouille_ui::{
-    AlertDialog, AlertVariant, IconName, Notification, PanelHeader, SidePanel, SidebarItem, SourceMark, Tab,
-    open_alert_dialog, push_notification,
+    AlertDialog, AlertVariant, IconName, Notification, SidebarItem, SourceMark, Tab, open_alert_dialog,
+    push_notification,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, SharedString, Subscription, Task, WeakEntity, Window, div};
+use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div};
 
 use self::agents::AgentCheck;
 pub use self::agents::{add_agent, confirm_remove_agent};
@@ -47,125 +48,20 @@ pub use self::page::SettingsPageView;
 pub(crate) use self::page::feed_about;
 use self::providers::ProviderCheck;
 pub use self::providers::{add_provider, confirm_remove_provider};
+use crate::open_tabs::{Section, SettingsPage};
 use crate::setup::off_the_ui;
 use crate::shared_settings::SharedSettings;
-use crate::state::SyncStatus;
-use crate::{Setup, Workspace, text};
+use crate::state::{Bridge, SyncStatus};
+use crate::{Setup, text};
 
-/// A section of the settings, listed in the Settings place's side panel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Section {
-    /// The forges and trackers Gargouille reads, and their feeds.
-    Connections,
-    /// The endpoints serving models.
-    Providers,
-    /// The coding agents.
-    Agents,
-    /// How the window looks.
-    Appearance,
-    /// What Gargouille tells, and how.
-    Notifications,
-}
-
-impl Section {
-    /// Every section, in the side panel's order.
-    pub const ALL: [Self; 5] = [
-        Self::Connections,
-        Self::Providers,
-        Self::Agents,
-        Self::Appearance,
-        Self::Notifications,
-    ];
-
-    /// Its id, in element ids and translation keys.
-    #[must_use]
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Connections => "connections",
-            Self::Providers => "providers",
-            Self::Agents => "agents",
-            Self::Appearance => "appearance",
-            Self::Notifications => "notifications",
-        }
-    }
-
-    fn icon(self) -> IconName {
-        match self {
-            Self::Connections => IconName::Plug,
-            Self::Providers => IconName::Brain,
-            Self::Agents => IconName::Bot,
-            Self::Appearance => IconName::Palette,
-            Self::Notifications => IconName::Bell,
-        }
-    }
-
-    /// What it is called.
-    #[must_use]
-    pub fn name(self) -> SharedString {
-        text(&format!("settings.section.{}", self.id()))
-    }
-}
-
-/// What a settings tab shows: a section, one connection or one agent.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SettingsPage {
-    /// A section's page.
-    Section(Section),
-    /// The connection with this id: its account and feeds.
-    Connection(String),
-    /// The agent with this id: how it reaches its model, what it supports.
-    Agent(String),
-}
-
-impl SettingsPage {
-    /// The section it belongs to, highlighted in the side panel.
-    #[must_use]
-    pub fn section(&self) -> Section {
-        match self {
-            Self::Section(section) => *section,
-            Self::Connection(_) => Section::Connections,
-            Self::Agent(_) => Section::Agents,
-        }
-    }
-
-    /// Its name: the section's, the connection's host, or the agent's.
-    #[must_use]
-    pub fn name(&self, settings: &Settings) -> SharedString {
-        match self {
-            SettingsPage::Section(section) => section.name(),
-            SettingsPage::Agent(id) => settings
-                .agent(id)
-                .map_or_else(|| id.clone(), |agent| agent.name.clone())
-                .into(),
-            SettingsPage::Connection(id) => settings
-                .connection(id)
-                .map_or_else(|| id.clone(), |connection| host(&connection.url))
-                .into(),
-        }
-    }
-
-    /// Its tab, as its row in the side panel shows it: the section's icon, the connection's mark,
-    /// an agent's icon.
-    #[must_use]
-    pub fn tab(&self, settings: &Settings) -> Tab {
-        let name = self.name(settings);
-        match self {
-            SettingsPage::Section(section) => Tab::new(name).icon(section.icon()),
-            SettingsPage::Agent(_) => Tab::new(name).icon(IconName::Bot),
-            SettingsPage::Connection(id) => {
-                let id = id.clone();
-                let source = settings
-                    .connection(&id)
-                    .and_then(|connection| settings.setup.kind(&connection.kind))
-                    .map(|kind| kind.identity());
-                match source {
-                    Some(source) => Tab::new(name).leading(move |_, _| {
-                        SourceMark::new(format!("settings-tab-mark-{id}"), source).into_any_element()
-                    }),
-                    None => Tab::new(name).icon(IconName::Plug),
-                }
-            }
-        }
+/// The icon of `section`, in the side panel and on its tab.
+fn section_icon(section: Section) -> IconName {
+    match section {
+        Section::Connections => IconName::Plug,
+        Section::Providers => IconName::Brain,
+        Section::Agents => IconName::Bot,
+        Section::Appearance => IconName::Palette,
+        Section::Notifications => IconName::Bell,
     }
 }
 
@@ -194,14 +90,15 @@ enum Check {
 /// each agent says of itself.
 pub struct Settings {
     setup: Arc<Setup>,
-    workspace: WeakEntity<Workspace>,
+    /// Opens a settings page in a tab, from a page or the side panel.
+    open: OpenPage,
     /// What `sources.toml` says, or why it cannot be read.
     sources: Result<SourcesConfig, SharedString>,
     tokens: HashMap<String, Token>,
     /// The connections with a write token in the vault.
     write_tokens: HashSet<String>,
-    /// The running engine and its status, when it started.
-    engine: Option<(Arc<Engine>, Entity<SyncStatus>)>,
+    /// The running engine and its bridge, when it started.
+    engine: Option<(Arc<Engine>, Entity<Bridge>)>,
     /// Who each connection's token belongs to, asked to the running engine.
     checks: HashMap<String, Check>,
     /// The checks in flight, by connection; a new one replaces (cancels) the last.
@@ -258,6 +155,13 @@ pub struct Settings {
     _app_changes: Subscription,
 }
 
+/// What the engine starts on changed (`sources.toml`, `agents.toml`, a token): it has to start
+/// again to read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineFilesChanged;
+
+impl EventEmitter<EngineFilesChanged> for Settings {}
+
 impl std::fmt::Debug for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Settings")
@@ -267,13 +171,14 @@ impl std::fmt::Debug for Settings {
 }
 
 impl Settings {
-    /// The settings of `setup`; a change restarts `workspace`'s engine.
-    pub fn new(setup: Arc<Setup>, workspace: WeakEntity<Workspace>, cx: &mut Context<Self>) -> Self {
+    /// The settings of `setup`; their pages open others through `open`. [`EngineFilesChanged`]
+    /// says when the engine has to start again.
+    pub fn new(setup: Arc<Setup>, open: OpenPage, cx: &mut Context<Self>) -> Self {
         let app = SharedSettings::install(setup.settings.clone(), cx);
         let app_changes = cx.observe(&app, |_, _, cx| cx.notify());
         let mut settings = Self {
             setup,
-            workspace,
+            open,
             sources: Err(SharedString::default()),
             tokens: HashMap::new(),
             write_tokens: HashSet::new(),
@@ -309,12 +214,13 @@ impl Settings {
         settings
     }
 
-    /// The engine started (with its status), or did not: what was asked of the last one goes.
-    pub fn set_engine(&mut self, engine: Option<(Arc<Engine>, Entity<SyncStatus>)>, cx: &mut Context<Self>) {
-        self.status_changes = engine
-            .as_ref()
-            .map(|(_, status)| cx.observe(status, |_, _, cx| cx.notify()));
-        self.engine = engine;
+    /// The engine started (`bridge` is on it), or did not: what was asked of the last one goes.
+    pub fn set_engine(&mut self, bridge: Option<Entity<Bridge>>, cx: &mut Context<Self>) {
+        self.engine = bridge.map(|bridge| (Arc::clone(bridge.read(cx).engine()), bridge));
+        self.status_changes = self
+            .status(cx)
+            .cloned()
+            .map(|status| cx.observe(&status, |_, _, cx| cx.notify()));
         self.checks.clear();
         self.checking.clear();
         self.agent_checks.clear();
@@ -335,13 +241,9 @@ impl Settings {
         cx.notify();
     }
 
-    /// What opens a settings page from a page or the side panel: through the workspace, which
-    /// outlives every frame the tabs are carried to.
+    /// What opens a settings page, from a page or the side panel.
     pub(crate) fn opener(&self) -> OpenPage {
-        let workspace = self.workspace.clone();
-        Rc::new(move |page, window, cx| {
-            let _ = workspace.update(cx, |workspace, cx| workspace.open_page(page, window, cx));
-        })
+        Rc::clone(&self.open)
     }
 
     /// Where, among tabs showing `pages` in order, those of connections no longer in
@@ -357,9 +259,54 @@ impl Settings {
             .collect()
     }
 
+    /// The name of `page`: the section's, the connection's host, or the agent's.
+    #[must_use]
+    pub fn page_name(&self, page: &SettingsPage) -> SharedString {
+        match page {
+            SettingsPage::Section(section) => section.name(),
+            SettingsPage::Agent(id) => self
+                .agent(id)
+                .map_or_else(|| id.clone(), |agent| agent.name.clone())
+                .into(),
+            SettingsPage::Connection(id) => self
+                .connection(id)
+                .map_or_else(|| id.clone(), |connection| host(&connection.url))
+                .into(),
+        }
+    }
+
+    /// The tab of `page`, as its row in the side panel shows it: the section's icon, the
+    /// connection's mark, an agent's icon.
+    #[must_use]
+    pub fn page_tab(&self, page: &SettingsPage) -> Tab {
+        let name = self.page_name(page);
+        match page {
+            SettingsPage::Section(section) => Tab::new(name).icon(section_icon(*section)),
+            SettingsPage::Agent(_) => Tab::new(name).icon(IconName::Bot),
+            SettingsPage::Connection(id) => {
+                let id = id.clone();
+                let source = self
+                    .connection(&id)
+                    .and_then(|connection| self.setup.kind(&connection.kind))
+                    .map(|kind| kind.identity());
+                match source {
+                    Some(source) => Tab::new(name).leading(move |_, _| {
+                        SourceMark::new(format!("settings-tab-mark-{id}"), source).into_any_element()
+                    }),
+                    None => Tab::new(name).icon(IconName::Plug),
+                }
+            }
+        }
+    }
+
     /// The running engine, when it started.
     pub(crate) fn engine(&self) -> Option<Arc<Engine>> {
         self.engine.as_ref().map(|(engine, _)| Arc::clone(engine))
+    }
+
+    /// The running engine's status.
+    fn status<'a>(&self, cx: &'a App) -> Option<&'a Entity<SyncStatus>> {
+        self.engine.as_ref().map(|(_, bridge)| bridge.read(cx).status())
     }
 
     /// The app's files, tokens and source kinds.
@@ -435,11 +382,11 @@ impl Settings {
         cx.notify();
     }
 
-    /// `sources.toml`, `agents.toml` or a token changed: read them again, and start the engine
-    /// again on them.
+    /// `sources.toml`, `agents.toml` or a token changed: read them again, and ask for the engine
+    /// to start again on them ([`EngineFilesChanged`]).
     pub(crate) fn changed(&mut self, cx: &mut Context<Self>) {
         self.reload(cx);
-        let _ = self.workspace.update(cx, |workspace, cx| workspace.restart(cx));
+        cx.emit(EngineFilesChanged);
     }
 
     /// Asks the running engine who `id`'s token belongs to: the "Test connection".
@@ -509,13 +456,12 @@ impl Settings {
 
     /// What the running engine says of connection `id`.
     fn status_of(&self, id: &str, cx: &App) -> Option<ConnectionStatus> {
-        let (_, status) = self.engine.as_ref()?;
-        status.read(cx).get().connections.get(id).cloned()
+        self.status(cx)?.read(cx).get().connections.get(id).cloned()
     }
 
     /// The errors of the feeds, by feed, as the running engine says them.
     fn feed_errors(&self, cx: &App) -> BTreeMap<String, String> {
-        let Some((_, status)) = &self.engine else {
+        let Some(status) = self.status(cx) else {
             return BTreeMap::new();
         };
         status
@@ -754,41 +700,32 @@ impl SettingsTab {
         &self.view
     }
 
-    /// Its name ([`SettingsPage::name`]).
+    /// Its name ([`Settings::page_name`]).
     #[must_use]
     pub fn name(&self, settings: &Settings) -> SharedString {
-        self.page.name(settings)
+        settings.page_name(&self.page)
     }
 
-    /// Its tab ([`SettingsPage::tab`]).
+    /// Its tab ([`Settings::page_tab`]).
     #[must_use]
     pub fn tab(&self, settings: &Settings) -> Tab {
-        self.page.tab(settings)
+        settings.page_tab(&self.page)
     }
 }
 
-/// The Settings place's side panel: its sections, `active`'s highlighted; choosing one opens its
-/// tab through `open`.
-pub fn sections_panel(active: Option<Section>, open: &OpenPage) -> SidePanel {
-    let title = text("place.settings");
-    let list = Section::ALL.into_iter().fold(
-        div().flex().flex_col().p(gargouille_ui::tokens::Space::Xs),
-        |list, section| {
+/// The settings' sections, `active`'s highlighted; choosing one opens its tab through `open`.
+pub fn sections_list(active: Option<Section>, open: &OpenPage) -> impl IntoElement {
+    Section::ALL
+        .into_iter()
+        .fold(div().flex().flex_col().p(Space::Xs), |list, section| {
             let open = Rc::clone(open);
             list.child(
                 SidebarItem::new(format!("settings-section-{}", section.id()), section.name())
-                    .icon(section.icon())
+                    .icon(section_icon(section))
                     .active(Some(section) == active)
                     .on_click(move |_, window, cx| open(SettingsPage::Section(section), window, cx)),
             )
-        },
-    );
-    SidePanel::new("settings-panel", title.clone())
-        .header(PanelHeader::new("settings-header", title).on_collapse(
-            crate::shell::collapse_label(crate::shell::Place::Settings),
-            crate::shell::collapse_side_panel,
-        ))
-        .child(list)
+        })
 }
 
 #[cfg(test)]

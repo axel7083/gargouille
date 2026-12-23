@@ -291,8 +291,7 @@ mod tests {
         use gargouille_engine::ViewId;
         use gargouille_model::agent::SessionKey;
 
-        use crate::open_tabs::Opened;
-        use crate::settings::{Section, SettingsPage};
+        use crate::open_tabs::{Opened, Section, SettingsPage};
 
         let item: gargouille_model::ItemKey = "github:github.com/acme/widget!12".parse().unwrap();
         let state = UiState {

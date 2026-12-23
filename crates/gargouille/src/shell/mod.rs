@@ -46,7 +46,7 @@ use self::waiting::Waiting;
 use crate::inbox::{AddConnection, InboxView, OpenItem, StartWith};
 use crate::item::{ItemPanel, Placement};
 use crate::item_menu::ActiveConversation;
-use crate::open_tabs::{OpenTabs, Opened};
+use crate::open_tabs::{OpenTabs, Opened, Section, SettingsPage};
 use crate::palette::Palette;
 use crate::review::{ReviewPage, SendToAgent};
 use crate::sessions::{
@@ -54,7 +54,7 @@ use crate::sessions::{
     SessionStart, SessionsView, StartEvent, StartSession, StartedSession, conversation_start, item_about, listed_in,
     start_problem,
 };
-use crate::settings::{OpenPage, Section, Settings, SettingsPage, SettingsTab, add_connection, sections_panel};
+use crate::settings::{OpenPage, Settings, SettingsTab, add_connection, sections_list};
 use crate::state::{Bridge, ItemModel, SessionModel, session_title};
 use crate::status::StatusBarView;
 use crate::ui_state::{BriefsOffDismissed, briefs_off_shown};
@@ -2076,7 +2076,7 @@ impl Shell {
                 .child(self.views.clone()),
             Place::Settings => {
                 let active = self.active_settings_page().map(SettingsPage::section);
-                sections_panel(active, &self.opener(cx))
+                settings_panel(active, &self.opener(cx))
             }
         }
     }
@@ -2931,7 +2931,7 @@ impl SidePanelCollapsed {
 }
 
 /// The name of the button that collapses `place`'s list: "Hide Inbox".
-pub(crate) fn collapse_label(place: Place) -> SharedString {
+fn collapse_label(place: Place) -> SharedString {
     rust_i18n::t!("panel.collapse", place = place.name())
         .into_owned()
         .into()
@@ -2939,8 +2939,20 @@ pub(crate) fn collapse_label(place: Place) -> SharedString {
 
 /// What the side panel's collapse button does: what its shortcut does (shown, the panel
 /// collapses).
-pub(crate) fn collapse_side_panel(_: &ClickEvent, window: &mut Window, cx: &mut App) {
+fn collapse_side_panel(_: &ClickEvent, window: &mut Window, cx: &mut App) {
     window.dispatch_action(Box::new(ToggleSidePanel), cx);
+}
+
+/// The Settings place's side panel: its sections, `active`'s highlighted; choosing one opens its
+/// tab through `open`. The same whether the engine runs or not.
+fn settings_panel(active: Option<Section>, open: &OpenPage) -> SidePanel {
+    let place = Place::Settings;
+    SidePanel::new(format!("{}-panel", place.id()), place.name())
+        .header(
+            PanelHeader::new(format!("{}-header", place.id()), place.name())
+                .on_collapse(collapse_label(place), collapse_side_panel),
+        )
+        .child(sections_list(active, open))
 }
 
 /// The rail, without its places.

@@ -52,8 +52,8 @@ pub(crate) use common::words::text;
 pub use setup::{Setup, Vault};
 
 use crate::background::Background;
-use crate::open_tabs::OpenTabs;
-use crate::settings::Settings;
+use crate::open_tabs::{OpenTabs, SettingsPage};
+use crate::settings::{EngineFilesChanged, OpenPage, Settings};
 use crate::shared_settings::SharedSettings;
 use crate::shell::{Place, SettingsCarry, Shell, SidePanelCollapsed, Stopped, TabsChanged};
 use crate::state::Bridge;
@@ -306,8 +306,16 @@ fn open_workspace_window(
                     }
                 }
             });
+            // Pages open others through the workspace, which outlives every frame the tabs are
+            // carried to.
             let weak = cx.weak_entity();
-            let settings = cx.new(|cx| Settings::new(Arc::clone(&setup), weak, cx));
+            let open_page: OpenPage = Rc::new(move |page, window, cx| {
+                let _ = weak.update(cx, |workspace, cx| workspace.open_page(page, window, cx));
+            });
+            let settings = cx.new(|cx| Settings::new(Arc::clone(&setup), open_page, cx));
+            let engine_files = cx.subscribe(&settings, |workspace: &mut Workspace, _, EngineFilesChanged, cx| {
+                workspace.restart(cx);
+            });
             let open = ui_state.state().open.clone();
             let mut workspace = Workspace {
                 setup,
@@ -330,6 +338,7 @@ fn open_workspace_window(
                 }),
                 pending: None,
                 saving: None,
+                _engine_files: engine_files,
                 _resized: resized,
                 _collapsed: collapsed,
                 _dismissed: dismissed,
@@ -398,6 +407,8 @@ pub struct Workspace {
     pending: Option<UiState>,
     /// Saving `ui.toml` once the resizing stops; replaced (so cancelled) by each new change.
     saving: Option<Task<()>>,
+    /// The settings changed what the engine starts on: it starts again.
+    _engine_files: Subscription,
     _resized: Subscription,
     _collapsed: Subscription,
     _dismissed: Subscription,
@@ -446,10 +457,8 @@ impl Workspace {
         self.overlaps = overlaps;
         match running {
             Ok((engine, bridge)) => {
-                let status = bridge.read(cx).status().clone();
-                self.settings.update(cx, |settings, cx| {
-                    settings.set_engine(Some((Arc::clone(&engine), status)), cx);
-                });
+                self.settings
+                    .update(cx, |settings, cx| settings.set_engine(Some(bridge.clone()), cx));
                 let setup = Arc::clone(&self.setup);
                 let settings = self.settings.clone();
                 let shell = {
@@ -522,7 +531,7 @@ impl Workspace {
     /// dropped first).
     pub fn restart(&mut self, cx: &mut Context<Self>) {
         let (handle, workspace) = (self.window, cx.entity().downgrade());
-        // Out of the settings' update, which asks for it.
+        // Out of this update: letting go of the frame updates the workspace again.
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, _, cx| workspace.update(cx, Workspace::stop));
             if let Some(background) = Background::global(cx) {
@@ -566,7 +575,7 @@ impl Workspace {
     }
 
     /// Opens settings page `page` in a tab of the frame shown, or brings its tab forward.
-    pub fn open_page(&mut self, page: settings::SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_page(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
         match &self.content {
             Content::Running(shell) => shell.update(cx, |shell, cx| shell.open_page(page, window, cx)),
             Content::Failed(stopped) => stopped.update(cx, |stopped, cx| stopped.open_page(page, window, cx)),

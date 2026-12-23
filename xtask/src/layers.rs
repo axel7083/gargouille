@@ -68,14 +68,10 @@ const LAYERS: &[(&str, &[&str])] = &[
 /// to a layer both reach.
 const NOT_YET_CUT: &[(&str, &str)] = &[
     ("background", ROOT),
-    ("open_tabs", "settings"),
     ("palette", "shell"),
     ("sessions", "settings"),
     ("settings", "background"),
-    ("settings", ROOT),
-    ("settings", "shell"),
     ("shell", ROOT),
-    ("ui_state", "settings"),
     ("ui_state", "state"),
 ];
 

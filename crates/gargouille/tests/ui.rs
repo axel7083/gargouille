@@ -24849,7 +24849,7 @@ fn nothing_typed_the_palette_lists_the_items_opened_lately_first_and_keeps_them_
 
 // ----- the open tabs come back (#1023) -----
 
-use gargouille::settings::{Section as SettingsSection, SettingsPage};
+use gargouille::open_tabs::{Section as SettingsSection, SettingsPage};
 use gargouille_engine::ViewId;
 
 /// Closes `window`, and opens one on `setup`: with the same one, the engine kept running; with

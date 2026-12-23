@@ -4,9 +4,10 @@
 use gargouille_engine::ViewId;
 use gargouille_model::ItemKey;
 use gargouille_model::agent::SessionKey;
+use gpui_kit::SharedString;
 use serde::{Deserialize, Serialize};
 
-use crate::settings::{Section, SettingsPage};
+use crate::text;
 
 /// What a tab shows, to find it again.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +22,73 @@ pub enum Opened {
     Review(ItemKey),
     /// A settings page.
     Settings(SettingsPage),
+}
+
+/// A section of the settings, listed in the Settings place's side panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Section {
+    /// The forges and trackers Gargouille reads, and their feeds.
+    Connections,
+    /// The endpoints serving models.
+    Providers,
+    /// The coding agents.
+    Agents,
+    /// How the window looks.
+    Appearance,
+    /// What Gargouille tells, and how.
+    Notifications,
+}
+
+impl Section {
+    /// Every section, in the side panel's order.
+    pub const ALL: [Self; 5] = [
+        Self::Connections,
+        Self::Providers,
+        Self::Agents,
+        Self::Appearance,
+        Self::Notifications,
+    ];
+
+    /// Its id, in element ids and translation keys.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Connections => "connections",
+            Self::Providers => "providers",
+            Self::Agents => "agents",
+            Self::Appearance => "appearance",
+            Self::Notifications => "notifications",
+        }
+    }
+
+    /// What it is called.
+    #[must_use]
+    pub fn name(self) -> SharedString {
+        text(&format!("settings.section.{}", self.id()))
+    }
+}
+
+/// What a settings tab shows: a section, one connection or one agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingsPage {
+    /// A section's page.
+    Section(Section),
+    /// The connection with this id: its account and feeds.
+    Connection(String),
+    /// The agent with this id: how it reaches its model, what it supports.
+    Agent(String),
+}
+
+impl SettingsPage {
+    /// The section it belongs to, highlighted in the side panel.
+    #[must_use]
+    pub fn section(&self) -> Section {
+        match self {
+            Self::Section(section) => *section,
+            Self::Connection(_) => Section::Connections,
+            Self::Agent(_) => Section::Agents,
+        }
+    }
 }
 
 /// The tabs open, in order, and the one in front.

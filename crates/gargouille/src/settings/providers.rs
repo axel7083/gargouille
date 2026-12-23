@@ -21,9 +21,10 @@ use gpui_kit::{
     AnyElement, App, Context, Entity, Focusable as _, SharedString, Subscription, Task, WeakEntity, Window, div,
 };
 
+use super::Settings;
 use super::feeds::id_from;
 use super::layout::column;
-use super::{Section, Settings, SettingsPage};
+use crate::open_tabs::{Section, SettingsPage};
 use crate::text;
 
 /// The API forms in the order they are shown, as the mockups show them: Anthropic's first.

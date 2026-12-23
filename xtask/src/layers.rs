@@ -70,7 +70,7 @@ const LAYERS: &[(&str, &[&str])] = &[
 /// ([#1048](https://github.com/gargouille-dev/gargouille/issues/1048)): the module importing, the one it
 /// imports. An entry no longer needed is an error: remove it. Never add one: move what is shared
 /// to a layer both reach.
-const NOT_YET_CUT: &[(&str, &str)] = &[("background", ROOT), ("sessions", "settings")];
+const NOT_YET_CUT: &[(&str, &str)] = &[("background", ROOT)];
 
 /// A name taken from the crate's root: `crate::name…`, one of `crate::{name, …}`, or either through
 /// as many `super` as it takes to climb there.

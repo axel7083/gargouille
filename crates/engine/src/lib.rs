@@ -880,6 +880,20 @@ impl Engine {
         self.shared.kinds.iter().map(|kind| kind.identity()).collect()
     }
 
+    /// How the source of connection `id` is shown; none when `sources.toml` has no such
+    /// connection, or its kind is not of this build.
+    #[must_use]
+    pub fn connection_identity(&self, id: &str) -> Option<SourceIdentity> {
+        let connection = self
+            .shared
+            .sources
+            .connections
+            .iter()
+            .find(|connection| connection.id == id)?;
+        let kind = self.shared.kinds.iter().find(|kind| kind.id() == connection.kind)?;
+        Some(kind.identity())
+    }
+
     /// The items `text` names, read in `context`: each source finds its own
     /// ([`gargouille_source::find_references`]).
     pub fn find_references(&self, text: &str, context: &ReferenceContext) -> Vec<Found> {

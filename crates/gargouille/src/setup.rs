@@ -13,8 +13,10 @@ use gargouille_engine::{
 use gargouille_platform::desktop::{Desktop, SystemDesktop};
 use gargouille_platform::{AppIdentity, Keychain, Paths, Programs};
 use gargouille_source::SourceKind;
+use gpui_kit::App;
 
-use crate::app_settings::AppSettingsFile;
+use crate::app_settings::{AppSettingsFile, default_sessions_root};
+use crate::shared_settings::SharedSettings;
 
 /// Where tokens are kept: read by the engine, written and removed by the settings.
 pub trait Vault: TokenStore {
@@ -216,6 +218,17 @@ impl Setup {
     #[must_use]
     pub fn data(&self) -> PathBuf {
         self.database.parent().map_or_default(Path::to_path_buf)
+    }
+
+    /// Where new sessions' folders are made: the root `settings.toml` sets, or the data
+    /// directory's `sessions`.
+    #[must_use]
+    pub fn sessions_root(&self, cx: &App) -> PathBuf {
+        let data = self.data();
+        SharedSettings::global(cx).map_or_else(
+            || default_sessions_root(&data),
+            |shared| shared.read(cx).settings().sessions_root(&data),
+        )
     }
 
     /// The kind `id`.

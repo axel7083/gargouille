@@ -1146,8 +1146,8 @@ impl Shell {
             })
         };
         let about = self.item_about(&key, cx);
-        let (bridge, settings) = (self.bridge.clone(), self.settings.clone());
-        let session = cx.new(|cx| SessionStart::new(&bridge, settings, about, window, cx));
+        let (bridge, setup) = (self.bridge.clone(), Arc::clone(&self.setup));
+        let session = cx.new(|cx| SessionStart::new(&bridge, setup, about, window, cx));
         let started = {
             let key = key.clone();
             cx.subscribe_in(&session, window, move |shell, _, event: &StartEvent, window, cx| {
@@ -1400,8 +1400,8 @@ impl Shell {
             self.focus_draft(window, cx);
             return;
         }
-        let (bridge, settings) = (self.bridge.clone(), self.settings.clone());
-        let panel = cx.new(|cx| DraftPanel::new(&bridge, settings, items, window, cx));
+        let (bridge, setup) = (self.bridge.clone(), Arc::clone(&self.setup));
+        let panel = cx.new(|cx| DraftPanel::new(&bridge, setup, items, window, cx));
         let events = cx.subscribe_in(
             &panel,
             window,

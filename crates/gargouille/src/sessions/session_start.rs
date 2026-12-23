@@ -18,9 +18,8 @@ use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, SharedString
 
 use super::start_picker_label;
 use super::workplace::{self, Chose, ItemAbout, Place, WhereItRuns, WorkIn};
-use crate::settings::Settings;
 use crate::state::{Bridge, explain};
-use crate::text;
+use crate::{Setup, text};
 
 /// What a start tells its owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +51,7 @@ struct Waiting {
 pub struct SessionStart {
     bridge: Entity<Bridge>,
     engine: Arc<Engine>,
-    settings: Entity<Settings>,
+    setup: Arc<Setup>,
     /// The agent the user chose; the default one until they do.
     agent: Option<String>,
     where_it_runs: Entity<WhereItRuns>,
@@ -85,13 +84,13 @@ impl SessionStart {
     /// A start about `about`: a scratch folder until its item's repository, if any, is found.
     pub fn new(
         bridge: &Entity<Bridge>,
-        settings: Entity<Settings>,
+        setup: Arc<Setup>,
         about: ItemAbout,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let engine = Arc::clone(bridge.read(cx).engine());
-        let where_it_runs = cx.new(|cx| WhereItRuns::new(bridge, settings.clone(), about, window, cx));
+        let where_it_runs = cx.new(|cx| WhereItRuns::new(bridge, Arc::clone(&setup), about, window, cx));
         let subscriptions = vec![
             // A message waiting for where it runs goes once it is known.
             cx.observe_in(&where_it_runs, window, |start, where_it_runs, window, cx| {
@@ -111,7 +110,7 @@ impl SessionStart {
         Self {
             bridge: bridge.clone(),
             engine,
-            settings,
+            setup,
             agent: None,
             where_it_runs,
             starting: None,
@@ -231,10 +230,7 @@ impl SessionStart {
             }
         };
         self.error = None;
-        let work = self
-            .where_it_runs
-            .read(cx)
-            .work_in(self.settings.read(cx).sessions_root(cx));
+        let work = self.where_it_runs.read(cx).work_in(self.setup.sessions_root(cx));
         self.cloning = match &work {
             WorkIn::AfterCloning { repository, .. } => Some(repository.clone()),
             WorkIn::Now(_) => None,

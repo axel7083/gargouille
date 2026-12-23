@@ -7,6 +7,8 @@
 //! sent, and what is written meanwhile follows into the session's composer. Closed while its
 //! session starts, the start stops and leaves nothing.
 
+use std::sync::Arc;
+
 use gargouille_model::ItemKey;
 use gargouille_model::agent::{Attachment, FirstMessage, StartOptions};
 use gargouille_ui::{Composer, ComposerEvent, ComposerState, DocumentHead, Prompt};
@@ -19,9 +21,8 @@ use super::attachments::{Attachments, AttachmentsChanged};
 use super::session_start::{SessionStart, SessionStarted, StartEvent};
 use super::workplace::ItemAbout;
 use super::{Reads, conversation_start};
-use crate::settings::Settings;
 use crate::state::Bridge;
-use crate::text;
+use crate::{Setup, text};
 
 /// What a draft tells its tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,10 +63,10 @@ impl std::fmt::Debug for DraftPanel {
 
 impl DraftPanel {
     /// A draft whose agent reads `items` with its first message, its scratch folder made under
-    /// the root `settings` names when it is sent.
+    /// the root `settings.toml` names when it is sent.
     pub fn new(
         bridge: &Entity<Bridge>,
-        settings: Entity<Settings>,
+        setup: Arc<Setup>,
         items: Vec<ItemKey>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -73,7 +74,7 @@ impl DraftPanel {
         let composer = cx.new(|cx| ComposerState::new(placeholder(None, bridge, cx), window, cx));
         let list = bridge.read(cx).sessions().clone();
         let attachments = cx.new(|_| Attachments::default());
-        let start = cx.new(|cx| SessionStart::new(bridge, settings, ItemAbout::Nothing, window, cx));
+        let start = cx.new(|cx| SessionStart::new(bridge, setup, ItemAbout::Nothing, window, cx));
         let subscriptions = vec![
             // Where it runs says which repository the bare references written are in.
             cx.observe(&start, |draft, _, cx| draft.start_changed(cx)),

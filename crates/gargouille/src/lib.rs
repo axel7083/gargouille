@@ -672,6 +672,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|workspace, _: &CloseTab, window, cx| {
                 workspace.with_shell(cx, |shell, cx| shell.close_active(window, cx));
             }))
+            .on_action(cx.listener(|workspace, _: &common::actions::SettingsBack, _, cx| {
+                workspace.with_shell(cx, |shell, cx| shell.settings_back(cx));
+            }))
             .on_action(cx.listener(|workspace, _: &SearchInbox, window, cx| {
                 // Only while the inbox is shown: elsewhere the keys are left to what has the focus.
                 match &workspace.content {

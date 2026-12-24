@@ -29,10 +29,10 @@ use gargouille_engine::{
 };
 use gargouille_model::Timestamp;
 use gargouille_source::{Auth, ConnectionConfig, FeedConfig, TokenUse};
-use gargouille_ui::tokens::Space;
+use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
-    AlertDialog, AlertVariant, IconName, Notification, SidebarItem, SourceMark, Tab, open_alert_dialog,
-    push_notification,
+    AlertDialog, AlertVariant, Button, ButtonVariant, DocumentHead, IconName, Label, Notification, SidebarItem,
+    SourceMark, Tab, open_alert_dialog, push_notification,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyView, App, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div};
@@ -44,11 +44,33 @@ pub(crate) use self::page::feed_about;
 use self::pages::{AgentPage, AgentsPage};
 use self::providers::ProviderCheck;
 pub use self::providers::{add_provider, confirm_remove_provider};
+use crate::common::actions::{SettingsBack, WORKSPACE};
 use crate::open_tabs::{Section, SettingsPage};
 use crate::setup::off_the_ui;
 use crate::shared_settings::SharedSettings;
 use crate::state::{AgentsStore, Bridge, SyncStatus};
 use crate::{Setup, text};
+
+/// MOCKUP: the settings in one tab, drawn as variant A or B (`MOCKUP_SETTINGS=a|b`); unset, as
+/// today.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OneTab {
+    /// The tab is always "Settings"; an opened page's name is beside its way back.
+    A,
+    /// The tab is named after its page; the way back names the section.
+    B,
+}
+
+/// MOCKUP: the variant drawn.
+pub(crate) fn one_tab() -> Option<OneTab> {
+    static CHOSEN: std::sync::LazyLock<Option<OneTab>> =
+        std::sync::LazyLock::new(|| match std::env::var("MOCKUP_SETTINGS").as_deref() {
+            Ok("a") => Some(OneTab::A),
+            Ok("b") => Some(OneTab::B),
+            _ => None,
+        });
+    *CHOSEN
+}
 
 /// The icon of `section`, in the side panel and on its tab.
 fn section_icon(section: Section) -> IconName {
@@ -269,6 +291,11 @@ impl Settings {
     #[must_use]
     pub fn page_tab(&self, page: &SettingsPage, cx: &App) -> Tab {
         let name = self.page_name(page, cx);
+        match one_tab() {
+            Some(OneTab::A) => return Tab::new(text("place.settings")).icon(IconName::Settings),
+            Some(OneTab::B) => return Tab::new(name).icon(IconName::Settings),
+            None => {}
+        }
         match page {
             SettingsPage::Section(section) => Tab::new(name).icon(section_icon(*section)),
             SettingsPage::Agent(_) => Tab::new(name).icon(IconName::Bot),
@@ -650,6 +677,8 @@ pub(crate) fn host(url: &str) -> String {
 pub struct SettingsTab {
     page: SettingsPage,
     view: AnyView,
+    /// MOCKUP: the section the page was opened from, kept as it was, to go back to.
+    behind: Option<(SettingsPage, AnyView)>,
 }
 
 impl std::fmt::Debug for SettingsTab {
@@ -685,7 +714,83 @@ impl SettingsTab {
                 .new(|cx| SettingsPageView::new(settings.clone(), page.clone(), open, window, cx))
                 .into(),
         };
-        Self { page, view }
+        Self {
+            page,
+            view,
+            behind: None,
+        }
+    }
+
+    /// MOCKUP: shows `page` in this tab instead of what it shows; a section left for one of its
+    /// connections or agents is kept, to go back to.
+    pub(crate) fn go(
+        &mut self,
+        settings: &Entity<Settings>,
+        page: SettingsPage,
+        open: OpenPage,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if page == self.page {
+            return;
+        }
+        if self.behind.as_ref().is_some_and(|(behind, _)| *behind == page) {
+            self.back();
+            return;
+        }
+        let from_its_section = self.page == SettingsPage::Section(page.section());
+        let new = Self::new(settings, page, open, window, cx);
+        let old = std::mem::replace(self, new);
+        self.behind = from_its_section.then_some((old.page, old.view));
+    }
+
+    /// MOCKUP: back to the section the page was opened from; whether there was one.
+    pub(crate) fn back(&mut self) -> bool {
+        let Some((page, view)) = self.behind.take() else {
+            return false;
+        };
+        (self.page, self.view) = (page, view);
+        true
+    }
+
+    /// MOCKUP: `head` with the way back, when a connection or an agent is shown.
+    pub(crate) fn head(&self, head: DocumentHead, settings: &Settings, cx: &App) -> DocumentHead {
+        let Some(variant) = one_tab() else { return head };
+        let mark = match &self.page {
+            SettingsPage::Section(_) => return head,
+            SettingsPage::Agent(_) => IconName::Bot.into_any_element(),
+            SettingsPage::Connection(id) => settings
+                .connection(id)
+                .and_then(|connection| settings.setup.kind(&connection.kind))
+                .map_or_else(
+                    || IconName::Plug.into_any_element(),
+                    |kind| SourceMark::new("settings-head-mark", kind.identity()).into_any_element(),
+                ),
+        };
+        let section = section_name(self.page.section());
+        let label = rust_i18n::t!("settings.back", section = section).into_owned();
+        let back = match variant {
+            OneTab::A => Button::icon("settings-back", IconName::ArrowLeft, label),
+            OneTab::B => Button::new("settings-back", section)
+                .leading_icon(IconName::ArrowLeft)
+                .accessible_name(label.clone())
+                .tooltip(label),
+        }
+        .variant(ButtonVariant::Ghost)
+        .size(ControlSize::Sm)
+        .shortcut(&SettingsBack, Some(WORKSPACE))
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(SettingsBack), cx));
+        let head = head.leading(back);
+        match variant {
+            OneTab::A => head.leading(
+                div().flex().items_center().gap(Space::Xs).child(mark).child(
+                    Label::new(self.name(settings, cx))
+                        .id("settings-head-name")
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD),
+                ),
+            ),
+            OneTab::B => head,
+        }
     }
 
     /// What it shows.

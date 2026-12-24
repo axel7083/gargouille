@@ -58,7 +58,7 @@ use crate::sessions::{
     SessionPanel, SessionStart, SessionsView, StartEvent, StartSession, StartedSession, conversation_start, item_about,
     listed_in, start_problem,
 };
-use crate::settings::{OpenPage, Settings, SettingsTab, add_connection, sections_list};
+use crate::settings::{OpenPage, Settings, SettingsTab, add_connection, one_tab, sections_list};
 use crate::shared_settings::SharedSettings;
 use crate::state::{Bridge, ItemModel, SessionModel, briefs_off_shown, session_title};
 use crate::status::StatusBarView;
@@ -371,6 +371,8 @@ pub struct Shell {
     tabs: Tabs<OpenTab>,
     /// A view just stored, to open once the list has it.
     pending_view: Option<ViewId>,
+    /// MOCKUP: the settings section last shown, shown again once its tab was closed.
+    last_section: Section,
     /// The list was asked for (a place clicked, the shortcut) while it was left out of a window
     /// too narrow for it: its place is selected in the rail and the status bar says why the list
     /// is hidden. The page keeps its room.
@@ -484,6 +486,7 @@ impl Shell {
             status,
             tabs: tabs_of(open, carry),
             pending_view: None,
+            last_section: Section::Connections,
             list_wanted: false,
             palette,
             focus: CenterFocus::new(cx),
@@ -564,16 +567,42 @@ impl Shell {
             return;
         }
         let open = self.opener(cx);
+        // MOCKUP: in the one Settings tab, wherever it is.
+        if one_tab().is_some() {
+            self.last_section = page.section();
+            let settings = self.settings.clone();
+            if let Some(index) = self.tabs.find(|tab| matches!(tab, OpenTab::Settings(_))) {
+                self.tabs.activate(index);
+                if let Some(OpenTab::Settings(tab)) = self.tabs.active_mut() {
+                    tab.go(&settings, page, open, window, cx);
+                }
+                self.follow_active(cx);
+                return;
+            }
+        }
         let tab = SettingsTab::new(&self.settings, page, open, window, cx);
         self.put(OpenTab::Settings(tab));
         self.follow_active(cx);
     }
 
+    /// MOCKUP: from a connection or an agent, back to its section.
+    pub fn settings_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(OpenTab::Settings(tab)) = self.tabs.active_mut()
+            && tab.back()
+        {
+            self.follow_active(cx);
+        }
+    }
+
     /// Shows the Settings place; the Connections open in a tab when no settings page is.
     pub fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show(Place::Settings, cx);
-        if self.tabs.find(|tab| tab.settings().is_some()).is_none() {
-            self.open_page(SettingsPage::Section(Section::Connections), window, cx);
+        let open = self.tabs.find(|tab| tab.settings().is_some());
+        match open {
+            // MOCKUP: the one tab comes forward, as it was left.
+            Some(index) if one_tab().is_some() => self.activate(index, window, cx),
+            Some(_) => {}
+            None => self.open_page(SettingsPage::Section(self.last_section), window, cx),
         }
     }
 
@@ -2270,9 +2299,12 @@ impl Shell {
                         .child(tab.page.clone())
                 }
                 // A settings page lays itself out: it takes the width, no margin.
-                OpenTab::Settings(tab) => Document::new("document", tab.name(self.settings.read(cx), cx))
-                    .wide(true)
-                    .child(tab.view().clone()),
+                OpenTab::Settings(tab) => {
+                    head = tab.head(head, self.settings.read(cx), cx);
+                    Document::new("document", tab.name(self.settings.read(cx), cx))
+                        .wide(true)
+                        .child(tab.view().clone())
+                }
                 // Until the list naming what it shows is read, right after the start.
                 OpenTab::Waiting(waiting) => Document::new("document", self.waiting_tab(waiting, cx).0)
                     .child(Empty::new("tab-loading", IconName::Inbox, text("tabs.loading"))),

@@ -66,6 +66,9 @@ place.views:
   en: Views
 place.settings:
   en: Settings
+# MOCKUP
+settings.back:
+  en: Back to %{section}
 panel.collapse:
   en: Hide %{place}
 agents.empty.title:

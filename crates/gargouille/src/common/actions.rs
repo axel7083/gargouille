@@ -20,6 +20,8 @@ gpui_kit::actions!(
         PreviousTab,
         /// Closes the active tab.
         CloseTab,
+        /// MOCKUP: from a connection or an agent, back to its section, in the Settings tab.
+        SettingsBack,
         /// Collapses the side panel, or shows it collapsed.
         ToggleSidePanel,
         /// Starts a new session, in the form that asks where and with which agent.

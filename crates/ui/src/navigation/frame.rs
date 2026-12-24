@@ -488,6 +488,7 @@ pub struct DocumentHead {
     id: ElementId,
     label: Option<SharedString>,
     tabs: TabBar,
+    leading: Vec<AnyElement>,
     parts: Vec<(AnyElement, SharedString)>,
     status: Option<AnyElement>,
     trailing: Vec<AnyElement>,
@@ -501,6 +502,7 @@ impl DocumentHead {
             id: id.into(),
             label: None,
             tabs,
+            leading: Vec::new(),
             parts: Vec::new(),
             status: None,
             trailing: Vec::new(),
@@ -511,6 +513,14 @@ impl DocumentHead {
     #[must_use]
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// MOCKUP: something at the start of the row, before the parts: the way back from a page
+    /// opened from another in the same tab, that page's name; repeat for several.
+    #[must_use]
+    pub fn leading(mut self, element: impl IntoElement) -> Self {
+        self.leading.push(element.into_any_element());
         self
     }
 
@@ -545,7 +555,8 @@ impl RenderOnce for DocumentHead {
         let id = self.id.clone();
         // Only when it holds something; then as tall as a small control whatever it holds: a
         // tab's actions or state, once there, move nothing under the head.
-        let empty = self.parts.is_empty() && self.status.is_none() && self.trailing.is_empty();
+        let empty =
+            self.leading.is_empty() && self.parts.is_empty() && self.status.is_none() && self.trailing.is_empty();
         // The parts give way to the state and the actions, which keep their room (#883): each
         // is cut in its middle (a repository, a branch, a folder), whole in its name and, under
         // the pointer, its tooltip.
@@ -582,6 +593,16 @@ impl RenderOnce for DocumentHead {
                         .flex()
                         .items_center()
                         .gap(Space::Lg)
+                        .when(!self.leading.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .min_w_0()
+                                    .gap(Space::Sm)
+                                    .children(self.leading),
+                            )
+                        })
                         .children(parts)
                         .child(div().flex_1())
                         .children(self.status.map(|status| div().flex_shrink_0().child(status)))

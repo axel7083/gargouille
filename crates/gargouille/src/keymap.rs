@@ -4,8 +4,8 @@ use gargouille_ui::FocusCommandPalette;
 use gpui_kit::{App, KeyBinding, Menu, MenuItem};
 
 use crate::common::actions::{
-    CloseTab, NextTab, OpenSettings, PreviousTab, Quit, SearchInbox, ShowAgents, ShowInbox, ShowViews, ToggleSidePanel,
-    WORKSPACE,
+    CloseTab, NextTab, OpenSettings, PreviousTab, Quit, SearchInbox, SettingsBack, ShowAgents, ShowInbox, ShowViews,
+    ToggleSidePanel, WORKSPACE,
 };
 use crate::{inbox, text};
 
@@ -27,6 +27,11 @@ const PLACE_KEYS: [&str; 3] = ["ctrl-1", "ctrl-2", "ctrl-3"];
 const CLOSE_TAB_KEYS: &str = "cmd-w";
 #[cfg(not(target_os = "macos"))]
 const CLOSE_TAB_KEYS: &str = "ctrl-w";
+/// MOCKUP: back to the section, as a browser goes back.
+#[cfg(target_os = "macos")]
+const SETTINGS_BACK_KEYS: &str = "cmd-[";
+#[cfg(not(target_os = "macos"))]
+const SETTINGS_BACK_KEYS: &str = "alt-left";
 #[cfg(target_os = "macos")]
 const SIDE_PANEL_KEYS: &str = "cmd-b";
 #[cfg(not(target_os = "macos"))]
@@ -51,6 +56,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(PLACE_KEYS[2], ShowViews, Some(WORKSPACE)),
         KeyBinding::new("ctrl-tab", NextTab, Some(WORKSPACE)),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(WORKSPACE)),
+        KeyBinding::new(SETTINGS_BACK_KEYS, SettingsBack, Some(WORKSPACE)),
         KeyBinding::new(CLOSE_TAB_KEYS, CloseTab, Some(WORKSPACE)),
         KeyBinding::new(SIDE_PANEL_KEYS, ToggleSidePanel, Some(WORKSPACE)),
         KeyBinding::new(SEARCH_INBOX_KEYS, SearchInbox, Some(WORKSPACE)),

@@ -857,12 +857,13 @@ fn a_page_failing_keeps_the_pages_read_before_it() {
 
 #[test]
 fn links_with_gitlabs_dash_are_ours() {
+    let linked = |url| GitLab.parse_link(url).map(|link| link.key);
     assert_eq!(
-        GitLab.parse_link("https://gitlab.example.com/acme/tools/cli/-/merge_requests/12/diffs"),
+        linked("https://gitlab.example.com/acme/tools/cli/-/merge_requests/12/diffs"),
         Some(request(12))
     );
     assert_eq!(
-        GitLab.parse_link("https://GitLab.com/acme/app/-/issues/7#note_1"),
+        linked("https://GitLab.com/acme/app/-/issues/7#note_1"),
         Some(ItemKey::issue("gitlab", "gitlab.com", "acme/app", 7))
     );
     for other in [

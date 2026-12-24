@@ -1,8 +1,7 @@
 //! An agent's "How it starts" (#588, variant A): its command, found in the login shell's `PATH`
 //! or not, and its arguments, each edited in place, one row at a time; its environment variables,
-//! one row each, with what each does and where it comes from; adding or editing one in a dialog,
-//! with Secret to keep its value in the system keychain (written, never read back unless the user
-//! asks to see it).
+//! one row each, with what each does and where it comes from; adding or editing one in a dialog
+//! (`variable`).
 //!
 //! Everything is written to `agents.toml` in place. A built-in agent's entry keeps only what the
 //! user changed, and each field is reset to the built-in on its own; a built-in variable is
@@ -11,25 +10,23 @@
 //! another. A change applies to the agent's next session; running ones keep the old settings, and
 //! the section says how many do.
 
-use gargouille_engine::{AgentConfig, AgentsConfig, EnvValue, valid_variable_name};
+use gargouille_engine::{AgentConfig, AgentsConfig, EnvValue};
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Tone, Typography, TypographyExt as _, Width};
 use gargouille_ui::{
-    ArgumentList, ArgumentRow, Button, ButtonVariant, Checkbox, Dialog, Field, Icon, IconName, IconSize, Input,
-    InputEvent, InputState, Item, ItemGroup, ItemSize, KeyValueItem, Label, Menu, MenuItem, SecretLabels, SecretValue,
-    close_dialog, open_dialog,
+    ArgumentList, ArgumentRow, Button, ButtonVariant, Field, Icon, IconName, IconSize, Input, InputState, Item,
+    ItemGroup, ItemSize, KeyValueItem, Label, Menu, MenuItem, SecretValue,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Div, Entity, Focusable as _, PathPromptOptions, SharedString,
-    Subscription, Task, WeakEntity, Window, div,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, Focusable as _, PathPromptOptions, SharedString, Task,
+    Window, div,
 };
 
-use super::layout::{column, form_section, surface};
-use super::page::eid;
-use super::{Settings, SettingsPageView};
-use crate::state::{AgentsStore, Unwritten};
-use crate::tell::{once, told};
+use super::variable::{open_variable, secret_labels, take_off};
+use crate::settings::components::{column, eid, form_section, surface};
+use crate::state::AgentsStore;
+use crate::tell::told;
 use crate::text;
 
 /// The row of "How it starts" edited in place, if one is: the others offer no edit meanwhile.
@@ -83,7 +80,7 @@ impl StartEditor {
     /// Edits the arguments in place, one field each.
     fn edit_arguments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(agent) = self.config(cx) else { return };
-        let built_in = AgentsConfig::builtin_agent(&agent.id).filter(|_| agent.built_in);
+        let built_in = built_in(&agent);
         let rows = agent
             .args
             .iter()
@@ -150,7 +147,7 @@ impl StartEditor {
     /// takes the file's off (the built-in one comes back).
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(agent) = self.config(cx) else { return };
-        let built_in = AgentsConfig::builtin_agent(&agent.id).filter(|_| agent.built_in);
+        let built_in = built_in(&agent);
         let id = agent.id.clone();
         let saved = match &self.editing {
             Editing::Nothing => return,
@@ -217,6 +214,56 @@ impl StartEditor {
     }
 }
 
+// What it shows.
+
+/// How an agent starts, as its rows show it while none is edited.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Start {
+    /// The agent's id.
+    agent: String,
+    command: String,
+    /// The built-in agent's is another.
+    command_changed: bool,
+    /// Where the login shell's `PATH` has the command; `None`: it does not.
+    found_at: Option<String>,
+    /// How the command is installed, a command line to copy.
+    install: Option<String>,
+    args: Vec<String>,
+    /// The built-in agent's are others.
+    args_changed: bool,
+    variables: Vec<Variable>,
+    /// How many sessions run with old settings.
+    outdated: usize,
+}
+
+/// A variable, as its row shows it.
+#[derive(Debug, PartialEq, Eq)]
+struct Variable {
+    name: String,
+    value: Shown,
+    origin: Origin,
+    /// What it does.
+    note: Option<String>,
+}
+
+/// The value of a variable, as its row shows it.
+#[derive(PartialEq, Eq)]
+enum Shown {
+    Plain(String),
+    /// Kept in the keychain: its value once the user asked to see it.
+    Secret(Option<SharedString>),
+}
+
+impl std::fmt::Debug for Shown {
+    /// Never the secret.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Plain(value) => f.debug_tuple("Plain").field(value).finish(),
+            Self::Secret(value) => f.debug_tuple("Secret").field(&value.is_some()).finish(),
+        }
+    }
+}
+
 /// Where a variable comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Origin {
@@ -235,20 +282,49 @@ fn origin(built_in: Option<&AgentConfig>, name: &str, value: &EnvValue) -> Origi
     }
 }
 
-/// What a secret's controls say.
-fn secret_labels() -> SecretLabels {
-    SecretLabels::new(
-        text("settings.agent.start.secret.show"),
-        text("settings.agent.start.secret.hide"),
-        text("settings.agent.start.secret.hidden"),
-    )
+impl Start {
+    /// How `agent` starts, as `agents` know now.
+    pub(super) fn known(agents: &AgentsStore, agent: &AgentConfig, cx: &App) -> Self {
+        Self {
+            found_at: agents.found_at(&agent.id).map(|found| found.display().to_string()),
+            outdated: agents.outdated(&agent.id, cx),
+            ..Self::configured(agent, |name| agents.shown_secret(&agent.id, name))
+        }
+    }
+
+    /// How `agent` is configured to start, the secrets the user asked to see being `shown`'s; its
+    /// program not looked up.
+    fn configured(agent: &AgentConfig, shown: impl Fn(&str) -> Option<SharedString>) -> Self {
+        let built_in = built_in(agent);
+        let variables = agent.env.iter().map(|(name, value)| Variable {
+            value: match value {
+                EnvValue::Plain(value) => Shown::Plain(value.clone()),
+                EnvValue::Keychain(_) => Shown::Secret(shown(name)),
+            },
+            origin: origin(built_in, name, value),
+            note: agent.notes.get(name).cloned(),
+            name: name.clone(),
+        });
+        Self {
+            agent: agent.id.clone(),
+            command: agent.command.clone(),
+            command_changed: built_in.is_some_and(|built_in| built_in.command != agent.command),
+            found_at: None,
+            install: agent.install.clone(),
+            args: agent.args.clone(),
+            args_changed: built_in.is_some_and(|built_in| built_in.args != agent.args),
+            variables: variables.collect(),
+            outdated: 0,
+        }
+    }
 }
 
-/// Whether `name` looks like it holds a secret: a hint to tick Secret, which is never ticked for
-/// the user.
-fn looks_secret(name: &str) -> bool {
-    ["_KEY", "_TOKEN", "_SECRET"].iter().any(|end| name.ends_with(end))
+/// What `agent` is as it comes with Gargouille; none for one of the user's.
+fn built_in(agent: &AgentConfig) -> Option<&'static AgentConfig> {
+    AgentsConfig::builtin_agent(&agent.id).filter(|_| agent.built_in)
 }
+
+// Drawing it.
 
 /// An icon in `tone` and a short line after it.
 fn status_line(icon: IconName, tone: Tone, line: impl IntoElement) -> Div {
@@ -275,83 +351,75 @@ fn reset_button(id: &str) -> Button {
         .size(ControlSize::Sm)
 }
 
-impl SettingsPageView {
-    /// "How it starts" of `agent`: its program (command and arguments), then its variables and
-    /// adding one.
-    pub(super) fn start_section(&self, settings: &Settings, agent: &AgentConfig, cx: &App) -> AnyElement {
-        let Some(editor) = &self.start else {
-            return div().into_any_element();
-        };
-        let agents = settings.agents().read(cx);
-        let built_in = AgentsConfig::builtin_agent(&agent.id).filter(|_| agent.built_in);
-        let program = ItemGroup::new("agent-start-program", text("settings.agent.start.program"))
-            .item(command_row(editor, agents, agent, built_in, cx))
-            .item(arguments_row(editor, agent, built_in, cx));
-        let variables = if agent.env.is_empty() {
-            Label::secondary(text("settings.agent.start.variables.none"))
-                .id("agent-start-variables-none")
-                .into_any_element()
-        } else {
-            let rows = agent.env.iter().fold(
-                ItemGroup::new("agent-start-variables", text("settings.agent.start.variables")),
-                |group, (name, value)| group.item(variable_row(editor, agents, agent, built_in, (name, value), cx)),
-            );
-            surface(
-                "agent-start-variables",
-                text("settings.agent.start.variables"),
-                rows,
-                cx,
-            )
-        };
-        let outdated = match agents.outdated(&agent.id, cx) {
-            0 => None,
-            1 => Some(text("settings.agent.start.outdated.one")),
-            count => Some(
-                rust_i18n::t!("settings.agent.start.outdated.other", count = count)
-                    .into_owned()
-                    .into(),
-            ),
-        };
-        let add = {
-            let (agents, id) = (settings.agents().clone(), agent.id.clone());
-            Button::new("agent-start-add-variable", text("settings.agent.start.variable.add"))
-                .leading_icon(IconName::Plus)
-                .on_click(move |_, window, cx| open_variable(&agents, &id, None, window, cx))
-        };
-        form_section(
-            "agent-start-section",
-            text("settings.agent.start"),
-            column()
-                .gap(Space::Md)
-                .child(Label::secondary(text("settings.agent.start.applies")).id("agent-start-applies"))
-                .children(outdated.map(|line| {
-                    Label::new(line)
-                        .id("agent-start-outdated")
-                        .typography(Typography::Sm)
-                        .text_color(cx.colors().warning)
-                }))
-                .child(
-                    column()
-                        .gap(Space::Xs)
-                        .child(Label::secondary(text("settings.agent.start.program")).id("agent-start-program-title"))
-                        .child(surface(
-                            "agent-start-program",
-                            text("settings.agent.start.program"),
-                            program,
-                            cx,
-                        )),
-                )
-                .child(
-                    column()
-                        .gap(Space::Xs)
-                        .child(
-                            Label::secondary(text("settings.agent.start.variables")).id("agent-start-variables-title"),
-                        )
-                        .child(variables),
-                )
-                .child(div().flex().child(add)),
+/// "How it starts", as `start` says: its program (command and arguments), then its variables and
+/// adding one.
+pub(super) fn start_section(editor: &Entity<StartEditor>, start: &Start, cx: &App) -> AnyElement {
+    let store = &editor.read(cx).agents;
+    let program = ItemGroup::new("agent-start-program", text("settings.agent.start.program"))
+        .item(command_row(editor, start, cx))
+        .item(arguments_row(editor, start, cx));
+    let variables = if start.variables.is_empty() {
+        Label::secondary(text("settings.agent.start.variables.none"))
+            .id("agent-start-variables-none")
+            .into_any_element()
+    } else {
+        let rows = start.variables.iter().fold(
+            ItemGroup::new("agent-start-variables", text("settings.agent.start.variables")),
+            |group, variable| group.item(variable_row(store, &start.agent, variable)),
+        );
+        surface(
+            "agent-start-variables",
+            text("settings.agent.start.variables"),
+            rows,
+            cx,
         )
-    }
+    };
+    let outdated = match start.outdated {
+        0 => None,
+        1 => Some(text("settings.agent.start.outdated.one")),
+        count => Some(
+            rust_i18n::t!("settings.agent.start.outdated.other", count = count)
+                .into_owned()
+                .into(),
+        ),
+    };
+    let add = {
+        let (agents, id) = (store.clone(), start.agent.clone());
+        Button::new("agent-start-add-variable", text("settings.agent.start.variable.add"))
+            .leading_icon(IconName::Plus)
+            .on_click(move |_, window, cx| open_variable(&agents, &id, None, window, cx))
+    };
+    form_section(
+        "agent-start-section",
+        text("settings.agent.start"),
+        column()
+            .gap(Space::Md)
+            .child(Label::secondary(text("settings.agent.start.applies")).id("agent-start-applies"))
+            .children(outdated.map(|line| {
+                Label::new(line)
+                    .id("agent-start-outdated")
+                    .typography(Typography::Sm)
+                    .text_color(cx.colors().warning)
+            }))
+            .child(
+                column()
+                    .gap(Space::Xs)
+                    .child(Label::secondary(text("settings.agent.start.program")).id("agent-start-program-title"))
+                    .child(surface(
+                        "agent-start-program",
+                        text("settings.agent.start.program"),
+                        program,
+                        cx,
+                    )),
+            )
+            .child(
+                column()
+                    .gap(Space::Xs)
+                    .child(Label::secondary(text("settings.agent.start.variables")).id("agent-start-variables-title"))
+                    .child(variables),
+            )
+            .child(div().flex().child(add)),
+    )
 }
 
 /// Cancel and Save under a row edited in place.
@@ -383,13 +451,7 @@ fn edit_actions(editor: &Entity<StartEditor>, id: &str) -> Div {
 
 /// The command's row: the command, where the login shell's `PATH` found it, or that it did not
 /// (how to install it, Choose a file…, Check again); edited in place.
-fn command_row(
-    editor: &Entity<StartEditor>,
-    agents: &AgentsStore,
-    agent: &AgentConfig,
-    built_in: Option<&AgentConfig>,
-    cx: &App,
-) -> Item {
+fn command_row(editor: &Entity<StartEditor>, start: &Start, cx: &App) -> Item {
     let state = editor.read(cx);
     let row = Item::new("agent-start-command")
         .size(ItemSize::Sm)
@@ -426,10 +488,9 @@ fn command_row(
         return row.description_element(div().pt(Space::Sm).child(field));
     }
     let editing_other = matches!(state.editing, Editing::Arguments(_));
-    let row = row.value(agent.command.clone());
-    let changed = built_in.is_some_and(|built_in| built_in.command != agent.command);
-    let row = if changed && !editing_other {
-        let (store, id) = (editor.read(cx).agents.clone(), agent.id.clone());
+    let row = row.value(start.command.clone());
+    let row = if start.command_changed && !editing_other {
+        let (store, id) = (state.agents.clone(), start.agent.clone());
         row.action(
             reset_button("agent-start-command-reset").on_click(move |_, window, cx| {
                 let reset = store.update(cx, |agents, cx| agents.change(|file| file.set_command(&id, None), cx));
@@ -452,24 +513,22 @@ fn command_row(
             .on_click(move |_, window, cx| edit.update(cx, |editor, cx| editor.edit_command(window, cx))),
         )
     };
-    let Some(found) = agents.found_at(&agent.id) else {
-        return not_found(row, editor, agent, cx);
+    let Some(found) = &start.found_at else {
+        return not_found(row, editor, start, cx);
     };
     row.description_element(status_line(
         IconName::CircleCheck,
         Tone::Success,
-        Label::secondary(
-            rust_i18n::t!("settings.agent.start.found_at", path = found.display().to_string()).into_owned(),
-        )
-        .id("agent-start-command-found"),
+        Label::secondary(rust_i18n::t!("settings.agent.start.found_at", path = found).into_owned())
+            .id("agent-start-command-found"),
     ))
 }
 
 /// The command's row when the login shell's `PATH` does not have it: how to install it, Choose a
 /// file…, Check again.
-fn not_found(row: Item, editor: &Entity<StartEditor>, agent: &AgentConfig, cx: &App) -> Item {
+fn not_found(row: Item, editor: &Entity<StartEditor>, start: &Start, cx: &App) -> Item {
     let danger = cx.colors().danger;
-    let install = agent.install.clone().map(|install| {
+    let install = start.install.clone().map(|install| {
         let copied = install.clone();
         div()
             .flex()
@@ -490,7 +549,7 @@ fn not_found(row: Item, editor: &Entity<StartEditor>, agent: &AgentConfig, cx: &
                 .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))),
             )
     });
-    let (choose, check, id) = (editor.clone(), editor.read(cx).agents.clone(), agent.id.clone());
+    let (choose, check, id) = (editor.clone(), editor.read(cx).agents.clone(), start.agent.clone());
     row.description_element(
         column()
             .gap(Space::Xxs)
@@ -521,13 +580,13 @@ fn not_found(row: Item, editor: &Entity<StartEditor>, agent: &AgentConfig, cx: &
 }
 
 /// The arguments' row: the line they make, or None; edited in place in an [`ArgumentList`].
-fn arguments_row(editor: &Entity<StartEditor>, agent: &AgentConfig, built_in: Option<&AgentConfig>, cx: &App) -> Item {
+fn arguments_row(editor: &Entity<StartEditor>, start: &Start, cx: &App) -> Item {
     let state = editor.read(cx);
     let row = Item::new("agent-start-arguments")
         .size(ItemSize::Sm)
         .title(text("settings.agent.start.arguments"));
     if let Editing::Arguments(rows) = &state.editing {
-        let line: Vec<String> = std::iter::once(agent.command.clone())
+        let line: Vec<String> = std::iter::once(start.command.clone())
             .chain(
                 rows.iter()
                     .map(|(input, _)| input.read(cx).value().trim().to_owned())
@@ -564,19 +623,18 @@ fn arguments_row(editor: &Entity<StartEditor>, agent: &AgentConfig, built_in: Op
         return row.description_element(div().pt(Space::Sm).child(field));
     }
     let row = row.description(text("settings.agent.start.arguments.about"));
-    let row = if agent.args.is_empty() {
+    let row = if start.args.is_empty() {
         row.value_element(
             Label::secondary(text("settings.agent.start.arguments.none")).id("agent-start-arguments-none"),
         )
     } else {
-        row.value(agent.args.join(" "))
+        row.value(start.args.join(" "))
     };
     if matches!(state.editing, Editing::Command(_)) {
         return row;
     }
-    let changed = built_in.is_some_and(|built_in| built_in.args != agent.args);
-    let row = if changed {
-        let (store, id) = (state.agents.clone(), agent.id.clone());
+    let row = if start.args_changed {
+        let (store, id) = (state.agents.clone(), start.agent.clone());
         row.action(
             reset_button("agent-start-arguments-reset").on_click(move |_, window, cx| {
                 let reset = store.update(cx, |agents, cx| agents.change(|file| file.set_args(&id, None), cx));
@@ -632,356 +690,49 @@ fn variable_menu(
     }
 }
 
-/// A variable's row: its name, note and origin, its value at its end (a secret hidden, read from
-/// the keychain only once the user asks), Reset while it differs from the built-in, its menu.
-fn variable_row(
-    editor: &Entity<StartEditor>,
-    agents: &AgentsStore,
-    agent: &AgentConfig,
-    built_in: Option<&AgentConfig>,
-    (name, value): (&str, &EnvValue),
-    cx: &App,
-) -> KeyValueItem {
-    let origin = origin(built_in, name, value);
-    let secret = matches!(value, EnvValue::Keychain(_));
-    let origin_text = match (origin, secret) {
+/// The row of agent `id`'s `variable`: its name, note and origin, its value at its end (a secret
+/// hidden, read from the keychain only once the user asks), Reset while it differs from the
+/// built-in, its menu.
+fn variable_row(agents: &Entity<AgentsStore>, id: &str, variable: &Variable) -> KeyValueItem {
+    let name = variable.name.as_str();
+    let origin = match (variable.origin, &variable.value) {
         (Origin::BuiltIn, _) => text("settings.agent.start.origin.built_in"),
         (Origin::Changed, _) => text("settings.agent.start.origin.changed"),
-        (Origin::Yours, true) => text("settings.agent.start.origin.yours_secret"),
-        (Origin::Yours, false) => text("settings.agent.start.origin.yours"),
+        (Origin::Yours, Shown::Secret(_)) => text("settings.agent.start.origin.yours_secret"),
+        (Origin::Yours, Shown::Plain(_)) => text("settings.agent.start.origin.yours"),
     };
-    let entity = editor.read(cx).agents.clone();
     let reset = {
-        let (agents, id, name) = (entity.clone(), agent.id.clone(), name.to_owned());
+        let (agents, id, name) = (agents.clone(), id.to_owned(), name.to_owned());
         move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
             take_off(&agents, &id, &name, window, cx);
         }
     };
     let row = KeyValueItem::new(eid("agent-variable", name), name.to_owned())
-        .origin(origin_text)
-        .modified(origin == Origin::Changed)
+        .origin(origin)
+        .modified(variable.origin == Origin::Changed)
         .on_reset(text("settings.agent.start.reset"), reset)
         .menu(
             text("settings.agent.start.variable.more"),
-            variable_menu(&entity, &agent.id, name, origin),
+            variable_menu(agents, id, name, variable.origin),
         );
-    let row = match agent.notes.get(name) {
+    let row = match &variable.note {
         Some(note) => row.note(note.clone()),
         None => row,
     };
-    match value {
-        EnvValue::Plain(value) => row.value(value.clone()),
-        EnvValue::Keychain(_) => {
-            let (toggle, id, key) = (entity.clone(), agent.id.clone(), name.to_owned());
+    match &variable.value {
+        Shown::Plain(value) => row.value(value.clone()),
+        Shown::Secret(value) => {
+            let (agents, id, key) = (agents.clone(), id.to_owned(), name.to_owned());
             row.secret(
                 SecretValue::new(eid("agent-variable-secret", name), secret_labels())
                     .label(name.to_owned())
-                    .value(agents.shown_secret(&agent.id, name))
+                    .value(value.clone())
                     .on_toggle(move |show, _, cx| {
-                        toggle.update(cx, |agents, cx| agents.show_secret(&id, &key, *show, cx));
+                        agents.update(cx, |agents, cx| agents.show_secret(&id, &key, *show, cx));
                     }),
             )
         }
     }
-}
-
-// Writing variables.
-
-/// Why an agent's variables, or the secrets kept for them, are not what was asked.
-pub(super) fn unwritten(why: Unwritten) -> SharedString {
-    match why {
-        Unwritten::Keychain(why) | Unwritten::File(why) => why,
-        Unwritten::Left(why) => rust_i18n::t!("settings.agent.variable.error.forget", error = why)
-            .into_owned()
-            .into(),
-    }
-}
-
-/// Takes agent `id`'s variable `name` off (a built-in one comes back as it is); a failure is told.
-fn take_off(agents: &Entity<AgentsStore>, id: &str, name: &str, window: &mut Window, cx: &mut App) {
-    let written = agents.update(cx, |agents, cx| agents.set_variable(id, name, None, cx));
-    once(
-        written,
-        |written, window, cx| {
-            told(written.map_err(unwritten), window, cx);
-        },
-        window,
-        cx,
-    );
-}
-
-/// The dialog adding a variable, or editing one.
-struct VariableForm {
-    agents: WeakEntity<AgentsStore>,
-    agent: String,
-    /// The variable edited; `None`: adding one.
-    editing: Option<String>,
-    /// The variable edited keeps its value in the keychain.
-    was_secret: bool,
-    name: Entity<InputState>,
-    value: Entity<InputState>,
-    /// Secret ticked.
-    secret: bool,
-    name_error: Option<SharedString>,
-    /// What went wrong writing.
-    error: Option<SharedString>,
-    /// Being written: the store does it to its end, the dialog closed or not.
-    writing: bool,
-    _name_changes: Subscription,
-}
-
-impl VariableForm {
-    /// Ticks or unticks Secret: the value's field is masked while ticked.
-    fn set_secret(&mut self, secret: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.secret = secret;
-        let placeholder = placeholder(self.editing.is_some() && self.was_secret, secret);
-        self.value.update(cx, |value, cx| {
-            value.set_masked(secret, window, cx);
-            value.set_placeholder(placeholder, window, cx);
-        });
-        cx.notify();
-    }
-
-    /// Checks the fields and has the variable written: a secret's value to the keychain, then its
-    /// reference to `agents.toml`; a plain one to `agents.toml`, and a value the keychain kept
-    /// for it removed. The dialog closes once it is ([`Self::wait`]); true when it has nothing
-    /// to wait for.
-    fn write(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.writing {
-            return false;
-        }
-        let Some(agents) = self.agents.upgrade() else {
-            return true;
-        };
-        let name = self.name.read(cx).value().trim().to_owned();
-        let value = self.value.read(cx).value().to_string();
-        let agent = agents.read(cx).get(&self.agent).cloned();
-        let Some(agent) = agent else { return true };
-        self.error = None;
-        self.name_error = if !valid_variable_name(&name) {
-            Some(text("settings.agent.variable.error.name"))
-        } else if self.editing.is_none() && agent.env.contains_key(&name) {
-            Some(
-                rust_i18n::t!("settings.agent.variable.error.taken", agent = agent.name)
-                    .into_owned()
-                    .into(),
-            )
-        } else {
-            None
-        };
-        cx.notify();
-        if self.name_error.is_some() {
-            return false;
-        }
-        let built_in = AgentsConfig::builtin_agent(&agent.id).filter(|_| agent.built_in);
-        let id = agent.id.clone();
-        if self.secret {
-            // A kept secret, left empty: its value stays as it is.
-            if self.was_secret && value.is_empty() {
-                return true;
-            }
-            let written = agents.update(cx, |agents, cx| agents.keep_secret((id, name, value), cx));
-            self.wait(written, window, cx);
-            return false;
-        }
-        // The built-in agent's value is no change: the file's goes.
-        let back_to_built_in =
-            built_in.and_then(|built_in| built_in.env.get(&name).cloned()) == Some(EnvValue::Plain(value.clone()));
-        let value = (!back_to_built_in).then_some(value);
-        let written = agents.update(cx, |agents, cx| agents.set_variable(&id, &name, value, cx));
-        self.wait(written, window, cx);
-        false
-    }
-
-    /// Waits for what the store answers of the variable being written.
-    fn wait(
-        &mut self,
-        written: impl Future<Output = Result<(), Unwritten>> + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.writing = true;
-        let form = cx.weak_entity();
-        let say = move |written: Result<(), Unwritten>, window: &mut Window, cx: &mut App| {
-            let Some(form) = form.upgrade() else {
-                // The dialog was closed meanwhile.
-                told(written.map_err(unwritten), window, cx);
-                return;
-            };
-            let error = match written {
-                Ok(()) => None,
-                // Written: the dialog has nothing more to do.
-                Err(left @ Unwritten::Left(_)) => {
-                    told::<()>(Err(unwritten(left)), window, cx);
-                    None
-                }
-                Err(Unwritten::Keychain(why)) => Some(why),
-                Err(Unwritten::File(why)) => {
-                    told::<()>(Err(why), window, cx);
-                    Some(text("settings.agent.variable.error.not_saved"))
-                }
-            };
-            if error.is_none() {
-                close_dialog(window, cx);
-                return;
-            }
-            form.update(cx, |form, cx| {
-                form.writing = false;
-                form.error = error;
-                cx.notify();
-            });
-            window.refresh();
-        };
-        once(written, say, window, cx);
-        cx.notify();
-    }
-}
-
-/// What the value's field says while empty.
-fn placeholder(kept_secret: bool, secret: bool) -> SharedString {
-    match (kept_secret, secret) {
-        (true, true) => text("settings.agent.variable.secret.kept"),
-        (true, false) => text("settings.agent.variable.secret.again"),
-        (false, _) => text("settings.agent.variable.value"),
-    }
-}
-
-/// Opens the dialog adding a variable to agent `id`, or editing its variable `editing`: its name
-/// (fixed when editing), its value (a kept secret's opens empty, never read back), Secret.
-pub(super) fn open_variable(
-    agents: &Entity<AgentsStore>,
-    id: &str,
-    editing: Option<&str>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let Some(agent) = agents.read(cx).get(id).cloned() else {
-        return;
-    };
-    let current = editing.and_then(|name| agent.env.get(name).cloned());
-    let was_secret = matches!(current, Some(EnvValue::Keychain(_)));
-    let shown_value = match &current {
-        Some(EnvValue::Plain(value)) => value.clone(),
-        _ => String::new(),
-    };
-    let name = cx.new(|cx| InputState::new(window, cx).default_value(editing.unwrap_or_default().to_owned()));
-    let value = cx.new(|cx| {
-        InputState::new(window, cx)
-            .default_value(shown_value)
-            .masked(was_secret)
-            .placeholder(placeholder(was_secret, was_secret))
-    });
-    let form = cx.new(|cx| VariableForm {
-        agents: agents.downgrade(),
-        agent: id.to_owned(),
-        editing: editing.map(str::to_owned),
-        was_secret,
-        name: name.clone(),
-        value: value.clone(),
-        secret: was_secret,
-        name_error: None,
-        error: None,
-        writing: false,
-        _name_changes: cx.subscribe(&name, |form: &mut VariableForm, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                form.name_error = None;
-                cx.notify();
-            }
-        }),
-    });
-    let (title, description, ok) = if editing.is_some() {
-        (
-            text("settings.agent.variable.edit.title"),
-            rust_i18n::t!("settings.agent.variable.edit.description", agent = agent.name).into_owned(),
-            text("settings.agent.variable.edit.ok"),
-        )
-    } else {
-        (
-            text("settings.agent.variable.add.title"),
-            rust_i18n::t!("settings.agent.variable.add.description", agent = agent.name).into_owned(),
-            text("settings.agent.variable.add.ok"),
-        )
-    };
-    open_dialog(window, cx, move |_, cx| {
-        let (body, write) = (form.clone(), form.clone());
-        let ok = if form.read(cx).writing {
-            text("settings.agent.variable.writing")
-        } else {
-            ok.clone()
-        };
-        Dialog::new(title.clone())
-            .description(description.clone())
-            .body(move |_, cx| render_variable(&body, cx))
-            .action(text("dialog.cancel"), false, |_, _, _| {})
-            .checked_action(ok, true, move |_, window, cx| {
-                let written = write.update(cx, |form, cx| form.write(window, cx));
-                window.refresh();
-                written
-            })
-    });
-    let focus = if editing.is_some() { &value } else { &name };
-    let focus = focus.read(cx).focus_handle(cx);
-    window.focus(&focus, cx);
-}
-
-/// The dialog's fields.
-fn render_variable(form: &Entity<VariableForm>, cx: &App) -> AnyElement {
-    let state = form.read(cx);
-    let name = state.name.read(cx).value().trim().to_owned();
-    let name_field = Field::new("agent-variable-name-field", text("settings.agent.variable.name"))
-        .error(state.name_error.clone())
-        .control(
-            Input::new("agent-variable-name", &state.name, text("settings.agent.variable.name"))
-                .code_font(cx)
-                .readonly(state.editing.is_some())
-                .invalid(state.name_error.is_some()),
-        );
-    let name_field = if looks_secret(&name) && state.name_error.is_none() && !state.secret {
-        name_field.description(text("settings.agent.variable.looks_secret"))
-    } else {
-        name_field
-    };
-    let value_input = Input::new(
-        "agent-variable-value",
-        &state.value,
-        text("settings.agent.variable.value"),
-    )
-    .code_font(cx);
-    let value_input = if state.secret {
-        value_input.secret(secret_labels())
-    } else {
-        value_input
-    };
-    let secret_about = if state.was_secret && !state.secret {
-        Label::new(text("settings.agent.variable.secret.public"))
-            .id("agent-variable-secret-about")
-            .typography(Typography::Sm)
-            .text_color(cx.colors().warning)
-    } else {
-        Label::secondary(text("settings.agent.variable.secret.about")).id("agent-variable-secret-about")
-    };
-    let toggle = form.clone();
-    column()
-        .gap(Space::Lg)
-        .child(name_field)
-        .child(
-            Field::new("agent-variable-value-field", text("settings.agent.variable.value"))
-                .error(state.error.clone())
-                .control(value_input),
-        )
-        .child(
-            column()
-                .gap(Space::Xs)
-                .child(
-                    Checkbox::new("agent-variable-secret", text("settings.agent.variable.secret"))
-                        .checked(state.secret)
-                        .on_change(move |checked, window, cx| {
-                            toggle.update(cx, |form, cx| form.set_secret(*checked, window, cx));
-                        }),
-                )
-                .child(secret_about),
-        )
-        .into_any_element()
 }
 
 #[cfg(test)]
@@ -1011,13 +762,44 @@ mod tests {
         );
     }
 
+    fn configured(file: &str, id: &str) -> Start {
+        let config = AgentsConfig::parse(&format!("version = 2\n[[agent]]\n{file}")).unwrap();
+        Start::configured(config.agent(id).unwrap(), |name| {
+            (name == "SEEN").then(|| "s3cret".into())
+        })
+    }
+
     #[test]
-    fn a_name_ending_like_a_key_looks_secret() {
-        for name in ["OPENCODE_API_KEY", "GH_TOKEN", "CLIENT_SECRET"] {
-            assert!(looks_secret(name), "{name}");
-        }
-        for name in ["CLAUDE_CODE_ENABLE_TODO_TOOLS", "KEYBOARD", "TOKENS_MAX"] {
-            assert!(!looks_secret(name), "{name}");
-        }
+    fn what_differs_from_the_built_in_agent_can_be_reset() {
+        let default = AgentsConfig::default();
+        let as_it_comes = Start::configured(default.agent("claude").unwrap(), |_| None);
+        assert!(!as_it_comes.command_changed && !as_it_comes.args_changed);
+        let mine = configured(
+            "id = \"claude\"\ncommand = \"/opt/claude\"\nargs = [\"--mine\"]\n",
+            "claude",
+        );
+        assert!(mine.command_changed && mine.args_changed);
+        // One the user added has nothing to go back to.
+        let added = configured("id = \"mine\"\nname = \"Mine\"\ncommand = \"mine-acp\"\n", "mine");
+        assert!(!added.command_changed && !added.args_changed);
+    }
+
+    #[test]
+    fn a_secret_is_hidden_until_asked_for_and_never_in_what_is_logged() {
+        let start = configured(
+            "id = \"mine\"\nname = \"Mine\"\ncommand = \"mine-acp\"\n\
+             env = { HIDDEN = { keychain = \"agent/mine/HIDDEN\" }, PLAIN = \"1\", SEEN = { keychain = \"agent/mine/SEEN\" } }\n",
+            "mine",
+        );
+        let shown: Vec<_> = start.variables.iter().map(|variable| &variable.value).collect();
+        assert_eq!(
+            shown,
+            [
+                &Shown::Secret(None),
+                &Shown::Plain("1".into()),
+                &Shown::Secret(Some("s3cret".into()))
+            ]
+        );
+        assert!(!format!("{start:?}").contains("s3cret"));
     }
 }

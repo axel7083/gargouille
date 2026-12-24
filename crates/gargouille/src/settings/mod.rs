@@ -3,24 +3,21 @@
 //! Agents, gets a tab of its own.
 //!
 //! What the pages show comes from [`Settings`]: `sources.toml`, which tokens the keychain holds,
-//! what the running engine says of each connection and who its token belongs to; `agents.toml`,
-//! and what each agent says of itself. A change (a connection added in its dialog, a feed removed,
+//! what the running engine says of each connection and who its token belongs to; and, for the
+//! agents, from `state::AgentsStore`. A change (a connection added in its dialog, a feed removed,
 //! a default agent) is written through `SourcesFile`, `AgentsFile` and the vault, then the engine
 //! starts again on it (`agents.toml` is given to the running engine instead: running sessions
 //! keep going); the settings and their tabs stay.
 
-mod agent_start;
-mod agents;
-mod agents_page;
 mod appearance_page;
+mod components;
 mod connection;
 mod feeds;
-mod layout;
 mod notifications_page;
 mod page;
+mod pages;
 mod providers;
 mod providers_page;
-mod sessions_root;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -38,12 +35,13 @@ use gargouille_ui::{
     push_notification,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div};
+use gpui_kit::{AnyView, App, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div};
 
 pub use self::connection::{add_connection, replace_token, write_token};
 pub use self::feeds::add_feed;
-pub use self::page::SettingsPageView;
+use self::page::SettingsPageView;
 pub(crate) use self::page::feed_about;
+use self::pages::{AgentPage, AgentsPage};
 use self::providers::ProviderCheck;
 pub use self::providers::{add_provider, confirm_remove_provider};
 use crate::open_tabs::{Section, SettingsPage};
@@ -84,8 +82,8 @@ enum Check {
 }
 
 /// What the settings show, shared by every settings tab, whatever the engine: `sources.toml`,
-/// the tokens kept, and what the running engine says of each connection; `agents.toml`, and what
-/// each agent says of itself.
+/// the tokens kept, and what the running engine says of each connection; the AI providers; and the
+/// stores of what has one of its own (the agents).
 pub struct Settings {
     setup: Arc<Setup>,
     /// Opens a settings page in a tab, from a page or the side panel.
@@ -279,11 +277,6 @@ impl Settings {
         }
     }
 
-    /// The coding agents.
-    pub(crate) fn agents(&self) -> &Entity<AgentsStore> {
-        &self.agents
-    }
-
     /// The running engine, when it started.
     pub(crate) fn engine(&self) -> Option<Arc<Engine>> {
         self.engine.as_ref().map(|(engine, _)| Arc::clone(engine))
@@ -429,16 +422,15 @@ impl Settings {
     }
 
     /// `page` is shown, in a tab: what it shows is asked to the running engine, once per engine
-    /// (who each connection signs in as; what the agents say of themselves; the AI providers and
-    /// what each speaks).
+    /// (who each connection signs in as; the AI providers and what each speaks). The pages that
+    /// are views of their own ask for it themselves.
     pub(crate) fn shown(&mut self, page: &SettingsPage, cx: &mut Context<Self>) {
-        self.check_all_once(cx);
-        self.agents.update(cx, |agents, cx| match page {
-            SettingsPage::Section(Section::Agents) => agents.check_once(None, cx),
-            SettingsPage::Agent(id) => agents.check_once(Some(id), cx),
-            _ => {}
-        });
-        self.providers_once(page, cx);
+        match page {
+            SettingsPage::Section(Section::Connections) | SettingsPage::Connection(_) => self.check_all_once(cx),
+            SettingsPage::Section(Section::Providers) => self.providers_once(cx),
+            SettingsPage::Section(Section::Agents | Section::Appearance | Section::Notifications)
+            | SettingsPage::Agent(_) => {}
+        }
     }
 
     /// What the running engine says of connection `id`.
@@ -646,7 +638,7 @@ pub(crate) fn host(url: &str) -> String {
 /// A settings tab: what it shows, and its page.
 pub struct SettingsTab {
     page: SettingsPage,
-    view: Entity<SettingsPageView>,
+    view: AnyView,
 }
 
 impl std::fmt::Debug for SettingsTab {
@@ -671,7 +663,17 @@ impl SettingsTab {
         cx: &mut App,
     ) -> Self {
         settings.update(cx, |settings, cx| settings.shown(&page, cx));
-        let view = cx.new(|cx| SettingsPageView::new(settings.clone(), page.clone(), open, window, cx));
+        let (agents, app, data) = {
+            let settings = settings.read(cx);
+            (settings.agents.clone(), settings.app.clone(), settings.setup.data())
+        };
+        let view = match &page {
+            SettingsPage::Section(Section::Agents) => cx.new(|cx| AgentsPage::new(agents, app, data, open, cx)).into(),
+            SettingsPage::Agent(id) => cx.new(|cx| AgentPage::new(agents, settings, id.clone(), cx)).into(),
+            _ => cx
+                .new(|cx| SettingsPageView::new(settings.clone(), page.clone(), open, window, cx))
+                .into(),
+        };
         Self { page, view }
     }
 
@@ -683,7 +685,7 @@ impl SettingsTab {
 
     /// Its page.
     #[must_use]
-    pub fn view(&self) -> &Entity<SettingsPageView> {
+    pub fn view(&self) -> &AnyView {
         &self.view
     }
 

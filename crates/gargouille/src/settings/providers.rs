@@ -22,9 +22,8 @@ use gpui_kit::{
 };
 
 use super::Settings;
+use super::components::column;
 use super::feeds::id_from;
-use super::layout::column;
-use crate::open_tabs::{Section, SettingsPage};
 use crate::text;
 
 /// The API forms in the order they are shown, as the mockups show them: Anthropic's first.
@@ -249,12 +248,8 @@ impl Settings {
 
     /// The AI providers' page, or an agent's (which offers the providers it can use), is shown:
     /// they are listed and tested, once per engine.
-    pub(super) fn providers_once(&mut self, page: &SettingsPage, cx: &mut Context<Self>) {
-        let shows = matches!(
-            page,
-            SettingsPage::Section(Section::Providers | Section::Agents) | SettingsPage::Agent(_)
-        );
-        if shows && self.providers.is_none() && self.listing_providers.is_none() {
+    pub(super) fn providers_once(&mut self, cx: &mut Context<Self>) {
+        if self.providers.is_none() && self.listing_providers.is_none() {
             self.list_providers(cx);
         }
     }

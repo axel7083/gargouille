@@ -159,6 +159,18 @@ impl SharedSettings {
         self.save(settings, cx)
     }
 
+    /// Makes `root` where new sessions' folders are made (`None`: the data directory's), the rest
+    /// as it is now, and writes it.
+    ///
+    /// # Errors
+    ///
+    /// As [`SharedSettings::save`].
+    pub fn set_sessions_root(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) -> std::io::Result<()> {
+        let mut settings = self.file.settings().clone();
+        settings.sessions_root = root;
+        self.save(settings, cx)
+    }
+
     /// Reduces motion or allows it, whatever the system says from now on, and writes it.
     ///
     /// # Errors

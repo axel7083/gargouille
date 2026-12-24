@@ -12,8 +12,8 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, Window, div};
 
-use super::layout::{column, form_section, page, surface};
-use super::page::{eid, note, problem_line};
+use super::components::{column, form_section, page, surface};
+use super::components::{eid, note, problem_line};
 use super::providers::{
     Focus, ModelOption, ProviderCheck, SHOWN_FORMS, SignInState, SigningIn, add_provider, brand,
     confirm_remove_provider, edit_provider, endpoint, form_name, model_options, models, same_model, why_not,

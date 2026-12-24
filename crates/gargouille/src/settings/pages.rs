@@ -1,0 +1,7 @@
+//! The settings' pages, each a view of its own, with its dialogs: it collects what it shows, then
+//! draws it. The others are drawn by `SettingsPageView` until they move here
+//! ([#1050](https://github.com/gargouille-dev/gargouille/issues/1050)).
+
+mod agents;
+
+pub(super) use self::agents::{AgentPage, AgentsPage};

@@ -17,7 +17,7 @@ use gpui_kit::{
     AnyElement, App, Context, Entity, Focusable as _, SharedString, Subscription, Task, WeakEntity, Window, div,
 };
 
-use super::layout::column;
+use super::components::column;
 use super::{Settings, host};
 use crate::setup::off_the_ui;
 use crate::{Setup, text};

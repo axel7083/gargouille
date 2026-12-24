@@ -1,22 +1,21 @@
-//! A settings tab's page: the connections, one connection (its account and feeds), the agents
-//! and one agent (in `agents_page`), the appearance (in `appearance_page`), or the notifications
-//! (in `notifications_page`).
+//! A settings tab's page: the connections, one connection (its account and feeds), the AI
+//! providers (in `providers_page`), the appearance (in `appearance_page`), or the notifications (in
+//! `notifications_page`). The agents' pages are views of their own (`pages`).
 
 use std::rc::Rc;
 
 use gargouille_engine::ConnectionCheck;
 use gargouille_model::Timestamp;
 use gargouille_source::{Account, Auth, ConnectionConfig, FeedConfig, Scopes};
-use gargouille_ui::theme::ActiveColors as _;
-use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
+use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
     Button, ButtonVariant, DropdownMenu, Empty, IconName, Item, ItemGroup, ItemSize, Label, Menu, MenuItem, SourceMark,
     Switch, Tag, TagVariant,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, ElementId, Entity, SharedString, Subscription, Window, div};
+use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, Window, div};
 
-use super::layout::{column, form_section, page, surface};
+use super::components::{column, eid, form_section, frame, note, page, problem_line, surface};
 use super::{
     Check, OpenPage, Settings, Token, add_connection, add_feed, confirm_remove, confirm_remove_write_token, host,
     write_token,
@@ -37,9 +36,6 @@ pub struct SettingsPageView {
     pub(super) model_select: Option<super::providers_page::ModelSelect>,
     /// The Appearance page: its selects.
     pub(super) appearance: Option<super::appearance_page::AppearanceSelects>,
-    /// An agent's page: its "How it starts", edited.
-    pub(super) start: Option<Entity<super::agent_start::StartEditor>>,
-    _start: Option<Subscription>,
 }
 
 impl std::fmt::Debug for SettingsPageView {
@@ -68,14 +64,6 @@ impl SettingsPageView {
             .then(|| super::providers_page::ModelSelect::new(&settings, window, cx));
         let appearance = (page == SettingsPage::Section(Section::Appearance))
             .then(|| super::appearance_page::AppearanceSelects::new(&settings, window, cx));
-        let start = match &page {
-            SettingsPage::Agent(id) => {
-                let (agents, id) = (settings.read(cx).agents().clone(), id.clone());
-                Some(cx.new(|_| super::agent_start::StartEditor::new(agents, id)))
-            }
-            _ => None,
-        };
-        let start_changes = start.as_ref().map(|start| cx.observe(start, |_, _, cx| cx.notify()));
         Self {
             settings,
             page,
@@ -84,28 +72,8 @@ impl SettingsPageView {
             _notices: notices,
             model_select,
             appearance,
-            start,
-            _start: start_changes,
         }
     }
-}
-
-/// An element id made of a name and a connection's or a feed's id.
-pub(super) fn eid(name: &str, id: &str) -> ElementId {
-    ElementId::Name(format!("{name}-{id}").into())
-}
-
-/// A quiet fact at the end of a row: "Read only".
-pub(super) fn note(id: ElementId, line: SharedString) -> Label {
-    Label::secondary(line).id(id)
-}
-
-/// A line saying what is wrong, in the row it is about.
-pub(super) fn problem_line(id: ElementId, line: SharedString, cx: &App) -> Label {
-    Label::new(line)
-        .id(id)
-        .typography(Typography::Sm)
-        .text_color(cx.colors().danger)
 }
 
 /// What a token may do, at the end of its row: "Can write", "Read only", or that a fine-grained
@@ -684,16 +652,16 @@ impl Render for SettingsPageView {
         let content = match &self.page {
             SettingsPage::Section(Section::Connections) => self.connections(settings, cx),
             SettingsPage::Connection(id) => self.connection(settings, id, cx),
-            SettingsPage::Section(Section::Agents) => self.agents(settings, cx),
             SettingsPage::Section(Section::Providers) => self.providers(settings, cx),
-            SettingsPage::Agent(id) => self.agent(settings, id, cx),
+            // Views of their own (`SettingsTab::new`).
+            SettingsPage::Section(Section::Agents) | SettingsPage::Agent(_) => div().into_any_element(),
             SettingsPage::Section(Section::Notifications) => super::notifications_page::notifications(cx),
             SettingsPage::Section(Section::Appearance) => self.appearance.as_ref().map_or_else(
                 || div().into_any_element(),
                 |selects| super::appearance_page::appearance(settings, selects, cx),
             ),
         };
-        div().size_full().flex().child(content)
+        frame(content)
     }
 }
 

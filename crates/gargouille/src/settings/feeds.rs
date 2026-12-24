@@ -13,7 +13,7 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, ElementId, Entity, SharedString, Subscription, WeakEntity, Window, div};
 
-use super::layout::{column, field_row};
+use super::components::{column, field_row};
 use super::{Check, Settings, host};
 use crate::{Setup, text};
 

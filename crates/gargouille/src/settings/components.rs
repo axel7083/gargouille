@@ -55,6 +55,9 @@ pub(super) fn page(
             .overflow_y_scroll()
             .child(
                 column()
+                    // MOCKUP: taller than its room, the page scrolls; without this its sections
+                    // shrink and overlap (a bug of today's app, seen in a short window).
+                    .flex_shrink_0()
                     .w_full()
                     .max_w(Width::Page)
                     .px(Space::Xl)

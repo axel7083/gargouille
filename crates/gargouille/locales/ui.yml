@@ -69,6 +69,8 @@ place.settings:
 # MOCKUP
 settings.back:
   en: Back to %{section}
+settings.close:
+  en: Close settings
 panel.collapse:
   en: Hide %{place}
 agents.empty.title:

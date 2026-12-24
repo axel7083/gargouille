@@ -151,6 +151,7 @@ pub struct Rail {
     top: Option<AnyElement>,
     items: Vec<RailItem>,
     bottom: Vec<RailItem>,
+    command: Option<AnyElement>,
 }
 
 impl Rail {
@@ -162,7 +163,16 @@ impl Rail {
             top: None,
             items: Vec::new(),
             bottom: Vec::new(),
+            command: None,
         }
+    }
+
+    /// MOCKUP: a command under the places, at the very bottom: an icon [`Button`](crate::Button),
+    /// not a place. A tab stop of its own, never selected.
+    #[must_use]
+    pub fn command(mut self, button: impl IntoElement) -> Self {
+        self.command = Some(button.into_any_element());
+        self
     }
 
     /// What comes first: the workspace.
@@ -220,6 +230,7 @@ impl RenderOnce for Rail {
             .children(self.items)
             .child(div().flex_1())
             .children(self.bottom)
+            .children(self.command)
     }
 }
 

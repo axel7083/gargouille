@@ -16,7 +16,7 @@ pub use image_preview::{ImagePreview, ImagePreviewLabels, PreviewImage, open_ima
 pub use info_tip::InfoTip;
 pub use layer::{
     AlertDialog, Dialog, Notification, Popover, PopoverDismiss, PopoverSide, Sheet, close_dialog, close_sheet,
-    open_alert_dialog, open_dialog, open_sheet, push_notification,
+    open_alert_dialog, open_dialog, open_panes_dialog, open_sheet, push_notification,
 };
 pub use menu::{ContextMenu, DropdownMenu, Menu, MenuItem};
 pub(crate) use menu::{MenuBuilder, OpenMenus, a_menu_is_open, menu_state, opens_menu};

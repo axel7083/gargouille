@@ -58,7 +58,7 @@ use crate::sessions::{
     SessionPanel, SessionStart, SessionsView, StartEvent, StartSession, StartedSession, conversation_start, item_about,
     listed_in, start_problem,
 };
-use crate::settings::{OpenPage, Settings, SettingsTab, add_connection, one_tab, sections_list};
+use crate::settings::{OneTab, OpenPage, Settings, SettingsSpace, SettingsTab, add_connection, one_tab, sections_list};
 use crate::shared_settings::SharedSettings;
 use crate::state::{Bridge, ItemModel, SessionModel, briefs_off_shown, session_title};
 use crate::status::StatusBarView;
@@ -373,6 +373,10 @@ pub struct Shell {
     pending_view: Option<ViewId>,
     /// MOCKUP: the settings section last shown, shown again once its tab was closed.
     last_section: Section,
+    /// MOCKUP: the settings' modal while it is open (C; the modal holds it).
+    modal: WeakEntity<SettingsSpace>,
+    /// MOCKUP: the settings as a mode (D), and the place they were opened from.
+    mode: Option<(Entity<SettingsSpace>, Place)>,
     /// The list was asked for (a place clicked, the shortcut) while it was left out of a window
     /// too narrow for it: its place is selected in the rail and the status bar says why the list
     /// is hidden. The page keeps its room.
@@ -487,6 +491,8 @@ impl Shell {
             tabs: tabs_of(open, carry),
             pending_view: None,
             last_section: Section::Connections,
+            modal: WeakEntity::new_invalid(),
+            mode: None,
             list_wanted: false,
             palette,
             focus: CenterFocus::new(cx),
@@ -517,6 +523,7 @@ impl Shell {
     /// Puts `tab` in front: in the place of the one waiting to show the same, else after the
     /// others.
     fn put(&mut self, tab: OpenTab) {
+        self.leave_mode();
         let opened = tab.opened();
         let waiting = self
             .tabs
@@ -567,6 +574,32 @@ impl Shell {
             return;
         }
         let open = self.opener(cx);
+        // MOCKUP: outside the tabs.
+        if let Some(variant) = one_tab().filter(|variant| variant.modal() || *variant == OneTab::D) {
+            self.last_section = page.section();
+            let shown = if variant.modal() {
+                self.modal.upgrade()
+            } else {
+                self.mode.as_ref().map(|(space, _)| space.clone())
+            };
+            if let Some(space) = shown {
+                space.update(cx, |space, cx| space.go(page, window, cx));
+                cx.notify();
+                return;
+            }
+            let settings = self.settings.clone();
+            let space = cx.new(|cx| SettingsSpace::new(settings, page, open, window, cx));
+            if variant.modal() {
+                self.modal = space.downgrade();
+                let focus = space.read(cx).focus.clone();
+                gargouille_ui::open_panes_dialog(window, cx, space.into(), &focus);
+            } else {
+                self.mode = Some((space, self.place));
+                self.place = Place::Settings;
+            }
+            cx.notify();
+            return;
+        }
         // MOCKUP: in the one Settings tab, wherever it is.
         if one_tab().is_some() {
             self.last_section = page.section();
@@ -585,8 +618,22 @@ impl Shell {
         self.follow_active(cx);
     }
 
+    /// MOCKUP: leaves the settings' mode, back to the place it was opened from; whether it was on.
+    pub fn leave_mode(&mut self) -> bool {
+        let Some((_, before)) = self.mode.take() else {
+            return false;
+        };
+        self.place = before;
+        true
+    }
+
     /// MOCKUP: from a connection or an agent, back to its section.
     pub fn settings_back(&mut self, cx: &mut Context<Self>) {
+        if let Some((space, _)) = &self.mode {
+            space.update(cx, |space, cx| space.back(cx));
+            cx.notify();
+            return;
+        }
         if let Some(OpenTab::Settings(tab)) = self.tabs.active_mut()
             && tab.back()
         {
@@ -596,6 +643,13 @@ impl Shell {
 
     /// Shows the Settings place; the Connections open in a tab when no settings page is.
     pub fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // MOCKUP: outside the tabs, as last seen; again while open, nothing moves.
+        if one_tab().is_some_and(|variant| variant.modal() || variant == OneTab::D) {
+            if self.mode.is_none() && self.modal.upgrade().is_none() {
+                self.open_page(SettingsPage::Section(self.last_section), window, cx);
+            }
+            return;
+        }
         self.show(Place::Settings, cx);
         let open = self.tabs.find(|tab| tab.settings().is_some());
         match open {
@@ -614,7 +668,9 @@ impl Shell {
 
     /// Shows the Settings place, settings section `section` in its tab.
     pub fn show_settings_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
-        self.show(Place::Settings, cx);
+        if !one_tab().is_some_and(|variant| variant.modal() || variant == OneTab::D) {
+            self.show(Place::Settings, cx);
+        }
         self.open_page(SettingsPage::Section(section), window, cx);
     }
 
@@ -985,7 +1041,9 @@ impl Shell {
             .tabs
             .active()
             .is_some_and(|tab| matches!(tab, OpenTab::Item(_) | OpenTab::Session(_)));
-        if SidePanelCollapsed::get(cx) {
+        if self.mode.is_some() {
+            List::Shown
+        } else if SidePanelCollapsed::get(cx) {
             List::Collapsed
         } else if margin && !list_fits(window, cx) {
             List::LeftOut
@@ -996,6 +1054,9 @@ impl Shell {
 
     /// Shows `place`: its list (collapsed, it stays so); the tabs stay.
     pub fn show(&mut self, place: Place, cx: &mut Context<Self>) {
+        if place != Place::Settings && self.leave_mode() {
+            cx.notify();
+        }
         if self.place != place {
             self.place = place;
             cx.notify();
@@ -1883,6 +1944,7 @@ impl Shell {
 
     /// Makes the tab at `index` the active one, its page made if it waited.
     pub fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_mode();
         if self.tabs.activate(index) {
             self.follow_active(cx);
             self.wake(window, cx);
@@ -2040,10 +2102,20 @@ impl Shell {
                         .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| shell.go_to(place, window, cx))),
                 )
             })
-            .bottom(settings_entry(selected && self.place == Place::Settings))
+            .map(|rail| match one_tab() {
+                Some(OneTab::C) => rail.command(settings_command(ControlSize::Lg, cx)),
+                Some(OneTab::CTitleBar) => rail,
+                _ => rail.bottom(settings_entry(selected && self.place == Place::Settings)),
+            })
     }
 
     fn render_list(&self, window: &Window, cx: &mut Context<Self>) -> SidePanel {
+        if let Some((space, _)) = &self.mode {
+            return space.read(cx).panel(cx.listener(|shell, _: &ClickEvent, _, cx| {
+                shell.leave_mode();
+                cx.notify();
+            }));
+        }
         let place = self.place;
         let header = PanelHeader::new(format!("{}-header", place.id()), place.name())
             .on_collapse(collapse_label(place), collapse_side_panel);
@@ -2808,8 +2880,18 @@ impl Render for Shell {
         } else {
             status
         };
-        let frame = frame.center(self.render_center(window, cx)).status(status);
-        frame.title_bar(self.chrome.read(cx).title_bar().center(self.palette.clone()))
+        let frame = match &self.mode {
+            Some((space, _)) => frame.center(space.read(cx).page(cx)),
+            None => frame.center(self.render_center(window, cx)),
+        }
+        .status(status);
+        let bar = self.chrome.read(cx).title_bar().center(self.palette.clone());
+        frame.title_bar(if one_tab() == Some(OneTab::CTitleBar) {
+            bar.mode(gargouille_ui::TitleBarMode::ClientSide)
+                .end(settings_command(ControlSize::Sm, cx))
+        } else {
+            bar
+        })
     }
 }
 
@@ -3021,6 +3103,18 @@ fn settings_entry(active: bool) -> RailItem {
     RailItem::new("place-settings", Place::Settings.icon(), Place::Settings.name())
         .active(active)
         .on_click(|_, window, cx| window.dispatch_action(Place::Settings.action().boxed_clone(), cx))
+}
+
+/// MOCKUP: the settings as a command, not a place: an icon alone, its name and keys in its
+/// tooltip.
+fn settings_command(size: ControlSize, cx: &App) -> Button {
+    Button::icon("place-settings", IconName::Settings, text("place.settings"))
+        .variant(ButtonVariant::Ghost)
+        .size(size)
+        // As quiet as the places not shown.
+        .text_color(gpui_kit::component::ActiveTheme::theme(cx).muted_foreground)
+        .shortcut(&OpenSettings, Some(crate::common::actions::WORKSPACE))
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx))
 }
 
 /// A review's tab, named after its pull or merge request: "Review · acme/widget#12".

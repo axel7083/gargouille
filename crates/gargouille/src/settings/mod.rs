@@ -18,6 +18,7 @@ mod page;
 mod pages;
 mod providers;
 mod providers_page;
+mod space;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -35,7 +36,9 @@ use gargouille_ui::{
     SourceMark, Tab, open_alert_dialog, push_notification,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyView, App, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div};
+use gpui_kit::{
+    AnyElement, AnyView, App, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div,
+};
 
 pub use self::connection::{add_connection, replace_token, write_token};
 pub use self::feeds::add_feed;
@@ -44,6 +47,7 @@ pub(crate) use self::page::feed_about;
 use self::pages::{AgentPage, AgentsPage};
 use self::providers::ProviderCheck;
 pub use self::providers::{add_provider, confirm_remove_provider};
+pub(crate) use self::space::SettingsSpace;
 use crate::common::actions::{SettingsBack, WORKSPACE};
 use crate::open_tabs::{Section, SettingsPage};
 use crate::setup::off_the_ui;
@@ -59,6 +63,19 @@ pub(crate) enum OneTab {
     A,
     /// The tab is named after its page; the way back names the section.
     B,
+    /// Round 2: no tab, a large modal over the window; the gear is a command at the rail's foot.
+    C,
+    /// C with the gear at the end of the title bar.
+    CTitleBar,
+    /// Round 2: a mode, the sections and the page in place of the list and the tabs.
+    D,
+}
+
+impl OneTab {
+    /// Whether the settings are a modal.
+    pub(crate) fn modal(self) -> bool {
+        matches!(self, Self::C | Self::CTitleBar)
+    }
 }
 
 /// MOCKUP: the variant drawn.
@@ -67,6 +84,9 @@ pub(crate) fn one_tab() -> Option<OneTab> {
         std::sync::LazyLock::new(|| match std::env::var("MOCKUP_SETTINGS").as_deref() {
             Ok("a") => Some(OneTab::A),
             Ok("b") => Some(OneTab::B),
+            Ok("c") => Some(OneTab::C),
+            Ok("c2") => Some(OneTab::CTitleBar),
+            Ok("d") => Some(OneTab::D),
             _ => None,
         });
     *CHOSEN
@@ -292,7 +312,9 @@ impl Settings {
     pub fn page_tab(&self, page: &SettingsPage, cx: &App) -> Tab {
         let name = self.page_name(page, cx);
         match one_tab() {
-            Some(OneTab::A) => return Tab::new(text("place.settings")).icon(IconName::Settings),
+            Some(OneTab::A | OneTab::C | OneTab::CTitleBar | OneTab::D) => {
+                return Tab::new(text("place.settings")).icon(IconName::Settings);
+            }
             Some(OneTab::B) => return Tab::new(name).icon(IconName::Settings),
             None => {}
         }
@@ -755,9 +777,16 @@ impl SettingsTab {
 
     /// MOCKUP: `head` with the way back, when a connection or an agent is shown.
     pub(crate) fn head(&self, head: DocumentHead, settings: &Settings, cx: &App) -> DocumentHead {
-        let Some(variant) = one_tab() else { return head };
+        self.way_back(settings, cx)
+            .into_iter()
+            .fold(head, DocumentHead::leading)
+    }
+
+    /// MOCKUP: the way back and the name of the connection or the agent shown; none on a section.
+    pub(crate) fn way_back(&self, settings: &Settings, cx: &App) -> Vec<AnyElement> {
+        let Some(variant) = one_tab() else { return Vec::new() };
         let mark = match &self.page {
-            SettingsPage::Section(_) => return head,
+            SettingsPage::Section(_) => return Vec::new(),
             SettingsPage::Agent(_) => IconName::Bot.into_any_element(),
             SettingsPage::Connection(id) => settings
                 .connection(id)
@@ -770,7 +799,9 @@ impl SettingsTab {
         let section = section_name(self.page.section());
         let label = rust_i18n::t!("settings.back", section = section).into_owned();
         let back = match variant {
-            OneTab::A => Button::icon("settings-back", IconName::ArrowLeft, label),
+            OneTab::A | OneTab::C | OneTab::CTitleBar | OneTab::D => {
+                Button::icon("settings-back", IconName::ArrowLeft, label)
+            }
             OneTab::B => Button::new("settings-back", section)
                 .leading_icon(IconName::ArrowLeft)
                 .accessible_name(label.clone())
@@ -780,16 +811,22 @@ impl SettingsTab {
         .size(ControlSize::Sm)
         .shortcut(&SettingsBack, Some(WORKSPACE))
         .on_click(|_, window, cx| window.dispatch_action(Box::new(SettingsBack), cx));
-        let head = head.leading(back);
         match variant {
-            OneTab::A => head.leading(
-                div().flex().items_center().gap(Space::Xs).child(mark).child(
-                    Label::new(self.name(settings, cx))
-                        .id("settings-head-name")
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD),
-                ),
-            ),
-            OneTab::B => head,
+            OneTab::B => vec![back.into_any_element()],
+            _ => vec![
+                back.into_any_element(),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(Space::Xs)
+                    .child(mark)
+                    .child(
+                        Label::new(self.name(settings, cx))
+                            .id("settings-head-name")
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD),
+                    )
+                    .into_any_element(),
+            ],
         }
     }
 

@@ -509,6 +509,12 @@ impl Dialog {
                 }
                 false
             })
+            // MOCKUP: over the settings' modal, in its middle: at the kit's tenth of the window it
+            // hangs over the modal's top edge.
+            .when(
+                std::env::var("MOCKUP_SETTINGS").is_ok_and(|variant| variant.starts_with('c')),
+                KitDialog::centered,
+            )
             .w(width)
             .title(title(self.title))
             .child(
@@ -547,6 +553,36 @@ pub fn open_dialog(window: &mut Window, cx: &mut App, build: impl Fn(&mut Window
     window.open_dialog(cx, move |dialog, window, cx| {
         build(window, cx).into_kit(dialog, window, cx)
     });
+}
+
+/// MOCKUP: a large dialog that lays itself out (a list and a page beside it), on the window's
+/// canvas: as wide as a [`Width::Sidebar`] list and a [`Width::Page`] page, never more than the
+/// share of the window the image preview takes, so the window stays in sight around it. One size
+/// whatever it shows. Escape and a click outside close it. `focus` takes the focus.
+pub fn open_panes_dialog(window: &mut Window, cx: &mut App, view: gpui_kit::AnyView, focus: &FocusHandle) {
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let rem = window.rem_size();
+        let most = window.viewport_size().map(|side| side * 0.85);
+        let width = (Width::Sidebar.rems() + Width::Page.rems() + Space::Xs.rems()).to_pixels(rem);
+        let (width, height) = (
+            width.min(most.width),
+            Width::Sidebar.times(3.75).to_pixels(rem).min(most.height),
+        );
+        let view = view.clone();
+        dialog
+            .w(width)
+            .max_w(width)
+            .h(height)
+            .centered()
+            .close_button(false)
+            .p_0()
+            .overflow_hidden()
+            .rounded(crate::tokens::Radius::Xl.get(cx))
+            .bg(crate::theme::ActiveSurfaces::surfaces(cx).canvas)
+            .on_ok(|_, _, _| false)
+            .content(move |content, _, _| content.p_0().size_full().child(view.clone()))
+    });
+    window.focus(focus, cx);
 }
 
 /// Closes the dialog on top.

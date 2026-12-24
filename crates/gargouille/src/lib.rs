@@ -690,6 +690,15 @@ impl Render for Workspace {
             .on_action(cx.listener(|workspace, _: &FocusCommandPalette, window, cx| {
                 workspace.with_shell(cx, |shell, cx| shell.focus_palette(window, cx));
             }))
+            // MOCKUP: Escape nothing else took leaves the settings' mode (D).
+            .on_key_down(cx.listener(|workspace, event: &gpui_kit::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                    workspace.with_shell(cx, |shell, cx| {
+                        shell.leave_mode();
+                        cx.notify();
+                    });
+                }
+            }))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)

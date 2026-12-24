@@ -75,7 +75,7 @@ pub use overlays::{
     AlertDialog, CommandPalette, ContextMenu, Dialog, DropdownMenu, FocusCommandPalette, HoverCard, ImagePreview,
     ImagePreviewLabels, InfoTip, Menu, MenuItem, Notification, Popover, PopoverDismiss, PopoverSide, PreviewImage,
     Sheet, Suggestion, SuggestionList, close_dialog, close_sheet, open_alert_dialog, open_dialog, open_image_preview,
-    open_sheet, push_notification,
+    open_panes_dialog, open_sheet, push_notification,
 };
 pub use review::{
     ChangedFile, Commit, CommitPicker, CommitPickerLabels, CommitSelection, FileTree, FileTreeEvent, FileTreeLabels,

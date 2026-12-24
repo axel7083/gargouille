@@ -22,8 +22,8 @@ use gpui_kit::{
     AnyElement, Context, ElementId, Entity, Role, SharedString, Subscription, Task, TestSupportExt as _, Window, div,
 };
 
-use super::{explain, problem_alert};
-use crate::state::SessionModel;
+use super::problem_alert;
+use crate::state::{SessionModel, explain};
 use crate::text;
 
 /// The most of a terminal's output drawn, in bytes of text: its end.

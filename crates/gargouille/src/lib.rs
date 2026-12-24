@@ -41,6 +41,7 @@ pub mod shared_settings;
 pub mod shell;
 pub mod state;
 pub mod status;
+mod tell;
 pub mod toml_file;
 pub mod tray;
 pub mod ui_state;

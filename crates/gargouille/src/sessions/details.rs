@@ -16,8 +16,8 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, ElementId, Entity, EventEmitter, SharedString, Subscription, Task, Window, div};
 
-use super::{OpenSession, agent_state, explain};
-use crate::state::{SessionModel, session_title};
+use super::{OpenSession, agent_state};
+use crate::state::{SessionModel, explain, session_title};
 use crate::text;
 
 /// The details of one open session.

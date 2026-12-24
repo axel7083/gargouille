@@ -17,8 +17,10 @@
 //! from the engine's agent events, as they say it.
 
 mod clones;
+mod errors;
 mod facts;
 mod git;
+mod groups;
 mod live;
 mod review;
 mod sessions;
@@ -42,7 +44,10 @@ use gargouille_ui::Tone;
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity};
 
 pub use self::clones::{ChoicesRead, RepositoryChoices};
+pub use self::errors::explain;
 pub use self::git::{DiffPair, DiffRead, FileChange};
+pub use self::groups::Group;
+pub(crate) use self::groups::{GROUPS, move_to, moves};
 pub use self::live::{ASK_AGAIN, LiveItems, SUGGESTED};
 pub use self::review::{ChangesRead, ReviewFiles, ReviewModel};
 pub use self::sessions::{

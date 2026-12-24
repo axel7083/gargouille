@@ -27,7 +27,7 @@ mod workplace;
 use std::cmp::Reverse;
 use std::sync::Arc;
 
-use gargouille_engine::{AgentFailure, Engine, Error};
+use gargouille_engine::{Engine, Error};
 use gargouille_model::agent::{
     BackgroundWork, ConfiguredAgent, SessionKey, SessionState, SessionStatus, SessionSummary, StopReason,
     SubagentProgress, SubagentState, UnsavedWork,
@@ -35,8 +35,8 @@ use gargouille_model::agent::{
 use gargouille_model::{ItemKey, ItemState, SourceIdentity, Timestamp};
 use gargouille_ui::{
     AgentState, Alert, AlertDialog, AlertVariant, Dialog, Empty, Field, Form, GroupedList, IconName, Input, InputState,
-    ItemMark, ListBox, ListGroup, Menu, MenuItem, Notification, SessionRow as SessionRowView, SessionSetting,
-    open_alert_dialog, open_dialog, push_notification,
+    ItemMark, ListBox, ListGroup, Menu, MenuItem, SessionRow as SessionRowView, SessionSetting, open_alert_dialog,
+    open_dialog,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -53,7 +53,8 @@ pub use self::panel::{SessionPanel, SessionView};
 pub(crate) use self::session_start::{SessionStart, StartEvent};
 pub(crate) use self::start::{Reads, conversation_start, start_column, start_problem};
 pub(crate) use self::workplace::{ItemAbout, item_about};
-use crate::state::{Bridge, SessionList, SessionModel, SessionRow};
+use crate::state::{Bridge, SessionList, SessionModel, SessionRow, explain};
+use crate::tell::run;
 use crate::text;
 
 /// What can be done to a session, from its tab or its row.
@@ -230,29 +231,6 @@ fn tab_said(
     Some((AgentState::Working, label))
 }
 
-/// What went wrong with an engine call, as the user is told.
-#[must_use]
-pub fn explain(error: &Error) -> SharedString {
-    match error {
-        Error::Agent(AgentFailure::NotInstalled { command }) => {
-            rust_i18n::t!("session.error.not_installed", command = command)
-                .into_owned()
-                .into()
-        }
-        Error::Agent(AgentFailure::SignInRequired { .. }) => text("session.error.sign_in"),
-        Error::NotRunning(_) => text("session.error.not_running"),
-        Error::Prompt(error) => rust_i18n::t!("session.error.prompt", why = error.to_string())
-            .into_owned()
-            .into(),
-        Error::Attachment(error) => rust_i18n::t!("session.error.attachment", why = error.to_string())
-            .into_owned()
-            .into(),
-        // A first message that did not start its session: why.
-        Error::Unsent(unsent) => explain(&unsent.error),
-        error => error.to_string().into(),
-    }
-}
-
 /// Does `action` to `session` (called `title`, `done` or not): a dialog first for renaming and
 /// deleting. What goes wrong is told in a notification.
 pub fn act(
@@ -383,25 +361,6 @@ fn delete_question(checked: &Result<Option<UnsavedWork>, Error>) -> (SharedStrin
         said.push_str(&text("session.delete.push_first"));
     }
     (said.into(), text("session.delete.anyway"))
-}
-
-/// Waits for `call`; tells what went wrong.
-fn run<T: Send + 'static>(call: gargouille_engine::Handle<T>, window: &mut Window, cx: &mut App) {
-    // One-shot: it ends with the engine's answer, which the bridge shows; only a failure is told.
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "one-shot engine call; its result shows through the bridge"
-    )]
-    window
-        .spawn(cx, async move |cx| {
-            if let Err(error) = call.await {
-                let said = explain(&error);
-                let _ = cx.update(|window, cx| {
-                    push_notification(window, cx, Notification::new(AlertVariant::Destructive, said));
-                });
-            }
-        })
-        .detach();
 }
 
 /// Asks for a new title for `session`.

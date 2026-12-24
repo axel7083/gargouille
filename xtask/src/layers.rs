@@ -50,6 +50,7 @@ const LAYERS: &[(&str, &[&str])] = &[
         "config",
         &[
             "setup",
+            "shared_notifications",
             "shared_settings",
             "app_settings",
             "notifications",
@@ -70,7 +71,6 @@ const NOT_YET_CUT: &[(&str, &str)] = &[
     ("background", ROOT),
     ("palette", "shell"),
     ("sessions", "settings"),
-    ("settings", "background"),
     ("shell", ROOT),
     ("ui_state", "state"),
 ];

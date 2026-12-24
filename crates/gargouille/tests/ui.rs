@@ -5588,6 +5588,12 @@ fn background(cx: &mut TestAppContext) -> gpui_kit::Entity<gargouille::backgroun
     cx.update(|cx| gargouille::background::Background::global(cx).expect("Gargouille runs"))
 }
 
+/// What its notifications' settings page shows: `notifications.toml`, a pause, the desktop's grant.
+fn notices(cx: &mut TestAppContext) -> gpui_kit::Entity<gargouille::shared_notifications::SharedNotifications> {
+    let background = background(cx);
+    cx.update(|cx| background.read(cx).notices().clone())
+}
+
 /// The main window, while it is open.
 fn main_window(cx: &mut TestAppContext) -> Option<AnyWindowHandle> {
     let background = background(cx);
@@ -6343,10 +6349,10 @@ fn wait_asked(cx: &mut TestAppContext, state: &std::path::Path) -> Option<AnyWin
 /// What the desktop allows, once it answered.
 #[track_caller]
 fn wait_grant(cx: &mut TestAppContext) -> gargouille_platform::login::Grant {
-    let background = background(cx);
+    let notices = notices(cx);
     for _ in 0..500 {
         cx.run_until_parked();
-        if let Some(grant) = cx.update(|cx| background.read(cx).grant().cloned()) {
+        if let Some(grant) = cx.update(|cx| notices.read(cx).grant().cloned()) {
             return grant.expect("the desktop was asked");
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -6366,14 +6372,14 @@ fn turning_background_mode_off_asks_nothing_and_forgets_the_grant(cx: &mut TestA
         "asked at start: closing may keep it running"
     );
 
-    let background = background(cx);
+    let notices = notices(cx);
     cx.update(|cx| {
-        background.update(cx, |background, cx| {
+        notices.update(cx, |notices, cx| {
             let settings = gargouille::notifications::NotificationSettings {
                 on_close: gargouille::notifications::OnClose::Quit,
-                ..background.notifications()
+                ..notices.settings()
             };
-            background.set_notifications(settings, cx);
+            notices.save(settings, cx);
         });
     });
     settle(cx);
@@ -6382,7 +6388,7 @@ fn turning_background_mode_off_asks_nothing_and_forgets_the_grant(cx: &mut TestA
         [false],
         "nothing asked when it stops running in the background"
     );
-    assert!(cx.update(|cx| background.read(cx).grant().is_none()), "nothing to show");
+    assert!(cx.update(|cx| notices.read(cx).grant().is_none()), "nothing to show");
 }
 
 #[gpui_kit::test]
@@ -6394,14 +6400,14 @@ fn an_older_answer_of_the_desktop_never_wins_over_a_newer_one(cx: &mut TestAppCo
     });
     assert!(start(cx, setup_on(&dir, &fake, Arc::clone(&desktop)), false));
     settle(cx);
-    let background = background(cx);
+    let notices = notices(cx);
     cx.update(|cx| {
-        background.update(cx, |background, cx| {
+        notices.update(cx, |notices, cx| {
             let settings = gargouille::notifications::NotificationSettings {
                 open_at_login: true,
-                ..background.notifications()
+                ..notices.settings()
             };
-            background.set_notifications(settings, cx);
+            notices.save(settings, cx);
         });
     });
     settle(cx);
@@ -6414,7 +6420,7 @@ fn an_older_answer_of_the_desktop_never_wins_over_a_newer_one(cx: &mut TestAppCo
     assert!(grant.at_login);
     let _ = older.send(());
     settle(cx);
-    let grant = cx.update(|cx| background.read(cx).grant().cloned());
+    let grant = cx.update(|cx| notices.read(cx).grant().cloned());
     assert!(
         grant.is_some_and(|grant| grant.is_ok_and(|grant| grant.at_login)),
         "the older answer does not overwrite the newer"
@@ -6470,14 +6476,14 @@ fn the_desktop_is_asked_again_when_starting_at_login_changes_and_a_refusal_is_ke
         "nothing runs in the background: not asked"
     );
 
-    let background = background(cx);
+    let notices = notices(cx);
     cx.update(|cx| {
-        background.update(cx, |background, cx| {
+        notices.update(cx, |notices, cx| {
             let settings = gargouille::notifications::NotificationSettings {
                 open_at_login: true,
-                ..background.notifications()
+                ..notices.settings()
             };
-            background.set_notifications(settings, cx);
+            notices.save(settings, cx);
         });
     });
     let grant = wait_grant(cx);
@@ -6598,11 +6604,11 @@ fn change_notifications(
     cx: &mut TestAppContext,
     change: impl FnOnce(gargouille::notifications::NotificationSettings) -> gargouille::notifications::NotificationSettings,
 ) {
-    let background = background(cx);
+    let notices = notices(cx);
     cx.update(|cx| {
-        background.update(cx, |background, cx| {
-            let settings = change(background.notifications());
-            background.set_notifications(settings, cx);
+        notices.update(cx, |notices, cx| {
+            let settings = change(notices.settings());
+            notices.save(settings, cx);
         });
     });
     settle(cx);
@@ -6662,16 +6668,44 @@ fn a_pause_ends_when_its_time_is_up(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let window = open(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    let background = background(cx);
+    let notices = notices(cx);
     cx.update(|cx| {
-        background.update(cx, |background, cx| {
-            background.pause(Some(Duration::from_secs(3600)), cx);
+        notices.update(cx, |notices, cx| {
+            notices.pause(Some(Duration::from_secs(3600)), cx);
         });
     });
-    assert!(cx.update(|cx| background.read(cx).is_paused()));
+    assert!(cx.update(|cx| notices.read(cx).is_paused()));
     cx.executor().advance_clock(Duration::from_secs(3601));
     cx.run_until_parked();
-    assert!(!cx.update(|cx| background.read(cx).is_paused()), "over");
+    assert!(!cx.update(|cx| notices.read(cx).is_paused()), "over");
+}
+
+#[gpui_kit::test]
+fn sharing_the_notifications_twice_keeps_the_first(cx: &mut TestAppContext) {
+    // The desktop answers from its own thread, in real time.
+    cx.executor().allow_parking();
+    let dir = TempDir::new();
+    let desktop = Arc::new(FakeDesktop::default());
+    let asked = Arc::clone(&desktop.asked);
+    std::fs::write(
+        dir.0.join("notifications.toml"),
+        "version = 1\ntray = true\nopen_at_login = true\n",
+    )
+    .unwrap();
+    let install = |file: &str, cx: &mut TestAppContext| {
+        let (path, desktop) = (dir.0.join(file), Arc::clone(&desktop));
+        cx.update(|cx| gargouille::shared_notifications::SharedNotifications::install(path, desktop, cx))
+    };
+    let first = install("notifications.toml", cx);
+    let asks = asked.lock().unwrap().len();
+    assert_eq!(asks, 1, "asked once");
+    assert_eq!(
+        install("notifications.toml", cx),
+        first,
+        "the same file, the same entity"
+    );
+    assert_eq!(asked.lock().unwrap().len(), asks, "the desktop is not asked again");
+    assert_ne!(install("other.toml", cx), first, "another file");
 }
 
 #[gpui_kit::test]
@@ -6683,15 +6717,15 @@ fn notifications_are_paused_from_the_page(cx: &mut TestAppContext) {
     let items = menu_items(cx, window, "notifications-pause-value");
     assert_eq!(labels(&items), ["For 1 hour", "For 8 hours"]);
     click(cx, window, items[0].1.clone());
-    let background = background(cx);
-    assert!(cx.update(|cx| background.read(cx).is_paused()));
+    let notices = notices(cx);
+    assert!(cx.update(|cx| notices.read(cx).is_paused()));
     wait_until(cx, window, |window, _| {
         window.find("notifications-pause-value").label() == Some("Paused")
     });
     let items = menu_items(cx, window, "notifications-pause-value");
     assert_eq!(labels(&items), ["For 1 hour", "For 8 hours", "Resume notifications"]);
     click(cx, window, items[2].1.clone());
-    assert!(!cx.update(|cx| background.read(cx).is_paused()));
+    assert!(!cx.update(|cx| notices.read(cx).is_paused()));
 }
 
 /// The system notifications posted so far: their titles and bodies.

@@ -11,8 +11,8 @@ use gpui_kit::{AnyElement, App, Entity, SharedString, div};
 
 use super::layout::{file_refused, form_section, page, surface, warning};
 use super::page::eid;
-use crate::background::Background;
 use crate::notifications::{NotificationSettings, OnClose};
+use crate::shared_notifications::SharedNotifications;
 use crate::text;
 
 /// A row: its title, what it means when `described`, a switch that changes the settings as
@@ -20,7 +20,7 @@ use crate::text;
 fn switch_row(
     id: &'static str,
     described: bool,
-    background: &Entity<Background>,
+    notices: &Entity<SharedNotifications>,
     on: bool,
     enabled: bool,
     change: impl Fn(NotificationSettings, bool) -> NotificationSettings + 'static,
@@ -40,16 +40,16 @@ fn switch_row(
     } else {
         row
     };
-    let background = background.clone();
+    let notices = notices.clone();
     row.action(
         Switch::new(eid("notifications-switch", id), title)
             .label_hidden(true)
             .checked(on)
             .disabled(!enabled)
             .on_change(move |on, _, cx| {
-                background.update(cx, |background, cx| {
-                    let settings = change(background.notifications(), *on);
-                    background.set_notifications(settings, cx);
+                notices.update(cx, |notices, cx| {
+                    let settings = change(notices.settings(), *on);
+                    notices.save(settings, cx);
                 });
             }),
     )
@@ -57,7 +57,7 @@ fn switch_row(
 
 /// The Notifications page.
 pub(super) fn notifications(cx: &App) -> AnyElement {
-    let Some(background) = Background::global(cx) else {
+    let Some(notices) = SharedNotifications::global(cx) else {
         return Empty::new(
             "notifications-none",
             IconName::Bell,
@@ -65,13 +65,13 @@ pub(super) fn notifications(cx: &App) -> AnyElement {
         )
         .into_any_element();
     };
-    let running = background.read(cx);
-    let settings = running.notifications();
+    let shared = notices.read(cx);
+    let settings = shared.settings();
     let rows = ItemGroup::new("background-rows", text("settings.notifications.background"))
         .item(switch_row(
             "keep_running",
             true,
-            &background,
+            &notices,
             settings.keeps_running(),
             true,
             |settings, on| NotificationSettings {
@@ -82,7 +82,7 @@ pub(super) fn notifications(cx: &App) -> AnyElement {
         .item(switch_row(
             "open_at_login",
             false,
-            &background,
+            &notices,
             settings.open_at_login,
             true,
             |settings, on| NotificationSettings {
@@ -93,7 +93,7 @@ pub(super) fn notifications(cx: &App) -> AnyElement {
         .item(switch_row(
             "start_in_background",
             true,
-            &background,
+            &notices,
             settings.start_in_background,
             settings.open_at_login,
             |settings, on| NotificationSettings {
@@ -104,7 +104,7 @@ pub(super) fn notifications(cx: &App) -> AnyElement {
         .item(switch_row(
             "tray",
             true,
-            &background,
+            &notices,
             settings.tray,
             true,
             |settings, on| NotificationSettings { tray: on, ..settings },
@@ -119,14 +119,14 @@ pub(super) fn notifications(cx: &App) -> AnyElement {
             rows,
             cx,
         ));
-    if let Some(refused) = refusal(running, settings) {
+    if let Some(refused) = refusal(shared, settings) {
         in_background = in_background.child(warning("background-refused", refused));
     }
 
     let delivery = ItemGroup::new("delivery-rows", text("settings.notifications.delivery"))
-        .item(pause_row(&background, running.is_paused()));
+        .item(pause_row(&notices, shared.is_paused()));
 
-    let file = file_refused("notifications-file-refused", running.notifications_file());
+    let file = file_refused("notifications-file-refused", shared.file());
     page(
         "notifications-page",
         text("settings.section.notifications"),
@@ -143,8 +143,8 @@ pub(super) fn notifications(cx: &App) -> AnyElement {
 }
 
 /// Pausing notifications: what is paused, and a menu to pause or resume.
-fn pause_row(background: &Entity<Background>, paused: bool) -> Item {
-    let background = background.clone();
+fn pause_row(notices: &Entity<SharedNotifications>, paused: bool) -> Item {
+    let notices = notices.clone();
     let pause = DropdownMenu::new(
         Button::new(
             "notifications-pause-value",
@@ -157,9 +157,9 @@ fn pause_row(background: &Entity<Background>, paused: bool) -> Item {
         .size(ControlSize::Sm),
         move |_, _| {
             let pause = |label: &str, how_long: Option<Duration>| {
-                let background = background.clone();
+                let notices = notices.clone();
                 MenuItem::new(text(label)).on_click(move |_, _, cx| {
-                    background.update(cx, |background, cx| background.pause(how_long, cx));
+                    notices.update(cx, |notices, cx| notices.pause(how_long, cx));
                 })
             };
             let menu = Menu::new()
@@ -181,8 +181,8 @@ fn pause_row(background: &Entity<Background>, paused: bool) -> Item {
 
 /// What the desktop did not allow, as the page says it: nothing when it allowed what was asked,
 /// or was not asked yet.
-fn refusal(background: &Background, settings: NotificationSettings) -> Option<SharedString> {
-    match background.grant()? {
+fn refusal(notices: &SharedNotifications, settings: NotificationSettings) -> Option<SharedString> {
+    match notices.grant()? {
         Err(error) => Some(
             rust_i18n::t!("settings.notifications.unasked", error = error)
                 .into_owned()

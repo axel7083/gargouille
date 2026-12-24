@@ -14,7 +14,7 @@ Each module is in a layer and imports only from those below it, `cargo xtask che
 | shell | `shell`, `palette`, `status` |
 | pages | `settings`, `views`, `sessions`, `review`, `inbox`, `item`, `item_menu`, `images`, `tell` |
 | state | `state` |
-| config | `setup`, `shared_settings`, `app_settings`, `notifications`, `ui_state`, `open_tabs`, `toml_file` |
+| config | `setup`, `shared_notifications`, `shared_settings`, `app_settings`, `notifications`, `ui_state`, `open_tabs`, `toml_file` |
 | common | `common` |
 
 Within a layer the order counts too: `xtask/src/layers.rs` lists the modules top to bottom, so no two of them depend on each other. It also lists the imports that still break the order ([#1048](https://github.com/gargouille-dev/gargouille/issues/1048)); that list only gets shorter. When two modules need the same thing, it goes to a layer both reach.
@@ -22,10 +22,11 @@ Within a layer the order counts too: `xtask/src/layers.rs` lists the modules top
 ## Modules
 
 
-- `common` (what knows nothing of the app's state nor of its pages: `words`, the UI's strings, times and sizes in words; `links`, what a click may open; `files`, writing a file whole).
+- `common` (what knows nothing of the app's state nor of its pages: `words`, the UI's strings, times and sizes in words; `links`, what a click may open; `threads`, what the UI thread does not wait on; `files`, writing a file whole).
 - `setup` (files, keychain, source kinds).
-- `background` (what runs, window or not: the engine and its bridge, the system notifications and their clicks, the main window opened and closed, quitting; closing the window keeps Gargouille running or quits as `notifications.toml` says, the first close asks; quitting while agents work asks first; another Gargouille started asks this one to open its window; the tray icon, its menu following the inbox and the sessions; asking the desktop to run with no window and to start at login, and what it allows).
+- `background` (what runs, window or not: the engine and its bridge, the system notifications and their clicks, the main window opened and closed, quitting; closing the window keeps Gargouille running or quits as `notifications.toml` says, the first close asks; quitting while agents work asks first; another Gargouille started asks this one to open its window; the tray icon, its menu following the inbox and the sessions).
 - `notifications` (`notifications.toml`: what closing the window does, the tray icon, starting at login).
+- `shared_notifications` (that file shared by the background, the tray and its settings page, with a pause and what the desktop allows: running with no window, starting at login).
 - `tray` (the tray icon's menu: what needs the user, each item's own submenu, the agents working, pausing notifications, sync, open, quit).
 - `state` (the bridge to the engine, see [the bridge](bridge.md)).
 - `review` (a pull or merge request's review in a tab of its own: its files, its changes with their threads and the user's drafts, the commits covered, the review submitted).

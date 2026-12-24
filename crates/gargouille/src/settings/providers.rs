@@ -13,8 +13,8 @@ use gargouille_engine::{
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use gargouille_ui::{
-    AlertDialog, AlertVariant, Button, Checkbox, Dialog, Field, IconName, Input, InputEvent, InputState, Label,
-    Notification, SearchableListItem, close_dialog, open_alert_dialog, open_dialog, push_notification,
+    AlertDialog, AlertVariant, Button, Checkbox, Dialog, DialogHandle, Field, IconName, Input, InputEvent, InputState,
+    Label, Notification, SearchableListItem, open_alert_dialog, open_dialog, push_notification,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -625,6 +625,8 @@ enum Tested {
 /// The "add a provider" (or "edit") dialog's state. It holds the key only in its field: it is
 /// never shown again once typed, nor printed.
 struct ProviderForm {
+    /// Its dialog, closed once it is saved, whatever is open by then.
+    dialog: DialogHandle,
     settings: WeakEntity<Settings>,
     engine: Option<Arc<Engine>>,
     mode: Mode,
@@ -832,14 +834,17 @@ fn submit(form: &Entity<ProviderForm>, window: &mut Window, cx: &mut App) {
         .await
         .map_err(|error| SharedString::from(error.to_string()));
         let _ = cx.update(|window, cx| {
-            let _ = weak.update(cx, |form, cx| {
+            let dialog = weak.update(cx, |form, cx| {
                 form.saving = None;
                 form.error = saved.as_ref().err().cloned();
                 cx.notify();
+                form.dialog.clone()
             });
             if let Ok(id) = &saved {
                 let _ = settings.update(cx, |settings, cx| settings.provider_saved(id, test, cx));
-                close_dialog(window, cx);
+                if let Ok(dialog) = dialog {
+                    dialog.close(window, cx);
+                }
             }
             window.refresh();
         });
@@ -933,6 +938,7 @@ fn open_form(settings: &Entity<Settings>, mode: Mode, focus: Focus, window: &mut
             tested: None,
             testing: None,
             saving: None,
+            dialog: DialogHandle::default(),
             _subscriptions: subscriptions,
         }
     });
@@ -943,7 +949,8 @@ fn open_form(settings: &Entity<Settings>, mode: Mode, focus: Focus, window: &mut
             .into(),
         None => text("settings.provider.add.title"),
     };
-    open_dialog(window, cx, move |_, cx| {
+    let opened = form.clone();
+    let dialog = open_dialog(window, cx, move |_, cx| {
         let (body, save) = (form.clone(), form.clone());
         let saving = form.read(cx).saving.is_some();
         let dialog = Dialog::new(title.clone());
@@ -965,6 +972,7 @@ fn open_form(settings: &Entity<Settings>, mode: Mode, focus: Focus, window: &mut
                 false
             })
     });
+    opened.update(cx, |form, _| form.dialog = dialog);
     let focused = match focus {
         Focus::Name => name,
         Focus::Key => key,

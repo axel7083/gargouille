@@ -6,7 +6,7 @@ gpui_kit::actions!(
     [
         /// Quits the app.
         Quit,
-        /// Shows the Settings place.
+        /// Opens the settings.
         OpenSettings,
         /// Shows the Inbox place.
         ShowInbox,

@@ -13,8 +13,9 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, Window};
 
+use super::Settings;
 use super::components::{file_refused, form_section, page, surface};
-use super::{Settings, SettingsPageView};
+use super::page::SettingsPageView;
 use crate::app_settings::{Appearance, DEFAULT_TEXT_SIZE, Density, DiscussionOrder, TEXT_SIZES, Theme};
 use crate::shared_settings::SharedSettings;
 use crate::text;

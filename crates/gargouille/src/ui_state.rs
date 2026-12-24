@@ -283,7 +283,7 @@ mod tests {
         use gargouille_engine::ViewId;
         use gargouille_model::agent::SessionKey;
 
-        use crate::open_tabs::{Opened, Section, SettingsPage};
+        use crate::open_tabs::Opened;
 
         let item: gargouille_model::ItemKey = "github:github.com/acme/widget!12".parse().unwrap();
         let state = UiState {
@@ -299,9 +299,6 @@ mod tests {
                     Opened::View(ViewId::List("mine".into())),
                     Opened::View(ViewId::Board("roadmap".into())),
                     Opened::View(ViewId::Saved(3)),
-                    Opened::Settings(SettingsPage::Section(Section::Agents)),
-                    Opened::Settings(SettingsPage::Connection("work".into())),
-                    Opened::Settings(SettingsPage::Agent("fake".into())),
                 ],
                 active: Some(1),
             },
@@ -324,7 +321,7 @@ mod tests {
         let (state, warnings) = UiState::parse(
             "version = 1\n\
              [[tabs]]\nkind = \"terminal\"\nterminal = 1\n\
-             [[tabs]]\nkind = \"settings\"\nsection = \"nowhere\"\n\
+             [[tabs]]\nkind = \"session\"\nsession = \"one\"\n\
              [[tabs]]\nkind = \"session\"\nsession = 1\n\
              [[tabs]]\nkind = \"session\"\nsession = 1\n\
              [[tabs]]\nkind = \"session\"\nsession = 2\nactive = true\n",
@@ -338,5 +335,39 @@ mod tests {
             }
         );
         assert_eq!(warnings.len(), 3, "{warnings:?}");
+    }
+
+    #[test]
+    fn the_settings_tabs_of_before_are_left_out_without_a_word() {
+        use gargouille_model::agent::SessionKey;
+
+        use crate::open_tabs::Opened;
+
+        const SETTINGS: &str = "[[tabs]]\nkind = \"settings\"\nsection = \"agents\"\n\
+                                [[tabs]]\nkind = \"connection\"\nconnection = \"work\"\n\
+                                [[tabs]]\nkind = \"agent\"\nagent = \"fake\"\n";
+        let session = |key: i64| format!("[[tabs]]\nkind = \"session\"\nsession = {key}\n");
+        let read = |tabs: &str| {
+            let (state, warnings) = UiState::parse(&format!("version = 1\n{tabs}")).unwrap();
+            assert!(warnings.is_empty(), "{warnings:?}");
+            state.open
+        };
+        let kept = |active| OpenTabs {
+            tabs: vec![Opened::Session(SessionKey(1)), Opened::Session(SessionKey(2))],
+            active,
+        };
+        let (one, two) = (session(1), session(2));
+        assert_eq!(read(&format!("{one}active = true\n{SETTINGS}{two}")), kept(Some(0)));
+        assert_eq!(
+            read(&format!("{one}{SETTINGS}active = true\n{two}")),
+            kept(Some(1)),
+            "in front, its neighbour after it takes its place"
+        );
+        assert_eq!(
+            read(&format!("{one}{two}{SETTINGS}active = true\n")),
+            kept(Some(1)),
+            "the last one, with none after it"
+        );
+        assert_eq!(read(&format!("{SETTINGS}active = true\n")), OpenTabs::default());
     }
 }

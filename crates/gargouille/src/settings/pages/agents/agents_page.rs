@@ -13,9 +13,8 @@ use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, Win
 use super::dialogs::{add_agent, confirm_remove_agent};
 use super::sessions_root::sessions_section;
 use super::words::agent_about;
-use crate::open_tabs::SettingsPage;
-use crate::settings::OpenPage;
-use crate::settings::components::{column, eid, form_section, frame, note, page, problem_line, surface};
+use crate::settings::components::{column, eid, frame, note, page, problem_line, surface};
+use crate::settings::{OpenPage, SettingsPage};
 use crate::shared_settings::SharedSettings;
 use crate::state::{AgentCheck, AgentsStore};
 use crate::tell::told;
@@ -175,14 +174,11 @@ fn agents_section(rows: Vec<Row>, agents: &Entity<AgentsStore>, open: &OpenPage,
             .leading_icon(IconName::Plus)
             .on_click(move |_, window, cx| add_agent(&agents, window, cx))
     };
-    form_section(
-        "agents-section",
-        text("settings.section.agents"),
-        column()
-            .gap(Space::Md)
-            .child(surface("agents", text("settings.section.agents"), group, cx))
-            .child(div().flex().child(add)),
-    )
+    column()
+        .gap(Space::Md)
+        .child(surface("agents", text("settings.section.agents"), group, cx))
+        .child(div().flex().child(add))
+        .into_any_element()
 }
 
 /// One agent's row: its name, its state, whether it is the default. A click opens its page.

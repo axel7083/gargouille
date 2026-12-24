@@ -25,14 +25,13 @@ Each tab says its `kind`, and what names it:
 | `review_requests`, `authored`, `assigned` | | A built-in view |
 | `list`, `board` | `feed` | A feed's view, by the feed's id |
 | `view` | `view` | A view of the user's, by its number |
-| `settings` | `section` | A section of the settings |
-| `connection`, `agent` | `connection`, `agent` | A connection's or an agent's settings, by its id |
 
 The tabs come back when Gargouille starts, when its window opens again, and when a change in the
 settings starts the engine again. Only the one in front is read then, the others once selected; a
 session's conversation shows without starting its agent. A tab whose session, view or connection is
 gone does not come back. A new session not started yet is not kept. A tab this version does not
-understand is logged and left out, the others kept.
+understand is logged and left out, the others kept; one of the settings (`settings`, `connection`,
+`agent`), written before they had a dialog of their own, is left out without a word.
 
 With no model for the briefs (Settings › AI providers), the inbox says it is sorted by its rules
 only, and an item's page says briefs are off, where its brief would be; dismissing either stops

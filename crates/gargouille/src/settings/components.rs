@@ -28,7 +28,7 @@ pub(super) fn problem_line(id: ElementId, line: SharedString, cx: &App) -> Label
         .text_color(cx.colors().danger)
 }
 
-/// What fills a settings tab: its page, or what stands for it (gone, unreadable).
+/// What fills the room of a page: the page, or what stands for it (gone, unreadable).
 pub(super) fn frame(content: impl IntoElement) -> Div {
     div().size_full().flex().child(content)
 }

@@ -3,7 +3,7 @@
 //! the lists the frame reads anyway, and its page is made, what it shows read, once it is the
 //! active tab ([`Shell::wake`]). Making a page never starts an agent.
 //!
-//! A tab whose target is gone meanwhile (a session or a view deleted, a connection removed)
+//! A tab whose target is gone meanwhile (a session or a view deleted, an item's connection removed)
 //! closes by itself, as soon as that is known.
 
 use gargouille_engine::Engine;
@@ -16,7 +16,6 @@ use gpui_kit::{App, Context, SharedString, Task, Window};
 use super::{OpenTab, Shell, review_tab_name, with_status};
 use crate::open_tabs::Opened;
 use crate::sessions::StartedSession;
-use crate::settings::SettingsTab;
 use crate::state::session_title;
 
 /// A tab not looked at yet.
@@ -84,7 +83,6 @@ impl Shell {
                 let views = bridge.views().read(cx);
                 views.loaded() && views.get(id).is_none()
             }
-            Opened::Settings(page) => !self.settings.read(cx).gone(std::iter::once(Some(page)), cx).is_empty(),
             // Its answer closes it: the list does not hold every session.
             Opened::Session(_) => false,
         }
@@ -155,12 +153,6 @@ impl Shell {
             Opened::Item(key) => self.load_item(key, window, cx),
             Opened::Review(key) => self.load_review(key, window, cx),
             Opened::View(id) => self.load_view(id, window, cx),
-            Opened::Settings(page) => {
-                let open = self.opener(cx);
-                let tab = SettingsTab::new(&self.settings, page, open, window, cx);
-                self.put(OpenTab::Settings(tab));
-                self.follow_active(cx);
-            }
             Opened::Session(key) => {
                 // An item's tab came to show it: once is enough.
                 if let Some(shown) = self.tabs.find(|tab| tab.session() == Some(key)) {
@@ -229,10 +221,6 @@ impl Shell {
             Opened::Review(key) => {
                 let name = review_tab_name(engine, key);
                 (name.clone(), Tab::new(name).icon(IconName::FileDiff))
-            }
-            Opened::Settings(page) => {
-                let settings = self.settings.read(cx);
-                (settings.page_name(page, cx), settings.page_tab(page, cx))
             }
         }
     }

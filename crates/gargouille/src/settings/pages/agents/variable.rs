@@ -6,7 +6,7 @@ use gargouille_engine::{AgentsConfig, EnvValue, valid_variable_name};
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{Space, Typography, TypographyExt as _};
 use gargouille_ui::{
-    Checkbox, Dialog, Field, Input, InputEvent, InputState, Label, SecretLabels, close_dialog, open_dialog,
+    Checkbox, Dialog, DialogHandle, Field, Input, InputEvent, InputState, Label, SecretLabels, open_dialog,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, Focusable as _, SharedString, Subscription, WeakEntity, Window};
@@ -56,6 +56,8 @@ pub(super) fn take_off(agents: &Entity<AgentsStore>, id: &str, name: &str, windo
 
 /// The dialog adding a variable, or editing one.
 struct VariableForm {
+    /// Its dialog, closed once it is saved, whatever is open by then.
+    dialog: DialogHandle,
     agents: WeakEntity<AgentsStore>,
     agent: String,
     /// The variable edited; `None`: adding one.
@@ -166,7 +168,8 @@ impl VariableForm {
                 }
             };
             if error.is_none() {
-                close_dialog(window, cx);
+                let dialog = form.read(cx).dialog.clone();
+                dialog.close(window, cx);
                 return;
             }
             form.update(cx, |form, cx| {
@@ -226,6 +229,7 @@ pub(super) fn open_variable(
         name_error: None,
         error: None,
         writing: false,
+        dialog: DialogHandle::default(),
         _name_changes: cx.subscribe(&name, |form: &mut VariableForm, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 form.name_error = None;
@@ -246,7 +250,8 @@ pub(super) fn open_variable(
             text("settings.agent.variable.add.ok"),
         )
     };
-    open_dialog(window, cx, move |_, cx| {
+    let opened = form.clone();
+    let dialog = open_dialog(window, cx, move |_, cx| {
         let (body, write) = (form.clone(), form.clone());
         let ok = if form.read(cx).writing {
             text("settings.agent.variable.writing")
@@ -263,6 +268,7 @@ pub(super) fn open_variable(
                 written
             })
     });
+    opened.update(cx, |form, _| form.dialog = dialog);
     let focus = if editing.is_some() { &value } else { &name };
     let focus = focus.read(cx).focus_handle(cx);
     window.focus(&focus, cx);

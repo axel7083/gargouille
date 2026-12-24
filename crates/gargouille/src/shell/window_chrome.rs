@@ -1,8 +1,11 @@
-//! What a window has around whatever its frame shows: its title, and what closing it asks first.
+//! What a window has around whatever its frame shows: its title, the button that opens the
+//! settings, and what closing it asks first.
 
-use gargouille_ui::{TitleBar, WindowControlLabels};
+use gargouille_ui::tokens::ControlSize;
+use gargouille_ui::{Button, ButtonVariant, IconName, TitleBar, WindowControlLabels};
 use gpui_kit::{Context, SharedString, Window};
 
+use crate::common::actions::OpenSettings;
 use crate::text;
 
 /// Whether the window may close now, as the user closes it; it may have asked them instead.
@@ -38,6 +41,8 @@ impl WindowChrome {
     /// desktop decorates the window). Dragging it moves the window, a double click maximises it;
     /// its Close, where it draws one, closes as the system's would, so Gargouille may keep
     /// running or ask.
+    ///
+    /// The settings open from it, whatever the frame shows.
     pub(crate) fn title_bar(&self) -> TitleBar {
         let labels = WindowControlLabels {
             minimize: text("window.minimize"),
@@ -46,10 +51,21 @@ impl WindowChrome {
             close: text("window.close"),
         };
         let may_close = self.may_close;
-        TitleBar::new("window-bar", self.title.clone(), labels).on_close(move |_, window, cx| {
-            if may_close(window, cx) {
-                window.remove_window();
-            }
-        })
+        TitleBar::new("window-bar", self.title.clone(), labels)
+            .end(settings_button())
+            .on_close(move |_, window, cx| {
+                if may_close(window, cx) {
+                    window.remove_window();
+                }
+            })
     }
+}
+
+/// What opens the settings: a button, never a place, so it does not show whether they are open.
+fn settings_button() -> Button {
+    Button::icon("open-settings", IconName::Settings, text("settings.title"))
+        .variant(ButtonVariant::Ghost)
+        .size(ControlSize::Sm)
+        .shortcut(&OpenSettings, None)
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx))
 }

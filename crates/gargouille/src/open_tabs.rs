@@ -17,69 +17,6 @@ pub enum Opened {
     View(ViewId),
     /// The review of a pull or merge request.
     Review(ItemKey),
-    /// A settings page.
-    Settings(SettingsPage),
-}
-
-/// A section of the settings, listed in the Settings place's side panel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Section {
-    /// The forges and trackers Gargouille reads, and their feeds.
-    Connections,
-    /// The endpoints serving models.
-    Providers,
-    /// The coding agents.
-    Agents,
-    /// How the window looks.
-    Appearance,
-    /// What Gargouille tells, and how.
-    Notifications,
-}
-
-impl Section {
-    /// Every section, in the side panel's order.
-    pub const ALL: [Self; 5] = [
-        Self::Connections,
-        Self::Providers,
-        Self::Agents,
-        Self::Appearance,
-        Self::Notifications,
-    ];
-
-    /// Its id, in element ids.
-    #[must_use]
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Connections => "connections",
-            Self::Providers => "providers",
-            Self::Agents => "agents",
-            Self::Appearance => "appearance",
-            Self::Notifications => "notifications",
-        }
-    }
-}
-
-/// What a settings tab shows: a section, one connection or one agent.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SettingsPage {
-    /// A section's page.
-    Section(Section),
-    /// The connection with this id: its account and feeds.
-    Connection(String),
-    /// The agent with this id: how it reaches its model, what it supports.
-    Agent(String),
-}
-
-impl SettingsPage {
-    /// The section it belongs to, highlighted in the side panel.
-    #[must_use]
-    pub fn section(&self) -> Section {
-        match self {
-            Self::Section(section) => *section,
-            Self::Connection(_) => Section::Connections,
-            Self::Agent(_) => Section::Agents,
-        }
-    }
 }
 
 /// The tabs open, in order, and the one in front.
@@ -104,18 +41,31 @@ pub(crate) struct Written {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Shows {
-    Item { item: ItemKey },
-    Session { session: i64 },
-    Review { item: ItemKey },
+    Item {
+        item: ItemKey,
+    },
+    Session {
+        session: i64,
+    },
+    Review {
+        item: ItemKey,
+    },
     ReviewRequests,
     Authored,
     Assigned,
-    List { feed: String },
-    Board { feed: String },
-    View { view: i64 },
-    Settings { section: String },
-    Connection { connection: String },
-    Agent { agent: String },
+    List {
+        feed: String,
+    },
+    Board {
+        feed: String,
+    },
+    View {
+        view: i64,
+    },
+    /// A page of the settings, a tab before they had a dialog of their own: read to be left out
+    /// without a word, never written.
+    #[serde(alias = "connection", alias = "agent")]
+    Settings,
 }
 
 impl From<&Opened> for Shows {
@@ -130,66 +80,64 @@ impl From<&Opened> for Shows {
             Opened::View(ViewId::List(feed)) => Self::List { feed: feed.clone() },
             Opened::View(ViewId::Board(feed)) => Self::Board { feed: feed.clone() },
             Opened::View(ViewId::Saved(view)) => Self::View { view: *view },
-            Opened::Settings(SettingsPage::Section(section)) => Self::Settings {
-                section: section.id().to_owned(),
-            },
-            Opened::Settings(SettingsPage::Connection(id)) => Self::Connection { connection: id.clone() },
-            Opened::Settings(SettingsPage::Agent(id)) => Self::Agent { agent: id.clone() },
         }
     }
 }
 
-impl TryFrom<Shows> for Opened {
-    type Error = String;
-
-    fn try_from(shows: Shows) -> Result<Self, String> {
-        Ok(match shows {
-            Shows::Item { item } => Self::Item(item),
-            Shows::Session { session } => Self::Session(SessionKey(session)),
-            Shows::Review { item } => Self::Review(item),
-            Shows::ReviewRequests => Self::View(ViewId::ReviewRequests),
-            Shows::Authored => Self::View(ViewId::Authored),
-            Shows::Assigned => Self::View(ViewId::Assigned),
-            Shows::List { feed } => Self::View(ViewId::List(feed)),
-            Shows::Board { feed } => Self::View(ViewId::Board(feed)),
-            Shows::View { view } => Self::View(ViewId::Saved(view)),
-            Shows::Settings { section } => Section::ALL
-                .into_iter()
-                .find(|known| known.id() == section)
-                .map(|section| Self::Settings(SettingsPage::Section(section)))
-                .ok_or_else(|| format!("no settings section `{section}`"))?,
-            Shows::Connection { connection } => Self::Settings(SettingsPage::Connection(connection)),
-            Shows::Agent { agent } => Self::Settings(SettingsPage::Agent(agent)),
+impl Shows {
+    /// What it shows; nothing for what is no longer a tab.
+    fn opened(self) -> Option<Opened> {
+        Some(match self {
+            Self::Item { item } => Opened::Item(item),
+            Self::Session { session } => Opened::Session(SessionKey(session)),
+            Self::Review { item } => Opened::Review(item),
+            Self::ReviewRequests => Opened::View(ViewId::ReviewRequests),
+            Self::Authored => Opened::View(ViewId::Authored),
+            Self::Assigned => Opened::View(ViewId::Assigned),
+            Self::List { feed } => Opened::View(ViewId::List(feed)),
+            Self::Board { feed } => Opened::View(ViewId::Board(feed)),
+            Self::View { view } => Opened::View(ViewId::Saved(view)),
+            Self::Settings => return None,
         })
     }
 }
 
 impl OpenTabs {
     /// Reads the `[[tabs]]` tables of `ui.toml`. One this build does not understand is left out,
-    /// the others kept, and a warning says why; so is one listed twice.
+    /// the others kept, and a warning says why; so is one listed twice. One that is no longer a
+    /// tab is left out without a warning; in front, its place goes to its neighbour, as closing
+    /// it does.
     pub(crate) fn read(written: Vec<toml::Value>) -> (Self, Vec<String>) {
         let (mut open, mut warnings) = (Self::default(), Vec::new());
         for table in written {
-            let read = table
-                .try_into::<Written>()
-                .map_err(|error| error.to_string())
-                .and_then(|tab| Ok((Opened::try_from(tab.shows)?, tab.active)));
-            match read {
-                Ok((opened, active)) if open.tabs.contains(&opened) => {
-                    if active {
-                        open.active = open.tabs.iter().position(|kept| *kept == opened);
-                    }
-                    warnings.push("ui.toml: a tab is listed twice, once is kept".to_owned());
+            let tab = match table.try_into::<Written>() {
+                Ok(tab) => tab,
+                Err(why) => {
+                    warnings.push(format!("ui.toml: a tab is left out: {}", why.to_string().trim_end()));
+                    continue;
                 }
-                Ok((opened, active)) => {
-                    if active {
-                        open.active = Some(open.tabs.len());
+            };
+            let next = open.tabs.len();
+            let at = match tab.shows.opened() {
+                None => next,
+                Some(opened) => {
+                    if let Some(kept) = open.tabs.iter().position(|kept| *kept == opened) {
+                        warnings.push("ui.toml: a tab is listed twice, once is kept".to_owned());
+                        kept
+                    } else {
+                        open.tabs.push(opened);
+                        next
                     }
-                    open.tabs.push(opened);
                 }
-                Err(why) => warnings.push(format!("ui.toml: a tab is left out: {}", why.trim_end())),
+            };
+            if tab.active {
+                open.active = Some(at);
             }
         }
+        // The last one, when what was in front is left out with nothing after it.
+        open.active = open
+            .active
+            .and_then(|active| Some(active.min(open.tabs.len().checked_sub(1)?)));
         (open, warnings)
     }
 

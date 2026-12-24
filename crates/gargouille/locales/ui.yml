@@ -64,8 +64,12 @@ place.agents:
   en: Agents
 place.views:
   en: Views
-place.settings:
+settings.title:
   en: Settings
+settings.close:
+  en: Close
+settings.tree:
+  en: Pages of the settings
 panel.collapse:
   en: Hide %{place}
 agents.empty.title:
@@ -2710,7 +2714,7 @@ command.place.agents:
   en: Go to the agents
 command.place.views:
   en: Go to the views
-command.place.settings:
+command.settings:
   en: Open the settings
 command.group.places:
   en: Places

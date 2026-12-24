@@ -701,6 +701,11 @@ impl SlowVault {
         self.opened.notify_all();
     }
 
+    /// Blocks whoever asks it from now on.
+    fn shut(&self) {
+        *self.open.lock().unwrap() = false;
+    }
+
     fn waiting(&self) -> u32 {
         self.waiting.load(Ordering::SeqCst)
     }
@@ -5572,6 +5577,30 @@ fn quitting_twice_while_an_agent_works_asks_once(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+/// The settings are a dialog too: one open says nothing of whether the prompt still is.
+#[gpui_kit::test]
+fn quitting_asks_again_over_the_settings_once_the_first_prompt_was_dismissed(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
+    let model = session_model(cx, &workspace, key);
+    send(cx, window, &workspace, key, "permission-wait");
+    permission_request(cx, window, &model);
+    let background = background(cx);
+    wait_until(cx, window, |_, cx| background.read(cx).working(cx).len() == 1);
+    click(cx, window, "open-settings");
+
+    for _ in 0..2 {
+        cx.update(gargouille::background::Background::quit);
+        wait_until(cx, window, |window, _| window.try_find(dialog_action(1)).is_some());
+        press(cx, window, "escape");
+        wait_until(cx, window, |window, _| window.try_find(dialog_action(1)).is_none());
+        assert!(settings_shown(cx, window), "Escape closes only the prompt");
+    }
+}
+
 /// The user closes the main window, as its close button does: `true` when it closed (the
 /// platform removes it then, as the test platform does not).
 fn close_window(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
@@ -6500,11 +6529,11 @@ fn the_desktop_is_asked_again_when_starting_at_login_changes_and_a_refusal_is_ke
 
 /// Opens Settings › Notifications in `window`.
 fn open_notifications(cx: &mut TestAppContext, window: AnyWindowHandle) {
-    click(cx, window, "place-settings");
+    click(cx, window, "open-settings");
     wait_until(cx, window, |window, _| {
-        window.try_find("settings-section-notifications").is_some()
+        window.try_find(settings_row("notifications")).is_some()
     });
-    click(cx, window, "settings-section-notifications");
+    click(cx, window, settings_row("notifications"));
     wait_until(cx, window, |window, _| window.try_find("notifications-page").is_some());
 }
 
@@ -6876,6 +6905,8 @@ fn a_new_item_that_needs_me_is_told_while_i_am_away_and_a_click_opens_it(cx: &mu
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    // The settings left open are not in the way of what it opens.
+    click(cx, window, "open-settings");
     leave(cx, window);
 
     fresh_entry(&fake, 4);
@@ -6905,6 +6936,7 @@ fn a_new_item_that_needs_me_is_told_while_i_am_away_and_a_click_opens_it(cx: &mu
     })
     .unwrap();
     assert_eq!(tabs(cx, window), [("acme/widget#4".to_owned(), true)], "in its tab");
+    assert!(!settings_shown(cx, window), "the settings closed");
 }
 
 #[gpui_kit::test]
@@ -7305,7 +7337,7 @@ fn the_window_is_frame_h(cx: &mut TestAppContext) {
             ("place-inbox", Role::Link, "Inbox"),
             ("place-agents", Role::Link, "Agents"),
             ("place-views", Role::Link, "Views"),
-            ("place-settings", Role::Link, "Settings"),
+            ("open-settings", Role::Button, "Settings"),
             ("inbox-panel", Role::Region, "Inbox"),
             ("center", Role::Main, "Open item"),
             ("status", Role::Status, "Status"),
@@ -7384,8 +7416,8 @@ fn nothing_open_lists_the_places_shortcuts_as_bound(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let window = open(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    // The rail's places, top to bottom: their names and ids.
-    let rail: Vec<(String, String)> = cx
+    // The rail's places, top to bottom, then the settings: their names and ids.
+    let mut shortcuts: Vec<(String, String)> = cx
         .update_window(window, |_, window, cx| {
             window.render_frame(cx);
             let rail = gpui_kit::ElementId::from("rail");
@@ -7404,14 +7436,15 @@ fn nothing_open_lists_the_places_shortcuts_as_bound(cx: &mut TestAppContext) {
                 .collect()
         })
         .unwrap();
-    assert_eq!(rail.len(), 4, "the rail's places: {rail:?}");
+    assert_eq!(shortcuts.len(), 3, "the rail's places: {shortcuts:?}");
+    shortcuts.push(("Settings".to_owned(), "open-settings".to_owned()));
     // What each place's keys do: its action, as the app binds it.
     let action = |id: &str| -> Box<dyn gpui_kit::Action> {
         match id {
             "place-inbox" => Box::new(gargouille::ShowInbox),
             "place-agents" => Box::new(gargouille::ShowAgents),
             "place-views" => Box::new(gargouille::ShowViews),
-            "place-settings" => Box::new(OpenSettings),
+            "open-settings" => Box::new(OpenSettings),
             other => panic!("no action known for {other}"),
         }
     };
@@ -7420,7 +7453,8 @@ fn nothing_open_lists_the_places_shortcuts_as_bound(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let keymap = cx.key_bindings();
             let keymap = keymap.borrow();
-            rail.iter()
+            shortcuts
+                .iter()
                 .map(|(name, id)| {
                     keymap
                         .bindings_for_action(action(id).as_ref())
@@ -7450,12 +7484,16 @@ fn nothing_open_lists_the_places_shortcuts_as_bound(cx: &mut TestAppContext) {
         .unwrap()
     };
     let keys = bound(cx);
-    let expected: Vec<String> = rail
+    let expected: Vec<String> = shortcuts
         .iter()
         .zip(&keys)
         .map(|((name, _), keys)| format!("{name}, {}", gpui_kit::component::kbd::Kbd::format(keys)))
         .collect();
-    assert_eq!(rows(cx), expected, "the rail's places, in its order, with their keys");
+    assert_eq!(
+        rows(cx),
+        expected,
+        "the rail's places, in its order, then the settings, with their keys"
+    );
 
     // A chord bound over a place's keys leaves them shown: the list shows single keys alone.
     cx.update(|cx| {
@@ -7468,12 +7506,16 @@ fn nothing_open_lists_the_places_shortcuts_as_bound(cx: &mut TestAppContext) {
     assert_eq!(rows(cx), expected, "a chord on top hides no place");
 
     // Each shortcut shown does what it says: pressing its keys shows its place.
-    for ((name, id), keys) in rail.iter().zip(keys) {
+    for ((name, id), keys) in shortcuts.iter().zip(keys) {
         cx.dispatch_keystroke(window, keys);
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            assert_eq!(window.find(id.clone()).selected(), Some(true), "{name}");
+            if id == "open-settings" {
+                assert!(window.try_find("settings-tree").is_some(), "{name}");
+            } else {
+                assert_eq!(window.find(id.clone()).selected(), Some(true), "{name}");
+            }
         })
         .unwrap();
     }
@@ -8050,7 +8092,6 @@ fn every_places_side_panel_collapses_from_its_header_and_the_rail_brings_it_back
         ("place-inbox", "inbox-header", "inbox-panel", "Hide Inbox"),
         ("place-agents", "agents-header", "agents-panel", "Hide Agents"),
         ("place-views", "views-header", "views-panel", "Hide Views"),
-        ("place-settings", "settings-header", "settings-panel", "Hide Settings"),
     ] {
         click(cx, window, place_id);
         assert!(panel_shown(cx, window, panel), "{panel}");
@@ -8076,11 +8117,11 @@ fn every_places_side_panel_collapses_from_its_header_and_the_rail_brings_it_back
 /// No place selected in the rail (`assert!(….is_empty())` is clippy's `assert_is_empty`).
 const NO_PLACE: [&str; 0] = [];
 
-/// The place selected in the rail, Settings included, as drawn.
+/// The place selected in the rail, as drawn.
 fn rail_selected(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        ["place-inbox", "place-agents", "place-views", "place-settings"]
+        ["place-inbox", "place-agents", "place-views"]
             .into_iter()
             .filter(|id| window.find(*id).selected() == Some(true))
             .map(str::to_owned)
@@ -8098,7 +8139,6 @@ fn no_place_is_selected_while_the_side_panel_is_collapsed(cx: &mut TestAppContex
     for (place_id, header, panel) in [
         ("place-inbox", "inbox-header", "inbox-panel"),
         ("place-agents", "agents-header", "agents-panel"),
-        ("place-settings", "settings-header", "settings-panel"),
     ] {
         click(cx, window, place_id);
         click(cx, window, child(header, "collapse"));
@@ -8110,7 +8150,7 @@ fn no_place_is_selected_while_the_side_panel_is_collapsed(cx: &mut TestAppContex
         assert_eq!(rail_selected(cx, window), [place_id]);
     }
     // Collapsed, another place clicked shows its list and is selected.
-    click(cx, window, child("settings-header", "collapse"));
+    click(cx, window, child("agents-header", "collapse"));
     assert_eq!(rail_selected(cx, window), NO_PLACE);
     click(cx, window, "place-views");
     assert!(panel_shown(cx, window, "views-panel"));
@@ -8224,14 +8264,46 @@ fn a_ui_state_file_of_a_newer_gargouille_is_not_read_and_left_alone(cx: &mut Tes
     starts_without_reading(cx, "version = 2\nside_panel_width = 25.0\n", false);
 }
 
-// ----- the Settings place -----
+// ----- the settings -----
 
-/// Opens the main window on `setup`, then the Settings place: its Connections tab.
+/// The row of `page` in the settings' tree: a section, "connection/<id>" or "agent/<id>".
+fn settings_row(page: &str) -> gpui_kit::ElementId {
+    let page = gpui_kit::SharedString::from(page.to_owned());
+    gpui_kit::ElementId::from((gpui_kit::ElementId::from("settings-tree"), page))
+}
+
+/// Whether the settings are open.
+fn settings_shown(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find("settings-tree").is_some()
+    })
+    .unwrap()
+}
+
+/// The page the settings show, by the name at its top.
+fn settings_title(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find("settings-page-title")
+            .and_then(|title| title.label().map(str::to_owned))
+    })
+    .unwrap()
+}
+
+/// Closes the settings, as Escape does.
+fn close_settings(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    press(cx, window, "escape");
+    wait_until(cx, window, |window, _| window.try_find("settings-tree").is_none());
+}
+
+/// Opens the main window on `setup`, then the settings, on the Connections.
 fn open_settings(cx: &mut TestAppContext, setup: Arc<Setup>) -> (AnyWindowHandle, gpui_kit::Entity<Workspace>) {
     let (window, workspace) = open_workspace(cx, setup);
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        window.click("place-settings", cx);
+        window.click("open-settings", cx);
     })
     .unwrap();
     wait_until(cx, window, |window, _| {
@@ -8326,17 +8398,14 @@ fn a_connection_added_in_the_settings_is_saved_its_token_kept_and_the_engine_res
         "the main window runs on the new sources"
     );
     assert_eq!(
-        tabs(cx, window),
-        [("Connections".to_owned(), true)],
+        settings_title(cx, window).as_deref(),
+        Some("Connections"),
         "the settings stay as they were"
     );
-    // The tab carried over to the new engine's frame still opens what it shows.
+    // Over the new engine's frame, they still open what they show.
     click(cx, window, connection_row("example"));
     wait_until(cx, window, |window, _| window.try_find("account-row").is_some());
-    assert_eq!(
-        tabs(cx, window),
-        [("Connections".to_owned(), false), ("example.org".to_owned(), true)]
-    );
+    assert_eq!(settings_title(cx, window).as_deref(), Some("example.org"));
 }
 
 /// A `fake-cli` in the test's `bin`: `token <host>` prints `token` for `host` (after `delay`
@@ -8665,9 +8734,9 @@ fn removing_a_connection_removes_its_feeds_and_tokens_once_confirmed(cx: &mut Te
 
     wait_until(cx, window, |window, _| window.try_find("account-row").is_none());
     assert_eq!(
-        tabs(cx, window),
-        [("Connections".to_owned(), true)],
-        "its tab goes with it"
+        settings_title(cx, window).as_deref(),
+        Some("Connections"),
+        "its section stands for it"
     );
     let written = std::fs::read_to_string(&sources).unwrap();
     assert!(
@@ -8683,116 +8752,125 @@ fn removing_a_connection_removes_its_feeds_and_tokens_once_confirmed(cx: &mut Te
 fn settings_open_from_a_failed_start(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let (window, _) = open_workspace(cx, setup(&dir, &fake, "[[connection]]\nid = \"x\"\n"));
-    click(cx, window, "engine-failed-settings");
-    wait_until(cx, window, |window, _| window.try_find("settings-unreadable").is_some());
-    cx.update_window(window, |_, window, _| {
-        assert_eq!(
-            window.find("place-settings").selected(),
-            Some(true),
-            "the Settings place"
-        );
-        assert!(window.try_find("settings-panel").is_some(), "its sections");
-    })
-    .unwrap();
-    assert_eq!(tabs(cx, window), [("Connections".to_owned(), true)]);
-
-    // Its tab closed with the keys (Delete on it): the failed start's action takes the focus (#625).
-    tab_to(cx, window, &"tabs-tab-0".into());
-    cx.simulate_keystrokes(window, "delete");
-    wait_until(cx, window, |window, _| window.try_find("engine-failed").is_some());
-    assert!(
-        focused(cx, window, &"engine-failed-settings".into()),
-        "the failed start's action has the focus the bar had"
-    );
-}
-
-#[gpui_kit::test]
-fn the_settings_shortcut_shows_the_settings_place(cx: &mut TestAppContext) {
-    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    let (window, _) = open_workspace(cx, setup(&dir, &fake, SOURCES));
-    let windows = cx.update(|cx| cx.windows().len());
-    for _ in 0..2 {
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            window.dispatch_action(Box::new(OpenSettings), cx);
+    for opens in ["engine-failed-settings", "open-settings"] {
+        click(cx, window, opens);
+        wait_until(cx, window, |window, _| window.try_find("settings-unreadable").is_some());
+        press(cx, window, "escape");
+        wait_until(cx, window, |window, _| window.try_find("settings-tree").is_none());
+        cx.update_window(window, |_, window, _| {
+            assert!(
+                window.try_find("engine-failed").is_some(),
+                "{opens}: the error is still said"
+            );
         })
         .unwrap();
-        cx.run_until_parked();
     }
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        assert_eq!(window.find("place-settings").selected(), Some(true));
-    })
-    .unwrap();
-    assert_eq!(
-        tabs(cx, window),
-        [("Connections".to_owned(), true)],
-        "the second time opens nothing more"
-    );
-    assert_eq!(cx.update(|cx| cx.windows().len()), windows, "no other window");
 }
 
 #[gpui_kit::test]
-fn the_side_panels_sections_open_their_tabs(cx: &mut TestAppContext) {
+fn the_settings_open_over_the_tabs_and_leave_them_as_they_were(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::Mention)];
+    let (window, _) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    let (before, windows) = (tabs(cx, window), cx.update(|cx| cx.windows().len()));
+    assert_eq!(before.len(), 1);
+
+    // Its keys, twice: the second time changes nothing.
+    for _ in 0..2 {
+        cx.simulate_keystrokes(window, &format!("{SECONDARY}-,"));
+        assert_eq!(settings_title(cx, window).as_deref(), Some("Connections"));
+    }
+    assert_eq!(cx.update(|cx| cx.windows().len()), windows, "no other window");
+    assert!(focused(cx, window, &"settings-tree".into()), "the keys are the tree's");
+    press(cx, window, "end");
+    assert_eq!(settings_title(cx, window).as_deref(), Some("Notifications"));
+    close_settings(cx, window);
+    assert_eq!(tabs(cx, window), before, "the tabs as they were");
+    assert_eq!(rail_selected(cx, window), ["place-inbox"], "and the place");
+
+    // Its button, by the keyboard: the page seen last, the focus back on it once closed.
+    tab_to(cx, window, &"open-settings".into());
+    press(cx, window, "enter");
+    assert_eq!(settings_title(cx, window).as_deref(), Some("Notifications"));
+    close_settings(cx, window);
+    assert!(focused(cx, window, &"open-settings".into()), "the focus where it was");
+}
+
+#[gpui_kit::test]
+fn the_settings_tree_lists_the_pages_and_shows_the_one_chosen(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_settings_agents(&dir);
     let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
-    let sections = ["connections", "providers", "agents", "appearance", "notifications"];
     cx.update_window(window, |_, window, _| {
-        let names: Vec<_> = sections
+        let rows: Vec<String> = window
+            .find_all_by_role(Role::TreeItem)
             .iter()
-            .map(|id| {
-                window
-                    .find(format!("settings-section-{id}"))
-                    .label()
-                    .unwrap_or_default()
-                    .to_owned()
-            })
+            .map(|row| row.label().unwrap_or_default().to_owned())
             .collect();
         assert_eq!(
-            names,
-            ["Connections", "AI providers", "Agents", "Appearance", "Notifications"]
+            rows,
+            [
+                "Connections",
+                "example.com",
+                "AI providers",
+                "Agents",
+                "OpenCode",
+                "Claude",
+                "Codex",
+                "Fake",
+                "Old",
+                "Broken",
+                "Missing",
+                "Appearance",
+                "Notifications",
+            ],
+            "all open at first"
         );
-        assert_eq!(window.find("settings-section-connections").selected(), Some(true));
+        assert_eq!(window.find(settings_row("connections")).selected(), Some(true));
     })
     .unwrap();
-    for (id, name) in [
-        ("providers", "AI providers"),
-        ("agents", "Agents"),
-        ("appearance", "Appearance"),
+    for (row, name, page) in [
+        ("providers", "AI providers", "providers-page"),
+        ("agents", "Agents", "agents-page"),
+        ("agent/fake", "Fake", "agent-page"),
+        ("appearance", "Appearance", "appearance-page"),
+        ("notifications", "Notifications", "notifications-page"),
+        ("connection/fake", "example.com", "connection-page"),
+        ("connections", "Connections", "connections-page"),
     ] {
-        click(cx, window, format!("settings-section-{id}"));
+        click(cx, window, settings_row(row));
+        assert_eq!(settings_title(cx, window).as_deref(), Some(name));
         cx.update_window(window, |_, window, _| {
-            assert!(window.try_find(format!("{id}-page")).is_some(), "{id}: its page");
-            assert_eq!(window.find(format!("settings-section-{id}")).selected(), Some(true));
-            assert_eq!(window.find("settings-section-connections").selected(), Some(false));
+            assert!(window.try_find(page).is_some(), "{row}: its page");
+            assert_eq!(window.find(settings_row(row)).selected(), Some(true), "{row}");
         })
         .unwrap();
-        assert_eq!(
-            tabs(cx, window).last(),
-            Some(&(name.to_owned(), true)),
-            "{id}: its own tab"
-        );
     }
-    click(cx, window, "settings-section-connections");
-    assert_eq!(
-        tabs(cx, window),
-        [
-            ("Connections".to_owned(), true),
-            ("AI providers".to_owned(), false),
-            ("Agents".to_owned(), false),
-            ("Appearance".to_owned(), false)
-        ],
-        "chosen again: its tab, not another"
-    );
+}
+
+#[gpui_kit::test]
+fn the_settings_tree_marks_a_connection_that_fails_and_quiets_an_agent_not_installed(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_settings_agents(&dir);
+    let (window, _) = open_settings(cx, setup(&dir, &fake, TOKEN_SOURCES));
+    let about = |window: &Window, row: &str| window.find(settings_row(row)).description().map(str::to_owned);
+    // No token is kept for it.
+    wait_until(cx, window, |window, _| about(window, "connection/fake").is_some());
     cx.update_window(window, |_, window, _| {
-        assert!(window.try_find(margin()).is_none(), "a settings page has no margin");
-        assert!(window.try_find("margin-toggle").is_none(), "nor a button for one");
+        assert_eq!(
+            about(window, "connection/fake").as_deref(),
+            Some("No token in the keychain")
+        );
+        assert_eq!(about(window, "agent/missing").as_deref(), Some("Not installed"));
+        assert_eq!(about(window, "agent/fake"), None);
     })
     .unwrap();
 }
 
 #[gpui_kit::test]
-fn a_connections_row_opens_its_tab(cx: &mut TestAppContext) {
+fn a_connections_row_opens_its_page(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| {
@@ -8807,27 +8885,55 @@ fn a_connections_row_opens_its_tab(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
+    let opened = |cx: &mut TestAppContext| {
+        assert_eq!(settings_title(cx, window).as_deref(), Some("example.com"));
+        cx.update_window(window, |_, window, _| {
+            assert_eq!(
+                window.find(settings_row("connection/fake")).selected(),
+                Some(true),
+                "the tree says where it is"
+            );
+            assert_eq!(window.find("feed-inbox").label(), Some("inbox"), "its feeds");
+        })
+        .unwrap();
+    };
     open_connection(cx, window, "fake");
-    assert_eq!(
-        tabs(cx, window),
-        [("Connections".to_owned(), false), ("example.com".to_owned(), true)]
-    );
+    opened(cx);
+    // Its chevron opens the same page.
+    click(cx, window, settings_row("connections"));
+    click(cx, window, "connection-open-fake");
+    opened(cx);
+}
+
+/// What a page is of is gone: its section stands for it.
+#[gpui_kit::test]
+fn a_connection_removed_leaves_the_settings_on_its_section(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, workspace) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    open_connection(cx, window, "fake");
+    let before = engine_of(cx, &workspace);
+    let items = menu_items(cx, window, "account-more");
+    let remove = items.iter().find(|(label, _)| label == "Remove connection…").unwrap();
+    click(cx, window, remove.1.clone());
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    click(cx, window, "ok");
+    wait_until(cx, window, |window, _| window.try_find("connections-none").is_some());
+    assert_eq!(settings_title(cx, window).as_deref(), Some("Connections"));
     cx.update_window(window, |_, window, _| {
-        assert_eq!(
-            window.find("settings-section-connections").selected(),
-            Some(true),
-            "its section"
-        );
-        assert_eq!(window.find("feed-inbox").label(), Some("inbox"), "its feeds");
+        assert_eq!(window.find(settings_row("connections")).selected(), Some(true));
+        assert!(window.try_find(settings_row("connection/fake")).is_none());
     })
     .unwrap();
-    // Its chevron opens the same tab.
-    click(cx, window, "settings-section-connections");
-    click(cx, window, "connection-open-fake");
-    assert_eq!(
-        tabs(cx, window),
-        [("Connections".to_owned(), false), ("example.com".to_owned(), true)]
-    );
+    // The engine starts again under the settings, which stay.
+    wait_until(cx, window, |_, cx| {
+        let engine = workspace.read(cx).engine();
+        engine.is_some_and(|engine| Some(Arc::as_ptr(engine) as usize) != before)
+    });
+    assert!(settings_shown(cx, window));
+    // The button they opened from went with its frame, another took its place.
+    close_settings(cx, window);
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-,"));
+    assert!(settings_shown(cx, window), "the window's keys still reach it");
 }
 
 /// A connection without an account has nobody to sign in as: nothing offers to test it (#60),
@@ -8862,7 +8968,7 @@ fn a_public_connection_offers_no_test(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    click(cx, window, "settings-section-connections");
+    click(cx, window, settings_row("connections"));
     open_add_dialog(cx, window);
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -8886,19 +8992,15 @@ fn an_empty_inbox_offers_to_add_a_connection(cx: &mut TestAppContext) {
     });
     click(cx, window, "inbox-add-connection");
     wait_until(cx, window, |window, _| window.try_find("add-url-input").is_some());
+    assert_eq!(
+        settings_title(cx, window).as_deref(),
+        Some("Connections"),
+        "the settings under it"
+    );
     cx.update_window(window, |_, window, _| {
-        assert_eq!(
-            window.find("place-settings").selected(),
-            Some(true),
-            "the Settings place"
-        );
-        assert!(
-            window.try_find("connections-none").is_some(),
-            "the Connections under it"
-        );
+        assert!(window.try_find("connections-none").is_some());
     })
     .unwrap();
-    assert_eq!(tabs(cx, window), [("Connections".to_owned(), true)]);
     assert!(
         focused(cx, window, &"add-url-input".into()),
         "the first field to type in has the focus"
@@ -8930,8 +9032,8 @@ fn a_connections_error_shows_in_its_row_and_its_token_is_replaced(cx: &mut TestA
     wait_until(cx, window, |window, _| window.try_find("token-input").is_some());
     assert!(focused(cx, window, &"token-input".into()));
     assert_eq!(
-        tabs(cx, window),
-        [("Connections".to_owned(), true)],
+        settings_title(cx, window).as_deref(),
+        Some("Connections"),
         "the button does not open the connection too"
     );
     type_in(cx, window, "token-input", "new");
@@ -8980,6 +9082,37 @@ fn the_window_never_waits_on_the_keychain(cx: &mut TestAppContext) {
     wait_until(cx, window, |_, _| vault.waiting() == 0);
 }
 
+/// A form dismissed while it still saves closes nothing else once it is done: not the settings
+/// under it.
+#[gpui_kit::test]
+fn a_form_dismissed_while_it_saves_leaves_the_settings_open(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let vault = Arc::new(SlowVault::default());
+    vault.open();
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, TOKEN_SOURCES)).ok().unwrap();
+    setup.vault = Arc::clone(&vault) as Arc<dyn Vault>;
+    let (window, _) = open_settings(cx, Arc::new(setup));
+    open_connection(cx, window, "fake");
+    wait_until(cx, window, |window, _| {
+        vault.waiting() == 0 && window.try_find("write-token-replace").is_some()
+    });
+    click(cx, window, "write-token-replace");
+    wait_until(cx, window, |window, _| window.try_find("token-input").is_some());
+    type_in(cx, window, "token-input", "new");
+
+    vault.shut();
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |_, _| vault.waiting() > 0);
+    press(cx, window, "escape");
+    vault.open();
+    wait_until(cx, window, |window, _| {
+        vault.waiting() == 0 && window.try_find("token-input").is_none()
+    });
+    settle(cx);
+    assert!(settings_shown(cx, window));
+    assert_eq!(settings_title(cx, window).as_deref(), Some("example.com"));
+}
+
 /// A connection with a token, as the add dialog writes it.
 const TOKEN_SOURCES: &str =
     "version = 1\n\n[[connection]]\nid = \"fake\"\nkind = \"fake\"\nurl = \"https://example.com\"\n";
@@ -9003,7 +9136,7 @@ fn a_connection_keeps_its_login_after_a_change(cx: &mut TestAppContext) {
     type_in(cx, window, "feed-name", "Team inbox");
     click(cx, window, dialog_action(1));
     wait_until(cx, window, |window, _| window.try_find("feed-team-inbox").is_some());
-    click(cx, window, "settings-section-connections");
+    click(cx, window, settings_row("connections"));
     wait_until(cx, window, |window, _| signed(window));
 }
 
@@ -9123,7 +9256,7 @@ fn the_test_of_a_connection_says_what_each_token_can_do(cx: &mut TestAppContext)
         );
     })
     .unwrap();
-    click(cx, window, "settings-section-connections");
+    click(cx, window, settings_row("connections"));
     wait_until(cx, window, |window, _| {
         said(window, "connection-access-fake").as_deref() == Some("Can write")
     });
@@ -9205,7 +9338,7 @@ fn removing_a_write_token_and_a_connection_at_once_removes_both(cx: &mut TestApp
     wait_until(cx, window, |window, _| window.try_find("ok").is_some());
     click(cx, window, "ok");
     // …while another connection goes.
-    click(cx, window, "settings-section-connections");
+    click(cx, window, settings_row("connections"));
     open_connection(cx, window, "other");
     let items = menu_items(cx, window, "account-more");
     let remove = items
@@ -9221,24 +9354,6 @@ fn removing_a_write_token_and_a_connection_at_once_removes_both(cx: &mut TestApp
     release.send(()).unwrap();
     wait_until(cx, window, |_, _| !vault.0.lock().unwrap().contains_key("fake:write"));
     assert!(vault.0.lock().unwrap().contains_key("fake"), "its read token stays");
-}
-
-#[gpui_kit::test]
-fn two_connection_tabs_show_each_its_own_mark(cx: &mut TestAppContext) {
-    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    let sources = format!(
-        "{SOURCES}\n[[connection]]\nid = \"other\"\nkind = \"fake\"\nurl = \"https://example.net\"\nauth = \"none\"\n"
-    );
-    let (window, _) = open_settings(cx, setup(&dir, &fake, &sources));
-    open_connection(cx, window, "fake");
-    click(cx, window, "settings-section-connections");
-    open_connection(cx, window, "other");
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(window.try_find("settings-tab-mark-fake").is_some());
-        assert!(window.try_find("settings-tab-mark-other").is_some());
-    })
-    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -9593,7 +9708,7 @@ fn agent_row(id: &str) -> String {
 
 /// Opens the Agents tab, and waits until each installed agent said what it is.
 fn open_agents(cx: &mut TestAppContext, window: AnyWindowHandle) {
-    click(cx, window, "settings-section-agents");
+    click(cx, window, settings_row("agents"));
     wait_until(cx, window, |window, _| {
         window.try_find("agents-page").is_some()
             && ["fake", "old", "broken"]
@@ -9613,12 +9728,9 @@ fn the_agents_tab_lists_the_agents_with_what_each_said(cx: &mut TestAppContext) 
     write_settings_agents(&dir);
     let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
     open_agents(cx, window);
-    assert_eq!(
-        tabs(cx, window),
-        [("Connections".to_owned(), false), ("Agents".to_owned(), true)]
-    );
+    assert_eq!(settings_title(cx, window).as_deref(), Some("Agents"));
     cx.update_window(window, |_, window, _| {
-        assert_eq!(window.find("settings-section-agents").selected(), Some(true));
+        assert_eq!(window.find(settings_row("agents")).selected(), Some(true));
         assert_eq!(window.find(agent_row("fake")).label(), Some("Fake"));
         let about = agent_about(window, "fake");
         assert_eq!(
@@ -9652,20 +9764,9 @@ fn an_agents_row_opens_its_tab_with_what_it_supports(cx: &mut TestAppContext) {
     open_agents(cx, window);
     click(cx, window, agent_row("fake"));
     wait_until(cx, window, |window, _| said(window, "agent-protocol").is_some());
-    assert_eq!(
-        tabs(cx, window),
-        [
-            ("Connections".to_owned(), false),
-            ("Agents".to_owned(), false),
-            ("Fake".to_owned(), true)
-        ]
-    );
+    assert_eq!(settings_title(cx, window).as_deref(), Some("Fake"));
     cx.update_window(window, |_, window, _| {
-        assert_eq!(
-            window.find("settings-section-agents").selected(),
-            Some(true),
-            "its section"
-        );
+        assert_eq!(window.find(settings_row("agent/fake")).selected(), Some(true));
         assert_eq!(said(window, "agent-protocol").as_deref(), Some("ACP 2"));
         assert!(window.try_find("agent-deprecated").is_none());
         let program = said(window, "agent-program").unwrap_or_default();
@@ -9692,11 +9793,10 @@ fn an_agents_row_opens_its_tab_with_what_it_supports(cx: &mut TestAppContext) {
     .unwrap();
 
     // Its chevron opens an ACP 1 agent's tab, said deprecated; the row stays closed.
-    click(cx, window, "settings-section-agents");
+    click(cx, window, settings_row("agents"));
     click(cx, window, "agent-open-old");
     wait_until(cx, window, |window, _| said(window, "agent-protocol").is_some());
-    assert_eq!(tabs(cx, window).last(), Some(&("Old".to_owned(), true)));
-    assert_eq!(tabs(cx, window).len(), 4, "opened once");
+    assert_eq!(settings_title(cx, window).as_deref(), Some("Old"));
     cx.update_window(window, |_, window, _| {
         assert_eq!(said(window, "agent-protocol").as_deref(), Some("ACP 1"));
         assert!(window.try_find("agent-deprecated").is_some());
@@ -9709,7 +9809,7 @@ fn an_agents_row_opens_its_tab_with_what_it_supports(cx: &mut TestAppContext) {
     .unwrap();
 
     // An agent that fails to start says why in its tab.
-    click(cx, window, "settings-section-agents");
+    click(cx, window, settings_row("agents"));
     click(cx, window, agent_row("broken"));
     wait_until(cx, window, |window, _| said(window, "agent-problem").is_some());
     cx.update_window(window, |_, window, _| {
@@ -9739,7 +9839,7 @@ fn an_agent_is_made_the_default_in_agents_toml(cx: &mut TestAppContext) {
         before,
         "the running engine takes it: running sessions keep going"
     );
-    click(cx, window, "settings-section-agents");
+    click(cx, window, settings_row("agents"));
     wait_until(cx, window, |window, _| {
         said(window, "agent-note-old").as_deref() == Some("Default")
     });
@@ -9799,9 +9899,9 @@ fn an_agent_is_added_in_a_dialog_and_removed_from_its_tab(cx: &mut TestAppContex
         window.try_find(agent_row("mine")).is_none() && window.try_find("agent-remove").is_none()
     });
     assert_eq!(
-        tabs(cx, window),
-        [("Connections".to_owned(), false), ("Agents".to_owned(), true)],
-        "its tab goes with it"
+        settings_title(cx, window).as_deref(),
+        Some("Agents"),
+        "its section stands for it"
     );
     assert!(!std::fs::read_to_string(&path).unwrap().contains("\"mine\""));
 
@@ -9815,7 +9915,7 @@ fn an_agent_is_added_in_a_dialog_and_removed_from_its_tab(cx: &mut TestAppContex
         );
     })
     .unwrap();
-    click(cx, window, "settings-section-agents");
+    click(cx, window, settings_row("agents"));
     click(cx, window, agent_row("claude"));
     // Not installed here: its page says how it starts, and offers Make default only.
     wait_until(cx, window, |window, _| window.try_find("agent-make-default").is_some());
@@ -9827,7 +9927,7 @@ fn an_agent_is_added_in_a_dialog_and_removed_from_its_tab(cx: &mut TestAppContex
 
 /// Opens the tab of agent `id` from the Agents.
 fn open_agent(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
-    click(cx, window, "settings-section-agents");
+    click(cx, window, settings_row("agents"));
     wait_until(cx, window, |window, _| window.try_find("agents-page").is_some());
     click(cx, window, agent_row(id));
     wait_until(cx, window, |window, _| window.try_find("agent-start-applies").is_some());
@@ -10310,7 +10410,7 @@ fn an_agent_that_could_not_be_removed_keeps_what_it_said(cx: &mut TestAppContext
         );
     })
     .unwrap();
-    click(cx, window, "settings-section-agents");
+    click(cx, window, settings_row("agents"));
     cx.update_window(window, |_, window, _| {
         let about = agent_about(window, "old");
         assert!(about.starts_with("Sign-in managed by Old"), "{about}");
@@ -10401,7 +10501,7 @@ fn provider_of(path: &Path, id: &str) -> Option<String> {
 
 /// Opens the Agents tab, waits until `routed` and `old` said what they are, or what is wrong.
 fn open_routed_agents(cx: &mut TestAppContext, window: AnyWindowHandle) {
-    click(cx, window, "settings-section-agents");
+    click(cx, window, settings_row("agents"));
     wait_until(cx, window, |window, _| {
         ["routed", "old"].iter().all(|id| {
             let about = agent_about(window, id);
@@ -10618,7 +10718,7 @@ fn an_edited_provider_is_told_again_by_the_agents_through_it(cx: &mut TestAppCon
     click(cx, window, dialog_action(1));
     wait_until(cx, window, |window, _| window.try_find("provider-name-input").is_none());
 
-    click(cx, window, "settings-section-agents");
+    click(cx, window, settings_row("agents"));
     wait_until(cx, window, |window, _| {
         agent_about(window, "routed") == "Through Acme gateway 2 · claude-a, claude-b"
     });
@@ -10661,7 +10761,7 @@ fn provider_about(window: &Window, id: &str) -> String {
 
 /// Opens the AI providers tab.
 fn open_providers(cx: &mut TestAppContext, window: AnyWindowHandle) {
-    click(cx, window, "settings-section-providers");
+    click(cx, window, settings_row("providers"));
     wait_until(cx, window, |window, _| window.try_find("providers-page").is_some());
 }
 
@@ -10678,10 +10778,7 @@ fn the_ai_providers_list_their_api_forms_with_the_models_a_test_found(cx: &mut T
     write_providers(&dir, &setup.vault);
     let (window, _) = open_settings(cx, setup);
     open_providers(cx, window);
-    assert_eq!(
-        tabs(cx, window),
-        [("Connections".to_owned(), false), ("AI providers".to_owned(), true)]
-    );
+    assert_eq!(settings_title(cx, window).as_deref(), Some("AI providers"));
     // Each one is tested once, when the tab shows: what it speaks, with how many models.
     wait_until(cx, window, |window, _| {
         provider_about(window, "acme").contains("models") && provider_about(window, "local").contains("model")
@@ -11543,7 +11640,7 @@ fn a_new_provider_takes_an_id_no_other_took_since_the_dialog_opened(cx: &mut Tes
 /// The window's shortcuts reach the workspace: the places, the tabs (with two open), closing a
 /// tab, the settings.
 #[track_caller]
-fn the_shortcuts_work(cx: &mut TestAppContext, window: AnyWindowHandle, workspace: &gpui_kit::Entity<Workspace>) {
+fn the_shortcuts_work(cx: &mut TestAppContext, window: AnyWindowHandle) {
     // A frame first: keys go where the last frame put the focus.
     let _ = place(cx, window);
     cx.simulate_keystrokes(window, &format!("{SECONDARY}-3"));
@@ -11565,13 +11662,8 @@ fn the_shortcuts_work(cx: &mut TestAppContext, window: AnyWindowHandle, workspac
     let settings = if cfg!(target_os = "macos") { "cmd-," } else { "ctrl-," };
     cx.simulate_keystrokes(window, settings);
     cx.run_until_parked();
-    let shown = cx.update(|cx| {
-        workspace
-            .read(cx)
-            .shell()
-            .is_some_and(|shell| shell.read(cx).place() == gargouille::shell::Place::Settings)
-    });
-    assert!(shown, "the settings' shortcut");
+    assert!(settings_shown(cx, window), "the settings' shortcut");
+    close_settings(cx, window);
 }
 
 /// Opens items 1 and 3 from the inbox, in two tabs: the inbox's list has the focus.
@@ -11599,13 +11691,13 @@ fn open_two(cx: &mut TestAppContext, window: AnyWindowHandle) {
 fn the_shortcuts_survive_leaving_the_place_that_had_the_focus(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(3, Reason::Mention)];
-    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    let (window, _) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     open_two(cx, window);
 
     // The list goes with its place, and the focus with it.
     cx.simulate_keystrokes(window, &format!("{SECONDARY}-2"));
     assert_eq!(place(cx, window), ["place-agents"]);
-    the_shortcuts_work(cx, window, &workspace);
+    the_shortcuts_work(cx, window);
 }
 
 #[gpui_kit::test]
@@ -11616,7 +11708,7 @@ fn the_shortcuts_survive_closing_the_tab_that_had_the_focus(cx: &mut TestAppCont
         entry(3, Reason::Mention),
         entry(5, Reason::Mention),
     ];
-    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    let (window, _) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find(row_id(5)).is_some());
     cx.update_window(window, |_, window, cx| window.click(row_id(5), cx))
         .unwrap();
@@ -11640,7 +11732,7 @@ fn the_shortcuts_survive_closing_the_tab_that_had_the_focus(cx: &mut TestAppCont
     assert!(there, "Tab reaches the item's button");
     cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
     assert_eq!(tabs(cx, window).len(), 2);
-    the_shortcuts_work(cx, window, &workspace);
+    the_shortcuts_work(cx, window);
 }
 
 #[gpui_kit::test]
@@ -11656,7 +11748,7 @@ fn the_shortcuts_survive_a_restart(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_ne!(engine_of(cx, &workspace), before, "restarted");
     open_two_again(cx, window, &workspace);
-    the_shortcuts_work(cx, window, &workspace);
+    the_shortcuts_work(cx, window);
 }
 
 /// After a restart: items 1 and 3 opened again, through the frame (a click would focus the list).
@@ -18139,10 +18231,10 @@ fn with_no_agent_installed_the_start_says_so_and_leads_to_the_agents_settings(cx
     choose_in_menu(cx, window, &items, "Agents in Settings");
     wait_until(cx, window, |window, _| {
         window
-            .try_find("settings-section-agents")
+            .try_find(settings_row("agents"))
             .is_some_and(|section| section.selected() == Some(true))
     });
-    assert_eq!(tabs(cx, window).last(), Some(&("Agents".to_owned(), true)));
+    assert_eq!(settings_title(cx, window).as_deref(), Some("Agents"));
 }
 
 /// The window narrowed: the reading column keeps its least width ([`Width::Dock`]) beside the
@@ -20736,24 +20828,6 @@ fn a_views_an_items_and_a_reviews_heads_are_the_same_height(cx: &mut TestAppCont
             "the {kind}'s head: as tall as the item's, from the same top"
         );
     }
-
-    click(cx, window, "place-settings");
-    wait_until(cx, window, |window, _| {
-        window.try_find("settings-section-notifications").is_some()
-    });
-    click(cx, window, "settings-section-notifications");
-    wait_until(cx, window, |window, _| window.try_find("notifications-page").is_some());
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        let (head, tabs) = (window.find("head").bounds(), window.find("tabs").bounds());
-        let hairline = gargouille_ui::tokens::Space::Xxs.rems().to_pixels(window.rem_size());
-        assert!(
-            head.bottom() - tabs.bottom() < hairline,
-            "a Settings tab's head: its tabs and its rule, {head:?} under tabs {tabs:?}"
-        );
-        assert!(head.size.height < first.size.height, "shorter than an item's");
-    })
-    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -21686,7 +21760,7 @@ fn a_connections_default_views_are_listed_hidden_from_their_menu_and_shown_again
     wait_until(cx, window, |window, _| connection_views(window) == ["My changes"]);
 
     // Shown again from the connection's settings.
-    click(cx, window, "place-settings");
+    click(cx, window, "open-settings");
     open_connection(cx, window, "fake");
     cx.update_window(window, |_, window, _| {
         assert_eq!(window.find("default-view-mine").checked(), Some(true));
@@ -21698,6 +21772,7 @@ fn a_connections_default_views_are_listed_hidden_from_their_menu_and_shown_again
     wait_until(cx, window, |_, _| {
         !std::fs::read_to_string(&sources).unwrap().contains("hidden_views")
     });
+    close_settings(cx, window);
     click(cx, window, "place-views");
     wait_until(cx, window, |window, _| {
         connection_views(window) == ["My changes", "To review"]
@@ -22836,8 +22911,8 @@ fn new_sessions_folders_go_under_the_root_settings_toml_names_and_settings_chang
     assert_eq!(folder(cx, session).parent(), Some(first_root.as_path()));
 
     // Settings › Agents shows it, and changes it: written to `settings.toml`.
-    click(cx, window, "place-settings");
-    click(cx, window, "settings-section-agents");
+    click(cx, window, "open-settings");
+    click(cx, window, settings_row("agents"));
     wait_until(cx, window, |window, _| window.try_find("sessions-root").is_some());
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -22868,6 +22943,7 @@ fn new_sessions_folders_go_under_the_root_settings_toml_names_and_settings_chang
     );
 
     // The next session goes there.
+    close_settings(cx, window);
     click(cx, window, "place-inbox");
     wait_until(cx, window, |window, _| window.try_find(row_id(3)).is_some());
     let next = start_with_chosen(cx, window, &workspace, &[3, 1]);
@@ -23016,11 +23092,11 @@ fn a_views_filter_keeps_the_rows_chosen(cx: &mut TestAppContext) {
 
 /// Opens Settings › Appearance in `window`.
 fn open_appearance(cx: &mut TestAppContext, window: AnyWindowHandle) {
-    click(cx, window, "place-settings");
+    click(cx, window, "open-settings");
     wait_until(cx, window, |window, _| {
-        window.try_find("settings-section-appearance").is_some()
+        window.try_find(settings_row("appearance")).is_some()
     });
-    click(cx, window, "settings-section-appearance");
+    click(cx, window, settings_row("appearance"));
     wait_until(cx, window, |window, _| window.try_find("appearance-page").is_some());
 }
 
@@ -23171,7 +23247,7 @@ fn a_text_size_scales_every_window_at_once_and_is_kept(cx: &mut TestAppContext) 
     let row = |cx: &mut TestAppContext| {
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            window.find("settings-section-connections").bounds().size.height
+            window.find(settings_row("connections")).bounds().size.height
         })
         .unwrap()
     };
@@ -23543,7 +23619,7 @@ fn changing_the_sessions_root_keeps_the_appearance(cx: &mut TestAppContext) {
     let window = open(cx, setup(&dir, &fake, SOURCES));
     open_appearance(cx, window);
     click(cx, window, theme_card("dark"));
-    click(cx, window, "settings-section-agents");
+    click(cx, window, settings_row("agents"));
     wait_until(cx, window, |window, _| window.try_find("sessions-root").is_some());
     click(cx, window, "sessions-root-edit");
     let root = dir.0.join("elsewhere");
@@ -23567,7 +23643,7 @@ fn the_density_changes_the_rows_height_and_is_kept(cx: &mut TestAppContext) {
     let row_height = |cx: &mut TestAppContext| {
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            window.find("settings-section-connections").bounds().size.height
+            window.find(settings_row("connections")).bounds().size.height
         })
         .unwrap()
     };
@@ -23628,7 +23704,7 @@ fn a_settings_toml_it_cannot_read_says_why_on_both_its_pages(cx: &mut TestAppCon
     assert!(on_appearance.contains(&path), "{on_appearance}");
     assert!(on_appearance.contains("drak"), "what is wrong: {on_appearance}");
     assert!(!on_appearance.contains("newer"), "{on_appearance}");
-    click(cx, window, "settings-section-agents");
+    click(cx, window, settings_row("agents"));
     wait_until(cx, window, |window, _| window.try_find("sessions-root").is_some());
     let on_agents = warned(cx, window, "sessions-file-refused").expect("a warning");
     assert_eq!(on_agents, on_appearance, "one message for one file");
@@ -24937,7 +25013,6 @@ fn nothing_typed_the_palette_lists_the_items_opened_lately_first_and_keeps_them_
 
 // ----- the open tabs come back (#1023) -----
 
-use gargouille::open_tabs::{Section as SettingsSection, SettingsPage};
 use gargouille_engine::ViewId;
 
 /// Closes `window`, and opens one on `setup`: with the same one, the engine kept running; with
@@ -24990,7 +25065,6 @@ fn the_tabs_open_come_back_after_a_restart(cx: &mut TestAppContext) {
         shell.open_item_tab(key(1), window, cx);
         shell.open_view(ViewId::Board("roadmap".into()), window, cx);
         shell.open_review(key(2), window, cx);
-        shell.open_page(SettingsPage::Section(SettingsSection::Agents), window, cx);
         shell.open_item_tab(key(4), window, cx);
         // In front, with a tab opened after it.
         shell.open_item_tab(key(1), window, cx);
@@ -25000,7 +25074,6 @@ fn the_tabs_open_come_back_after_a_restart(cx: &mut TestAppContext) {
         "*acme/widget#1",
         "Roadmap",
         "Review · acme/widget#2",
-        "Agents",
         "acme/widget#4",
     ];
     wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
@@ -25019,7 +25092,7 @@ fn the_tabs_open_come_back_after_a_restart(cx: &mut TestAppContext) {
     for (at, page) in [
         (0, gpui_kit::ElementId::from("session-panel")),
         (2, view_card(10)),
-        (5, "item-done".into()),
+        (4, "item-done".into()),
     ] {
         with_shell(cx, window, &workspace, |shell, window, cx| {
             shell.activate(at, window, cx);
@@ -25035,13 +25108,6 @@ fn the_tabs_open_come_back_after_a_restart(cx: &mut TestAppContext) {
     });
     with_shell(cx, window, &workspace, |shell, window, cx| {
         shell.activate(4, window, cx);
-    });
-    cx.update(|cx| {
-        let shell = workspace.read(cx).shell().unwrap().read(cx);
-        assert_eq!(
-            shell.active_settings_page(),
-            Some(&SettingsPage::Section(SettingsSection::Agents))
-        );
     });
     let mut last = open.map(|name| name.trim_start_matches('*').to_owned()).to_vec();
     last[4].insert(0, '*');
@@ -25099,7 +25165,6 @@ fn a_tab_whose_session_view_or_connection_is_gone_does_not_come_back(cx: &mut Te
              [[tabs]]\nkind = \"view\"\nview = 9\n\
              [[tabs]]\nkind = \"board\"\nfeed = \"gone\"\n\
              [[tabs]]\nkind = \"item\"\nitem = \"fake:gone.example.com/acme/widget!2\"\n\
-             [[tabs]]\nkind = \"connection\"\nconnection = \"gone\"\n\
              {kept}"
         ),
     )
@@ -25133,8 +25198,8 @@ fn a_draft_is_not_kept_and_leaves_the_front_to_its_neighbour(cx: &mut TestAppCon
     assert_eq!(tabs_said(cx, window), ["*acme/widget#1"]);
 }
 
-/// The settings changed: the engine starts again, and every tab is still there, the page of the
-/// settings the same.
+/// The settings changed: the engine starts again, every tab is still there, and the settings are
+/// open on the same page.
 #[gpui_kit::test]
 fn the_tabs_open_stay_when_the_engine_starts_again(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
@@ -25143,12 +25208,13 @@ fn the_tabs_open_stay_when_the_engine_starts_again(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| window.try_find(row_id(3)).is_some());
     with_shell(cx, window, &workspace, |shell, window, cx| {
         shell.open_item_tab(key(1), window, cx);
-        shell.open_page(SettingsPage::Section(SettingsSection::Connections), window, cx);
         shell.open_item_tab(key(3), window, cx);
-        shell.activate(1, window, cx);
+        shell.activate(0, window, cx);
     });
-    let open = ["acme/widget#1", "*Connections", "acme/widget#3"];
+    let open = ["*acme/widget#1", "acme/widget#3"];
     assert_eq!(tabs_said(cx, window), open);
+    click(cx, window, "open-settings");
+    click(cx, window, settings_row("appearance"));
 
     let before = engine_of(cx, &workspace);
     cx.update(|cx| workspace.update(cx, Workspace::restart));
@@ -25158,13 +25224,13 @@ fn the_tabs_open_stay_when_the_engine_starts_again(cx: &mut TestAppContext) {
             .engine()
             .is_some_and(|engine| Some(Arc::as_ptr(engine) as usize) != before)
     });
+    assert_eq!(settings_title(cx, window).as_deref(), Some("Appearance"));
+    close_settings(cx, window);
     assert_eq!(tabs_said(cx, window), open);
+    // The keys reach the new frame.
     cx.simulate_keystrokes(window, "ctrl-tab");
     wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
-    assert_eq!(
-        tabs_said(cx, window),
-        ["acme/widget#1", "Connections", "*acme/widget#3"]
-    );
+    assert_eq!(tabs_said(cx, window), ["acme/widget#1", "*acme/widget#3"]);
 }
 
 /// A sub-agent's session is not in the sessions' list: its tab comes back all the same, named.
@@ -25226,8 +25292,8 @@ fn the_tabs_open_come_back_with_the_window_and_say_what_the_agents_do(cx: &mut T
     wait_until(cx, window, |window, _| window.try_find(dot.clone()).is_some());
 }
 
-/// The engine cannot start again on what the settings say now: the tabs wait for one that does,
-/// but the settings' page closed meanwhile.
+/// The engine cannot start again on what the settings say now: the settings stay open over the
+/// error, and the tabs wait for an engine that starts.
 #[gpui_kit::test]
 fn the_tabs_open_are_kept_through_an_engine_that_cannot_start(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
@@ -25235,22 +25301,15 @@ fn the_tabs_open_are_kept_through_an_engine_that_cannot_start(cx: &mut TestAppCo
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
     with_shell(cx, window, &workspace, |shell, window, cx| {
-        shell.open_page(SettingsPage::Section(SettingsSection::Agents), window, cx);
         shell.open_item_tab(key(1), window, cx);
-        shell.open_page(SettingsPage::Section(SettingsSection::Connections), window, cx);
     });
+    click(cx, window, "open-settings");
 
     let sources = dir.0.join("sources.toml");
     std::fs::write(&sources, "[[connection]]\nid = \"x\"\n").unwrap();
     cx.update(|cx| workspace.update(cx, Workspace::restart));
     wait_until(cx, window, |_, cx| workspace.read(cx).stopped().is_some());
-    assert_eq!(tabs_said(cx, window), ["Agents", "*Connections"], "the settings' only");
-    let stopped = cx.update(|cx| workspace.read(cx).stopped().unwrap().clone());
-    cx.update_window(window, |_, window, cx| {
-        stopped.update(cx, |stopped, cx| stopped.close(0, window, cx));
-    })
-    .unwrap();
-    drop(stopped);
+    assert!(settings_shown(cx, window), "over the error");
     let_it_save(cx);
     let kept = std::fs::read_to_string(ui_state_file(&dir)).unwrap();
     assert!(kept.contains("kind = \"item\""), "{kept}");
@@ -25258,5 +25317,7 @@ fn the_tabs_open_are_kept_through_an_engine_that_cannot_start(cx: &mut TestAppCo
     std::fs::write(&sources, SOURCES).unwrap();
     cx.update(|cx| workspace.update(cx, Workspace::restart));
     wait_until(cx, window, |_, cx| workspace.read(cx).shell().is_some());
-    assert_eq!(tabs_said(cx, window), ["acme/widget#1", "*Connections"]);
+    assert!(settings_shown(cx, window), "over the new frame");
+    close_settings(cx, window);
+    assert_eq!(tabs_said(cx, window), ["*acme/widget#1"]);
 }

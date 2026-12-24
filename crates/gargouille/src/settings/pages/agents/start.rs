@@ -14,8 +14,8 @@ use gargouille_engine::{AgentConfig, AgentsConfig, EnvValue};
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Tone, Typography, TypographyExt as _, Width};
 use gargouille_ui::{
-    ArgumentList, ArgumentRow, Button, ButtonVariant, Field, Icon, IconName, IconSize, Input, InputState, Item,
-    ItemGroup, ItemSize, KeyValueItem, Label, Menu, MenuItem, SecretValue, escape_first,
+    ArgumentList, ArgumentRow, Button, ButtonVariant, Field, FoundState, Icon, IconName, IconSize, Input, InputState,
+    Item, ItemGroup, KeyValueItem, Label, Menu, MenuItem, SecretValue, escape_first,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -25,9 +25,29 @@ use gpui_kit::{
 
 use super::variable::{open_variable, secret_labels, take_off};
 use crate::settings::components::{column, eid, form_section, surface};
+use crate::settings::setting::Setting;
 use crate::state::AgentsStore;
 use crate::tell::told;
 use crate::text;
+
+const COMMAND: Setting = Setting::new(
+    "agent-start-command",
+    "settings.agent.start.command",
+    "settings.agent.start.command.words",
+);
+const ARGUMENTS: Setting = Setting::new(
+    "agent-start-arguments",
+    "settings.agent.start.arguments",
+    "settings.agent.start.arguments.words",
+);
+const VARIABLES: Setting = Setting::new(
+    "agent-start-variables-setting",
+    "settings.agent.start.variables",
+    "settings.agent.start.variables.words",
+);
+
+/// The settings of "How it starts", in its order.
+pub(super) const SETTINGS: [Setting; 3] = [COMMAND, ARGUMENTS, VARIABLES];
 
 /// The row of "How it starts" edited in place, if one is: the others offer no edit meanwhile.
 enum Editing {
@@ -366,12 +386,17 @@ fn reset_button(id: &str) -> Button {
 }
 
 /// "How it starts", as `start` says: its program (command and arguments), then its variables and
-/// adding one.
-pub(super) fn start_section(editor: &Entity<StartEditor>, start: &Start, cx: &App) -> AnyElement {
+/// adding one; the setting `found` says marked.
+pub(super) fn start_section(
+    editor: &Entity<StartEditor>,
+    start: &Start,
+    found: &Entity<FoundState>,
+    cx: &App,
+) -> AnyElement {
     let store = &editor.read(cx).agents;
     let program = ItemGroup::new("agent-start-program", text("settings.agent.start.program"))
-        .item(command_row(editor, start, cx))
-        .item(arguments_row(editor, start, cx));
+        .item(command_row(editor, start, COMMAND.row(found), cx))
+        .item(arguments_row(editor, start, ARGUMENTS.row(found), cx));
     let variables = if start.variables.is_empty() {
         Label::secondary(text("settings.agent.start.variables.none"))
             .id("agent-start-variables-none")
@@ -427,10 +452,13 @@ pub(super) fn start_section(editor: &Entity<StartEditor>, start: &Start, cx: &Ap
                     )),
             )
             .child(
-                column()
-                    .gap(Space::Xs)
-                    .child(Label::secondary(text("settings.agent.start.variables")).id("agent-start-variables-title"))
-                    .child(variables),
+                VARIABLES.part(
+                    found,
+                    column()
+                        .gap(Space::Xs)
+                        .child(Label::secondary(VARIABLES.title()).id("agent-start-variables-title"))
+                        .child(variables),
+                ),
             )
             .child(div().flex().child(add)),
     )
@@ -470,13 +498,10 @@ fn edited(editor: &Entity<StartEditor>, id: &str, fields: impl IntoElement) -> i
     .child(actions)
 }
 
-/// The command's row: the command, where the login shell's `PATH` found it, or that it did not
+/// The command's `row`: the command, where the login shell's `PATH` found it, or that it did not
 /// (how to install it, Choose a file…, Check again); edited in place.
-fn command_row(editor: &Entity<StartEditor>, start: &Start, cx: &App) -> Item {
+fn command_row(editor: &Entity<StartEditor>, start: &Start, row: Item, cx: &App) -> Item {
     let state = editor.read(cx);
-    let row = Item::new("agent-start-command")
-        .size(ItemSize::Sm)
-        .title(text("settings.agent.start.command"));
     if let Editing::Command(input) = &state.editing {
         let choose = editor.clone();
         // A field: its error is an alert, said with the input (as the dialogs' are).
@@ -603,12 +628,9 @@ fn not_found(row: Item, editor: &Entity<StartEditor>, start: &Start, cx: &App) -
     )
 }
 
-/// The arguments' row: the line they make, or None; edited in place in an [`ArgumentList`].
-fn arguments_row(editor: &Entity<StartEditor>, start: &Start, cx: &App) -> Item {
+/// The arguments' `row`: the line they make, or None; edited in place in an [`ArgumentList`].
+fn arguments_row(editor: &Entity<StartEditor>, start: &Start, row: Item, cx: &App) -> Item {
     let state = editor.read(cx);
-    let row = Item::new("agent-start-arguments")
-        .size(ItemSize::Sm)
-        .title(text("settings.agent.start.arguments"));
     if let Editing::Arguments(rows) = &state.editing {
         let line: Vec<String> = std::iter::once(start.command.clone())
             .chain(

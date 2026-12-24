@@ -20,6 +20,7 @@ use super::providers::{
     Focus, ModelOption, ProviderCheck, SHOWN_FORMS, SignInState, SigningIn, add_provider, brand,
     confirm_remove_provider, edit_provider, endpoint, form_name, model_options, models, same_model, why_not,
 };
+use super::setting::Setting;
 use crate::text;
 
 /// What can be done to provider `id`, from its row's menu. One the user signed in to (`known`)
@@ -187,12 +188,27 @@ impl ModelSelect {
     }
 }
 
+const MODEL: Setting = Setting::new(
+    "brief-model-setting",
+    "settings.providers.model",
+    "settings.providers.model.words",
+);
+
+/// The page's settings: none without an engine to read the providers, or when it cannot. Those it
+/// was not asked for yet are, once the page is shown.
+pub(super) fn settings_of(settings: &Settings) -> Vec<Setting> {
+    match settings.providers() {
+        Some(Err(_)) => Vec::new(),
+        Some(Ok(_)) | None => settings.engine().map(|_| MODEL).into_iter().collect(),
+    }
+}
+
 impl SettingsPageView {
     /// Gargouille's own calls: the model writing the briefs, the suggested actions and the next
     /// prompts; none to choose without a provider.
     fn own_calls(&self, cx: &App) -> Option<AnyElement> {
         let select = self.model_select.as_ref()?;
-        let label = text("settings.providers.model");
+        let label = MODEL.title();
         let description = text("settings.providers.model.description");
         let description: SharedString = match self.settings.read(cx).brief_override() {
             Some(why) => format!("{description} {why}").into(),
@@ -208,7 +224,7 @@ impl SettingsPageView {
         Some(form_section(
             "own-section",
             text("settings.providers.own"),
-            column().w(Width::ListPane).child(field),
+            column().w(Width::ListPane).child(MODEL.part(&self.found, field)),
         ))
     }
 
@@ -271,6 +287,7 @@ impl SettingsPageView {
         page(
             "providers-page",
             text("settings.section.providers"),
+            &self.found,
             std::iter::once(providers).chain(self.own_calls(cx)),
         )
         .into_any_element()

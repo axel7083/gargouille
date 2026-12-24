@@ -68,6 +68,10 @@ settings.title:
   en: Settings
 settings.close:
   en: Close
+settings.search:
+  en: Search settings…
+settings.search.none:
+  en: Nothing found
 settings.tree:
   en: Pages of the settings
 panel.collapse:
@@ -1172,18 +1176,26 @@ settings.notifications.background:
   en: In the background
 settings.notifications.keep_running:
   en: Keep running when the window is closed
+settings.notifications.keep_running.words:
+  en: "background, close, quit"
 settings.notifications.keep_running.description:
   en: "Gargouille keeps syncing and your agents keep working. Quit from its tray icon or with Ctrl+Q."
 settings.notifications.keep_running.description_mac:
   en: "Gargouille keeps syncing and your agents keep working. Quit from its menu bar icon or with Cmd+Q."
 settings.notifications.open_at_login:
   en: Open at login
+settings.notifications.open_at_login.words:
+  en: "startup, start, autostart, boot"
 settings.notifications.start_in_background:
   en: Start in the background
+settings.notifications.start_in_background.words:
+  en: "startup, hidden, minimized"
 settings.notifications.start_in_background.description:
   en: At login, without opening the window.
 settings.notifications.tray:
   en: Icon in the system tray
+settings.notifications.tray.words:
+  en: "menu bar, status icon"
 settings.notifications.tray.description:
   en: A dot when something needs you. GNOME shows it with the AppIndicator extension only.
 settings.notifications.refused:
@@ -1196,6 +1208,8 @@ settings.notifications.delivery:
   en: Delivery
 settings.notifications.pause:
   en: Pause notifications
+settings.notifications.pause.words:
+  en: "mute, do not disturb, silence"
 settings.notifications.pause.description:
   en: What your agents ask still shows. The system's Do Not Disturb is always followed.
 settings.notifications.paused:
@@ -1204,6 +1218,8 @@ settings.notifications.not_paused:
   en: "Off"
 settings.appearance.theme:
   en: Theme
+settings.appearance.theme.words:
+  en: "colours, colors, dark mode, light mode"
 settings.appearance.theme.system:
   en: System
 settings.appearance.theme.light:
@@ -1214,6 +1230,8 @@ settings.appearance.layout:
   en: Text and layout
 settings.appearance.density:
   en: Density
+settings.appearance.density.words:
+  en: "compact, comfortable, spacing, row height"
 settings.appearance.density.description:
   en: Compact fits more rows in the lists.
 settings.appearance.density.comfortable:
@@ -1222,12 +1240,16 @@ settings.appearance.density.compact:
   en: Compact
 settings.appearance.text_size:
   en: Text size
+settings.appearance.text_size.words:
+  en: "font size, zoom, scale"
 settings.appearance.text_size.description:
   en: Everything scales with it.
 settings.appearance.text_size.default:
   en: Default (%{size})
 settings.appearance.code_font:
   en: Code font
+settings.appearance.code_font.words:
+  en: "monospace, typeface, diff, terminal"
 settings.appearance.code_font.description:
   en: In diffs, terminals and code blocks.
 settings.appearance.code_font.bundled:
@@ -1238,6 +1260,8 @@ settings.appearance.code_font.looking:
   en: Looking for fonts…
 settings.appearance.discussion_order:
   en: Order of the discussion
+settings.appearance.discussion_order.words:
+  en: "comments, sort, newest, oldest"
 settings.appearance.discussion_order.description:
   en: Newest first puts the comment box on top. Oldest first reads top to bottom, the box at the end.
 settings.appearance.discussion_order.newest_first:
@@ -1248,12 +1272,16 @@ settings.appearance.languages:
   en: Language and motion
 settings.appearance.language:
   en: Language
+settings.appearance.language.words:
+  en: "locale, translation"
 settings.appearance.language.value:
   en: Same as the system (English)
 settings.appearance.language.description:
   en: More languages will come.
 settings.appearance.motion:
   en: Reduce motion
+settings.appearance.motion.words:
+  en: "animations, accessibility"
 settings.appearance.motion.description:
   en: Spinners and panels stop animating. Follows the system until changed.
 settings.file_refused.newer:
@@ -1282,6 +1310,8 @@ settings.scopes.missing:
   en: "missing %{scopes}"
 settings.write_token:
   en: Write token
+settings.write_token.words:
+  en: "password, credentials, permissions, access"
 settings.write_token.none:
   en: Uses the read token
 settings.write_token.stored:
@@ -1332,10 +1362,14 @@ settings.tested.hours:
   en: "tested %{hours} h ago"
 settings.default_views:
   en: Views
+settings.default_views.words:
+  en: "lists, boards, hide, show"
 settings.default_views.description:
   en: "The views this connection gives with no setup, under it in the Views place: each read every ten minutes while shown."
 settings.feeds:
   en: Feeds
+settings.feeds.words:
+  en: "notifications, issues, pull requests, projects, boards, queries"
 settings.feeds.none:
   en: "No feeds yet: nothing is read from this connection."
 settings.feeds.none.short:
@@ -1496,6 +1530,8 @@ settings.sessions:
   en: Sessions
 settings.sessions.root:
   en: Folder of new sessions
+settings.sessions.root.words:
+  en: "directory, path, workspace, sessions"
 settings.sessions.root.description:
   en: A session started with several items works in a new empty folder made here. Deleting the session removes its folder only while it is still empty.
 settings.sessions.root.row:
@@ -1548,6 +1584,8 @@ settings.agent.start.program:
   en: Program
 settings.agent.start.command:
   en: Command
+settings.agent.start.command.words:
+  en: "program, executable, path, binary"
 settings.agent.start.found_at:
   en: "Found at %{path}"
 settings.agent.start.not_found:
@@ -1568,6 +1606,8 @@ settings.agent.start.command.empty:
   en: A command is needed.
 settings.agent.start.arguments:
   en: Arguments
+settings.agent.start.arguments.words:
+  en: "options, flags, parameters"
 settings.agent.start.arguments.about:
   en: After the command, in order
 settings.agent.start.arguments.none:
@@ -1600,6 +1640,8 @@ settings.agent.start.origin.yours_secret:
   en: Added by you, kept in the system keychain
 settings.agent.start.variables:
   en: Environment variables
+settings.agent.start.variables.words:
+  en: "env, API key, proxy, secret"
 settings.agent.start.variables.none:
   en: No variables.
 settings.agent.start.variable.more:
@@ -1734,6 +1776,8 @@ settings.providers.own:
   en: Briefs and suggestions
 settings.providers.model:
   en: Model
+settings.providers.model.words:
+  en: "LLM, briefs, suggestions, AI"
 settings.providers.model.description:
   en: Writes the briefs, the suggested actions and the next prompts. Without one, only the rules sort the inbox.
 settings.providers.model.brief_own:
@@ -1790,6 +1834,8 @@ settings.agent.error.command:
   en: The agent needs a command.
 settings.agent.access:
   en: Model access
+settings.agent.access.words:
+  en: "provider, sign in, account, API key"
 settings.agent.access.own:
   en: "Its own sign-in: %{methods}"
 settings.agent.access.managed:

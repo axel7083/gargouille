@@ -7,7 +7,9 @@ use gargouille_engine::{AgentConfig, ApiForm, FormTest, ProviderConfig, Provider
 use gargouille_model::agent::{AgentReport, CheckedAgent, ModelAccess, ProviderForm};
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
-use gargouille_ui::{Button, ChoiceCard, DescriptionList, Empty, IconName, Item, ItemGroup, ItemSize, Label};
+use gargouille_ui::{
+    Button, ChoiceCard, DescriptionList, Empty, FoundState, IconName, Item, ItemGroup, ItemSize, Label,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, ElementId, Entity, SharedString, Subscription, Window, div};
 
@@ -17,6 +19,7 @@ use super::words::{models_line, own_sign_in, program, prompts, sessions};
 use crate::settings::Settings;
 use crate::settings::components::{column, eid, form_section, frame, page, problem_line, surface};
 use crate::settings::providers::{ProviderCheck, form_name};
+use crate::settings::setting::Setting;
 use crate::state::{AgentCheck, AgentsStore};
 use crate::tell::told;
 use crate::text;
@@ -29,16 +32,38 @@ pub(in crate::settings) struct AgentPage {
     providers: Providers,
     /// "How it starts", a row of it edited.
     start: Entity<StartEditor>,
+    /// The setting a search found, marked in the page.
+    found: Entity<FoundState>,
     _changes: [Subscription; 3],
+}
+
+/// How an agent reaches its model.
+const ACCESS: Setting = Setting::new("agent-access", "settings.agent.access", "settings.agent.access.words");
+
+/// The settings of the page of `agents`' agent `id`, in its order: how it reaches its model, unless
+/// it cannot say (not installed, failing), then how it starts. An agent not asked yet is, once its
+/// page is shown.
+pub(in crate::settings) fn settings_of(agents: &AgentsStore, id: &str) -> Vec<Setting> {
+    let says = match agents.check_of(id) {
+        Some(AgentCheck::Failed(_)) => false,
+        Some(AgentCheck::Said(_) | AgentCheck::Checking) => true,
+        None => agents.installed(id),
+    };
+    says.then_some(ACCESS)
+        .into_iter()
+        .chain(super::start::SETTINGS)
+        .collect()
 }
 
 impl AgentPage {
     /// The page of `agents`' agent `id`, which can be set to one of the AI providers `settings`
-    /// know. It is asked what it is, and they are listed, once per engine.
+    /// know. It is asked what it is, and they are listed, once per engine. The setting `found`
+    /// says is marked.
     pub(in crate::settings) fn new(
         agents: Entity<AgentsStore>,
         settings: &Entity<Settings>,
         id: String,
+        found: Entity<FoundState>,
         cx: &mut Context<Self>,
     ) -> Self {
         agents.update(cx, |agents, cx| agents.check_once(Some(&id), cx));
@@ -66,6 +91,7 @@ impl AgentPage {
             agents,
             providers: Providers::known(settings.read(cx)),
             start,
+            found,
         }
     }
 }
@@ -87,13 +113,16 @@ impl Render for AgentPage {
             remove: !agent.built_in,
         };
         let sections = access
-            .map(|access| access_section(access, &agent.id, &self.agents, cx))
+            .map(|access| {
+                let section = access_section(access, &agent.id, &self.agents, cx);
+                ACCESS.part(&self.found, section).into_any_element()
+            })
             .into_iter()
             .chain([
-                start_section(&self.start, &Start::known(agents, agent, cx), cx),
+                start_section(&self.start, &Start::known(agents, agent, cx), &self.found, cx),
                 about_section(check, can, &agent.id, &self.agents, cx),
             ]);
-        frame(page("agent-page", agent.name.clone(), sections))
+        frame(page("agent-page", agent.name.clone(), &self.found, sections))
     }
 }
 
@@ -332,7 +361,7 @@ fn access_section(access: Access, id: &str, agents: &Entity<AgentsStore>, cx: &A
     };
     form_section(
         "access-section",
-        text("settings.agent.access"),
+        ACCESS.title(),
         column()
             .gap(Space::Sm)
             .child(ways)

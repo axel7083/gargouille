@@ -6,7 +6,9 @@ use std::rc::Rc;
 
 use gargouille_model::agent::ModelAccess;
 use gargouille_ui::tokens::{ControlSize, Space};
-use gargouille_ui::{Button, ButtonVariant, Empty, IconName, Item, ItemGroup, ItemSize, Label, Menu, MenuItem};
+use gargouille_ui::{
+    Button, ButtonVariant, Empty, FoundState, IconName, Item, ItemGroup, ItemSize, Label, Menu, MenuItem,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, Window, div};
 
@@ -29,18 +31,21 @@ pub(in crate::settings) struct AgentsPage {
     data: PathBuf,
     /// Opens an agent's own page.
     open: OpenPage,
+    /// The setting a search found, marked in the page.
+    found: Entity<FoundState>,
     _changes: [Subscription; 2],
 }
 
 impl AgentsPage {
     /// The page of `agents`, and of where `settings` have sessions made (in the data directory
     /// `data` unless they say elsewhere); a row opens its agent's page through `open`. Each agent
-    /// is asked what it is, once per engine.
+    /// is asked what it is, once per engine. The setting `found` says is marked.
     pub(in crate::settings) fn new(
         agents: Entity<AgentsStore>,
         settings: Entity<SharedSettings>,
         data: PathBuf,
         open: OpenPage,
+        found: Entity<FoundState>,
         cx: &mut Context<Self>,
     ) -> Self {
         agents.update(cx, |agents, cx| agents.check_once(None, cx));
@@ -57,6 +62,7 @@ impl AgentsPage {
             settings,
             data,
             open,
+            found,
         }
     }
 }
@@ -78,9 +84,10 @@ impl Render for AgentsPage {
         frame(page(
             "agents-page",
             text("settings.section.agents"),
+            &self.found,
             [
                 agents_section(rows, &self.agents, &self.open, cx),
-                sessions_section(&self.settings, &self.data, cx),
+                sessions_section(&self.settings, &self.data, &self.found, cx),
             ],
         ))
     }

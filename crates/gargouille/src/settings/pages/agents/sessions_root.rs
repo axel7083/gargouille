@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
-    Button, ButtonVariant, Dialog, Field, IconName, Input, InputState, Item, ItemGroup, ItemSize, open_dialog,
+    Button, ButtonVariant, Dialog, Field, FoundState, IconName, Input, InputState, ItemGroup, open_dialog,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Window};
 
 use crate::app_settings::default_sessions_root;
 use crate::settings::components::{column, file_refused, form_section, surface};
+use crate::settings::setting::Setting;
 use crate::shared_settings::SharedSettings;
 use crate::text;
 
@@ -30,14 +31,27 @@ fn set_root(settings: &Entity<SharedSettings>, root: Option<PathBuf>, cx: &mut A
     })
 }
 
+const ROOT: Setting = Setting::new(
+    "sessions-root",
+    "settings.sessions.root",
+    "settings.sessions.root.words",
+);
+
+/// The Agents page's settings.
+pub(in crate::settings) const SETTINGS: [Setting; 1] = [ROOT];
+
 /// The Agents page's Sessions section: where new sessions' folders are made, in the data
 /// directory `data` unless `settings` say elsewhere.
-pub(super) fn sessions_section(settings: &Entity<SharedSettings>, data: &Path, cx: &App) -> AnyElement {
+pub(super) fn sessions_section(
+    settings: &Entity<SharedSettings>,
+    data: &Path,
+    found: &Entity<FoundState>,
+    cx: &App,
+) -> AnyElement {
     let shared = settings.read(cx);
     let (settings, data) = (settings.clone(), data.to_owned());
-    let row = Item::new("sessions-root")
-        .size(ItemSize::Sm)
-        .title(text("settings.sessions.root"))
+    let row = ROOT
+        .row(found)
         .value(shared.settings().sessions_root(&data).display().to_string())
         .description(text("settings.sessions.root.row"))
         .action(

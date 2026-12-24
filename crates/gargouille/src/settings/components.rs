@@ -4,9 +4,9 @@
 
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{Radius, Space, Typography, TypographyExt as _, Width};
-use gargouille_ui::{Alert, AlertVariant, Item, ItemGroup, ItemVariant, Label, Separator};
+use gargouille_ui::{Alert, AlertVariant, FoundPage, FoundState, Item, ItemGroup, ItemVariant, Label, Separator};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Div, ElementId, Role, SharedString, TestSupportExt as _, div};
+use gpui_kit::{AnyElement, App, Div, ElementId, Entity, Role, SharedString, TestSupportExt as _, div};
 
 use crate::toml_file::{Refused, TomlFile};
 
@@ -39,31 +39,26 @@ pub(super) fn column() -> Div {
 }
 
 /// A page of settings `id`, named `label`: its sections one under the other, at a page's width,
-/// scrolling when they are taller than the window.
+/// scrolling when they are taller than the window, and to the one of its settings `found` says a
+/// search found.
 pub(super) fn page(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
+    found: &Entity<FoundState>,
     sections: impl IntoIterator<Item = AnyElement>,
 ) -> impl IntoElement {
     column().flex_1().h_full().child(
-        column()
-            .id(id)
-            .test_support()
-            .role(Role::Region)
-            .aria_label(label)
-            .size_full()
-            .overflow_y_scroll()
-            .child(
-                // As high as its sections: it scrolls, where shrinking would draw them over each other.
-                column()
-                    .flex_shrink_0()
-                    .w_full()
-                    .max_w(Width::Page)
-                    .px(Space::Xl)
-                    .py(Space::Lg)
-                    .gap(Space::Xl)
-                    .children(sections),
-            ),
+        FoundPage::new(id, label, found).size_full().child(
+            // As high as its sections: it scrolls, where shrinking would draw them over each other.
+            column()
+                .flex_shrink_0()
+                .w_full()
+                .max_w(Width::Page)
+                .px(Space::Xl)
+                .py(Space::Lg)
+                .gap(Space::Xl)
+                .children(sections),
+        ),
     )
 }
 

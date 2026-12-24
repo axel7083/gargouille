@@ -6,7 +6,7 @@
 use gargouille_ui::theme::{self, ThemeMode};
 use gargouille_ui::tokens::{ControlSize, Width};
 use gargouille_ui::{
-    AlertVariant, IndexPath, Item, ItemGroup, ItemSize, LazyOptions, LazySelectEvent, LazySelectState, Notification,
+    AlertVariant, FoundState, IndexPath, ItemGroup, LazyOptions, LazySelectEvent, LazySelectState, Notification,
     RadioCard, RadioCards, SearchableListItem, SearchableVec, Select, SelectEvent, SelectState, Switch, ThemePreview,
     Toggle, ToggleGroup, push_notification,
 };
@@ -16,6 +16,7 @@ use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, Win
 use super::Settings;
 use super::components::{file_refused, form_section, page, surface};
 use super::page::SettingsPageView;
+use super::setting::Setting;
 use crate::app_settings::{Appearance, DEFAULT_TEXT_SIZE, Density, DiscussionOrder, TEXT_SIZES, Theme};
 use crate::shared_settings::SharedSettings;
 use crate::text;
@@ -277,8 +278,52 @@ impl AppearanceSelects {
     }
 }
 
-/// The Appearance page; its selects made with the page's view.
-pub(super) fn appearance(settings: &Settings, selects: &AppearanceSelects, cx: &App) -> AnyElement {
+const THEME: Setting = Setting::new(
+    "appearance-theme-setting",
+    "settings.appearance.theme",
+    "settings.appearance.theme.words",
+);
+const TEXT_SIZE: Setting = Setting::new(
+    "appearance-text-size",
+    "settings.appearance.text_size",
+    "settings.appearance.text_size.words",
+);
+const DENSITY: Setting = Setting::new(
+    "appearance-density",
+    "settings.appearance.density",
+    "settings.appearance.density.words",
+);
+const CODE_FONT: Setting = Setting::new(
+    "appearance-code-font",
+    "settings.appearance.code_font",
+    "settings.appearance.code_font.words",
+);
+const DISCUSSION_ORDER: Setting = Setting::new(
+    "appearance-discussion-order",
+    "settings.appearance.discussion_order",
+    "settings.appearance.discussion_order.words",
+);
+const LANGUAGE: Setting = Setting::new(
+    "appearance-language",
+    "settings.appearance.language",
+    "settings.appearance.language.words",
+);
+const MOTION: Setting = Setting::new(
+    "appearance-motion",
+    "settings.appearance.motion",
+    "settings.appearance.motion.words",
+);
+
+/// The page's settings, in its order.
+pub(super) const SETTINGS: [Setting; 7] = [THEME, TEXT_SIZE, DENSITY, CODE_FONT, DISCUSSION_ORDER, LANGUAGE, MOTION];
+
+/// The Appearance page, the setting `found` says marked; its selects made with the page's view.
+pub(super) fn appearance(
+    settings: &Settings,
+    selects: &AppearanceSelects,
+    found: &Entity<FoundState>,
+    cx: &App,
+) -> AnyElement {
     let shared = settings.app.clone();
     let (appearance, order, refused) = {
         let shared = shared.read(cx);
@@ -291,10 +336,13 @@ pub(super) fn appearance(settings: &Settings, selects: &AppearanceSelects, cx: &
     page(
         "appearance-page",
         text("settings.section.appearance"),
+        found,
         refused.into_iter().chain([
-            theme_section(&shared, &appearance),
-            layout_section(&shared, &appearance, order, selects, cx),
-            language_section(&shared, selects, cx),
+            THEME
+                .part(found, theme_section(&shared, &appearance))
+                .into_any_element(),
+            layout_section(&shared, &appearance, order, selects, found, cx),
+            language_section(&shared, selects, found, cx),
         ]),
     )
     .into_any_element()
@@ -320,7 +368,7 @@ fn change(
 
 /// System, Light and Dark, side by side, each a picture of the window in it: one is picked.
 fn theme_section(shared: &Entity<SharedSettings>, appearance: &Appearance) -> AnyElement {
-    let label = text("settings.appearance.theme");
+    let label = THEME.title();
     let cards = THEMES.into_iter().fold(
         RadioCards::new("appearance-themes", label.clone()),
         |cards, (_, id, mode)| {
@@ -387,49 +435,47 @@ fn layout_section(
     appearance: &Appearance,
     discussion_order: DiscussionOrder,
     selects: &AppearanceSelects,
+    found: &Entity<FoundState>,
     cx: &App,
 ) -> AnyElement {
-    let title = text("settings.appearance.density");
+    let title = DENSITY.title();
     let toggles = choice(
         "appearance-density",
-        title.clone(),
+        title,
         DENSITIES,
         "settings.appearance.density",
         appearance.density,
         shared,
         SharedSettings::set_density,
     );
-    let order_title = text("settings.appearance.discussion_order");
+    let order_title = DISCUSSION_ORDER.title();
     let order = choice(
         "appearance-discussion-order",
-        order_title.clone(),
+        order_title,
         ORDERS,
         "settings.appearance.discussion_order",
         discussion_order,
         shared,
         SharedSettings::set_discussion_order,
     );
-    let text_size = text("settings.appearance.text_size");
-    let code_font = text("settings.appearance.code_font");
+    let text_size = TEXT_SIZE.title();
+    let code_font = CODE_FONT.title();
     let rows = ItemGroup::new("appearance-layout-rows", text("settings.appearance.layout"))
         .item(
-            Item::new("appearance-text-size")
-                .size(ItemSize::Sm)
-                .title(text_size.clone())
+            TEXT_SIZE
+                .row(found)
                 .description(text("settings.appearance.text_size.description"))
                 .action(select("appearance-text-size-select", &selects.text_size, text_size)),
         )
         .item(
-            Item::new("appearance-density")
-                .size(ItemSize::Sm)
-                .title(title)
+            DENSITY
+                .row(found)
                 .description(text("settings.appearance.density.description"))
                 .action(toggles),
         )
         .item(
-            Item::new("appearance-code-font")
-                .size(ItemSize::Sm)
-                .title(code_font.clone())
+            CODE_FONT
+                .row(found)
                 .description(text("settings.appearance.code_font.description"))
                 .action(
                     Select::lazy("appearance-code-font-select", selects.code_font.read(cx), code_font)
@@ -437,9 +483,8 @@ fn layout_section(
                 ),
         )
         .item(
-            Item::new("appearance-discussion-order")
-                .size(ItemSize::Sm)
-                .title(order_title)
+            DISCUSSION_ORDER
+                .row(found)
                 .description(text("settings.appearance.discussion_order.description"))
                 .action(order),
         );
@@ -452,22 +497,25 @@ fn layout_section(
 
 /// The language, English only for now: its select is off, the row saying more will come. Then
 /// reduce motion, the system's until changed.
-fn language_section(shared: &Entity<SharedSettings>, selects: &AppearanceSelects, cx: &App) -> AnyElement {
-    let language = text("settings.appearance.language");
-    let motion = text("settings.appearance.motion");
+fn language_section(
+    shared: &Entity<SharedSettings>,
+    selects: &AppearanceSelects,
+    found: &Entity<FoundState>,
+    cx: &App,
+) -> AnyElement {
+    let language = LANGUAGE.title();
+    let motion = MOTION.title();
     let shared = shared.clone();
     let rows = ItemGroup::new("appearance-language-rows", text("settings.appearance.languages"))
         .item(
-            Item::new("appearance-language")
-                .size(ItemSize::Sm)
-                .title(language.clone())
+            LANGUAGE
+                .row(found)
                 .description(text("settings.appearance.language.description"))
                 .action(select("appearance-language-select", &selects.language, language).disabled(true)),
         )
         .item(
-            Item::new("appearance-motion")
-                .size(ItemSize::Sm)
-                .title(motion.clone())
+            MOTION
+                .row(found)
                 .description(text("settings.appearance.motion.description"))
                 .action(
                     Switch::new("appearance-motion-switch", motion)

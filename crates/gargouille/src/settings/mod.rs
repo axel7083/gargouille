@@ -14,12 +14,15 @@ mod components;
 mod connection;
 mod dialog;
 mod feeds;
+mod matching;
 mod navigation;
 mod notifications_page;
 mod page;
 mod pages;
 mod providers;
 mod providers_page;
+mod search;
+mod setting;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;

@@ -2361,6 +2361,7 @@ dependencies = [
  "gargouille-ui",
  "gargouille-update",
  "gpui-kit",
+ "icu_normalizer",
  "image",
  "rust-i18n",
  "serde",

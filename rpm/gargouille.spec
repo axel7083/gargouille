@@ -10,8 +10,9 @@
 %global source_date_epoch_from_changelog 0
 
 Name:           gargouille
-Version:        @VERSION@
-Release:        @RELEASE@%{?dist}
+# Both are placeholders, which .copr/srpm.sh replaces.
+Version:        0
+Release:        0%{?dist}
 Summary:        A workbench for notifications from GitHub, GitLab and Jira
 
 License:        GPL-3.0-or-later

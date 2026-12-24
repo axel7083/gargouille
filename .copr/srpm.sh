@@ -2,10 +2,13 @@
 # Makes the source package of the commit checked out, in the directory given: its sources, every
 # crate of Cargo.lock (this needs the network) and the spec with its version and release. The RPM
 # is then built from it without the network (docs/packaging.md).
+#
+#   .copr/srpm.sh <outdir>    the source package
+#   .copr/srpm.sh --packit    only what goes in it, in rpm/, where Packit makes the package itself;
+#                             the last line printed is the archive of the sources
 set -euo pipefail
 
 outdir=$1
-mkdir -p "$outdir"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -29,5 +32,13 @@ git archive HEAD | tar -x -C "$work/tree"
 tar -C "$work/tree" --sort=name --owner=0 --group=0 --numeric-owner -cf - vendor .cargo/config.toml |
     zstd -T0 -10 -q -o "$work/gargouille-$version-vendor.tar.zst"
 
-sed -e "s/@VERSION@/$version/" -e "s/@RELEASE@/$release/" rpm/gargouille.spec > "$work/gargouille.spec"
+sed -e "s/^\(Version: *\)0$/\1$version/" -e "s/^\(Release: *\)0%/\1$release%/" rpm/gargouille.spec > "$work/gargouille.spec"
+[ "$(grep -cE "^(Version: *$version|Release: *$release%\{\?dist\})$" "$work/gargouille.spec")" = 2 ] ||
+    { echo "rpm/gargouille.spec: no placeholders for the version and the release" >&2; exit 1; }
+if [ "$outdir" = --packit ]; then
+    mv "$work/gargouille.spec" "$work"/*.tar.* rpm/
+    echo "rpm/gargouille-$version.tar.gz"
+    exit
+fi
+mkdir -p "$outdir"
 rpmbuild -bs --define "_sourcedir $work" --define "_srcrpmdir $outdir" "$work/gargouille.spec"

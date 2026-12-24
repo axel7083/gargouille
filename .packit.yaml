@@ -1,0 +1,35 @@
+# Packit has COPR build the RPM (docs/packaging.md):
+# - every published release, into the project users install from;
+# - a pull request, only when someone comments `/packit build`: a build takes about two hours. It
+#   goes to a project of its own, never to the one users install from.
+specfile_path: rpm/gargouille.spec
+upstream_package_name: gargouille
+downstream_package_name: gargouille
+upstream_tag_template: v{version}
+
+# The source package is made in COPR, with the network; the RPM is built from it without.
+srpm_build_deps: [cargo, git-core, zstd]
+actions:
+  get-current-version:
+    - sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml
+  create-archive:
+    - bash .copr/srpm.sh --packit
+# srpm.sh fills in the release too: Packit adds nothing to it.
+update_release: false
+
+jobs:
+  - job: copr_build
+    trigger: release
+    owner: axel7083
+    project: gargouille
+    targets: &targets
+      - fedora-44-x86_64
+      - fedora-45-x86_64
+    # Packit gives up after two hours by default, about what a build takes.
+    timeout: 14400
+
+  - job: copr_build
+    trigger: pull_request
+    manual_trigger: true
+    targets: *targets
+    timeout: 14400

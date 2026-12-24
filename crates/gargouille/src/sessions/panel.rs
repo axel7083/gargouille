@@ -32,8 +32,7 @@ use super::details::{context_said, cost_said};
 use super::push::open_push;
 use super::subagents::SessionSubagents;
 use super::{OpenSession, SessionAction, act, agent_state};
-use crate::inbox::OpenItem;
-use crate::item::ItemPanel;
+use crate::item::{ItemPanel, OpenItem};
 use crate::state::{Bridge, SessionModel, explain};
 use crate::text;
 

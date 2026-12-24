@@ -4,10 +4,7 @@
 use gargouille_engine::ViewId;
 use gargouille_model::ItemKey;
 use gargouille_model::agent::SessionKey;
-use gpui_kit::SharedString;
 use serde::{Deserialize, Serialize};
-
-use crate::text;
 
 /// What a tab shows, to find it again.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,18 +56,6 @@ impl Section {
             Self::Appearance => "appearance",
             Self::Notifications => "notifications",
         }
-    }
-
-    /// What it is called.
-    #[must_use]
-    pub fn name(self) -> SharedString {
-        text(match self {
-            Self::Connections => "settings.section.connections",
-            Self::Providers => "settings.section.providers",
-            Self::Agents => "settings.section.agents",
-            Self::Appearance => "settings.section.appearance",
-            Self::Notifications => "settings.section.notifications",
-        })
     }
 }
 

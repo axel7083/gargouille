@@ -12,7 +12,7 @@ mod sections;
 
 use futures::FutureExt as _;
 use gargouille_engine::{BriefOutcome, CommentFold, Engine, Freshness, ItemView, Origin};
-use gargouille_model::{Action, ItemState, ItemType, Section, SourceIdentity, Timestamp};
+use gargouille_model::{Action, ItemKey, ItemState, ItemType, Section, SourceIdentity, Timestamp};
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
     Alert, AlertDialog, AlertVariant, Brief, Button, ButtonVariant, Checkbox, CommentEditor, CommentEditorEvent,
@@ -36,6 +36,10 @@ use crate::ui_state::BriefsOffDismissed;
 use actions::{ActionShown, Place};
 pub use events::EventShown;
 use sections::{Extras, FactValue, Part, TimeShown};
+
+/// The user chose an item where it is named, in a list or a conversation, to open in its tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenItem(pub ItemKey);
 
 /// The id of the header's Done (or Not done), and of the palette's command doing the same.
 pub(crate) const DONE: &str = "item-done";

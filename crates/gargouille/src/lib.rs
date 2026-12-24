@@ -23,6 +23,7 @@ use gpui_kit::{
 
 pub mod app_settings;
 pub mod background;
+mod common;
 pub mod diagnostics;
 pub mod images;
 pub mod inbox;
@@ -46,6 +47,7 @@ pub mod ui_state;
 pub mod update;
 pub mod views;
 
+pub(crate) use common::words::text;
 pub use setup::{Setup, Vault};
 
 use crate::background::Background;
@@ -123,11 +125,6 @@ const PALETTE_KEYS: [&str; 2] = ["ctrl-k", "ctrl-shift-p"];
 const WORKSPACE: &str = "Workspace";
 /// How long the window waits after the side panels stop being resized before it saves their width.
 const SAVE_UI_STATE_AFTER: Duration = Duration::from_millis(500);
-
-/// A UI string from `locales/ui.yml`.
-fn text(key: &str) -> SharedString {
-    rust_i18n::t!(key).into_owned().into()
-}
 
 /// Sets the app up: identity, fonts, gpui-kit, theme, commands and their key bindings.
 /// Call once, before the first window.

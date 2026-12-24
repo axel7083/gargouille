@@ -29,7 +29,7 @@ Read this index, then only the topic file your task touches (each is a few KB).
 | `gargouille-brief` | Briefs, without I/O: rules, prompt, schema, guard, fingerprint. [Details](architecture/llm-and-brief.md). |
 | `gargouille-store` | The local database (SQLite, WAL): a rebuildable cache and authoritative user data. [Details](architecture/store.md). |
 | `gargouille-platform` | The app's identity, where its files go, how it was installed, secrets in the system store, where a program is (`find_program`: `PATH`, `PATHEXT` on Windows), one Gargouille at a time (`instance`: a file lock in the state directory, and a request file another one started writes), the desktop (`desktop`, `tray`: the tray icon and its native menu, whether the desktop shows one; `login`: running with no window and starting at login, through the Background portal on Linux, an XDG autostart entry on a host install, a launch agent on macOS, the `Run` key on Windows); the only crate that reads the environment |
-| `xtask` | Repository tasks: `check-docs`, `check-deps`, `check-ui`, `visual`, `bless`, `flatpak`, `package`, `smoke`, `update-e2e`, `set-version`, `record-agent` |
+| `xtask` | Repository tasks: `check-docs`, `check-deps`, `check-ui`, `check-layers`, `visual`, `bless`, `flatpak`, `package`, `smoke`, `update-e2e`, `set-version`, `record-agent` |
 <!-- crates:end -->
 
 `cargo xtask check-docs` fails when this table and the workspace disagree.

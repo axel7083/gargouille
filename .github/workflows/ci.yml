@@ -63,6 +63,8 @@ jobs:
         run: cargo xtask check-deps
       - name: Sizes from the design tokens, components from gargouille-ui
         run: cargo xtask check-ui
+      - name: The app's modules import only from those below them
+        run: cargo xtask check-layers
 
   dependency-review:
     name: dependency review

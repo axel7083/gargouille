@@ -32,7 +32,7 @@ use gargouille_model::agent::{
     BackgroundWork, ConfiguredAgent, SessionKey, SessionState, SessionStatus, SessionSummary, StopReason,
     SubagentProgress, SubagentState, UnsavedWork,
 };
-use gargouille_model::{ItemKey, ItemState, ItemType, SourceIdentity, Timestamp};
+use gargouille_model::{ItemKey, ItemState, SourceIdentity, Timestamp};
 use gargouille_ui::{
     AgentState, Alert, AlertDialog, AlertVariant, Dialog, Empty, Field, Form, GroupedList, IconName, Input, InputState,
     ItemMark, ListBox, ListGroup, Menu, MenuItem, Notification, SessionRow as SessionRowView, SessionSetting,
@@ -44,7 +44,6 @@ use gpui_kit::{
     Window, div,
 };
 
-pub(crate) use self::attachments::bytes_said;
 pub use self::background::SessionBackground;
 pub use self::changes::SessionChanges;
 pub use self::details::SessionDetails;
@@ -637,7 +636,7 @@ impl SessionsView {
             .highlighted(selected && keyboard)
             .on_click(cx.listener(move |view, _, _, cx| view.select(key, cx)));
         if let (Some(about), Some(source)) = (&row.about, source) {
-            view = view.about(ItemMark::new(kind_of(about), ItemState::Unknown, source));
+            view = view.about(ItemMark::new(about.item_type(), ItemState::Unknown, source));
         }
         let (engine, title, done) = (Arc::clone(&self.engine), row.title.clone(), row.done);
         let open = row.status == SessionStatus::Open;
@@ -720,15 +719,6 @@ fn order_rows(rows: &[SessionRow]) -> [Vec<usize>; 2] {
     open.sort_by_key(|&at| session_order(&rows[at]));
     done.sort_by_key(|&at| session_order(&rows[at]));
     [open, done]
-}
-
-/// The kind an item's key says, before the item is read.
-fn kind_of(key: &ItemKey) -> ItemType {
-    match key.item() {
-        gargouille_model::ItemRef::Issue(_) => ItemType::Issue,
-        gargouille_model::ItemRef::Change(_) => ItemType::PullRequest,
-        gargouille_model::ItemRef::Ticket(_) => ItemType::Ticket,
-    }
 }
 
 impl Render for SessionsView {

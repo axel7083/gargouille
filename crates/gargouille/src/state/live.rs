@@ -39,6 +39,7 @@ use gargouille_ui::live::{ItemSnapshot, ReferenceResolver};
 use gpui_kit::{App, AppContext as _, Entity, SharedString};
 
 use super::Row;
+use crate::common::links::web_url;
 use crate::inbox::Group;
 use crate::text;
 
@@ -203,7 +204,7 @@ impl LiveItems {
                     // The inbox's row is what shows it.
                     Some(known) if known.in_inbox => {}
                     Some(known) => {
-                        known.url = crate::item::web_url(&item.url);
+                        known.url = web_url(&item.url);
                         if *known.entity.read(cx) != snapshot {
                             changed.push((known.entity.clone(), snapshot));
                         }
@@ -220,7 +221,7 @@ impl LiveItems {
                                 done: false,
                                 group: Group::Done,
                                 search,
-                                url: crate::item::web_url(&item.url),
+                                url: web_url(&item.url),
                             },
                         );
                     }

@@ -22,7 +22,7 @@ Within a layer the order counts too: `xtask/src/layers.rs` lists the modules top
 ## Modules
 
 
-- `common` (what knows nothing of the app's state nor of its pages: `words`, the UI's strings).
+- `common` (what knows nothing of the app's state nor of its pages: `words`, the UI's strings, times and sizes in words; `links`, what a click may open; `files`, writing a file whole).
 - `setup` (files, keychain, source kinds).
 - `background` (what runs, window or not: the engine and its bridge, the system notifications and their clicks, the main window opened and closed, quitting; closing the window keeps Gargouille running or quits as `notifications.toml` says, the first close asks; quitting while agents work asks first; another Gargouille started asks this one to open its window; the tray icon, its menu following the inbox and the sessions; asking the desktop to run with no window and to start at login, and what it allows).
 - `notifications` (`notifications.toml`: what closing the window does, the tray icon, starting at login).

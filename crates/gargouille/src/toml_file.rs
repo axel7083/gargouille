@@ -170,7 +170,7 @@ impl<S: VersionedFile> TomlFile<S> {
         }
         let mut document = self.document.clone();
         apply(&settings, &mut document);
-        crate::ui_state::write(&self.path, &document.to_string())?;
+        crate::common::files::write(&self.path, &document.to_string())?;
         self.document = document;
         self.saved = settings;
         Ok(())

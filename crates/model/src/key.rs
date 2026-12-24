@@ -3,6 +3,8 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::ItemType;
+
 /// What an item is about, independent of the connection that read it: the same pull request seen
 /// by two feeds is one item.
 ///
@@ -142,6 +144,17 @@ impl ItemKey {
     pub fn item(&self) -> &ItemRef {
         &self.item
     }
+
+    /// What it names, as far as the key says, before the item is read: a merge request is written
+    /// as a change like a pull request, and is said to be one.
+    #[must_use]
+    pub fn item_type(&self) -> ItemType {
+        match self.item {
+            ItemRef::Issue(_) => ItemType::Issue,
+            ItemRef::Change(_) => ItemType::PullRequest,
+            ItemRef::Ticket(_) => ItemType::Ticket,
+        }
+    }
 }
 
 impl fmt::Display for ItemKey {
@@ -209,6 +222,13 @@ impl<'de> Deserialize<'de> for ItemKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_says_what_it_names() {
+        assert_eq!(ItemKey::issue("k", "h", "a/b", 1).item_type(), ItemType::Issue);
+        assert_eq!(ItemKey::change("k", "h", "a/b", 1).item_type(), ItemType::PullRequest);
+        assert_eq!(ItemKey::ticket("k", "h", "AB-1").item_type(), ItemType::Ticket);
+    }
 
     #[test]
     fn a_container_is_the_path_or_a_tickets_project() {

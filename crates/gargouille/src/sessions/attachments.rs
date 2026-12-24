@@ -24,9 +24,9 @@ use gpui_kit::{
     SharedString, Task,
 };
 
+use crate::common::words::{bytes_said, text};
 use crate::images::Origin;
 use crate::images::preview::{Gallery, Shows};
-use crate::text;
 
 /// What is known of an attachment before it is sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -655,41 +655,9 @@ fn mime_kind(mime_type: &str) -> SharedString {
     subtype.to_uppercase().into()
 }
 
-/// `bytes`, for the user: "19 B", "2.4 KB", "240 KB", "1.2 MB".
-pub fn bytes_said(bytes: u64) -> String {
-    const UNITS: [&str; 3] = ["KB", "MB", "GB"];
-    if bytes < 1024 {
-        return format!("{bytes} B");
-    }
-    #[allow(clippy::cast_precision_loss, reason = "a size shown to one decimal")]
-    let mut value = bytes as f64 / 1024.0;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    let said = if value < 10.0 {
-        format!("{value:.1}")
-    } else {
-        format!("{value:.0}")
-    };
-    let said = said.strip_suffix(".0").unwrap_or(&said);
-    format!("{said} {}", UNITS[unit])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sizes_are_said_to_one_decimal_under_ten() {
-        assert_eq!(bytes_said(19), "19 B");
-        assert_eq!(bytes_said(2048), "2 KB");
-        assert_eq!(bytes_said(2500), "2.4 KB");
-        assert_eq!(bytes_said(240 * 1024), "240 KB");
-        assert_eq!(bytes_said(1_258_291), "1.2 MB");
-        assert_eq!(bytes_said(8 * 1024 * 1024), "8 MB");
-    }
 
     #[test]
     fn kinds_are_said_from_names_and_mime_types() {

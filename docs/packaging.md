@@ -61,6 +61,13 @@ Flatpak is removed.
 - `rpm/gargouille.spec` builds it **without the network**, with `--no-default-features` (no
   updater: `dnf` updates it).
 
+[Packit](https://packit.dev) has COPR build each published release (`.packit.yaml`, which has
+`srpm.sh` prepare the source package) into
+[`axel7083/gargouille`](https://copr.fedorainfracloud.org/coprs/axel7083/gargouille/), the project
+users install from. That project gives Packit the `builder` role and lists this repository in its
+*Packit allowed forge projects*; this repository holds no COPR token. Packit trusts whoever can
+write to this repository, without the approval of the `release` environment.
+
 **The compiler is Fedora's Rust**, not the toolchain of `rust-toolchain.toml`. Before raising
 `rust-version` in `Cargo.toml`, check that every Fedora version we build for ships it.
 

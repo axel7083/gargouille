@@ -19,7 +19,8 @@ use super::agents::{AgentCheck, agent_about, models_line, own_sign_in, program, 
 use super::layout::{column, form_section, page, surface};
 use super::page::{eid, note, problem_line};
 use super::providers::{ProviderCheck, form_name};
-use super::{Settings, SettingsPage, SettingsPageView, add_agent, confirm_remove_agent};
+use super::{Settings, SettingsPageView, add_agent, confirm_remove_agent};
+use crate::open_tabs::SettingsPage;
 use crate::text;
 
 /// "`command` not found".

@@ -16,9 +16,10 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, Focusable as _, SharedString, WeakEntity, Window};
 
+use super::Settings;
 use super::feeds::id_from;
 use super::layout::column;
-use super::{Settings, SettingsPage};
+use crate::open_tabs::{Section, SettingsPage};
 use crate::{Setup, text};
 
 /// What an agent said about itself, asked to the running engine: which starts it, then stops it.
@@ -157,7 +158,7 @@ impl Settings {
             return;
         }
         let ids: Vec<String> = match page {
-            SettingsPage::Section(super::Section::Agents) => self
+            SettingsPage::Section(Section::Agents) => self
                 .agents()
                 .iter()
                 .filter(|agent| self.installed(&agent.id))
@@ -207,16 +208,12 @@ impl Settings {
         cx.notify();
     }
 
-    /// How many sessions of agent `id` run with old settings: the engine's agents, as the
-    /// workspace's bridge reads them (again on each change of `agents.toml`, and as sessions start
+    /// How many sessions of agent `id` run with old settings: the engine's agents, as its
+    /// bridge reads them (again on each change of `agents.toml`, and as sessions start
     /// and end).
     pub(super) fn outdated(&self, id: &str, cx: &App) -> usize {
-        let Some(workspace) = self.workspace.upgrade() else {
-            return 0;
-        };
-        let workspace = workspace.read(cx);
-        let Some(shell) = workspace.shell() else { return 0 };
-        let list = shell.read(cx).sessions().read(cx).list().read(cx);
+        let Some((_, bridge)) = &self.engine else { return 0 };
+        let list = bridge.read(cx).sessions().read(cx);
         list.agents()
             .iter()
             .find(|agent| agent.id == id)

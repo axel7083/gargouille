@@ -18,9 +18,10 @@ use gpui_kit::{AnyElement, App, Context, ElementId, Entity, SharedString, Subscr
 
 use super::layout::{column, form_section, page, surface};
 use super::{
-    Check, OpenPage, Section, Settings, SettingsPage, Token, add_connection, add_feed, confirm_remove,
-    confirm_remove_write_token, host, write_token,
+    Check, OpenPage, Settings, Token, add_connection, add_feed, confirm_remove, confirm_remove_write_token, host,
+    write_token,
 };
+use crate::open_tabs::{Section, SettingsPage};
 use crate::text;
 
 /// The page of a settings tab, drawn from the shared [`Settings`].

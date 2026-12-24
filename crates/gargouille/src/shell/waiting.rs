@@ -232,7 +232,7 @@ impl Shell {
             }
             Opened::Settings(page) => {
                 let settings = self.settings.read(cx);
-                (page.name(settings), page.tab(settings))
+                (settings.page_name(page), settings.page_tab(page))
             }
         }
     }

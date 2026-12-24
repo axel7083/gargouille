@@ -5,16 +5,19 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, Context, Entity, Role, SharedString, Subscription, TestSupportExt as _, Window, div};
 
 use super::tabs::{CenterFocus, Tabs};
-use super::{SettingsCarry, SidePanelCollapsed, rail, settings_entry, settings_panel};
+use super::{SettingsCarry, SidePanelCollapsed, WindowChrome, rail, settings_entry, settings_panel};
+use crate::common::actions::OpenSettings;
 use crate::open_tabs::{Section, SettingsPage};
 use crate::settings::{OpenPage, Settings, SettingsTab};
-use crate::{OpenSettings, text};
+use crate::text;
 
 /// The frame of an engine that could not start: why, in the centre, until a settings page opens
 /// there; the Settings place in the rail.
 pub struct Stopped {
     error: SharedString,
     settings: Entity<Settings>,
+    /// The title bar, the window's.
+    chrome: Entity<WindowChrome>,
     /// The Settings place is shown: its sections in the list.
     showing: bool,
     tabs: Tabs<SettingsTab>,
@@ -22,7 +25,7 @@ pub struct Stopped {
     brought: Vec<SettingsPage>,
     /// Where the focus goes once the last tab closes: the Settings action.
     focus: CenterFocus,
-    _settings: Subscription,
+    _changes: [Subscription; 2],
 }
 
 impl std::fmt::Debug for Stopped {
@@ -35,22 +38,25 @@ impl std::fmt::Debug for Stopped {
 }
 
 impl Stopped {
-    /// The frame saying `error`, with `settings` and the settings' tabs `carry` brings.
+    /// The frame saying `error`, with `settings` and the settings' tabs `carry` brings, in
+    /// the window of `chrome`.
     pub fn new(
         error: SharedString,
         settings: Entity<Settings>,
         carry: SettingsCarry,
+        chrome: Entity<WindowChrome>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         // A connection removed takes its tab with it, as in a running frame.
-        let observe = cx.observe_in(&settings, window, |frame, settings, window, cx| {
+        let followed = cx.observe_in(&settings, window, |frame, settings, window, cx| {
             let gone = settings.read(cx).gone(frame.tabs.iter().map(|tab| Some(tab.page())));
             frame.focus.close(&mut frame.tabs, window, cx, |tabs| {
                 gone.into_iter().rev().filter_map(|index| tabs.close(index)).count() > 0
             });
             cx.notify();
         });
+        let titled = cx.observe(&chrome, |_, _, cx| cx.notify());
         let mut tabs = Tabs::default();
         let active = carry.active;
         // Restarted without ever running: what closed before stays closed.
@@ -69,11 +75,12 @@ impl Stopped {
         Self {
             error,
             settings,
+            chrome,
             showing: carry.showing,
             tabs,
             brought,
             focus: CenterFocus::new(cx),
-            _settings: observe,
+            _changes: [followed, titled],
         }
     }
 
@@ -177,7 +184,7 @@ impl Render for Stopped {
         let frame = AppFrame::new("window")
             .label(text("app.name"))
             .rail(rail().bottom(settings_entry(self.showing && !SidePanelCollapsed::get(cx))));
-        let frame = frame.title_bar(crate::title_bar(cx));
+        let frame = frame.title_bar(self.chrome.read(cx).title_bar());
         let frame = if self.showing && !SidePanelCollapsed::get(cx) {
             let active = self.tabs.active().map(|tab| tab.page().section());
             frame.left(settings_panel(active, &self.opener(cx)))

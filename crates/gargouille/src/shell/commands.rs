@@ -5,6 +5,9 @@ use gargouille_ui::IconName;
 use gpui_kit::{Action, App, Context, KeyContext, Keystroke, SharedString, Window};
 
 use super::{OpenTab, Place, Shell, SidePanelCollapsed};
+use crate::common::actions::{
+    CloseTab, NewSession, NextTab, PreviousTab, Quit, SearchInbox, ToggleSidePanel, WORKSPACE,
+};
 use crate::text;
 
 /// What a command does.
@@ -51,7 +54,7 @@ impl Command {
 /// precedence that is a single keystroke (a chord can't be shown as one); none when it has none.
 pub(crate) fn keys_of(window: &Window, action: &dyn Action) -> Option<Keystroke> {
     let mut workspace = KeyContext::default();
-    workspace.add(crate::WORKSPACE);
+    workspace.add(WORKSPACE);
     window
         .bindings_for_action_in_context(action, workspace)
         .into_iter()
@@ -86,7 +89,7 @@ impl Shell {
                 text("command.inbox.search"),
                 text("command.group.inbox"),
                 IconName::Search,
-                &crate::SearchInbox,
+                &SearchInbox,
                 window,
             ));
         }
@@ -94,7 +97,7 @@ impl Shell {
             text("command.new_session"),
             text("command.group.agents"),
             IconName::MessageSquarePlus,
-            &crate::NewSession,
+            &NewSession,
             window,
         ));
         let side_panel = if SidePanelCollapsed::get(cx) {
@@ -106,7 +109,7 @@ impl Shell {
             text(side_panel),
             text("command.group.window"),
             IconName::PanelLeft,
-            &crate::ToggleSidePanel,
+            &ToggleSidePanel,
             window,
         ));
         let tabs = text("command.group.tabs");
@@ -117,14 +120,14 @@ impl Shell {
                     text("command.tab.next"),
                     tabs.clone(),
                     IconName::ChevronRight,
-                    &crate::NextTab,
+                    &NextTab,
                     window,
                 ),
                 Command::app(
                     text("command.tab.previous"),
                     tabs.clone(),
                     IconName::ChevronLeft,
-                    &crate::PreviousTab,
+                    &PreviousTab,
                     window,
                 ),
             ]);
@@ -134,7 +137,7 @@ impl Shell {
                 text("command.tab.close"),
                 tabs,
                 IconName::Close,
-                &crate::CloseTab,
+                &CloseTab,
                 window,
             ));
         }
@@ -142,7 +145,7 @@ impl Shell {
             text("menu.quit"),
             text("app.name"),
             IconName::Power,
-            &crate::Quit,
+            &Quit,
             window,
         ));
         commands.extend(self.item_commands(cx));

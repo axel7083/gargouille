@@ -74,6 +74,12 @@ pub(super) fn page(
 /// [#271](https://github.com/gargouille-dev/gargouille/issues/271). Swap it for that component once it
 /// exists.
 pub(super) fn form_section(id: &str, title: impl Into<SharedString>, body: impl IntoElement) -> AnyElement {
+    // MOCKUP: under the page's own name (E), a first section of the same name is not named again.
+    let repeats = super::one_tab() == Some(super::OneTab::E)
+        && matches!(id, "connections-section" | "providers-section" | "agents-section");
+    if repeats {
+        return body.into_any_element();
+    }
     column()
         .gap(Space::Sm)
         .child(

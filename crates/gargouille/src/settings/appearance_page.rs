@@ -379,6 +379,12 @@ fn choice<V: Copy + PartialEq + 'static>(
     )
 }
 
+/// MOCKUP: a setting's row, tinted while the search is on it.
+fn row(id: &'static str, cx: &App) -> Item {
+    let tint = gpui_kit::component::ActiveTheme::theme(cx).list_active.opacity(0.5);
+    Item::new(id).when(super::tree::is_found(id, cx), |row| row.bg(tint))
+}
+
 /// The text size, the density (Comfortable or Compact), the code font and the order discussions
 /// read in (newest or oldest first).
 fn layout_section(
@@ -412,21 +418,21 @@ fn layout_section(
     let code_font = text("settings.appearance.code_font");
     let rows = ItemGroup::new("appearance-layout-rows", text("settings.appearance.layout"))
         .item(
-            Item::new("appearance-text-size")
+            row("appearance-text-size", cx)
                 .size(ItemSize::Sm)
                 .title(text_size.clone())
                 .description(text("settings.appearance.text_size.description"))
                 .action(select("appearance-text-size-select", &selects.text_size, text_size)),
         )
         .item(
-            Item::new("appearance-density")
+            row("appearance-density", cx)
                 .size(ItemSize::Sm)
                 .title(title)
                 .description(text("settings.appearance.density.description"))
                 .action(toggles),
         )
         .item(
-            Item::new("appearance-code-font")
+            row("appearance-code-font", cx)
                 .size(ItemSize::Sm)
                 .title(code_font.clone())
                 .description(text("settings.appearance.code_font.description"))
@@ -436,7 +442,7 @@ fn layout_section(
                 ),
         )
         .item(
-            Item::new("appearance-discussion-order")
+            row("appearance-discussion-order", cx)
                 .size(ItemSize::Sm)
                 .title(order_title)
                 .description(text("settings.appearance.discussion_order.description"))
@@ -457,14 +463,14 @@ fn language_section(shared: &Entity<SharedSettings>, selects: &AppearanceSelects
     let shared = shared.clone();
     let rows = ItemGroup::new("appearance-language-rows", text("settings.appearance.languages"))
         .item(
-            Item::new("appearance-language")
+            row("appearance-language", cx)
                 .size(ItemSize::Sm)
                 .title(language.clone())
                 .description(text("settings.appearance.language.description"))
                 .action(select("appearance-language-select", &selects.language, language).disabled(true)),
         )
         .item(
-            Item::new("appearance-motion")
+            row("appearance-motion", cx)
                 .size(ItemSize::Sm)
                 .title(motion.clone())
                 .description(text("settings.appearance.motion.description"))

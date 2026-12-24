@@ -512,7 +512,7 @@ impl Dialog {
             // MOCKUP: over the settings' modal, in its middle: at the kit's tenth of the window it
             // hangs over the modal's top edge.
             .when(
-                std::env::var("MOCKUP_SETTINGS").is_ok_and(|variant| variant.starts_with('c')),
+                std::env::var("MOCKUP_SETTINGS").is_ok_and(|variant| variant.starts_with('c') || variant == "e"),
                 KitDialog::centered,
             )
             .w(width)
@@ -579,6 +579,33 @@ pub fn open_panes_dialog(window: &mut Window, cx: &mut App, view: gpui_kit::AnyV
             .overflow_hidden()
             .rounded(crate::tokens::Radius::Xl.get(cx))
             .bg(crate::theme::ActiveSurfaces::surfaces(cx).canvas)
+            .on_ok(|_, _, _| false)
+            .content(move |content, _, _| content.p_0().size_full().child(view.clone()))
+    });
+    window.focus(focus, cx);
+}
+
+/// MOCKUP: a settings window as a dialog: flat, its own title bar, as wide and high as such windows
+/// are, or as the window lets it with some of it in sight around. `focus` takes the focus.
+pub fn open_settings_dialog(window: &mut Window, cx: &mut App, view: gpui_kit::AnyView, focus: &FocusHandle) {
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let rem = window.rem_size();
+        // Clear of the title bar above.
+        let around = Space::Sm.times(5.).to_pixels(rem) * 2.;
+        let width = Width::Sidebar.times(5.).to_pixels(rem);
+        let height = Width::Sidebar.times(4.).to_pixels(rem);
+        let most = window.viewport_size().map(|side| side - around);
+        let (width, height) = (width.min(most.width), height.min(most.height));
+        let view = view.clone();
+        dialog
+            .w(width)
+            .max_w(width)
+            .h(height)
+            .centered()
+            .close_button(false)
+            .p_0()
+            .overflow_hidden()
+            .rounded(crate::tokens::Radius::Xl.get(cx))
             .on_ok(|_, _, _| false)
             .content(move |content, _, _| content.p_0().size_full().child(view.clone()))
     });

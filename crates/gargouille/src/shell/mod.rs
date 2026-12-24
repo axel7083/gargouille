@@ -58,7 +58,10 @@ use crate::sessions::{
     SessionPanel, SessionStart, SessionsView, StartEvent, StartSession, StartedSession, conversation_start, item_about,
     listed_in, start_problem,
 };
-use crate::settings::{OneTab, OpenPage, Settings, SettingsSpace, SettingsTab, add_connection, one_tab, sections_list};
+use crate::settings::{
+    LastPage, OneTab, OpenPage, Settings, SettingsSpace, SettingsTab, SettingsWindow, add_connection, one_tab,
+    sections_list,
+};
 use crate::shared_settings::SharedSettings;
 use crate::state::{Bridge, ItemModel, SessionModel, briefs_off_shown, session_title};
 use crate::status::StatusBarView;
@@ -375,6 +378,8 @@ pub struct Shell {
     last_section: Section,
     /// MOCKUP: the settings' modal while it is open (C; the modal holds it).
     modal: WeakEntity<SettingsSpace>,
+    /// MOCKUP: the settings' window while it is open (E; the modal holds it).
+    settings_window: WeakEntity<SettingsWindow>,
     /// MOCKUP: the settings as a mode (D), and the place they were opened from.
     mode: Option<(Entity<SettingsSpace>, Place)>,
     /// The list was asked for (a place clicked, the shortcut) while it was left out of a window
@@ -492,6 +497,7 @@ impl Shell {
             pending_view: None,
             last_section: Section::Connections,
             modal: WeakEntity::new_invalid(),
+            settings_window: WeakEntity::new_invalid(),
             mode: None,
             list_wanted: false,
             palette,
@@ -577,6 +583,19 @@ impl Shell {
         // MOCKUP: outside the tabs.
         if let Some(variant) = one_tab().filter(|variant| variant.modal() || *variant == OneTab::D) {
             self.last_section = page.section();
+            if variant == OneTab::E {
+                if let Some(shown) = self.settings_window.upgrade() {
+                    shown.update(cx, |shown, cx| shown.go(page, window, cx));
+                    return;
+                }
+                let settings = self.settings.clone();
+                let shown = cx.new(|cx| SettingsWindow::new(settings, page, open, window, cx));
+                self.settings_window = shown.downgrade();
+                let focus = gpui_kit::Focusable::focus_handle(shown.read(cx).search.read(cx), cx);
+                gargouille_ui::open_settings_dialog(window, cx, shown.into(), &focus);
+                cx.notify();
+                return;
+            }
             let shown = if variant.modal() {
                 self.modal.upgrade()
             } else {
@@ -645,8 +664,11 @@ impl Shell {
     pub fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // MOCKUP: outside the tabs, as last seen; again while open, nothing moves.
         if one_tab().is_some_and(|variant| variant.modal() || variant == OneTab::D) {
-            if self.mode.is_none() && self.modal.upgrade().is_none() {
-                self.open_page(SettingsPage::Section(self.last_section), window, cx);
+            let shown = self.modal.upgrade().is_some() || self.settings_window.upgrade().is_some();
+            if self.mode.is_none() && !shown {
+                let last = cx.try_global::<LastPage>().map(|last| last.0.clone());
+                let page = last.unwrap_or(SettingsPage::Section(self.last_section));
+                self.open_page(page, window, cx);
             }
             return;
         }
@@ -2103,8 +2125,8 @@ impl Shell {
                 )
             })
             .map(|rail| match one_tab() {
-                Some(OneTab::C) => rail.command(settings_command(ControlSize::Lg, cx)),
-                Some(OneTab::CTitleBar) => rail,
+                Some(OneTab::C) => rail.command(settings_command(ControlSize::Lg, true, cx)),
+                Some(OneTab::CTitleBar | OneTab::E) => rail,
                 _ => rail.bottom(settings_entry(selected && self.place == Place::Settings)),
             })
     }
@@ -2886,9 +2908,17 @@ impl Render for Shell {
         }
         .status(status);
         let bar = self.chrome.read(cx).title_bar().center(self.palette.clone());
-        frame.title_bar(if one_tab() == Some(OneTab::CTitleBar) {
+        // MOCKUP: as another platform draws it, for the images.
+        let mode = match std::env::var("MOCKUP_TITLE_BAR").as_deref() {
+            Ok("mac") => gargouille_ui::TitleBarMode::MacOs,
+            Ok("slim") => gargouille_ui::TitleBarMode::Slim,
+            _ => gargouille_ui::TitleBarMode::ClientSide,
+        };
+        frame.title_bar(if one_tab() == Some(OneTab::E) {
+            bar.mode(mode).end(settings_command(ControlSize::Sm, false, cx))
+        } else if one_tab() == Some(OneTab::CTitleBar) {
             bar.mode(gargouille_ui::TitleBarMode::ClientSide)
-                .end(settings_command(ControlSize::Sm, cx))
+                .end(settings_command(ControlSize::Sm, true, cx))
         } else {
             bar
         })
@@ -3107,12 +3137,14 @@ fn settings_entry(active: bool) -> RailItem {
 
 /// MOCKUP: the settings as a command, not a place: an icon alone, its name and keys in its
 /// tooltip.
-fn settings_command(size: ControlSize, cx: &App) -> Button {
+fn settings_command(size: ControlSize, quiet: bool, cx: &App) -> Button {
     Button::icon("place-settings", IconName::Settings, text("place.settings"))
         .variant(ButtonVariant::Ghost)
         .size(size)
         // As quiet as the places not shown.
-        .text_color(gpui_kit::component::ActiveTheme::theme(cx).muted_foreground)
+        .when(quiet, |gear| {
+            gear.text_color(gpui_kit::component::ActiveTheme::theme(cx).muted_foreground)
+        })
         .shortcut(&OpenSettings, Some(crate::common::actions::WORKSPACE))
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx))
 }

@@ -19,6 +19,7 @@ mod pages;
 mod providers;
 mod providers_page;
 mod space;
+mod tree;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -48,6 +49,7 @@ use self::pages::{AgentPage, AgentsPage};
 use self::providers::ProviderCheck;
 pub use self::providers::{add_provider, confirm_remove_provider};
 pub(crate) use self::space::SettingsSpace;
+pub(crate) use self::tree::{LastPage, SettingsWindow};
 use crate::common::actions::{SettingsBack, WORKSPACE};
 use crate::open_tabs::{Section, SettingsPage};
 use crate::setup::off_the_ui;
@@ -67,6 +69,8 @@ pub(crate) enum OneTab {
     C,
     /// C with the gear at the end of the title bar.
     CTitleBar,
+    /// Round 3: the modal as a settings window, a search and a tree; the gear in the title bar.
+    E,
     /// Round 2: a mode, the sections and the page in place of the list and the tabs.
     D,
 }
@@ -74,7 +78,7 @@ pub(crate) enum OneTab {
 impl OneTab {
     /// Whether the settings are a modal.
     pub(crate) fn modal(self) -> bool {
-        matches!(self, Self::C | Self::CTitleBar)
+        matches!(self, Self::C | Self::CTitleBar | Self::E)
     }
 }
 
@@ -86,6 +90,7 @@ pub(crate) fn one_tab() -> Option<OneTab> {
             Ok("b") => Some(OneTab::B),
             Ok("c") => Some(OneTab::C),
             Ok("c2") => Some(OneTab::CTitleBar),
+            Ok("e") => Some(OneTab::E),
             Ok("d") => Some(OneTab::D),
             _ => None,
         });
@@ -312,7 +317,7 @@ impl Settings {
     pub fn page_tab(&self, page: &SettingsPage, cx: &App) -> Tab {
         let name = self.page_name(page, cx);
         match one_tab() {
-            Some(OneTab::A | OneTab::C | OneTab::CTitleBar | OneTab::D) => {
+            Some(OneTab::A | OneTab::C | OneTab::CTitleBar | OneTab::D | OneTab::E) => {
                 return Tab::new(text("place.settings")).icon(IconName::Settings);
             }
             Some(OneTab::B) => return Tab::new(name).icon(IconName::Settings),
@@ -799,7 +804,7 @@ impl SettingsTab {
         let section = section_name(self.page.section());
         let label = rust_i18n::t!("settings.back", section = section).into_owned();
         let back = match variant {
-            OneTab::A | OneTab::C | OneTab::CTitleBar | OneTab::D => {
+            OneTab::A | OneTab::C | OneTab::CTitleBar | OneTab::D | OneTab::E => {
                 Button::icon("settings-back", IconName::ArrowLeft, label)
             }
             OneTab::B => Button::new("settings-back", section)

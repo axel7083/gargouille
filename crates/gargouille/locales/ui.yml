@@ -71,6 +71,10 @@ settings.back:
   en: Back to %{section}
 settings.close:
   en: Close settings
+settings.search:
+  en: Search settings…
+settings.search.none:
+  en: "Nothing matches “%{query}”"
 panel.collapse:
   en: Hide %{place}
 agents.empty.title:

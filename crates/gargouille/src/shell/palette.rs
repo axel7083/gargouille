@@ -28,12 +28,10 @@ use gargouille_ui::{
     SearchListSection, SearchListState, SourceMark,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, SharedString, Subscription, Task, WeakEntity, Window};
+use gpui_kit::{Context, Entity, SharedString, Subscription, Task, WeakEntity, Window};
 
 use super::Shell;
 use super::commands::{Command, Run, keys_of};
-use crate::Setup;
-use crate::settings::Settings;
 use crate::text;
 
 /// How many outlines of results a forge's section shows while it searches.
@@ -44,9 +42,6 @@ const WAITING_ROWS: usize = 3;
 pub struct Palette {
     shell: WeakEntity<Shell>,
     engine: Arc<Engine>,
-    setup: Arc<Setup>,
-    /// The connections, whose forges can be searched.
-    settings: Entity<Settings>,
     state: Entity<SearchListState>,
     /// What is typed, trimmed.
     query: String,
@@ -119,15 +114,8 @@ struct Results {
 
 impl Palette {
     /// The palette of the frame `shell`, finding items with `engine`, searching the forges of
-    /// the connections `settings` holds.
-    pub fn new(
-        shell: WeakEntity<Shell>,
-        engine: Arc<Engine>,
-        setup: Arc<Setup>,
-        settings: Entity<Settings>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    /// its connections.
+    pub fn new(shell: WeakEntity<Shell>, engine: Arc<Engine>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = cx.new(|cx| SearchListState::new(text("palette.placeholder"), window, cx));
         let events = cx.subscribe_in(&state, window, |palette, _, event: &SearchListEvent, window, cx| {
             match event {
@@ -147,8 +135,6 @@ impl Palette {
         Self {
             shell,
             engine,
-            setup,
-            settings,
             state,
             query: String::new(),
             found: None,
@@ -316,7 +302,7 @@ impl Palette {
                 if palette.query != asked {
                     return;
                 }
-                let name = palette.connection_name(&at, cx);
+                let name = palette.connection_name(&at);
                 let Some(forge) = palette.forges.iter_mut().find(|forge| forge.connection == at) else {
                     return;
                 };
@@ -343,7 +329,7 @@ impl Palette {
 
     /// The source of `key`, as it shows.
     fn source(&self, key: &ItemKey) -> Option<SourceIdentity> {
-        self.setup.kind(key.kind()).map(|kind| kind.identity())
+        self.engine.identity(key.kind())
     }
 
     /// The name of `key`'s source: "GitHub".
@@ -355,13 +341,12 @@ impl Palette {
     }
 
     /// The connections, each its id, its source and its host, in `sources.toml`'s order.
-    fn connections(&self, cx: &App) -> Vec<(String, SourceIdentity, String)> {
-        self.settings
-            .read(cx)
+    fn connections(&self) -> Vec<(String, SourceIdentity, String)> {
+        self.engine
             .connections()
             .iter()
             .filter_map(|connection| {
-                let source = self.setup.kind(&connection.kind)?.identity();
+                let source = self.engine.identity(&connection.kind)?;
                 let host = connection
                     .url
                     .split_once("://")
@@ -375,8 +360,8 @@ impl Palette {
 
     /// How connection `id` is named where its search shows: its source's name, its host after it
     /// when another connection is of the same source.
-    fn connection_name(&self, id: &str, cx: &App) -> SharedString {
-        let connections = self.connections(cx);
+    fn connection_name(&self, id: &str) -> SharedString {
+        let connections = self.connections();
         connections.iter().find(|(known, ..)| known == id).map_or_else(
             || SharedString::from(id.to_owned()),
             |(_, source, host)| name_of(source, host, &connections),
@@ -453,7 +438,7 @@ impl Palette {
             plural("palette.status.results", shown)
         };
         for forge in &self.forges {
-            let name = self.connection_name(&forge.connection, cx);
+            let name = self.connection_name(&forge.connection);
             match forge.asked {
                 Asked::Searching(_) => status.push_str(&rust_i18n::t!("palette.status.searching", source = name)),
                 Asked::Failed(_) => status.push_str(&rust_i18n::t!("palette.status.failed", source = name)),
@@ -579,7 +564,7 @@ impl Palette {
     /// others; how many offers.
     fn forge_sections(&self, results: &mut Results, now: Timestamp, cx: &mut Context<Self>) -> usize {
         let words: Vec<String> = self.query.split_whitespace().map(str::to_ascii_lowercase).collect();
-        let connections = self.connections(cx);
+        let connections = self.connections();
         for forge in &self.forges {
             let Some((id, source, host)) = connections.iter().find(|(id, ..)| *id == forge.connection) else {
                 continue;

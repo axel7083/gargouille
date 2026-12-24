@@ -16,9 +16,9 @@ use gargouille_model::{Container, ItemKey};
 use gargouille_ui::{ComposerStatus, ConversationStart, DocumentHead, IconName};
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window};
 
+use super::folders::SessionFolders;
 use super::start_picker_label;
 use super::workplace::{self, Chose, ItemAbout, Place, WhereItRuns, WorkIn};
-use crate::settings::Settings;
 use crate::state::{Bridge, explain};
 use crate::text;
 
@@ -52,7 +52,7 @@ struct Waiting {
 pub struct SessionStart {
     bridge: Entity<Bridge>,
     engine: Arc<Engine>,
-    settings: Entity<Settings>,
+    folders: SessionFolders,
     /// The agent the user chose; the default one until they do.
     agent: Option<String>,
     where_it_runs: Entity<WhereItRuns>,
@@ -85,13 +85,13 @@ impl SessionStart {
     /// A start about `about`: a scratch folder until its item's repository, if any, is found.
     pub fn new(
         bridge: &Entity<Bridge>,
-        settings: Entity<Settings>,
+        folders: SessionFolders,
         about: ItemAbout,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let engine = Arc::clone(bridge.read(cx).engine());
-        let where_it_runs = cx.new(|cx| WhereItRuns::new(bridge, settings.clone(), about, window, cx));
+        let where_it_runs = cx.new(|cx| WhereItRuns::new(bridge, folders.clone(), about, window, cx));
         let subscriptions = vec![
             // A message waiting for where it runs goes once it is known.
             cx.observe_in(&where_it_runs, window, |start, where_it_runs, window, cx| {
@@ -111,7 +111,7 @@ impl SessionStart {
         Self {
             bridge: bridge.clone(),
             engine,
-            settings,
+            folders,
             agent: None,
             where_it_runs,
             starting: None,
@@ -231,10 +231,7 @@ impl SessionStart {
             }
         };
         self.error = None;
-        let work = self
-            .where_it_runs
-            .read(cx)
-            .work_in(self.settings.read(cx).sessions_root(cx));
+        let work = self.where_it_runs.read(cx).work_in(self.folders.root(cx));
         self.cloning = match &work {
             WorkIn::AfterCloning { repository, .. } => Some(repository.clone()),
             WorkIn::Now(_) => None,

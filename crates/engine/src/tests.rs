@@ -1020,6 +1020,23 @@ fn done_on_an_item_whose_source_is_not_connected_says_so() {
 }
 
 #[test]
+fn a_connections_source_is_its_kinds_and_none_for_one_not_configured() {
+    let dir = TempDir::new();
+    let engine = start_idle(&dir, &Arc::new(Script::default()));
+    let id = engine.connections()[0].id.clone();
+    let shown = engine.connection_identity(&id).map(|identity| identity.id);
+    assert_eq!(shown, Some(engine.identities()[0].id));
+    assert!(engine.connection_identity("nowhere").is_none());
+    assert_eq!(
+        engine
+            .identity(&engine.connections()[0].kind)
+            .map(|identity| identity.id),
+        shown
+    );
+    assert!(engine.identity("a kind of a newer Gargouille").is_none());
+}
+
+#[test]
 fn dropping_the_engine_inside_async_code_neither_blocks_nor_panics() {
     let dir = TempDir::new();
     let engine = start(&dir, &Arc::new(Script::default()));

@@ -18,15 +18,14 @@ use crate::app_settings::{AppSettings, default_sessions_root};
 use crate::text;
 
 impl Settings {
-    /// Where new sessions' folders are made: the root `settings.toml` sets, or the data
-    /// directory's `sessions`.
-    pub(crate) fn sessions_root(&self, cx: &App) -> PathBuf {
-        self.app.read(cx).settings().sessions_root(&self.setup.data())
-    }
-
     /// Where they are made when `settings.toml` does not say.
     fn default_sessions_root(&self) -> PathBuf {
         default_sessions_root(&self.setup.data())
+    }
+
+    /// Where new sessions' folders are made: the root `settings.toml` sets, or the default.
+    fn sessions_root(&self, cx: &App) -> PathBuf {
+        self.app.read(cx).settings().sessions_root(&self.setup.data())
     }
 
     /// Makes `root` where new sessions' folders are made (`None`: the default), written to

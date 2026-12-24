@@ -11,13 +11,13 @@
 //! another. A change applies to the agent's next session; running ones keep the old settings, and
 //! the section says how many do.
 
-use gargouille_engine::{AgentConfig, AgentsConfig, EnvValue, secret_account, valid_variable_name};
+use gargouille_engine::{AgentConfig, AgentsConfig, EnvValue, valid_variable_name};
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Tone, Typography, TypographyExt as _, Width};
 use gargouille_ui::{
-    AlertVariant, ArgumentList, ArgumentRow, Button, ButtonVariant, Checkbox, Dialog, Field, Icon, IconName, IconSize,
-    Input, InputEvent, InputState, Item, ItemGroup, ItemSize, KeyValueItem, Label, Menu, MenuItem, Notification,
-    SecretLabels, SecretValue, close_dialog, open_dialog, push_notification,
+    ArgumentList, ArgumentRow, Button, ButtonVariant, Checkbox, Dialog, Field, Icon, IconName, IconSize, Input,
+    InputEvent, InputState, Item, ItemGroup, ItemSize, KeyValueItem, Label, Menu, MenuItem, SecretLabels, SecretValue,
+    close_dialog, open_dialog,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -28,7 +28,8 @@ use gpui_kit::{
 use super::layout::{column, form_section, surface};
 use super::page::eid;
 use super::{Settings, SettingsPageView};
-use crate::setup::off_the_ui;
+use crate::state::{AgentsStore, Unwritten};
+use crate::tell::{once, told};
 use crate::text;
 
 /// The row of "How it starts" edited in place, if one is: the others offer no edit meanwhile.
@@ -42,7 +43,7 @@ enum Editing {
 
 /// What an agent page's "How it starts" holds while the user works on it: the row edited.
 pub(super) struct StartEditor {
-    settings: Entity<Settings>,
+    agents: Entity<AgentsStore>,
     agent: String,
     editing: Editing,
     /// What is wrong with the row edited.
@@ -52,10 +53,10 @@ pub(super) struct StartEditor {
 }
 
 impl StartEditor {
-    /// Agent `agent`'s, in `settings`.
-    pub(super) fn new(settings: Entity<Settings>, agent: String) -> Self {
+    /// Agent `agent`'s, in `agents`.
+    pub(super) fn new(agents: Entity<AgentsStore>, agent: String) -> Self {
         Self {
-            settings,
+            agents,
             agent,
             editing: Editing::Nothing,
             error: None,
@@ -65,7 +66,7 @@ impl StartEditor {
 
     /// The agent, as configured now.
     fn config(&self, cx: &App) -> Option<AgentConfig> {
-        self.settings.read(cx).agent(&self.agent).cloned()
+        self.agents.read(cx).get(&self.agent).cloned()
     }
 
     /// Edits the command in place: its field holds the command now, and has the focus.
@@ -161,8 +162,8 @@ impl StartEditor {
                     return;
                 }
                 let command = (built_in.map(|built_in| &built_in.command) != Some(&command)).then_some(command);
-                self.settings.update(cx, |settings, cx| {
-                    settings.change_agents(|file| file.set_command(&id, command.as_deref()), window, cx)
+                self.agents.update(cx, |agents, cx| {
+                    agents.change(|file| file.set_command(&id, command.as_deref()), cx)
                 })
             }
             Editing::Arguments(rows) => {
@@ -172,12 +173,12 @@ impl StartEditor {
                     .filter(|arg| !arg.is_empty())
                     .collect();
                 let args = (built_in.map(|built_in| &built_in.args) != Some(&args)).then_some(args);
-                self.settings.update(cx, |settings, cx| {
-                    settings.change_agents(|file| file.set_args(&id, args.as_deref()), window, cx)
+                self.agents.update(cx, |agents, cx| {
+                    agents.change(|file| file.set_args(&id, args.as_deref()), cx)
                 })
             }
         };
-        if saved {
+        if told(saved, window, cx).is_some() {
             self.cancel(cx);
         }
     }
@@ -209,9 +210,10 @@ impl StartEditor {
             return;
         }
         let id = self.agent.clone();
-        self.settings.update(cx, |settings, cx| {
-            settings.change_agents(|file| file.set_command(&id, Some(&path)), window, cx)
+        let saved = self.agents.update(cx, |agents, cx| {
+            agents.change(|file| file.set_command(&id, Some(&path)), cx)
         });
+        told(saved, window, cx);
     }
 }
 
@@ -280,9 +282,10 @@ impl SettingsPageView {
         let Some(editor) = &self.start else {
             return div().into_any_element();
         };
+        let agents = settings.agents().read(cx);
         let built_in = AgentsConfig::builtin_agent(&agent.id).filter(|_| agent.built_in);
         let program = ItemGroup::new("agent-start-program", text("settings.agent.start.program"))
-            .item(command_row(editor, settings, agent, built_in, cx))
+            .item(command_row(editor, agents, agent, built_in, cx))
             .item(arguments_row(editor, agent, built_in, cx));
         let variables = if agent.env.is_empty() {
             Label::secondary(text("settings.agent.start.variables.none"))
@@ -291,7 +294,7 @@ impl SettingsPageView {
         } else {
             let rows = agent.env.iter().fold(
                 ItemGroup::new("agent-start-variables", text("settings.agent.start.variables")),
-                |group, (name, value)| group.item(variable_row(editor, settings, agent, built_in, (name, value), cx)),
+                |group, (name, value)| group.item(variable_row(editor, agents, agent, built_in, (name, value), cx)),
             );
             surface(
                 "agent-start-variables",
@@ -300,7 +303,7 @@ impl SettingsPageView {
                 cx,
             )
         };
-        let outdated = match settings.outdated(&agent.id, cx) {
+        let outdated = match agents.outdated(&agent.id, cx) {
             0 => None,
             1 => Some(text("settings.agent.start.outdated.one")),
             count => Some(
@@ -310,10 +313,10 @@ impl SettingsPageView {
             ),
         };
         let add = {
-            let (settings, id) = (self.settings.clone(), agent.id.clone());
+            let (agents, id) = (settings.agents().clone(), agent.id.clone());
             Button::new("agent-start-add-variable", text("settings.agent.start.variable.add"))
                 .leading_icon(IconName::Plus)
-                .on_click(move |_, window, cx| open_variable(&settings, &id, None, window, cx))
+                .on_click(move |_, window, cx| open_variable(&agents, &id, None, window, cx))
         };
         form_section(
             "agent-start-section",
@@ -382,7 +385,7 @@ fn edit_actions(editor: &Entity<StartEditor>, id: &str) -> Div {
 /// (how to install it, Choose a file…, Check again); edited in place.
 fn command_row(
     editor: &Entity<StartEditor>,
-    settings: &Settings,
+    agents: &AgentsStore,
     agent: &AgentConfig,
     built_in: Option<&AgentConfig>,
     cx: &App,
@@ -426,12 +429,11 @@ fn command_row(
     let row = row.value(agent.command.clone());
     let changed = built_in.is_some_and(|built_in| built_in.command != agent.command);
     let row = if changed && !editing_other {
-        let (settings_entity, id) = (editor.read(cx).settings.clone(), agent.id.clone());
+        let (store, id) = (editor.read(cx).agents.clone(), agent.id.clone());
         row.action(
             reset_button("agent-start-command-reset").on_click(move |_, window, cx| {
-                settings_entity.update(cx, |settings, cx| {
-                    settings.change_agents(|file| file.set_command(&id, None), window, cx);
-                });
+                let reset = store.update(cx, |agents, cx| agents.change(|file| file.set_command(&id, None), cx));
+                told(reset, window, cx);
             }),
         )
     } else {
@@ -450,7 +452,7 @@ fn command_row(
             .on_click(move |_, window, cx| edit.update(cx, |editor, cx| editor.edit_command(window, cx))),
         )
     };
-    let Some(found) = settings.found_at(&agent.id) else {
+    let Some(found) = agents.found_at(&agent.id) else {
         return not_found(row, editor, agent, cx);
     };
     row.description_element(status_line(
@@ -488,7 +490,7 @@ fn not_found(row: Item, editor: &Entity<StartEditor>, agent: &AgentConfig, cx: &
                 .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))),
             )
     });
-    let (choose, check, id) = (editor.clone(), editor.read(cx).settings.clone(), agent.id.clone());
+    let (choose, check, id) = (editor.clone(), editor.read(cx).agents.clone(), agent.id.clone());
     row.description_element(
         column()
             .gap(Space::Xxs)
@@ -513,7 +515,7 @@ fn not_found(row: Item, editor: &Entity<StartEditor>, agent: &AgentConfig, cx: &
         Button::new("agent-start-command-check", text("settings.agent.check"))
             .size(ControlSize::Sm)
             .on_click(move |_, _, cx| {
-                check.update(cx, |settings, cx| settings.look_again(&id, cx));
+                check.update(cx, |agents, cx| agents.look_again(&id, cx));
             }),
     )
 }
@@ -574,12 +576,11 @@ fn arguments_row(editor: &Entity<StartEditor>, agent: &AgentConfig, built_in: Op
     }
     let changed = built_in.is_some_and(|built_in| built_in.args != agent.args);
     let row = if changed {
-        let (settings, id) = (state.settings.clone(), agent.id.clone());
+        let (store, id) = (state.agents.clone(), agent.id.clone());
         row.action(
             reset_button("agent-start-arguments-reset").on_click(move |_, window, cx| {
-                settings.update(cx, |settings, cx| {
-                    settings.change_agents(|file| file.set_args(&id, None), window, cx);
-                });
+                let reset = store.update(cx, |agents, cx| agents.change(|file| file.set_args(&id, None), cx));
+                told(reset, window, cx);
             }),
         )
     } else {
@@ -599,32 +600,32 @@ fn arguments_row(editor: &Entity<StartEditor>, agent: &AgentConfig, built_in: Op
 /// The menu of a variable from `origin`: Edit…, then Reset to the built-in for a changed one,
 /// Remove for the user's own; a built-in one is never removed.
 fn variable_menu(
-    settings: &Entity<Settings>,
+    agents: &Entity<AgentsStore>,
     id: &str,
     name: &str,
     origin: Origin,
 ) -> impl Fn(&mut Window, &mut App) -> Menu + 'static {
-    let (settings, id, name) = (settings.clone(), id.to_owned(), name.to_owned());
+    let (agents, id, name) = (agents.clone(), id.to_owned(), name.to_owned());
     move |_, _| {
         let edit = {
-            let (settings, id, name) = (settings.clone(), id.clone(), name.clone());
+            let (agents, id, name) = (agents.clone(), id.clone(), name.clone());
             MenuItem::new(text("settings.agent.start.variable.edit"))
-                .on_click(move |_, window, cx| open_variable(&settings, &id, Some(&name), window, cx))
+                .on_click(move |_, window, cx| open_variable(&agents, &id, Some(&name), window, cx))
         };
         let menu = Menu::new().item(edit);
-        let (settings, id, name) = (settings.clone(), id.clone(), name.clone());
+        let (agents, id, name) = (agents.clone(), id.clone(), name.clone());
         match origin {
             Origin::BuiltIn => menu,
             Origin::Changed => menu.item(MenuItem::new(text("settings.agent.start.reset_built_in")).on_click(
                 move |_, window, cx| {
-                    settings.update(cx, |settings, cx| settings.remove_variable(&id, &name, window, cx));
+                    take_off(&agents, &id, &name, window, cx);
                 },
             )),
             Origin::Yours => menu.separator().item(
                 MenuItem::new(text("settings.agent.start.variable.remove"))
                     .destructive()
                     .on_click(move |_, window, cx| {
-                        settings.update(cx, |settings, cx| settings.remove_variable(&id, &name, window, cx));
+                        take_off(&agents, &id, &name, window, cx);
                     }),
             ),
         }
@@ -635,7 +636,7 @@ fn variable_menu(
 /// the keychain only once the user asks), Reset while it differs from the built-in, its menu.
 fn variable_row(
     editor: &Entity<StartEditor>,
-    settings: &Settings,
+    agents: &AgentsStore,
     agent: &AgentConfig,
     built_in: Option<&AgentConfig>,
     (name, value): (&str, &EnvValue),
@@ -649,11 +650,11 @@ fn variable_row(
         (Origin::Yours, true) => text("settings.agent.start.origin.yours_secret"),
         (Origin::Yours, false) => text("settings.agent.start.origin.yours"),
     };
-    let entity = editor.read(cx).settings.clone();
+    let entity = editor.read(cx).agents.clone();
     let reset = {
-        let (settings, id, name) = (entity.clone(), agent.id.clone(), name.to_owned());
+        let (agents, id, name) = (entity.clone(), agent.id.clone(), name.to_owned());
         move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
-            settings.update(cx, |settings, cx| settings.remove_variable(&id, &name, window, cx));
+            take_off(&agents, &id, &name, window, cx);
         }
     };
     let row = KeyValueItem::new(eid("agent-variable", name), name.to_owned())
@@ -675,9 +676,9 @@ fn variable_row(
             row.secret(
                 SecretValue::new(eid("agent-variable-secret", name), secret_labels())
                     .label(name.to_owned())
-                    .value(settings.shown_secret(&agent.id, name))
+                    .value(agents.shown_secret(&agent.id, name))
                     .on_toggle(move |show, _, cx| {
-                        toggle.update(cx, |settings, cx| settings.toggle_secret(&id, &key, *show, cx));
+                        toggle.update(cx, |agents, cx| agents.show_secret(&id, &key, *show, cx));
                     }),
             )
         }
@@ -686,136 +687,32 @@ fn variable_row(
 
 // Writing variables.
 
-impl Settings {
-    /// The value of agent `id`'s secret `name`, while the user asked to see it.
-    fn shown_secret(&self, id: &str, name: &str) -> Option<SharedString> {
-        self.shown_secrets.get(&secret_account(id, name)).cloned()
+/// Why an agent's variables, or the secrets kept for them, are not what was asked.
+pub(super) fn unwritten(why: Unwritten) -> SharedString {
+    match why {
+        Unwritten::Keychain(why) | Unwritten::File(why) => why,
+        Unwritten::Left(why) => rust_i18n::t!("settings.agent.variable.error.forget", error = why)
+            .into_owned()
+            .into(),
     }
+}
 
-    /// Shows the value of agent `id`'s secret `name` (read from the keychain now, its own account
-    /// only), or hides it (dropped).
-    fn toggle_secret(&mut self, id: &str, name: &str, show: bool, cx: &mut Context<Self>) {
-        let account = secret_account(id, name);
-        self.agent_secrets.remove(&account);
-        if !show {
-            self.shown_secrets.remove(&account);
-            cx.notify();
-            return;
-        }
-        let vault = std::sync::Arc::clone(&self.setup.vault);
-        let key = account.clone();
-        let task = cx.spawn(async move |settings, cx| {
-            let read = off_the_ui(&vault, move |vault| vault.read(key)).await;
-            let _ = settings.update(cx, |settings, cx| {
-                // Not there, or unreadable: it stays hidden.
-                if let Ok(Some(value)) = read {
-                    settings.shown_secrets.insert(account, value.into());
-                }
-                cx.notify();
-            });
-        });
-        self.agent_secrets.insert(secret_account(id, name), task);
-    }
-
-    /// Takes agent `id`'s variable `name` off `agents.toml`: a built-in one comes back as it is,
-    /// one of the user's is gone, and its value with it from the keychain when it kept one.
-    pub(super) fn remove_variable(&mut self, id: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let kept = matches!(
-            self.agent(id).and_then(|agent| agent.env.get(name)),
-            Some(EnvValue::Keychain(_))
-        );
-        let (key, variable) = (id.to_owned(), name.to_owned());
-        let removed = self.change_agents(|file| file.remove_variable(&key, &variable), window, cx);
-        if removed && kept {
-            self.forget_secret(id, name, window, cx);
-        }
-    }
-
-    /// Removes agent `id`'s secret `name` from the keychain (its own account, never one the file
-    /// names), once `agents.toml` no longer refers to it; a failure is said.
-    fn forget_secret(&mut self, id: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let account = secret_account(id, name);
-        self.shown_secrets.remove(&account);
-        let vault = std::sync::Arc::clone(&self.setup.vault);
-        let window = window.window_handle();
-        let gone = account.clone();
-        let task = cx.spawn(async move |_, cx| {
-            if let Err(error) = off_the_ui(&vault, move |vault| vault.delete(gone)).await {
-                let _ = window.update(cx, |_, window, cx| {
-                    let said = rust_i18n::t!("settings.agent.variable.error.forget", error = error).into_owned();
-                    push_notification(window, cx, Notification::new(AlertVariant::Destructive, said));
-                });
-            }
-        });
-        self.agent_secrets.insert(account, task);
-    }
-
-    /// Keeps `value` as agent `id`'s secret `name`: the keychain written first (what it held kept
-    /// aside), then its reference to `agents.toml`; when the file cannot be saved, the keychain
-    /// gets back what it held. The running engine is told, so that the sessions started before
-    /// count as on old settings. Whether it was written.
-    fn keep_secret(
-        &mut self,
-        (id, name, value): (String, String, String),
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<(), SharedString>> {
-        let vault = std::sync::Arc::clone(&self.setup.vault);
-        let account = secret_account(&id, &name);
-        let window = window.window_handle();
-        cx.spawn(async move |settings, cx| {
-            let (aside, written) = (account.clone(), account.clone());
-            let held = off_the_ui(&vault, move |vault| vault.read(aside))
-                .await
-                .map_err(SharedString::from)?;
-            off_the_ui(&vault, move |vault| vault.set(written, value))
-                .await
-                .map_err(SharedString::from)?;
-            let reference = EnvValue::Keychain(account.clone());
-            // Saved, the running engine is told (its sessions started before use the old value).
-            let told = window
-                .update(cx, |_, window, cx| {
-                    settings
-                        .update(cx, |settings, cx| {
-                            let saved =
-                                settings.change_agents(|file| file.set_variable(&id, &name, &reference), window, cx);
-                            if !saved {
-                                return None;
-                            }
-                            settings.shown_secrets.remove(&account);
-                            Some(
-                                settings
-                                    .engine
-                                    .as_ref()
-                                    .map(|(engine, _)| engine.secret_written(id.clone())),
-                            )
-                        })
-                        .ok()
-                        .flatten()
-                })
-                .ok()
-                .flatten();
-            if let Some(told) = told {
-                if let Some(told) = told {
-                    // Only the count of sessions on old settings depends on it.
-                    let _: Result<(), _> = told.await;
-                }
-                return Ok(());
-            }
-            // Not saved: the keychain as it was.
-            let restored = account.clone();
-            let _ = match held {
-                Some(old) => off_the_ui(&vault, move |vault| vault.set(restored, old)).await,
-                None => off_the_ui(&vault, move |vault| vault.delete(restored)).await,
-            };
-            Err(text("settings.agent.variable.error.not_saved"))
-        })
-    }
+/// Takes agent `id`'s variable `name` off (a built-in one comes back as it is); a failure is told.
+fn take_off(agents: &Entity<AgentsStore>, id: &str, name: &str, window: &mut Window, cx: &mut App) {
+    let written = agents.update(cx, |agents, cx| agents.set_variable(id, name, None, cx));
+    once(
+        written,
+        |written, window, cx| {
+            told(written.map_err(unwritten), window, cx);
+        },
+        window,
+        cx,
+    );
 }
 
 /// The dialog adding a variable, or editing one.
 struct VariableForm {
-    settings: WeakEntity<Settings>,
+    agents: WeakEntity<AgentsStore>,
     agent: String,
     /// The variable edited; `None`: adding one.
     editing: Option<String>,
@@ -828,8 +725,8 @@ struct VariableForm {
     name_error: Option<SharedString>,
     /// What went wrong writing.
     error: Option<SharedString>,
-    /// Writing (the keychain first).
-    writing: Option<Task<()>>,
+    /// Being written: the store does it to its end, the dialog closed or not.
+    writing: bool,
     _name_changes: Subscription,
 }
 
@@ -845,16 +742,20 @@ impl VariableForm {
         cx.notify();
     }
 
-    /// Checks the fields and writes the variable: a secret's value to the keychain, then its
+    /// Checks the fields and has the variable written: a secret's value to the keychain, then its
     /// reference to `agents.toml`; a plain one to `agents.toml`, and a value the keychain kept
-    /// for it removed. True once written (the dialog closes).
+    /// for it removed. The dialog closes once it is ([`Self::wait`]); true when it has nothing
+    /// to wait for.
     fn write(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(settings) = self.settings.upgrade() else {
+        if self.writing {
+            return false;
+        }
+        let Some(agents) = self.agents.upgrade() else {
             return true;
         };
         let name = self.name.read(cx).value().trim().to_owned();
         let value = self.value.read(cx).value().to_string();
-        let agent = settings.read(cx).agent(&self.agent).cloned();
+        let agent = agents.read(cx).get(&self.agent).cloned();
         let Some(agent) = agent else { return true };
         self.error = None;
         self.name_error = if !valid_variable_name(&name) {
@@ -879,42 +780,60 @@ impl VariableForm {
             if self.was_secret && value.is_empty() {
                 return true;
             }
-            let writing = settings.update(cx, |settings, cx| settings.keep_secret((id, name, value), window, cx));
-            let window_handle = window.window_handle();
-            self.writing = Some(cx.spawn(async move |form, cx| {
-                let written = writing.await;
-                let _ = window_handle.update(cx, |_, window, cx| match written {
-                    Ok(()) => close_dialog(window, cx),
-                    Err(error) => {
-                        let _ = form.update(cx, |form, cx| {
-                            form.error = Some(error);
-                            cx.notify();
-                        });
-                    }
-                });
-            }));
+            let written = agents.update(cx, |agents, cx| agents.keep_secret((id, name, value), cx));
+            self.wait(written, window, cx);
             return false;
         }
-        let plain = EnvValue::Plain(value);
-        let back_to_built_in = built_in.and_then(|built_in| built_in.env.get(&name).cloned()) == Some(plain.clone());
-        let kept = matches!(agent.env.get(&name), Some(EnvValue::Keychain(_)));
-        settings.update(cx, |settings, cx| {
-            let saved = settings.change_agents(
-                |file| {
-                    if back_to_built_in {
-                        file.remove_variable(&id, &name)
-                    } else {
-                        file.set_variable(&id, &name, &plain)
-                    }
-                },
-                window,
-                cx,
-            );
-            if saved && kept {
-                settings.forget_secret(&id, &name, window, cx);
+        // The built-in agent's value is no change: the file's goes.
+        let back_to_built_in =
+            built_in.and_then(|built_in| built_in.env.get(&name).cloned()) == Some(EnvValue::Plain(value.clone()));
+        let value = (!back_to_built_in).then_some(value);
+        let written = agents.update(cx, |agents, cx| agents.set_variable(&id, &name, value, cx));
+        self.wait(written, window, cx);
+        false
+    }
+
+    /// Waits for what the store answers of the variable being written.
+    fn wait(
+        &mut self,
+        written: impl Future<Output = Result<(), Unwritten>> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.writing = true;
+        let form = cx.weak_entity();
+        let say = move |written: Result<(), Unwritten>, window: &mut Window, cx: &mut App| {
+            let Some(form) = form.upgrade() else {
+                // The dialog was closed meanwhile.
+                told(written.map_err(unwritten), window, cx);
+                return;
+            };
+            let error = match written {
+                Ok(()) => None,
+                // Written: the dialog has nothing more to do.
+                Err(left @ Unwritten::Left(_)) => {
+                    told::<()>(Err(unwritten(left)), window, cx);
+                    None
+                }
+                Err(Unwritten::Keychain(why)) => Some(why),
+                Err(Unwritten::File(why)) => {
+                    told::<()>(Err(why), window, cx);
+                    Some(text("settings.agent.variable.error.not_saved"))
+                }
+            };
+            if error.is_none() {
+                close_dialog(window, cx);
+                return;
             }
-            saved
-        })
+            form.update(cx, |form, cx| {
+                form.writing = false;
+                form.error = error;
+                cx.notify();
+            });
+            window.refresh();
+        };
+        once(written, say, window, cx);
+        cx.notify();
     }
 }
 
@@ -930,13 +849,13 @@ fn placeholder(kept_secret: bool, secret: bool) -> SharedString {
 /// Opens the dialog adding a variable to agent `id`, or editing its variable `editing`: its name
 /// (fixed when editing), its value (a kept secret's opens empty, never read back), Secret.
 pub(super) fn open_variable(
-    settings: &Entity<Settings>,
+    agents: &Entity<AgentsStore>,
     id: &str,
     editing: Option<&str>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Some(agent) = settings.read(cx).agent(id).cloned() else {
+    let Some(agent) = agents.read(cx).get(id).cloned() else {
         return;
     };
     let current = editing.and_then(|name| agent.env.get(name).cloned());
@@ -953,7 +872,7 @@ pub(super) fn open_variable(
             .placeholder(placeholder(was_secret, was_secret))
     });
     let form = cx.new(|cx| VariableForm {
-        settings: settings.downgrade(),
+        agents: agents.downgrade(),
         agent: id.to_owned(),
         editing: editing.map(str::to_owned),
         was_secret,
@@ -962,7 +881,7 @@ pub(super) fn open_variable(
         secret: was_secret,
         name_error: None,
         error: None,
-        writing: None,
+        writing: false,
         _name_changes: cx.subscribe(&name, |form: &mut VariableForm, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 form.name_error = None;
@@ -983,13 +902,18 @@ pub(super) fn open_variable(
             text("settings.agent.variable.add.ok"),
         )
     };
-    open_dialog(window, cx, move |_, _| {
+    open_dialog(window, cx, move |_, cx| {
         let (body, write) = (form.clone(), form.clone());
+        let ok = if form.read(cx).writing {
+            text("settings.agent.variable.writing")
+        } else {
+            ok.clone()
+        };
         Dialog::new(title.clone())
             .description(description.clone())
             .body(move |_, cx| render_variable(&body, cx))
             .action(text("dialog.cancel"), false, |_, _, _| {})
-            .checked_action(ok.clone(), true, move |_, window, cx| {
+            .checked_action(ok, true, move |_, window, cx| {
                 let written = write.update(cx, |form, cx| form.write(window, cx));
                 window.refresh();
                 written

@@ -32,7 +32,7 @@ engine.agent_events() ──▶ what each agent says it is doing (running, needs
 - **Lists hold plain rows** (`state::Row`, strings converted once). A list view observes its
   `LiveQuery` and groups its rows when it changes, never while rendering. The inbox's
   `LiveQuery` holds every item, done or not (`InboxQuery { include_done: true }`): its view
-  sorts them into its groups (`inbox::Group`), and draws only the open groups' rows, a page at a
+  sorts them into its groups (`state::Group`), and draws only the open groups' rows, a page at a
   time (`inbox::PAGE`, "Show more" for the next). Searched (its header's Filter), the inbox shows
   a `LiveQuery` of its own (`Bridge::search`, an `InboxQuery` with a `gargouille_engine::Search`):
   the engine matches the stored items (in memory, over the rows it merges anyway, qualifiers

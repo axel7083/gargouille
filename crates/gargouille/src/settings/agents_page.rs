@@ -15,12 +15,16 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, SharedString, Window, div};
 
-use super::agents::{AgentCheck, agent_about, models_line, own_sign_in, program, prompts, sessions};
+use super::agents::{
+    add_agent, agent_about, confirm_remove_agent, models_line, own_sign_in, program, prompts, sessions,
+};
 use super::layout::{column, form_section, page, surface};
 use super::page::{eid, note, problem_line};
 use super::providers::{ProviderCheck, form_name};
-use super::{Settings, SettingsPageView, add_agent, confirm_remove_agent};
+use super::{Settings, SettingsPageView};
 use crate::open_tabs::SettingsPage;
+use crate::state::{AgentCheck, AgentsStore};
+use crate::tell::told;
 use crate::text;
 
 /// "`command` not found".
@@ -37,43 +41,99 @@ fn fact(id: &'static str, value: impl Into<SharedString>) -> Label {
 
 /// What can be done to agent `id` from its row's menu.
 fn agent_menu(
-    settings: &Entity<Settings>,
+    agents: &Entity<AgentsStore>,
     id: &str,
     is_default: bool,
     built_in: bool,
 ) -> impl Fn(&mut Window, &mut App) -> Menu + 'static {
-    let (settings, id) = (settings.clone(), id.to_owned());
+    let (agents, id) = (agents.clone(), id.to_owned());
     move |_, _| {
         let mut menu = {
-            let (settings, id) = (settings.clone(), id.clone());
+            let (agents, id) = (agents.clone(), id.clone());
             Menu::new().item(MenuItem::new(text("settings.agent.check")).on_click(move |_, _, cx| {
-                settings.update(cx, |settings, cx| settings.check_agent(&id, cx));
+                agents.update(cx, |agents, cx| agents.check(&id, cx));
             }))
         };
         if !is_default {
-            let (settings, id) = (settings.clone(), id.clone());
+            let (agents, id) = (agents.clone(), id.clone());
             menu = menu.item(
                 MenuItem::new(text("settings.agent.make_default")).on_click(move |_, window, cx| {
-                    settings.update(cx, |settings, cx| settings.make_default(&id, window, cx));
+                    let made = agents.update(cx, |agents, cx| agents.make_default(&id, cx));
+                    told(made, window, cx);
                 }),
             );
         }
         if !built_in {
-            let (settings, id) = (settings.clone(), id.clone());
+            let (agents, id) = (agents.clone(), id.clone());
             menu = menu.separator().item(
                 MenuItem::new(text("settings.agent.remove.open"))
                     .destructive()
-                    .on_click(move |_, window, cx| confirm_remove_agent(&settings, &id, window, cx)),
+                    .on_click(move |_, window, cx| confirm_remove_agent(&agents, &id, window, cx)),
             );
         }
         menu
     }
 }
 
+/// "Its own sign-in" as a choice, described by `own`: picked when the agent has no provider.
+fn own_card(agents: &Entity<AgentsStore>, agent: &AgentConfig, own: String) -> ChoiceCard {
+    let (entity, id) = (agents.clone(), agent.id.clone());
+    ChoiceCard::new("access-own", text("settings.agent.own_sign_in"))
+        .description(own)
+        .selected(agent.provider.is_none())
+        .on_click(move |window, cx| {
+            let chosen = entity.update(cx, |agents, cx| agents.choose_provider(&id, None, cx));
+            told(chosen, window, cx);
+        })
+}
+
+/// The card of `provider`, reached in `form`, for `agent`: its models as it lists them (its
+/// last test, or the agent's check), picked when it is the agent's.
+fn provider_card(
+    settings: &Settings,
+    agent: &AgentConfig,
+    checked: &CheckedAgent,
+    provider: &ProviderConfig,
+    form: ApiForm,
+) -> ChoiceCard {
+    let chosen = agent.provider.as_deref();
+    let listed = match settings.provider_check(&provider.id) {
+        Some(ProviderCheck::Tested(test)) => match test.form(form) {
+            FormTest::Speaks { models } => Some(models.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let listed = listed.or_else(|| match &checked.access {
+        ModelAccess::Provider(through) if through.provider == provider.id && !through.models.is_empty() => {
+            Some(through.models.clone())
+        }
+        _ => None,
+    });
+    let about = match listed {
+        Some(models) if !models.is_empty() => rust_i18n::t!(
+            "settings.agent.provider.about",
+            form = form_name(form),
+            models = models_line(&models)
+        )
+        .into_owned(),
+        _ => form_name(form).to_string(),
+    };
+    let (entity, id, provider_id) = (settings.agents().clone(), agent.id.clone(), provider.id.clone());
+    ChoiceCard::new(eid("access-provider", &provider.id), provider.name.clone())
+        .description(about)
+        .selected(chosen == Some(provider.id.as_str()))
+        .on_click(move |window, cx| {
+            let chosen = entity.update(cx, |agents, cx| agents.choose_provider(&id, Some(&provider_id), cx));
+            told(chosen, window, cx);
+        })
+}
+
 impl SettingsPageView {
     /// The agents: Gargouille's own and the user's, each with what it said of itself.
     pub(super) fn agents(&self, settings: &Settings, cx: &App) -> AnyElement {
-        if let Err(error) = &settings.agents {
+        let agents = settings.agents().read(cx);
+        if let Some(error) = agents.unreadable() {
             return Empty::new(
                 "agents-unreadable",
                 IconName::CircleAlert,
@@ -82,11 +142,11 @@ impl SettingsPageView {
             .description(error.clone())
             .into_any_element();
         }
-        let rows = settings.agents().iter().fold(
+        let rows = agents.all().iter().fold(
             ItemGroup::new("agents", text("settings.section.agents")),
             |group, agent| group.item(self.agent_row(settings, agent, cx)),
         );
-        let entity = self.settings.clone();
+        let store = settings.agents().clone();
         page(
             "agents-page",
             text("settings.section.agents"),
@@ -101,7 +161,7 @@ impl SettingsPageView {
                             div().flex().child(
                                 Button::new("add-agent", text("settings.agent.add.open"))
                                     .leading_icon(IconName::Plus)
-                                    .on_click(move |_, window, cx| add_agent(&entity, window, cx)),
+                                    .on_click(move |_, window, cx| add_agent(&store, window, cx)),
                             ),
                         ),
                 ),
@@ -115,8 +175,9 @@ impl SettingsPageView {
     /// wrong; whether it is the default. A click opens its tab.
     fn agent_row(&self, settings: &Settings, agent: &AgentConfig, cx: &App) -> Item {
         let id = agent.id.as_str();
-        let installed = settings.installed(id);
-        let is_default = settings.is_default_agent(id);
+        let agents = settings.agents().read(cx);
+        let installed = agents.installed(id);
+        let is_default = agents.is_default(id);
         let open = {
             let (open, id) = (Rc::clone(&self.open), id.to_owned());
             Rc::new(move |window: &mut Window, cx: &mut App| open(SettingsPage::Agent(id.clone()), window, cx))
@@ -128,8 +189,8 @@ impl SettingsPageView {
                 let open = Rc::clone(&open);
                 move |_, window, cx| open(window, cx)
             })
-            .context_menu(agent_menu(&self.settings, id, is_default, agent.built_in));
-        let item = match settings.agent_checks.get(id) {
+            .context_menu(agent_menu(settings.agents(), id, is_default, agent.built_in));
+        let item = match agents.check_of(id) {
             _ if !installed => item.description(not_found(agent)),
             Some(AgentCheck::Checking) => item
                 .description_element(Label::secondary(text("settings.agent.checking")).id(eid("agent-checking", id))),
@@ -176,10 +237,11 @@ impl SettingsPageView {
     /// One agent: how it signs in, as it said; how it starts; what it is and supports; checking
     /// it again, making it the default, removing it.
     pub(super) fn agent(&self, settings: &Settings, id: &str, cx: &App) -> AnyElement {
-        let Some(agent) = settings.agent(id) else {
+        let agents = settings.agents().read(cx);
+        let Some(agent) = agents.get(id) else {
             return Empty::new("agent-gone", IconName::Bot, text("settings.agent.gone")).into_any_element();
         };
-        let check = settings.agent_checks.get(id);
+        let check = agents.check_of(id);
         let checked = match check {
             Some(AgentCheck::Said(checked)) => Some(checked),
             _ => None,
@@ -190,12 +252,12 @@ impl SettingsPageView {
             sections.push(form_section(
                 "access-section",
                 text("settings.agent.access"),
-                self.model_access(settings, agent, checked, cx),
+                Self::model_access(settings, agent, checked, cx),
             ));
         }
         sections.push(self.start_section(settings, agent, cx));
         // Not found: "How it starts" says so, with what to do.
-        let installed = settings.installed(id);
+        let installed = agents.installed(id);
         let state = match check {
             _ if !installed => None,
             Some(AgentCheck::Failed(error)) => Some(problem_line("agent-problem".into(), error.clone(), cx)),
@@ -209,7 +271,13 @@ impl SettingsPageView {
                 .gap(Space::Md)
                 .children(report.map(|report| Self::facts(report, cx)))
                 .children(state)
-                .child(self.agent_actions(settings, agent, installed, matches!(check, Some(AgentCheck::Checking)))),
+                .child(Self::agent_actions(
+                    settings,
+                    agent,
+                    installed,
+                    matches!(check, Some(AgentCheck::Checking)),
+                    cx,
+                )),
         ));
         page("agent-page", agent.name.clone(), sections).into_any_element()
     }
@@ -218,7 +286,7 @@ impl SettingsPageView {
     /// form it takes (its models, as the provider lists them) and its own sign-in (its state, as
     /// it says), the current one picked; picking another writes `agents.toml`. An agent taking no
     /// provider has its own sign-in only, and says why.
-    fn model_access(&self, settings: &Settings, agent: &AgentConfig, checked: &CheckedAgent, cx: &App) -> AnyElement {
+    fn model_access(settings: &Settings, agent: &AgentConfig, checked: &CheckedAgent, cx: &App) -> AnyElement {
         let report = &checked.report;
         let own = own_sign_in(report, &agent.name);
         let failure = match &checked.access {
@@ -237,7 +305,7 @@ impl SettingsPageView {
                 .any(|form| !matches!(form, ProviderForm::Other(_)))
         });
         let Some(offered) = offered else {
-            return self.no_choice(settings, agent, report, own, failure, cx);
+            return Self::no_choice(settings, agent, report, own, failure, cx);
         };
         let providers = match settings.providers() {
             Some(Ok(providers)) => Some(providers.as_slice()),
@@ -250,8 +318,8 @@ impl SettingsPageView {
             .collect();
         let cards = compatible
             .iter()
-            .map(|(provider, form)| self.provider_card(settings, agent, checked, provider, *form));
-        let own_card = self.own_card(agent, own);
+            .map(|(provider, form)| provider_card(settings, agent, checked, provider, *form));
+        let own_card = own_card(settings.agents(), agent, own);
         // Said once the providers are listed: none of them speaks a form the agent takes.
         let none = (providers.is_some() && compatible.is_empty()).then(|| {
             let mut forms: Vec<&str> = Vec::new();
@@ -279,23 +347,11 @@ impl SettingsPageView {
             .into_any_element()
     }
 
-    /// "Its own sign-in" as a choice, described by `own`: picked when the agent has no provider.
-    fn own_card(&self, agent: &AgentConfig, own: String) -> ChoiceCard {
-        let (entity, id) = (self.settings.clone(), agent.id.clone());
-        ChoiceCard::new("access-own", text("settings.agent.own_sign_in"))
-            .description(own)
-            .selected(agent.provider.is_none())
-            .on_click(move |window, cx| {
-                entity.update(cx, |settings, cx| settings.choose_provider(&id, None, window, cx));
-            })
-    }
-
     /// The model access of an agent that cannot be set to a provider now (it does not advertise
     /// `providers`, or lists none it can be set to): its own sign-in, and why there is no choice.
     /// Still set to one (by hand, or before it went back to ACP 1), it is a choice: the provider,
     /// picked, and its own sign-in to go back to.
     fn no_choice(
-        &self,
         settings: &Settings,
         agent: &AgentConfig,
         report: &AgentReport,
@@ -316,7 +372,7 @@ impl SettingsPageView {
             column()
                 .gap(Space::Sm)
                 .child(ChoiceCard::new(eid("access-provider", chosen), name).selected(true))
-                .child(self.own_card(agent, own))
+                .child(own_card(settings.agents(), agent, own))
         } else {
             let only = ItemGroup::new("model-access", text("settings.agent.access")).item(
                 Item::new("agent-own-sign-in")
@@ -332,50 +388,6 @@ impl SettingsPageView {
             .child(why)
             .children(failure)
             .into_any_element()
-    }
-
-    /// The card of `provider`, reached in `form`, for `agent`: its models as it lists them (its
-    /// last test, or the agent's check), picked when it is the agent's.
-    fn provider_card(
-        &self,
-        settings: &Settings,
-        agent: &AgentConfig,
-        checked: &CheckedAgent,
-        provider: &ProviderConfig,
-        form: ApiForm,
-    ) -> ChoiceCard {
-        let chosen = agent.provider.as_deref();
-        let listed = match settings.provider_check(&provider.id) {
-            Some(ProviderCheck::Tested(test)) => match test.form(form) {
-                FormTest::Speaks { models } => Some(models.clone()),
-                _ => None,
-            },
-            _ => None,
-        };
-        let listed = listed.or_else(|| match &checked.access {
-            ModelAccess::Provider(through) if through.provider == provider.id && !through.models.is_empty() => {
-                Some(through.models.clone())
-            }
-            _ => None,
-        });
-        let about = match listed {
-            Some(models) if !models.is_empty() => rust_i18n::t!(
-                "settings.agent.provider.about",
-                form = form_name(form),
-                models = models_line(&models)
-            )
-            .into_owned(),
-            _ => form_name(form).to_string(),
-        };
-        let (entity, id, provider_id) = (self.settings.clone(), agent.id.clone(), provider.id.clone());
-        ChoiceCard::new(eid("access-provider", &provider.id), provider.name.clone())
-            .description(about)
-            .selected(chosen == Some(provider.id.as_str()))
-            .on_click(move |window, cx| {
-                entity.update(cx, |settings, cx| {
-                    settings.choose_provider(&id, Some(&provider_id), window, cx);
-                });
-            })
     }
 
     /// What an agent is and what it supports, as it said when it was checked.
@@ -411,31 +423,32 @@ impl SettingsPageView {
     /// Checking `agent` again (`checking` while it is), making it the default, removing it when
     /// the user added it.
     fn agent_actions(
-        &self,
         settings: &Settings,
         agent: &AgentConfig,
         installed: bool,
         checking: bool,
+        cx: &App,
     ) -> impl IntoElement {
         let id = agent.id.clone();
         // Not found, the command's row has its own Check again.
         let check = installed.then(|| {
-            let (entity, id) = (self.settings.clone(), id.clone());
+            let (entity, id) = (settings.agents().clone(), id.clone());
             Button::new("agent-check", text("settings.agent.check"))
                 .size(ControlSize::Sm)
                 .loading(checking)
-                .on_click(move |_, _, cx| entity.update(cx, |settings, cx| settings.check_agent(&id, cx)))
+                .on_click(move |_, _, cx| entity.update(cx, |agents, cx| agents.check(&id, cx)))
         });
-        let make_default = (!settings.is_default_agent(&id)).then(|| {
-            let (entity, id) = (self.settings.clone(), id.clone());
+        let make_default = (!settings.agents().read(cx).is_default(&id)).then(|| {
+            let (entity, id) = (settings.agents().clone(), id.clone());
             Button::new("agent-make-default", text("settings.agent.make_default"))
                 .size(ControlSize::Sm)
                 .on_click(move |_, window, cx| {
-                    entity.update(cx, |settings, cx| settings.make_default(&id, window, cx));
+                    let made = entity.update(cx, |agents, cx| agents.make_default(&id, cx));
+                    told(made, window, cx);
                 })
         });
         let remove = (!agent.built_in).then(|| {
-            let (entity, id) = (self.settings.clone(), id.clone());
+            let (entity, id) = (settings.agents().clone(), id.clone());
             Button::new("agent-remove", text("settings.agent.remove.open"))
                 .size(ControlSize::Sm)
                 .on_click(move |_, window, cx| confirm_remove_agent(&entity, &id, window, cx))

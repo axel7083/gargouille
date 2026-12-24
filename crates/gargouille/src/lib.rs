@@ -61,7 +61,7 @@ use crate::open_tabs::{OpenTabs, SettingsPage};
 use crate::settings::{EngineFilesChanged, OpenPage, Settings};
 use crate::shared_settings::SharedSettings;
 use crate::shell::{LastFrame, Place, SettingsCarry, Shell, SidePanelCollapsed, Stopped, TabsChanged, WindowChrome};
-use crate::state::Bridge;
+use crate::state::{AgentsStore, Bridge};
 use crate::ui_state::{BriefsOffDismissed, UiState, UiStateFile};
 
 rust_i18n::i18n!("locales", fallback = "en");
@@ -226,7 +226,11 @@ fn open_workspace_window(
             let open_page: OpenPage = Rc::new(move |page, window, cx| {
                 let _ = weak.update(cx, |workspace, cx| workspace.open_page(page, window, cx));
             });
-            let settings = cx.new(|cx| Settings::new(Arc::clone(&setup), open_page, cx));
+            let agents = cx.new(|cx| {
+                let (vault, programs) = (Arc::clone(&setup.vault), setup.programs.clone());
+                AgentsStore::new(setup.agents.clone(), vault, programs, cx)
+            });
+            let settings = cx.new(|cx| Settings::new(Arc::clone(&setup), agents.clone(), open_page, cx));
             let engine_files = cx.subscribe(&settings, |workspace: &mut Workspace, _, EngineFilesChanged, cx| {
                 workspace.restart(cx);
             });
@@ -235,6 +239,7 @@ fn open_workspace_window(
                 setup,
                 content: Content::Starting,
                 engine: None,
+                agents,
                 settings,
                 window: window.window_handle(),
                 focus: cx.focus_handle(),
@@ -295,6 +300,8 @@ pub struct Workspace {
     setup: Arc<Setup>,
     content: Content,
     engine: Option<Arc<Engine>>,
+    /// The coding agents, whatever the engine: kept across restarts, as the settings are.
+    agents: Entity<AgentsStore>,
     /// What the settings show, whatever the engine: kept across restarts.
     settings: Entity<Settings>,
     /// The main window, which `restart` starts again in.
@@ -373,8 +380,7 @@ impl Workspace {
         self.overlaps = overlaps;
         match running {
             Ok((engine, bridge)) => {
-                self.settings
-                    .update(cx, |settings, cx| settings.set_engine(Some(bridge.clone()), cx));
+                self.set_engine(Some(&bridge), cx);
                 let setup = Arc::clone(&self.setup);
                 let settings = self.settings.clone();
                 let shell = {
@@ -439,11 +445,19 @@ impl Workspace {
         }
         self.count.clear();
         self.engine = None;
-        self.settings.update(cx, |settings, cx| settings.set_engine(None, cx));
+        self.set_engine(None, cx);
         // The last engine's items, references and images go with it.
         live::install(None, cx);
         images::install(None, cx);
         cx.notify();
+    }
+
+    /// What outlives the frames is on `bridge`'s engine from now on, or on none.
+    fn set_engine(&self, bridge: Option<&Entity<Bridge>>, cx: &mut Context<Self>) {
+        self.agents
+            .update(cx, |agents, cx| agents.set_engine(bridge.cloned(), cx));
+        self.settings
+            .update(cx, |settings, cx| settings.set_engine(bridge.cloned(), cx));
     }
 
     /// Starts the engine again on what the files say now, after the settings changed them: once

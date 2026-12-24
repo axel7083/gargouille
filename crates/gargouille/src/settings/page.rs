@@ -70,8 +70,8 @@ impl SettingsPageView {
             .then(|| super::appearance_page::AppearanceSelects::new(&settings, window, cx));
         let start = match &page {
             SettingsPage::Agent(id) => {
-                let (settings, id) = (settings.clone(), id.clone());
-                Some(cx.new(|_| super::agent_start::StartEditor::new(settings, id)))
+                let (agents, id) = (settings.read(cx).agents().clone(), id.clone());
+                Some(cx.new(|_| super::agent_start::StartEditor::new(agents, id)))
             }
             _ => None,
         };

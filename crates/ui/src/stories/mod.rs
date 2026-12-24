@@ -43,6 +43,7 @@ mod session_setting;
 mod settings;
 mod subagents;
 mod tokio_8870;
+mod tree;
 mod views;
 
 /// One state of one component.
@@ -130,6 +131,14 @@ const POINTERS: &[(&str, Pointer)] = &[
             id: "background",
             parts: &["strip", "band"],
             rest: Rest::Hover,
+        },
+    ),
+    (
+        "tree-long-label",
+        Pointer {
+            id: "tree-long",
+            parts: &["long"],
+            rest: Rest::PastTooltipDelay,
         },
     ),
     (
@@ -324,6 +333,7 @@ pub fn stories() -> Vec<Story> {
     stories.extend(overlays::stories());
     stories.extend(image_preview::stories());
     stories.extend(navigation::stories());
+    stories.extend(tree::stories());
     stories.extend(items::stories());
     stories.extend(composer_items::stories());
     stories.extend(item_rows::stories());

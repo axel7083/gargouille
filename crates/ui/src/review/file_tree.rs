@@ -13,7 +13,7 @@ use gpui_kit::{
 
 use super::child;
 use crate::keyboard;
-use crate::navigation::target;
+use crate::navigation::{Outline, Step};
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, TypographyExt as _};
 use crate::{
     Button, ButtonVariant, Checkbox, Empty, Icon, IconName, IconSize, IconTone, Label, ListBox, ListScroll, Progress,
@@ -266,34 +266,12 @@ impl Model {
         self.visible.iter().any(|node| self.is_open(*node))
     }
 
-    /// The rows shown, past the folded folders.
+    /// Works out the rows shown, past the folded folders. A selection folded away goes to its
+    /// folder, which is shown.
     fn refold(&mut self) {
-        self.visible.clear();
-        let mut at = 0;
-        while at < self.nodes.len() {
-            self.visible.push(at);
-            at = match &self.nodes[at] {
-                Node::Folder { path, end, .. } if self.closed.contains(path) => *end,
-                _ => at + 1,
-            };
-        }
+        self.visible = self.shown();
         self.keys = self.visible.iter().map(|node| *node as u64).collect();
-        // A selection folded away goes to its folder, which is shown.
-        if let Some(selected) = self.selected
-            && !self.visible.contains(&selected)
-        {
-            self.selected = self.visible.iter().rev().copied().find(|row| match &self.nodes[*row] {
-                Node::Folder { end, .. } => *row < selected && selected < *end,
-                Node::File { .. } => false,
-            });
-        }
-    }
-
-    fn is_open(&self, node: usize) -> bool {
-        match &self.nodes[node] {
-            Node::Folder { path, .. } => !self.closed.contains(path),
-            Node::File { .. } => false,
-        }
+        self.selected = self.selected.and_then(|node| self.holder(node, &self.visible));
     }
 
     fn set_open(&mut self, node: usize, open: bool) {
@@ -329,14 +307,6 @@ impl Model {
         self.visible.iter().position(|node| *node == selected)
     }
 
-    /// The folder `node` is in, if any.
-    fn parent(&self, node: usize) -> Option<usize> {
-        let depth = self.nodes[node].depth().checked_sub(1)?;
-        (0..node)
-            .rev()
-            .find(|at| matches!(self.nodes[*at], Node::Folder { depth: d, .. } if d == depth))
-    }
-
     /// Clicks `node`: selects it, opens a file or folds or unfolds a folder.
     fn click(&mut self, node: usize) -> Option<Effect> {
         self.selected = Some(node);
@@ -352,56 +322,45 @@ impl Model {
 
     /// What a key does (the WAI-ARIA tree view): whether it took it, and what the owner hears.
     fn key(&mut self, event: &KeyDownEvent) -> (bool, Option<Effect>) {
-        let count = self.visible.len();
-        if count == 0 {
-            return (false, None);
-        }
-        // Up, Down, Home and End: a list's.
-        if keyboard::moves(event).is_some() {
-            if let Some(row) = target(event, count, self.selected_row()) {
-                self.selected = Some(self.visible[row]);
+        if let Some(step) = self.step(event, &self.visible, self.selected) {
+            match step {
+                Step::Select(node) => self.selected = Some(node),
+                Step::Open(node) => self.set_open(node, true),
+                Step::Close(node) => self.set_open(node, false),
+                Step::Stay => {}
             }
             return (true, None);
         }
-        let keystroke = &event.keystroke;
-        if keystroke.modifiers.modified() {
-            return (false, None);
-        }
-        let Some(node) = self.selected else {
+        let Some(node) = self.selected.filter(|_| keyboard::activates(event)) else {
             return (false, None);
         };
-        let folder = matches!(self.nodes[node], Node::Folder { .. });
-        match keystroke.key.as_str() {
-            // Right unfolds a folder, then goes into it.
-            "right" if folder => {
-                if self.is_open(node) {
-                    if self
-                        .nodes
-                        .get(node + 1)
-                        .is_some_and(|next| next.depth() > self.nodes[node].depth())
-                    {
-                        self.selected = Some(node + 1);
-                    }
-                } else {
-                    self.set_open(node, true);
-                }
-                (true, None)
-            }
-            // Left folds an open folder, else goes to the folder it is in.
-            "left" => {
-                if folder && self.is_open(node) {
-                    self.set_open(node, false);
-                } else if let Some(parent) = self.parent(node) {
-                    self.selected = Some(parent);
-                }
-                (true, None)
-            }
-            "enter" if !event.is_held => (true, self.click(node)),
-            "space" if !event.is_held => match self.nodes[node] {
-                Node::File { file, .. } => (true, Some(Effect::ToggleViewed(file))),
-                Node::Folder { .. } => (true, self.click(node)),
-            },
-            _ => (false, None),
+        match self.nodes[node] {
+            Node::File { file, .. } if event.keystroke.key == "space" => (true, Some(Effect::ToggleViewed(file))),
+            _ => (true, self.click(node)),
+        }
+    }
+}
+
+impl Outline for Model {
+    fn count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    fn depth(&self, node: usize) -> usize {
+        self.nodes[node].depth()
+    }
+
+    fn end(&self, node: usize) -> Option<usize> {
+        match &self.nodes[node] {
+            Node::Folder { end, .. } => Some(*end),
+            Node::File { .. } => None,
+        }
+    }
+
+    fn is_open(&self, node: usize) -> bool {
+        match &self.nodes[node] {
+            Node::Folder { path, .. } => !self.closed.contains(path),
+            Node::File { .. } => false,
         }
     }
 }

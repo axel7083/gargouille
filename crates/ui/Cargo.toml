@@ -87,6 +87,11 @@ required-features = ["test-support"]
 name = "item_row"
 required-features = ["test-support"]
 
+# The tree in a window: its clicks, its keys, what its owner hears.
+[[test]]
+name = "tree"
+required-features = ["test-support"]
+
 # Lists moved through by the keyboard in a window.
 [[test]]
 name = "lists"

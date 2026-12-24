@@ -14,11 +14,11 @@ use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, Context, Div, Element, ElementId, Entity, EventEmitter, FocusHandle,
-    FontWeight, GlobalElementId, HighlightStyle, InspectorElementId, Keystroke, LayoutId, Pixels, Rems, Role,
-    SharedString, Size, Stateful, Style, StyledText, Subscription, TestSupportExt as _, WeakFocusHandle, Window,
-    deferred, div, relative,
+    FontWeight, GlobalElementId, InspectorElementId, Keystroke, LayoutId, Pixels, Rems, Role, SharedString, Size,
+    Stateful, Style, Subscription, TestSupportExt as _, WeakFocusHandle, Window, deferred, div, relative,
 };
 
+use crate::display::highlighted;
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, TypographyExt as _, Width};
 use crate::{
     Button, ButtonVariant, Cut, Icon, IconName, IconSize, Input, Item, ItemSize, Kbd, Label, ListBox, ListOption,
@@ -789,49 +789,6 @@ fn checked_target(sections: &[SearchListSection], lines: &[Line], targets: &[Tar
         })
 }
 
-/// `text` on one line, as a row draws it, with `matches` where they are then: over several lines
-/// (a description, a comment), each run of spaces and line breaks is one space.
-fn one_line(text: SharedString, matches: Vec<Range<usize>>) -> (SharedString, Vec<Range<usize>>) {
-    if !text.contains(['\n', '\r']) {
-        return (text, matches);
-    }
-    let mut line = String::with_capacity(text.len());
-    // Where each byte of `text` is in `line`, and its end.
-    let mut places = Vec::with_capacity(text.len() + 1);
-    for letter in text.chars() {
-        places.extend(std::iter::repeat_n(line.len(), letter.len_utf8()));
-        if !letter.is_whitespace() {
-            line.push(letter);
-        } else if !line.ends_with(' ') {
-            line.push(' ');
-        }
-    }
-    places.push(line.len());
-    let matches = matches
-        .into_iter()
-        .map(|range| places[range.start]..places[range.end])
-        .collect();
-    (line.into(), matches)
-}
-
-/// `text` on one line, with `matches` in the primary colour and bold.
-fn highlighted(text: SharedString, matches: &[Range<usize>], cx: &App) -> StyledText {
-    let style = HighlightStyle {
-        color: Some(cx.theme().primary),
-        font_weight: Some(FontWeight::SEMIBOLD),
-        ..HighlightStyle::default()
-    };
-    let matches = matches
-        .iter()
-        .filter(|range| {
-            range.end <= text.len() && text.is_char_boundary(range.start) && text.is_char_boundary(range.end)
-        })
-        .cloned()
-        .collect();
-    let (text, matches) = one_line(text, matches);
-    StyledText::new(text).with_highlights(matches.into_iter().map(|range| (range, style)).collect::<Vec<_>>())
-}
-
 /// The sections, flattened into lines.
 fn lines(sections: &[SearchListSection]) -> Vec<Line> {
     let mut lines = Vec::new();
@@ -1016,7 +973,7 @@ fn row_line(
                 .map(|prefix| div().flex_none().mr(Space::Xs).text_color(muted).child(prefix)),
         )
         .when(row.prefix.is_some(), |title| title.flex().items_center())
-        .child(highlighted(row.title.clone(), &row.title_matches, cx));
+        .child(highlighted(row.title.clone(), &row.title_matches, cx.theme().primary));
     let detail = row.detail.clone().map(|detail| {
         div()
             .min_w_0()
@@ -1029,7 +986,7 @@ fn row_line(
             .child(
                 row.detail_cut
                     .apply(div())
-                    .child(highlighted(detail, &row.detail_matches, cx)),
+                    .child(highlighted(detail, &row.detail_matches, cx.theme().primary)),
             )
     });
     // Inline, the detail follows the title on its line: the title whole as long as it can be.
@@ -1595,19 +1552,6 @@ mod tests {
             ["result 0 at 1", "result 1 at 2", "retry at 7", "result 2 at 8"],
             "the results numbered apart from the Try again, each on its line"
         );
-    }
-
-    #[test]
-    fn a_text_over_several_lines_is_on_one_its_matches_with_it() {
-        let text = "…préfixe:\r\n\n  - `v1.0`\n---";
-        let at = text.find("1.0").expect("in it");
-        let (line, matches) = one_line(text.into(), vec![at..at + 3, 0..text.len()]);
-        assert_eq!(line.as_ref(), "…préfixe: - `v1.0` ---");
-        assert_eq!(&line[matches[0].clone()], "1.0");
-        assert_eq!(matches[1], 0..line.len(), "to its end");
-        // On one line already, it is as given.
-        let one = ("a  b".into(), vec![0..1, 3..4]);
-        assert_eq!(one_line("a  b".into(), vec![0..1, 3..4]), one);
     }
 
     #[test]

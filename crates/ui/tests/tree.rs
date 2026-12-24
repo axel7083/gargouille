@@ -1,11 +1,11 @@
 //! The tree in a window: a click opens and never closes, the keys are any tree's, and its owner
 //! hears the row chosen once per change and can choose, replace and filter its rows.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gargouille_ui::tokens::Width;
-use gargouille_ui::{Tree, TreeEvent, TreeRow, TreeState, theme};
+use gargouille_ui::{IconName, Input, InputState, Tree, TreeEvent, TreeRow, TreeState, theme};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::TestWindowExt as _;
@@ -347,4 +347,102 @@ fn the_row_chosen_is_scrolled_into_view(cx: &mut TestAppContext) {
     owner(cx, &view, |tree, cx| tree.choose("row-1500", cx));
     owner(cx, &view, TreeState::choose_next);
     assert!(in_view(cx, "row-1501"), "by the owner, moving on");
+}
+
+/// A field over a tree, which Up and Down go through.
+struct Searched {
+    field: Entity<InputState>,
+    tree: Entity<TreeState>,
+    /// The Escapes that reached what is around the field.
+    escapes: Rc<Cell<usize>>,
+}
+
+impl Render for Searched {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (up, down, escapes) = (self.tree.clone(), self.tree.clone(), self.escapes.clone());
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .on_action(move |_: &gpui_kit::component::input::Escape, _, _| escapes.set(escapes.get() + 1))
+            .child(
+                Input::new("field", &self.field, "Search")
+                    .leading_icon(IconName::Search)
+                    .cleanable(true)
+                    .on_up(move |_, cx| up.update(cx, TreeState::choose_previous))
+                    .on_down(move |_, cx| down.update(cx, TreeState::choose_next)),
+            )
+            .child(Tree::new("pages", "Pages", &self.tree))
+    }
+}
+
+#[gpui_kit::test]
+fn a_field_over_it_goes_through_its_rows_and_empties_before_escape_leaves(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| Searched {
+        field: cx.new(|cx| InputState::new(window, cx).placeholder("Search…").clean_on_escape()),
+        tree: cx.new(|cx| TreeState::new(rows(), cx)),
+        escapes: Rc::default(),
+    });
+    let read = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let view = view.read(cx);
+            let field = view.field.read(cx);
+            assert!(field.focus_handle(cx).is_focused(window), "the field keeps the focus");
+            (
+                field.value().to_string(),
+                field.cursor(),
+                view.tree.read(cx).chosen().map(ToString::to_string),
+                view.escapes.get(),
+            )
+        })
+    };
+    cx.update(|window, cx| {
+        let focus = view.read(cx).field.focus_handle(cx);
+        window.focus(&focus, cx);
+        window.render_frame(cx);
+    });
+    cx.simulate_input("app");
+    cx.simulate_keystrokes("left down down");
+    assert_eq!(read(cx), ("app".into(), 2, Some("apple".into()), 0), "the caret stays");
+    cx.simulate_keystrokes("up");
+    assert_eq!(read(cx), ("app".into(), 2, Some("fruits".into()), 0));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        read(cx),
+        (String::new(), 0, Some("fruits".into()), 0),
+        "emptied, no more"
+    );
+    cx.simulate_keystrokes("escape");
+    assert_eq!(read(cx).3, 1, "empty, Escape is for what is around");
+}
+
+#[gpui_kit::test]
+fn a_label_with_matches_is_cut_and_shown_whole_as_any(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, vec![TreeRow::new("long", LONG), TreeRow::new("bread", "Bread")]);
+    let label: ElementId = part("long", "label");
+    let natural = |cx: &mut VisualTestContext| {
+        in_view(cx, "long");
+        cx.update(|window, _| {
+            let cut = window.find((label.clone(), "cut")).bounds();
+            assert!(cut.right() <= window.find(row("long")).bounds().right());
+            window.find(label.clone()).bounds().size
+        })
+    };
+    let plain = natural(cx);
+    // Matches change while it is drawn, one of them not in the label.
+    owner(cx, &view, |tree, cx| {
+        let long = TreeRow::new("long", LONG).matches([12..16, 2..6, 0..900]);
+        tree.set_filtered(Some(vec![long, TreeRow::new("bread", "Bread")]), cx);
+    });
+    assert_eq!(natural(cx), plain, "as high and as wide as without");
+    focus(cx, &view);
+    cx.simulate_keystrokes("down");
+    assert!(tip_shows(cx), "whole in its tooltip");
+    cx.update(|window, _| assert_eq!(window.find(row("long")).label(), Some(LONG)));
 }

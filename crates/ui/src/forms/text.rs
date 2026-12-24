@@ -4,8 +4,8 @@ use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::input::{
-    IndentInline, InlineTokenContext, Input as KitInput, InputState, OutdentInline, Textarea as KitTextarea,
-    TextareaState,
+    IndentInline, InlineTokenContext, Input as KitInput, InputState, MoveDown, MoveUp, OutdentInline,
+    Textarea as KitTextarea, TextareaState,
 };
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
@@ -39,7 +39,11 @@ pub struct Input {
     secret: Option<SecretLabels>,
     size: Option<ControlSize>,
     role: Option<Role>,
+    on_up: Option<StepHandler>,
+    on_down: Option<StepHandler>,
 }
+
+type StepHandler = Box<dyn Fn(&mut Window, &mut App)>;
 
 impl Input {
     /// An input showing `state`; `label` is its accessible name (a [`Field`](crate::Field) shows
@@ -60,6 +64,8 @@ impl Input {
             secret: None,
             size: None,
             role: None,
+            on_up: None,
+            on_down: None,
         }
     }
 
@@ -68,6 +74,21 @@ impl Input {
     #[must_use]
     pub fn role(mut self, role: Role) -> Self {
         self.role = Some(role);
+        self
+    }
+
+    /// What Up does, instead of moving the caret: going through what the field finds, shown beside
+    /// it. The focus stays in it.
+    #[must_use]
+    pub fn on_up(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_up = Some(Box::new(handler));
+        self
+    }
+
+    /// What Down does, as [`on_up`](Self::on_up).
+    #[must_use]
+    pub fn on_down(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_down = Some(Box::new(handler));
         self
     }
 
@@ -175,7 +196,26 @@ impl RenderOnce for Input {
         if self.invalid && !self.bare {
             input = input.border_color(cx.theme().danger);
         }
-        (input).refine_style(&style)
+        if self.on_up.is_none() && self.on_down.is_none() {
+            return input.refine_style(&style).into_any_element();
+        }
+        // Before the field, which would move its caret.
+        div()
+            .when_some(self.on_up, |field, up| {
+                field.capture_action(move |_: &MoveUp, window, cx| {
+                    cx.stop_propagation();
+                    up(window, cx);
+                })
+            })
+            .when_some(self.on_down, |field, down| {
+                field.capture_action(move |_: &MoveDown, window, cx| {
+                    cx.stop_propagation();
+                    down(window, cx);
+                })
+            })
+            .child(input)
+            .refine_style(&style)
+            .into_any_element()
     }
 }
 

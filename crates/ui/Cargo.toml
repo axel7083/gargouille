@@ -92,6 +92,11 @@ required-features = ["test-support"]
 name = "tree"
 required-features = ["test-support"]
 
+# A page brought to the part a search found, in a window.
+[[test]]
+name = "found"
+required-features = ["test-support"]
+
 # Lists moved through by the keyboard in a window.
 [[test]]
 name = "lists"

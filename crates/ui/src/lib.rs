@@ -66,10 +66,10 @@ pub use items::{
     tool_icon,
 };
 pub use navigation::{
-    AppFrame, Breadcrumb, Choice, ChosenChange, Collapsible, Document, DocumentHead, GroupedList, ListBox, ListGroup,
-    ListOption, ListScroll, OptionFocus, PanelHeader, Rail, RailItem, Resizable, SelectionBar, SidePanel,
-    SidePanelWidth, Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar, TabVariant, TitleBar, TitleBarMode,
-    Toolbar, Tree, TreeEvent, TreeRow, TreeState, ViewSwitch, WindowControlLabels,
+    AppFrame, Breadcrumb, Choice, ChosenChange, Collapsible, Document, DocumentHead, Found, FoundPage, FoundState,
+    GroupedList, ListBox, ListGroup, ListOption, ListScroll, OptionFocus, PanelHeader, Rail, RailItem, Resizable,
+    SelectionBar, SidePanel, SidePanelWidth, Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar, TabVariant,
+    TitleBar, TitleBarMode, Toolbar, Tree, TreeEvent, TreeRow, TreeState, ViewSwitch, WindowControlLabels,
 };
 pub use overlays::{
     AlertDialog, CommandPalette, ContextMenu, Dialog, DialogHandle, DropdownMenu, FocusCommandPalette, HoverCard,

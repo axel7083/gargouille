@@ -2,7 +2,8 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::dialog::Dialog as KitDialog;
+use gpui_kit::component::dialog::{Cancel, Dialog as KitDialog};
+use gpui_kit::component::input::Escape;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, window_paddings};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -37,8 +38,12 @@ pub struct LargeDialog {
     close: SharedString,
     content: AnyView,
     focus: Option<FocusHandle>,
+    on_escape: Option<EscapeHandler>,
     on_close: Option<CloseHandler>,
 }
+
+/// What Escape does; `true`: it was for that, and the dialog stays.
+type EscapeHandler = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 
 impl LargeDialog {
     /// `content` under a bar titled `title`, which names the dialog to assistive technology too;
@@ -50,6 +55,7 @@ impl LargeDialog {
             close: close.into(),
             content: content.into(),
             focus: None,
+            on_escape: None,
             on_close: None,
         }
     }
@@ -59,6 +65,15 @@ impl LargeDialog {
     #[must_use]
     pub fn initial_focus(mut self, focus: &FocusHandle) -> Self {
         self.focus = Some(focus.clone());
+        self
+    }
+
+    /// What Escape does first, wherever the focus is in it: ends a search, say. Saying `true`, it
+    /// took it and the dialog stays; `false`, the dialog closes. What has the focus and wants
+    /// Escape for itself (an open menu) comes before.
+    #[must_use]
+    pub fn on_escape(mut self, handler: impl Fn(&mut Window, &mut App) -> bool + 'static) -> Self {
+        self.on_escape = Some(Rc::new(handler));
         self
     }
 
@@ -85,6 +100,21 @@ impl LargeDialog {
                     .test_support()
                     .role(Role::Group)
                     .aria_label(self.title.clone())
+                    .when_some(self.on_escape.clone(), |group, first| {
+                        // From a field, which has an Escape of its own, then from anywhere.
+                        let from_field = first.clone();
+                        group
+                            .on_action(move |_: &Escape, window, cx| {
+                                if !from_field(window, cx) {
+                                    cx.propagate();
+                                }
+                            })
+                            .on_action(move |_: &Cancel, window, cx| {
+                                if !first(window, cx) {
+                                    cx.propagate();
+                                }
+                            })
+                    })
                     .size_full()
                     .flex()
                     .flex_col()

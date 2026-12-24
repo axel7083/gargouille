@@ -20,7 +20,7 @@ here, with its stories, before a feature uses it.
 - [Display](design/components/display.md): labels, avatars, badges, markdown, loading and empty states
 - [Forms](design/components/forms.md): inputs, selects, checkboxes, search lists
 - [Overlays](design/components/overlays.md): popovers, menus, dialogs, sheets, tooltips, notifications
-- [Navigation](design/components/navigation.md): tabs, rail, sidebar, lists, tree, selection
+- [Navigation](design/components/navigation.md): tabs, rail, sidebar, lists, tree, a page's part found, selection
 - [Layout](design/components/layout.md): the window, title bar, panels, documents, resizing
 - [Items](design/components/items.md): an item's icon, state, row, details, linked items
 - [Conversation](design/components/conversation.md): messages, composer, trace, plan, questions

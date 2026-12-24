@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::{KeyDownEvent, SharedString};
@@ -15,6 +16,8 @@ use crate::navigation::outline::{Outline, Step};
 pub(super) struct Node {
     pub(super) id: SharedString,
     pub(super) label: SharedString,
+    /// The parts of its label marked, by byte range.
+    pub(super) matches: Vec<Range<usize>>,
     pub(super) quiet: Option<SharedString>,
     mark: Option<SharedString>,
     pub(super) depth: usize,
@@ -93,6 +96,7 @@ fn flatten(rows: Vec<TreeRow>, depth: usize, nodes: &mut Vec<Node>) {
         nodes.push(Node {
             id: row.id,
             label: row.label,
+            matches: row.matches,
             quiet: row.quiet,
             mark: row.mark,
             depth,
@@ -176,6 +180,22 @@ impl Model {
             }
         }
         (!said.is_empty()).then(|| said.join(", ").into())
+    }
+
+    /// The row chosen, if it shows, in words: its label, what is said of it, and the label of the
+    /// row it is under.
+    pub(super) fn said(&self) -> Option<SharedString> {
+        let line = self.chosen_line()?;
+        let row = self.shown[line];
+        let (rows, mark) = (self.rows(), self.mark(line));
+        let node = &rows.nodes[row];
+        let parent = rows.parent(row).map(|parent| &rows.nodes[parent].label);
+        let said: Vec<&str> = [Some(&node.label), node.quiet.as_ref(), mark.as_ref(), parent]
+            .into_iter()
+            .flatten()
+            .map(AsRef::as_ref)
+            .collect();
+        Some(said.join(", ").into())
     }
 
     pub(super) fn is_open(&self, id: &str) -> bool {
@@ -318,6 +338,18 @@ mod tests {
 
     fn chosen(model: &Model) -> Option<&str> {
         model.chosen().map(AsRef::as_ref)
+    }
+
+    #[test]
+    fn the_row_chosen_is_said_with_the_one_it_is_under() {
+        let mut model = Model::new(vec![
+            TreeRow::new("fruits", "Fruits").child(TreeRow::new("apple", "Apple").quiet("Not there").mark("Rotten")),
+        ]);
+        assert_eq!(model.said(), None);
+        model.choose("fruits");
+        assert_eq!(model.said().as_deref(), Some("Fruits"));
+        model.choose("apple");
+        assert_eq!(model.said().as_deref(), Some("Apple, Not there, Rotten, Fruits"));
     }
 
     #[test]

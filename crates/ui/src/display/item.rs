@@ -10,10 +10,11 @@ use gpui_kit::{
 
 use crate::keyboard;
 use crate::measure::natural_width;
+use crate::navigation::Part;
 use crate::overlays::MenuBuilder;
 use crate::overlays::{Drawn, Escape, Tip};
 use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, TypographyExt as _};
-use crate::{ContextMenu, Label, Menu};
+use crate::{ContextMenu, FoundState, Label, Menu};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -93,6 +94,8 @@ pub struct Item {
     /// Set by an [`ItemGroup`] or [`Item::option`]: whether it is an option of a list, not a tab
     /// stop of its own.
     place: Place,
+    /// The part of a page it is, if a search can find it ([`Item::found`]).
+    found: Option<Part>,
     /// Its place among its list's options, from 1, and their count ([`ListOption`](crate::ListOption)).
     position: Option<(usize, usize)>,
 }
@@ -148,6 +151,7 @@ impl Item {
             offers_menu: None,
             menu: None,
             place: Place::Alone,
+            found: None,
             position: None,
         }
     }
@@ -358,6 +362,15 @@ impl Item {
     #[must_use]
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// Makes it the part `key` of a page a search can find: tinted while `state` says it is the one
+    /// found, and brought into view in the [`FoundPage`](crate::FoundPage) holding it. Not
+    /// [`selected`](Item::selected), which it is in a list.
+    #[must_use]
+    pub fn found(mut self, state: &Entity<FoundState>, key: impl Into<SharedString>) -> Self {
+        self.found = Some(Part::new(state, key));
         self
     }
 
@@ -664,6 +677,7 @@ impl RenderOnce for Item {
         let name = self.name();
         let theme = cx.theme();
         let (border, muted_bg, hover, active) = (theme.border, theme.muted, theme.list_hover, theme.list_active);
+        let tint = self.found.as_ref().and_then(|part| part.tint(cx));
         let id = self.id.clone();
         let ((padding_x, padding_y, gap, radius), height) = (self.size.room(), self.row_height(cx));
         let radius = radius.get(cx);
@@ -743,10 +757,13 @@ impl RenderOnce for Item {
                 gpui_kit::transparent_black()
             })
             .when(self.variant == ItemVariant::Muted, |item| item.bg(muted_bg))
+            .when_some(tint, Styled::bg)
             .when(self.selected, |item| item.bg(active))
             .when_some(on_click, |item, handler| {
                 item.cursor_pointer()
-                    .when(!self.selected, |item| item.hover(move |item| item.bg(hover)))
+                    .when(!self.selected && tint.is_none(), |item| {
+                        item.hover(move |item| item.bg(hover))
+                    })
                     .on_click(move |event, window, cx| {
                         if keyboard::clicks(role, event) {
                             handler(event, window, cx);
@@ -762,7 +779,8 @@ impl RenderOnce for Item {
         // The selected option of a list offers its menu to it, from the keyboard or a click.
         let offers = matches!(self.place, Place::Option { .. })
             && self.offers_menu.unwrap_or(self.selected || self.place.highlighted());
-        Self::with_menu(&id, name, item, self.menu.zip(menu_open), offers, window, cx)
+        let item = Self::with_menu(&id, name, item, self.menu.zip(menu_open), offers, window, cx);
+        Part::place(self.found.as_ref(), item, cx)
     }
 }
 

@@ -1,5 +1,8 @@
 //! A tree of rows its owner gives: which are open, which one is chosen.
 
+use std::ops::Range;
+
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -23,6 +26,7 @@ use model::{Model, Node};
 pub struct TreeRow {
     id: SharedString,
     label: SharedString,
+    matches: Vec<Range<usize>>,
     quiet: Option<SharedString>,
     mark: Option<SharedString>,
     children: Vec<TreeRow>,
@@ -34,10 +38,18 @@ impl TreeRow {
         Self {
             id: id.into(),
             label: label.into(),
+            matches: Vec::new(),
             quiet: None,
             mark: None,
             children: Vec::new(),
         }
+    }
+
+    /// The parts of its label a search matched, by byte range: marked in it.
+    #[must_use]
+    pub fn matches(mut self, matches: impl IntoIterator<Item = Range<usize>>) -> Self {
+        self.matches = matches.into_iter().collect();
+        self
     }
 
     /// Says less than the others, its label muted: what it stands for is not there. `why` is
@@ -91,6 +103,8 @@ pub struct TreeState {
     scroll: ListScroll,
     /// Hides the tooltip the keyboard sees.
     escape: Escape,
+    /// The row chosen, said to assistive technology: once moved to with the focus elsewhere.
+    said: SharedString,
 }
 
 impl EventEmitter<TreeEvent> for TreeState {}
@@ -117,6 +131,7 @@ impl TreeState {
             focus: cx.focus_handle().tab_stop(true),
             scroll: ListScroll::new(),
             escape: Escape::default(),
+            said: SharedString::default(),
         }
     }
 
@@ -138,6 +153,7 @@ impl TreeState {
     /// [`set_rows`](Self::set_rows); one they have shows, its parents opened.
     pub fn set_filtered(&mut self, rows: Option<Vec<TreeRow>>, cx: &mut Context<Self>) {
         self.model.set_filtered(rows);
+        self.said = SharedString::default();
         self.reveal();
         cx.notify();
     }
@@ -152,20 +168,28 @@ impl TreeState {
     /// have changes nothing.
     pub fn choose(&mut self, id: &str, cx: &mut Context<Self>) {
         self.model.choose(id);
+        self.said = SharedString::default();
         self.escape.reset();
         self.reveal();
         cx.notify();
     }
 
     /// Chooses the next row shown, as Down does, the focus staying where it is (a search
-    /// field's Down).
+    /// field's Down): it is said to assistive technology, with the row it is under.
     pub fn choose_next(&mut self, cx: &mut Context<Self>) {
-        self.act(cx, |model| model.go(Move::Next));
+        self.step(Move::Next, cx);
     }
 
-    /// Chooses the previous row shown, as Up does, the focus staying where it is.
+    /// Chooses the previous row shown, as Up does, the focus staying where it is; said as
+    /// [`choose_next`](Self::choose_next)'s.
     pub fn choose_previous(&mut self, cx: &mut Context<Self>) {
-        self.act(cx, |model| model.go(Move::Previous));
+        self.step(Move::Previous, cx);
+    }
+
+    /// Moves the choice with the focus elsewhere: what is chosen is said, no focus being on it.
+    fn step(&mut self, to: Move, cx: &mut Context<Self>) {
+        self.act(cx, |model| model.go(to));
+        self.said = self.model.said().unwrap_or_default();
     }
 
     /// Whether the row `id` shows its children; `false` for one without any.
@@ -184,6 +208,7 @@ impl TreeState {
     fn act<R>(&mut self, cx: &mut Context<Self>, act: impl FnOnce(&mut Model) -> R) -> R {
         let before = self.model.chosen().cloned();
         let done = act(&mut self.model);
+        self.said = SharedString::default();
         if let Some(chosen) = self.model.chosen().filter(|chosen| Some(*chosen) != before.as_ref()) {
             cx.emit(TreeEvent::Chosen(chosen.clone()));
             self.escape.reset();
@@ -254,11 +279,13 @@ impl RenderOnce for Tree {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = self.state.read(cx);
         let (keys, chosen) = (state.model.keys(), state.model.chosen_line());
+        let said = state.said.clone();
         let (focus, scroll) = (state.focus.clone(), state.scroll.clone());
         state.escape.frame();
         let focused = ListBox::shows_focus(&focus, window);
         let (id, rows, pressed) = (self.id.clone(), self.state.clone(), self.state);
-        ListBox::new(self.id, self.label)
+        let said_id = (self.id.clone(), "said");
+        let list = ListBox::new(self.id, self.label)
             .tree()
             .focus(&focus)
             .selected(chosen)
@@ -273,7 +300,15 @@ impl RenderOnce for Tree {
             .track_scroll(&scroll)
             .row_height(cx.density().row_height(Row::OneLine).to_pixels(window.rem_size()))
             .flex_1()
+            .min_h_0();
+        div()
+            .relative()
+            .flex_1()
             .min_h_0()
+            .flex()
+            .flex_col()
+            .child(list)
+            .child(LiveRegion::new(said_id, said).absolute().size_0().overflow_hidden())
             .refine_style(&self.style)
     }
 }
@@ -345,8 +380,9 @@ impl TreeLine {
 
     /// Its label, cut when it is too long, whole in a tooltip.
     fn label(&self, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+        let matches = self.node.matches.clone();
         let (text, quiet, top) = (self.node.label.clone(), self.node.quiet.is_some(), self.node.depth == 0);
-        let label = CutText::new((self.id.clone(), "label"), text.clone());
+        let label = CutText::new((self.id.clone(), "label"), text.clone()).matches(matches.clone());
         // The keys are on one row: the others' tooltips are the pointer's only.
         let label = if self.chosen {
             label.keyboard(self.focused, self.state.read(cx).escape.clone())
@@ -358,6 +394,7 @@ impl TreeLine {
                 Label::new(text.clone())
                     .id(id)
                     .muted(quiet)
+                    .matches(matches.clone())
                     .when(top, |label| label.font_weight(FontWeight::MEDIUM))
             },
             window,

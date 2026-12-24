@@ -1,10 +1,12 @@
+use std::ops::Range;
 use std::panic::Location;
 
 use gpui_kit::component::label::Label as KitLabel;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, SharedString, StyleRefinement, Window};
+use gpui_kit::{App, ElementId, Hsla, Role, SharedString, StyleRefinement, TestSupportExt as _, Window, div};
 
+use super::highlighted;
 use crate::tokens::{Typography, TypographyExt as _};
 
 /// Text: body text unless given a step of the [`Typography`] scale and a weight
@@ -23,6 +25,7 @@ pub struct Label {
     text: SharedString,
     step: Typography,
     muted: bool,
+    matches: Vec<Range<usize>>,
     style: StyleRefinement,
 }
 
@@ -36,6 +39,7 @@ impl Label {
             text: text.into(),
             step: Typography::Md,
             muted: false,
+            matches: Vec::new(),
             style: StyleRefinement::default(),
         }
     }
@@ -71,6 +75,14 @@ impl Label {
         self.muted = muted;
         self
     }
+
+    /// The parts of it a search matched, by byte range, in any order: bold, in the accent's text
+    /// colour. Its text is then on one line.
+    #[must_use]
+    pub fn matches(mut self, matches: impl IntoIterator<Item = Range<usize>>) -> Self {
+        self.matches = matches.into_iter().collect();
+        self
+    }
 }
 
 impl Styled for Label {
@@ -81,14 +93,34 @@ impl Styled for Label {
 
 impl RenderOnce for Label {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        KitLabel::new(self.text)
+        let (step, muted) = (self.step, self.muted.then(|| cx.theme().muted_foreground));
+        if self.matches.is_empty() {
+            return styled(KitLabel::new(self.text).id(self.id), step, muted, cx)
+                .refine_style(&self.style)
+                .into_any_element();
+        }
+        // gpui-kit's label marks a text it finds, not ranges its owner found: drawn as it is, with
+        // its role and value.
+        let (color, marked) = (cx.theme().foreground, cx.theme().link);
+        let label = div()
             .id(self.id)
-            .map(|label| match self.step {
-                Typography::Mono => label.code_font(cx),
-                step => label.typography(step),
-            })
-            .when(self.muted, |label| label.text_color(muted))
+            .test_support()
+            .role(Role::Label)
+            .aria_value(self.text.clone())
+            .text_color(color)
+            .child(highlighted(self.text, &self.matches, marked));
+        styled(label, step, muted, cx)
             .refine_style(&self.style)
+            .into_any_element()
     }
+}
+
+/// `label` in the type `step`, in the `muted` colour if there is one.
+fn styled<E: Styled + FluentBuilder>(label: E, step: Typography, muted: Option<Hsla>, cx: &App) -> E {
+    label
+        .map(|label| match step {
+            Typography::Mono => label.code_font(cx),
+            step => label.typography(step),
+        })
+        .when_some(muted, Styled::text_color)
 }

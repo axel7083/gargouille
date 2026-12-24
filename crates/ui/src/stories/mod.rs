@@ -27,6 +27,7 @@ mod fake;
 mod file_tree;
 mod finish_review;
 mod forms;
+mod found;
 mod frame;
 mod image_preview;
 mod item_panel;
@@ -336,6 +337,7 @@ pub fn stories() -> Vec<Story> {
     stories.extend(large_dialog::stories());
     stories.extend(navigation::stories());
     stories.extend(tree::stories());
+    stories.extend(found::stories());
     stories.extend(items::stories());
     stories.extend(composer_items::stories());
     stories.extend(item_rows::stories());

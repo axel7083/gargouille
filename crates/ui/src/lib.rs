@@ -72,10 +72,10 @@ pub use navigation::{
     Toolbar, Tree, TreeEvent, TreeRow, TreeState, ViewSwitch, WindowControlLabels,
 };
 pub use overlays::{
-    AlertDialog, CommandPalette, ContextMenu, Dialog, DropdownMenu, FocusCommandPalette, HoverCard, ImagePreview,
-    ImagePreviewLabels, InfoTip, Menu, MenuItem, Notification, Popover, PopoverDismiss, PopoverSide, PreviewImage,
-    Sheet, Suggestion, SuggestionList, close_dialog, close_sheet, open_alert_dialog, open_dialog, open_image_preview,
-    open_sheet, push_notification,
+    AlertDialog, CommandPalette, ContextMenu, Dialog, DialogHandle, DropdownMenu, FocusCommandPalette, HoverCard,
+    ImagePreview, ImagePreviewLabels, InfoTip, LargeDialog, Menu, MenuItem, Notification, Popover, PopoverDismiss,
+    PopoverSide, PreviewImage, Sheet, Suggestion, SuggestionList, close_dialog, close_sheet, open_alert_dialog,
+    open_dialog, open_image_preview, open_large_dialog, open_sheet, push_notification,
 };
 pub use review::{
     ChangedFile, Commit, CommitPicker, CommitPickerLabels, CommitSelection, FileTree, FileTreeEvent, FileTreeLabels,

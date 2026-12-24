@@ -407,7 +407,7 @@ fn dialog(window: &mut Window, cx: &mut App) -> AnyElement {
         .preview(window, cx)
 }
 
-fn alert_dialog(_: &mut Window, cx: &mut App) -> AnyElement {
+fn alert_dialog(window: &mut Window, cx: &mut App) -> AnyElement {
     AlertDialog::new(
         "Remove this connection?",
         "Its feeds and their items are removed from Gargouille. The token stays in your keyring.",
@@ -415,7 +415,7 @@ fn alert_dialog(_: &mut Window, cx: &mut App) -> AnyElement {
         "Cancel",
     )
     .destructive()
-    .preview(cx)
+    .preview(window, cx)
 }
 
 fn sheet(window: &mut Window, cx: &mut App) -> AnyElement {

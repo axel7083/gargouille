@@ -215,3 +215,8 @@ required-features = ["test-support"]
 [[test]]
 name = "command_palette"
 required-features = ["test-support"]
+
+# A large dialog in a window: what closes it, where the focus goes, what opens over it.
+[[test]]
+name = "large_dialog"
+required-features = ["test-support"]

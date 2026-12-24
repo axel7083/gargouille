@@ -17,7 +17,9 @@ use gpui_kit::{
 };
 
 use self::zoom::{Placed, Sizes, Zoom};
-use super::layer::{close_dialog, enter_presses};
+use super::dialog_stack::{self, close_dialog};
+use super::large_dialog::{bar, bar_height, large};
+use super::layer::enter_presses;
 use crate::display::{CutText, covering, pixels, side};
 use crate::keyboard;
 use crate::theme::ActiveSurfaces as _;
@@ -242,20 +244,10 @@ impl ImagePreview {
 
     /// The preview in its modal.
     fn into_kit(preview: &Entity<Self>, dialog: KitDialog, window: &Window, cx: &App) -> KitDialog {
-        let frame = frame(window);
         let preview = preview.clone();
-        dialog
-            .w(frame.width)
-            .max_w(frame.width)
-            .h(frame.height)
-            .centered()
-            .close_button(false)
-            .p_0()
-            .overflow_hidden()
-            .rounded(Radius::Xl.get(cx))
+        // Enter is each button's own (`enter_presses`).
+        large(dialog, frame(window), cx)
             .bg(cx.surfaces().canvas)
-            // Enter closes nothing: each button takes it for itself (`enter_presses`).
-            .on_ok(|_, _, _| false)
             .content(move |content, _, _| content.p_0().size_full().child(preview.clone()))
     }
 
@@ -613,16 +605,11 @@ impl ImagePreview {
             Self::tool("image-preview-close", IconName::Close, &labels.close, Some("Esc")),
             close_dialog,
         );
-        div()
-            .flex_none()
-            .h(bar_height())
-            .flex()
-            .items_center()
+        bar(cx)
             .justify_between()
             .gap(Space::Lg)
             .pl(Space::Lg)
             .pr(Space::Sm)
-            .rounded_t(Radius::Xl.get(cx))
             .bg(cx.surfaces().island)
             .child(caption)
             .child(
@@ -1022,8 +1009,11 @@ pub fn open_image_preview(
     }
     let preview = cx.new(|cx| ImagePreview::new(images, at, labels, cx));
     let focus = preview.read(cx).focus.clone();
-    window.open_dialog(cx, move |dialog, window, cx| {
-        ImagePreview::into_kit(&preview, dialog, window, cx)
+    dialog_stack::open(window, cx, None, |handle, window, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let closed = handle.clone();
+            ImagePreview::into_kit(&preview, dialog, window, cx).on_close(move |_, window, cx| closed.close(window, cx))
+        })
     });
     // On the preview rather than its first button: the arrows and the zoom keys work at once.
     window.focus(&focus, cx);
@@ -1032,11 +1022,6 @@ pub fn open_image_preview(
 /// How large the modal is in `window`.
 fn frame(window: &Window) -> Size<Pixels> {
     window.viewport_size().map(|side| side * SHARE)
-}
-
-/// How tall the bar over the image is.
-fn bar_height() -> Rems {
-    ControlSize::Sm.height() + Space::Sm.rems() + Space::Sm.rems()
 }
 
 /// How tall a thumbnail is, the edge that marks the one shown and the room in it included.

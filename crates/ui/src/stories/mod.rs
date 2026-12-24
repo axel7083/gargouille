@@ -32,6 +32,7 @@ mod image_preview;
 mod item_panel;
 mod item_rows;
 mod items;
+mod large_dialog;
 mod live;
 mod navigation;
 mod overlays;
@@ -332,6 +333,7 @@ pub fn stories() -> Vec<Story> {
     stories.extend(editors::stories());
     stories.extend(overlays::stories());
     stories.extend(image_preview::stories());
+    stories.extend(large_dialog::stories());
     stories.extend(navigation::stories());
     stories.extend(tree::stories());
     stories.extend(items::stories());
@@ -574,7 +576,7 @@ mod tests {
 
     /// What has stories besides the elements: the tokens, the menu every menu is built from, and
     /// what opens over the window.
-    const TOKENS: [&str; 10] = [
+    const TOKENS: [&str; 11] = [
         "Space",
         "Typography",
         "Radius",
@@ -583,6 +585,7 @@ mod tests {
         "AlertDialog",
         "Sheet",
         "ImagePreview",
+        "LargeDialog",
         "Notification",
         "Mockup",
     ];

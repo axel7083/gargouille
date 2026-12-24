@@ -12,9 +12,9 @@ use gargouille_engine::Engine;
 use gargouille_model::ItemKey;
 use gargouille_ui::Menu;
 use gargouille_ui::live::{Directory, ItemDirectory, ItemSnapshot, References};
-use gpui_kit::{App, Entity, WeakEntity, Window};
+use gpui_kit::{AnyWindowHandle, App, Entity, WeakEntity, Window};
 
-use crate::item_menu::{ActiveSession, ItemMenu};
+use crate::item_menu::{ActiveConversation, ItemMenu};
 use crate::shell::Shell;
 use crate::state::LiveItems;
 
@@ -65,7 +65,7 @@ impl ItemDirectory for AppDirectory {
 
     /// Its menu wherever it is named: "Open" (its tab) always, the inbox's moves when the inbox
     /// holds it (one only linked, or a view's, is in none), as a margin's row has it.
-    fn menu(&self, key: &ItemKey, _window: &mut Window, cx: &mut App) -> Menu {
+    fn menu(&self, key: &ItemKey, window: &mut Window, cx: &mut App) -> Menu {
         let (shell, open) = (self.shell.clone(), key.clone());
         ItemMenu::new(&self.engine, key.clone(), move |window, cx| {
             open_in(&shell, &open, window, cx);
@@ -76,7 +76,7 @@ impl ItemDirectory for AppDirectory {
             self.live.agent_sorted(),
         )
         .url(self.live.web_url(key))
-        .build(cx)
+        .build(window, cx)
     }
 
     fn suggest(&self, query: &str, _cx: &mut App) -> Vec<ItemKey> {
@@ -84,18 +84,44 @@ impl ItemDirectory for AppDirectory {
     }
 }
 
-/// Sets the `live` globals on the engine `shell` runs on (`live` its bridge's), or takes them
-/// away (`None`: no engine runs).
-pub fn install(running: Option<(Rc<LiveItems>, Arc<Engine>, WeakEntity<Shell>)>, cx: &mut App) {
-    if let Some((live, engine, shell)) = running {
-        ActiveSession::install(shell.clone(), cx);
+/// The frame that shows the items of an engine.
+#[derive(Debug)]
+pub struct Frame {
+    /// The items, its bridge's.
+    pub live: Rc<LiveItems>,
+    /// The engine it runs on.
+    pub engine: Arc<Engine>,
+    /// The frame.
+    pub shell: WeakEntity<Shell>,
+    /// The window it is in.
+    pub window: AnyWindowHandle,
+}
+
+/// Sets the `live` globals on the engine `running` runs on, or takes them away (`None`: no engine
+/// runs).
+pub fn install(running: Option<Frame>, cx: &mut App) {
+    if let Some(Frame {
+        live,
+        engine,
+        shell,
+        window,
+    }) = running
+    {
+        let front = shell.clone();
+        ActiveConversation::answered_by(
+            Some(Box::new(move |asking, cx| {
+                // Another window's menus are about none of this frame's conversations.
+                (asking.window_handle() == window)
+                    .then(|| front.upgrade()?.read(cx).active_conversation(cx))
+                    .flatten()
+            })),
+            cx,
+        );
         cx.set_global(Directory(Rc::new(AppDirectory::new(Rc::clone(&live), engine, shell))));
         cx.set_global(References(live));
         return;
     }
-    if cx.has_global::<ActiveSession>() {
-        cx.remove_global::<ActiveSession>();
-    }
+    ActiveConversation::answered_by(None, cx);
     if cx.has_global::<Directory>() {
         cx.remove_global::<Directory>();
     }

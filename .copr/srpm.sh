@@ -16,7 +16,7 @@ trap 'rm -rf "$work"' EXIT
 git() { command git -c safe.directory='*' "$@"; }
 
 version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
-[ -n "$version" ] || { echo "no version in Cargo.toml" >&2; exit 1; }
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a version for an RPM: '$version' (Cargo.toml)" >&2; exit 1; }
 # A release is its tag; any other commit comes before it, in the commits' order.
 if [ -n "$(git tag --points-at HEAD --list "v$version")" ]; then
     release=1
@@ -33,7 +33,8 @@ tar -C "$work/tree" --sort=name --owner=0 --group=0 --numeric-owner -cf - vendor
     zstd -T0 -10 -q -o "$work/gargouille-$version-vendor.tar.zst"
 
 sed -e "s/^\(Version: *\)0$/\1$version/" -e "s/^\(Release: *\)0%/\1$release%/" rpm/gargouille.spec > "$work/gargouille.spec"
-[ "$(grep -cE "^(Version: *$version|Release: *$release%\{\?dist\})$" "$work/gargouille.spec")" = 2 ] ||
+grep -qxF "Version:        $version" "$work/gargouille.spec" &&
+    grep -qxF "Release:        $release%{?dist}" "$work/gargouille.spec" ||
     { echo "rpm/gargouille.spec: no placeholders for the version and the release" >&2; exit 1; }
 if [ "$outdir" = --packit ]; then
     mv "$work/gargouille.spec" "$work"/*.tar.* rpm/

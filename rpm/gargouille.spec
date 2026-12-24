@@ -67,6 +67,8 @@ desktop-file-install --dir=%{buildroot}%{_datadir}/applications flatpak/%{app_id
 %check
 appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
 test "$(%{buildroot}%{_bindir}/gargouille --version)" = "gargouille %{version}"
+# dnf updates it: built with the updater, it would replace its own files.
+%{buildroot}%{_bindir}/gargouille update --info | grep -qx "updater off"
 
 %files
 %license LICENSE NOTICE

@@ -8,7 +8,7 @@ use gargouille_source::{ConnectionConfig, FeedKind, SourceKind};
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
     Dialog, Field, IndexPath, Input, InputState, SearchableListItem, SearchableVec, Select, SelectEvent, SelectState,
-    Tag, TagVariant, Toggle, ToggleGroup, close_dialog, open_dialog,
+    Tag, TagVariant, Toggle, ToggleGroup, open_dialog,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, ElementId, Entity, SharedString, Subscription, WeakEntity, Window, div};
@@ -287,11 +287,9 @@ pub fn add_feed(settings: &Entity<Settings>, id: &str, window: &mut Window, cx: 
             .action(text("dialog.cancel"), false, |_, _, _| {})
             .checked_action(text("settings.feed.add.button"), true, move |_, window, cx| {
                 let added = add.update(cx, |form, cx| form.add(cx));
-                if added {
-                    close_dialog(window, cx);
-                }
+                // Not added, the form says why.
                 window.refresh();
-                false
+                added
             })
     });
     // The first field has the focus.

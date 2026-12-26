@@ -15,12 +15,12 @@ use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Tone, Typography, TypographyExt as _, Width};
 use gargouille_ui::{
     ArgumentList, ArgumentRow, Button, ButtonVariant, Field, Icon, IconName, IconSize, Input, InputState, Item,
-    ItemGroup, ItemSize, KeyValueItem, Label, Menu, MenuItem, SecretValue,
+    ItemGroup, ItemSize, KeyValueItem, Label, Menu, MenuItem, SecretValue, escape_first,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Div, Entity, Focusable as _, PathPromptOptions, SharedString, Task,
-    Window, div,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable as _, PathPromptOptions, SharedString,
+    Task, Window, div,
 };
 
 use super::variable::{open_variable, secret_labels, take_off};
@@ -47,17 +47,23 @@ pub(super) struct StartEditor {
     error: Option<SharedString>,
     /// The file chooser, open.
     choosing: Option<Task<()>>,
+    /// The buttons that edit the command and the arguments: each has the focus again once its row
+    /// is no longer edited.
+    edits_command: FocusHandle,
+    edits_arguments: FocusHandle,
 }
 
 impl StartEditor {
     /// Agent `agent`'s, in `agents`.
-    pub(super) fn new(agents: Entity<AgentsStore>, agent: String) -> Self {
+    pub(super) fn new(agents: Entity<AgentsStore>, agent: String, cx: &App) -> Self {
         Self {
             agents,
             agent,
             editing: Editing::Nothing,
             error: None,
             choosing: None,
+            edits_command: cx.focus_handle(),
+            edits_arguments: cx.focus_handle(),
         }
     }
 
@@ -136,11 +142,18 @@ impl StartEditor {
         }
     }
 
-    /// Leaves the row edited as it was.
-    fn cancel(&mut self, cx: &mut Context<Self>) {
-        self.editing = Editing::Nothing;
+    /// Edits no row any more, what was typed left out; the button that edited it has the focus.
+    /// Whether one was edited.
+    fn stop_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let button = match std::mem::replace(&mut self.editing, Editing::Nothing) {
+            Editing::Nothing => return false,
+            Editing::Command(_) => &self.edits_command,
+            Editing::Arguments(_) => &self.edits_arguments,
+        };
+        window.focus(button, cx);
         self.error = None;
         cx.notify();
+        true
     }
 
     /// Writes the row edited to `agents.toml`: the value of the built-in agent is no change, and
@@ -176,7 +189,7 @@ impl StartEditor {
             }
         };
         if told(saved, window, cx).is_some() {
-            self.cancel(cx);
+            self.stop_editing(window, cx);
         }
     }
 
@@ -423,31 +436,38 @@ pub(super) fn start_section(editor: &Entity<StartEditor>, start: &Start, cx: &Ap
     )
 }
 
-/// Cancel and Save under a row edited in place.
-fn edit_actions(editor: &Entity<StartEditor>, id: &str) -> Div {
-    let (cancel, save) = (editor.clone(), editor.clone());
-    column().gap(Space::Sm).child(
-        div()
-            .flex()
-            .gap(Space::Sm)
-            .child(
-                Button::new(
-                    SharedString::from(format!("{id}-cancel")),
-                    text("settings.agent.start.cancel"),
-                )
-                .size(ControlSize::Sm)
-                .on_click(move |_, _, cx| cancel.update(cx, |editor, cx| editor.cancel(cx))),
+/// What a row edited in place shows: `fields`, then Cancel and Save. Escape cancels too.
+fn edited(editor: &Entity<StartEditor>, id: &str, fields: impl IntoElement) -> impl IntoElement {
+    let (escape, cancel, save) = (editor.clone(), editor.clone(), editor.clone());
+    let actions = div()
+        .flex()
+        .gap(Space::Sm)
+        .child(
+            Button::new(
+                SharedString::from(format!("{id}-cancel")),
+                text("settings.agent.start.cancel"),
             )
-            .child(
-                Button::new(
-                    SharedString::from(format!("{id}-save")),
-                    text("settings.agent.start.save"),
-                )
-                .variant(ButtonVariant::Primary)
-                .size(ControlSize::Sm)
-                .on_click(move |_, window, cx| save.update(cx, |editor, cx| editor.save(window, cx))),
-            ),
-    )
+            .size(ControlSize::Sm)
+            .on_click(move |_, window, cx| {
+                cancel.update(cx, |editor, cx| editor.stop_editing(window, cx));
+            }),
+        )
+        .child(
+            Button::new(
+                SharedString::from(format!("{id}-save")),
+                text("settings.agent.start.save"),
+            )
+            .variant(ButtonVariant::Primary)
+            .size(ControlSize::Sm)
+            .on_click(move |_, window, cx| save.update(cx, |editor, cx| editor.save(window, cx))),
+        );
+    escape_first(column(), move |window, cx| {
+        escape.update(cx, |editor, cx| editor.stop_editing(window, cx))
+    })
+    .pt(Space::Sm)
+    .gap(Space::Sm)
+    .child(fields)
+    .child(actions)
 }
 
 /// The command's row: the command, where the login shell's `PATH` found it, or that it did not
@@ -477,16 +497,11 @@ fn command_row(editor: &Entity<StartEditor>, start: &Start, cx: &App) -> Item {
                         choose.update(cx, |editor, cx| editor.choose_file(window, cx));
                     }),
             );
-        let field = column()
-            .gap(Space::Sm)
-            .child(
-                Field::new("agent-start-command-field", text("settings.agent.start.command"))
-                    .description(text("settings.agent.start.command.about"))
-                    .error(state.error.clone())
-                    .control(control),
-            )
-            .child(edit_actions(editor, "agent-start-command"));
-        return row.description_element(div().pt(Space::Sm).child(field));
+        let field = Field::new("agent-start-command-field", text("settings.agent.start.command"))
+            .description(text("settings.agent.start.command.about"))
+            .error(state.error.clone())
+            .control(control);
+        return row.description_element(edited(editor, "agent-start-command", field));
     }
     let editing_other = matches!(state.editing, Editing::Arguments(_));
     let row = row.value(start.command.clone());
@@ -511,6 +526,7 @@ fn command_row(editor: &Entity<StartEditor>, start: &Start, cx: &App) -> Item {
                 IconName::Pencil,
                 text("settings.agent.start.command.edit"),
             )
+            .track_focus(&state.edits_command)
             .on_click(move |_, window, cx| edit.update(cx, |editor, cx| editor.edit_command(window, cx))),
         )
     };
@@ -624,11 +640,7 @@ fn arguments_row(editor: &Entity<StartEditor>, start: &Start, cx: &App) -> Item 
             .on_remove(text("settings.agent.start.arguments.remove"), move |index, _, cx| {
                 remove.update(cx, |editor, cx| editor.remove_argument(index, cx));
             });
-        let field = column()
-            .gap(Space::Sm)
-            .child(list)
-            .child(edit_actions(editor, "agent-start-arguments"));
-        return row.description_element(div().pt(Space::Sm).child(field));
+        return row.description_element(edited(editor, "agent-start-arguments", list));
     }
     let row = row.description(text("settings.agent.start.arguments.about"));
     let row = if start.args.is_empty() {
@@ -659,6 +671,7 @@ fn arguments_row(editor: &Entity<StartEditor>, start: &Start, cx: &App) -> Item 
             IconName::Pencil,
             text("settings.agent.start.arguments.edit"),
         )
+        .track_focus(&state.edits_arguments)
         .on_click(move |_, window, cx| edit.update(cx, |editor, cx| editor.edit_arguments(window, cx))),
     )
 }

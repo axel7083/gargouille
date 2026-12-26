@@ -6,8 +6,7 @@ use std::path::{Path, PathBuf};
 
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
-    Button, ButtonVariant, Dialog, Field, IconName, Input, InputState, Item, ItemGroup, ItemSize, close_dialog,
-    open_dialog,
+    Button, ButtonVariant, Dialog, Field, IconName, Input, InputState, Item, ItemGroup, ItemSize, open_dialog,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Window};
@@ -134,11 +133,10 @@ fn edit_root(settings: &Entity<SharedSettings>, data: &Path, window: &mut Window
             })
             .action(text("dialog.cancel"), false, |_, _, _| {})
             .checked_action(text("settings.sessions.root.save"), true, move |_, window, cx| {
-                if save.update(cx, |form, cx| form.save(cx)) {
-                    close_dialog(window, cx);
-                }
+                let saved = save.update(cx, |form, cx| form.save(cx));
+                // Not saved, the form says why.
                 window.refresh();
-                false
+                saved
             })
     });
     path.update(cx, |path, cx| path.focus(window, cx));

@@ -1,4 +1,4 @@
-//! A settings tab's page: the connections, one connection (its account and feeds), the AI
+//! A page of the settings: the connections, one connection (its account and feeds), the AI
 //! providers (in `providers_page`), the appearance (in `appearance_page`), or the notifications (in
 //! `notifications_page`). The agents' pages are views of their own (`pages`).
 
@@ -17,14 +17,13 @@ use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, Win
 
 use super::components::{column, eid, form_section, frame, note, page, problem_line, surface};
 use super::{
-    Check, OpenPage, Settings, Token, add_connection, add_feed, confirm_remove, confirm_remove_write_token, host,
-    write_token,
+    Check, OpenPage, Section, Settings, SettingsPage, Token, add_connection, add_feed, confirm_remove,
+    confirm_remove_write_token, host, write_token,
 };
-use crate::open_tabs::{Section, SettingsPage};
 use crate::shared_notifications::SharedNotifications;
 use crate::text;
 
-/// The page of a settings tab, drawn from the shared [`Settings`].
+/// A page of the settings, drawn from the shared [`Settings`].
 pub struct SettingsPageView {
     pub(super) settings: Entity<Settings>,
     page: SettingsPage,
@@ -181,22 +180,22 @@ impl SettingsPageView {
         page(
             "connections-page",
             text("settings.section.connections"),
-            [form_section(
-                "connections-section",
-                text("settings.section.connections"),
-                column().gap(Space::Md).child(list).child(
+            [column()
+                .gap(Space::Md)
+                .child(list)
+                .child(
                     div().flex().child(
                         Button::new("add-connection", text("settings.add.open"))
                             .leading_icon(IconName::Plus)
                             .on_click(move |_, window, cx| add_connection(&entity, window, cx)),
                     ),
-                ),
-            )],
+                )
+                .into_any_element()],
         )
         .into_any_element()
     }
 
-    /// One connection's row; a click opens its tab.
+    /// One connection's row; a click opens its page.
     fn connection_row(&self, settings: &Settings, connection: &ConnectionConfig, cx: &App) -> Item {
         let id = connection.id.as_str();
         let host = host(&connection.url);
@@ -228,7 +227,7 @@ impl SettingsPageView {
                     Button::new(eid("connection-fix", id), text("settings.token.replace"))
                         .size(ControlSize::Sm)
                         .on_click(move |_, window, cx| {
-                            // The button's, not the row's: the connection's tab stays closed.
+                            // The button's, not the row's: the connection's page stays closed.
                             cx.stop_propagation();
                             super::replace_token(&entity, &key, window, cx);
                         }),
@@ -653,7 +652,7 @@ impl Render for SettingsPageView {
             SettingsPage::Section(Section::Connections) => self.connections(settings, cx),
             SettingsPage::Connection(id) => self.connection(settings, id, cx),
             SettingsPage::Section(Section::Providers) => self.providers(settings, cx),
-            // Views of their own (`SettingsTab::new`).
+            // Views of their own (`SettingsDialog`).
             SettingsPage::Section(Section::Agents) | SettingsPage::Agent(_) => div().into_any_element(),
             SettingsPage::Section(Section::Notifications) => super::notifications_page::notifications(cx),
             SettingsPage::Section(Section::Appearance) => self.appearance.as_ref().map_or_else(

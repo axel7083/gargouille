@@ -6,7 +6,7 @@ use gpui_kit::{Action, App, Context, KeyContext, Keystroke, SharedString, Window
 
 use super::{OpenTab, Place, Shell, SidePanelCollapsed};
 use crate::common::actions::{
-    CloseTab, NewSession, NextTab, PreviousTab, Quit, SearchInbox, ToggleSidePanel, WORKSPACE,
+    CloseTab, NewSession, NextTab, OpenSettings, PreviousTab, Quit, SearchInbox, ToggleSidePanel, WORKSPACE,
 };
 use crate::text;
 
@@ -30,8 +30,9 @@ pub(crate) struct Command {
     pub(crate) icon: IconName,
     /// The keys bound to it in the main window, when some are.
     pub(crate) keys: Option<Keystroke>,
-    /// The place it shows, for a place's command: the centre lists it, by the place's name.
-    pub(crate) place: Option<Place>,
+    /// The short name the centre lists it by, for one of the [main shortcuts](main_shortcuts):
+    /// "Inbox", "Settings".
+    pub(crate) listed: Option<SharedString>,
     pub(crate) run: Run,
 }
 
@@ -44,7 +45,7 @@ impl Command {
             detail,
             icon,
             keys: keys_of(window, action),
-            place: None,
+            listed: None,
             run: Run::Action(action.boxed_clone()),
         }
     }
@@ -67,12 +68,12 @@ pub(crate) fn keys_of(window: &Window, action: &dyn Action) -> Option<Keystroke>
 
 impl Shell {
     /// The commands, in the palette's order: the app's (the rail's places in its order, the
-    /// inbox's search while it is shown, a new session, the side panel, the tabs while some are
+    /// settings, the inbox's search while it is shown, a new session, the side panel, the tabs while some are
     /// open, quitting), then what the open item
     /// can do now. The first is never a write: Enter at once only goes somewhere.
     pub(crate) fn commands(&self, window: &Window, cx: &App) -> Vec<Command> {
         let mut commands = Vec::new();
-        for place in Place::RAIL {
+        for place in Place::ALL {
             let mut command = Command::app(
                 text(&format!("command.place.{}", place.id())),
                 text("command.group.places"),
@@ -80,9 +81,19 @@ impl Shell {
                 place.action(),
                 window,
             );
-            command.place = Some(place);
+            command.listed = Some(place.name());
             commands.push(command);
         }
+        commands.push(Command {
+            listed: Some(text("settings.title")),
+            ..Command::app(
+                text("command.settings"),
+                text("command.group.window"),
+                IconName::Settings,
+                &OpenSettings,
+                window,
+            )
+        });
         // The inbox shown: its search, as its keys do.
         if self.place == Place::Inbox {
             commands.push(Command::app(
@@ -175,7 +186,7 @@ impl Shell {
                     IconName::ArrowRight
                 },
                 keys: None,
-                place: None,
+                listed: None,
                 run: Run::Item(id),
             })
             .collect()
@@ -189,11 +200,11 @@ impl Shell {
     }
 }
 
-/// The main shortcuts, each a label and its keys: the places' commands among `commands`, in the
-/// rail's order and named as it names them; a place whose action has no keys is left out.
+/// The main shortcuts, each a label and its keys: the places', in the rail's order, and the
+/// settings', by the names `commands` list them; one whose action has no keys is left out.
 pub(super) fn main_shortcuts(commands: &[Command]) -> Vec<(SharedString, Keystroke)> {
     commands
         .iter()
-        .filter_map(|command| Some((command.place?.name(), command.keys.clone()?)))
+        .filter_map(|command| Some((command.listed.clone()?, command.keys.clone()?)))
         .collect()
 }

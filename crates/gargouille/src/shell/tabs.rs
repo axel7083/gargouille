@@ -177,11 +177,6 @@ impl<T> Tabs<T> {
         (0..self.open.len()).rev().filter_map(|index| self.close(index)).count()
     }
 
-    /// The tabs, in order, and where the active one is.
-    pub(crate) fn into_parts(self) -> (Vec<T>, Option<usize>) {
-        (self.open.into_iter().map(|(_, tab)| tab).collect(), self.active)
-    }
-
     /// Whether no tab is open.
     pub(crate) fn is_empty(&self) -> bool {
         self.open.is_empty()
@@ -210,6 +205,12 @@ mod tests {
             tabs.push(*name);
         }
         tabs
+    }
+
+    /// The tabs, in order, and where the active one is.
+    fn parts(tabs: Tabs<&'static str>) -> (Vec<&'static str>, Option<usize>) {
+        let active = tabs.active_index();
+        (tabs.open.into_iter().map(|(_, tab)| tab).collect(), active)
     }
 
     #[test]
@@ -241,11 +242,11 @@ mod tests {
     fn closing_the_others_keeps_one_tab_active() {
         let mut open = tabs(&["a", "b", "c"]);
         assert_eq!(open.close_others(1), 2);
-        assert_eq!(open.into_parts(), (vec!["b"], Some(0)), "the one kept, active");
+        assert_eq!(parts(open), (vec!["b"], Some(0)), "the one kept, active");
         let mut alone = tabs(&["a"]);
         assert_eq!(alone.close_others(0), 0);
         assert_eq!(alone.close_others(1), 0, "no tab there: none closed");
-        assert_eq!(alone.into_parts(), (vec!["a"], Some(0)));
+        assert_eq!(parts(alone), (vec!["a"], Some(0)));
     }
 
     #[test]
@@ -253,11 +254,11 @@ mod tests {
         let mut open = tabs(&["a", "b", "c", "d"]);
         open.activate(0);
         assert_eq!(open.close_to_the_right(1), 2);
-        assert_eq!(open.into_parts(), (vec!["a", "b"], Some(0)), "the active one stays");
+        assert_eq!(parts(open), (vec!["a", "b"], Some(0)), "the active one stays");
         let mut open = tabs(&["a", "b", "c", "d"]);
         assert_eq!(open.close_to_the_right(1), 2);
         assert_eq!(
-            open.into_parts(),
+            parts(open),
             (vec!["a", "b"], Some(1)),
             "the active one closed: the one kept"
         );
@@ -272,7 +273,7 @@ mod tests {
         let mut open = tabs(&["a", "b", "c"]);
         open.activate(1);
         assert_eq!(open.close_all(), 3);
-        assert_eq!(open.into_parts(), (vec![], None));
+        assert_eq!(parts(open), (vec![], None));
         let mut none = tabs(&[]);
         assert_eq!(none.close_all(), 0);
     }
@@ -301,7 +302,7 @@ mod tests {
         assert_eq!(open.active(), Some(&"B"));
         open.close(1);
         assert!(!open.replace(b, "x"), "closed: nothing to replace");
-        assert_eq!(open.into_parts(), (vec!["a", "c"], Some(1)));
+        assert_eq!(parts(open), (vec!["a", "c"], Some(1)));
     }
 
     #[test]

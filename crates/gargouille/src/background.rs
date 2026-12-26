@@ -17,7 +17,7 @@ use gargouille_model::{Care, ItemKey};
 use gargouille_platform::instance::Instance;
 use gargouille_platform::tray::Tray;
 use gargouille_ui::tokens::{Space, Typography, TypographyExt as _};
-use gargouille_ui::{Checkbox, Dialog, Label, open_dialog};
+use gargouille_ui::{Checkbox, Dialog, DialogHandle, Label, open_dialog};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, App, Context, Entity, Global, SharedString, Subscription, SystemNotification,
@@ -66,8 +66,8 @@ pub struct Background {
     restarting: Option<Task<()>>,
     /// How many engines started while the one before still ran (on the same database).
     overlaps: usize,
-    /// A close or quit prompt was opened, and is open while the window shows a dialog.
-    prompting: bool,
+    /// The close or quit prompt last asked, open or not.
+    prompt: DialogHandle,
     /// Quitting: what runs lets go, nothing opens again.
     quitting: bool,
     _quit: Subscription,
@@ -162,7 +162,7 @@ impl Background {
                 last_engine: std::sync::Weak::new(),
                 restarting: None,
                 overlaps: 0,
-                prompting: false,
+                prompt: DialogHandle::default(),
                 quitting: false,
                 // However the app quits (the menu, the system, logging out), what runs lets go of
                 // the engine, so that it drains what it still has to write.
@@ -478,6 +478,7 @@ impl Background {
                     let Some(shell) = workspace.shell().cloned() else {
                         return;
                     };
+                    workspace.close_settings(window, cx);
                     shell.update(cx, |shell, cx| act(shell, window, cx));
                 });
             });
@@ -585,6 +586,8 @@ impl Background {
     fn window_closed(&mut self, id: WindowId, cx: &mut Context<Self>) {
         if self.window.as_ref().is_some_and(|(handle, _)| handle.window_id() == id) {
             self.window = None;
+            // What it asked is not answered, and asked again in the next one.
+            self.prompt = DialogHandle::default();
             // The live items and images open in the window's frame, gone with it.
             crate::live::install(None, cx);
             crate::images::install(None, cx);
@@ -687,9 +690,9 @@ impl Background {
         cx.notify();
     }
 
-    /// Whether a close or quit prompt shows in `window` now: a second one is not stacked on it.
-    fn prompting(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> bool {
-        this.read(cx).prompting && crate::dialog_open(window, cx)
+    /// Whether a close or quit prompt shows now: a second one is not stacked on it.
+    fn prompting(&self) -> bool {
+        self.prompt.is_open()
     }
 
     /// Tells the user about something that needs them, in the system's notification center,
@@ -795,17 +798,17 @@ fn escape_markup(text: &str) -> String {
 
 /// The first close: keep running, or quit? Remembered unless the user unticks it.
 fn ask_on_close(this: Entity<Background>, window: &mut Window, cx: &mut App) {
-    if Background::prompting(&this, window, cx) {
+    if this.read(cx).prompting() {
         return;
     }
-    this.update(cx, |this, _| this.prompting = true);
+    let asking = this.clone();
     let remember = Rc::new(std::cell::Cell::new(true));
     let description = if this.read(cx).tray_shown() {
         text("background.close.tray")
     } else {
         text("background.close.no_tray")
     };
-    open_dialog(window, cx, move |_, _| {
+    let prompt = open_dialog(window, cx, move |_, _| {
         let (body, quit, keep) = (Rc::clone(&remember), Rc::clone(&remember), Rc::clone(&remember));
         let (quitting, keeping) = (this.downgrade(), this.downgrade());
         Dialog::new(text("background.close.title"))
@@ -844,6 +847,7 @@ fn ask_on_close(this: Entity<Background>, window: &mut Window, cx: &mut App) {
                 window.remove_window();
             })
     });
+    asking.update(cx, |this, _| this.prompt = prompt);
 }
 
 /// Writes what closing does from now on.
@@ -862,10 +866,9 @@ fn remember_on_close(this: &WeakEntity<Background>, on_close: OnClose, cx: &mut 
 /// Quitting stops the agents working: quit anyway, or keep running in the background?
 fn ask_before_quitting(this: WeakEntity<Background>, working: &[SharedString], window: &mut Window, cx: &mut App) {
     let Some(background) = this.upgrade() else { return };
-    if Background::prompting(&background, window, cx) {
+    if background.read(cx).prompting() {
         return;
     }
-    background.update(cx, |background, _| background.prompting = true);
     let count = working.len();
     let names = quoted_list(working);
     let (title, description) = if count == 1 {
@@ -882,7 +885,7 @@ fn ask_before_quitting(this: WeakEntity<Background>, working: &[SharedString], w
         )
     };
     let description: SharedString = description.into();
-    open_dialog(window, cx, move |_, _| {
+    let prompt = open_dialog(window, cx, move |_, _| {
         let this = this.clone();
         Dialog::new(title.clone())
             .description(description.clone())
@@ -893,6 +896,7 @@ fn ask_before_quitting(this: WeakEntity<Background>, working: &[SharedString], w
                 window.remove_window();
             })
     });
+    background.update(cx, |background, _| background.prompt = prompt);
 }
 
 /// `“A”`, `“A” and “B”`, `“A”, “B” and “C”`.

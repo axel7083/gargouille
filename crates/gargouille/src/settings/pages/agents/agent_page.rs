@@ -43,7 +43,7 @@ impl AgentPage {
     ) -> Self {
         agents.update(cx, |agents, cx| agents.check_once(Some(&id), cx));
         settings.update(cx, Settings::providers_once);
-        let start = cx.new(|_| StartEditor::new(agents.clone(), id.clone()));
+        let start = cx.new(|cx| StartEditor::new(agents.clone(), id.clone(), cx));
         Self {
             _changes: [
                 cx.observe(&agents, |page, agents, cx| {

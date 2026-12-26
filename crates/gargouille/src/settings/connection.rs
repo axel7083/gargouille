@@ -9,8 +9,8 @@ use gargouille_source::{Account, Auth, Scopes, TokenUse};
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use gargouille_ui::{
-    Button, Collapsible, Dialog, Field, Input, InputEvent, InputState, Label, RadioGroup, Toggle, ToggleGroup,
-    close_dialog, open_dialog,
+    Button, Collapsible, Dialog, DialogHandle, Field, Input, InputEvent, InputState, Label, RadioGroup, Toggle,
+    ToggleGroup, open_dialog,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -98,6 +98,8 @@ fn suggest_name(url: &str, kind: &str, taken: &[String]) -> String {
 
 /// The "add a connection" dialog's state.
 struct ConnectionForm {
+    /// Its dialog, closed once it is saved, whatever is open by then.
+    dialog: DialogHandle,
     settings: WeakEntity<Settings>,
     setup: Arc<Setup>,
     /// The kinds, in the order shown: their id and name.
@@ -357,7 +359,7 @@ fn submit(form: &Entity<ConnectionForm>, window: &mut Window, cx: &mut App) {
             Err(failed) => Err(failed),
         };
         let _ = cx.update(|window, cx| {
-            let _ = weak.update(cx, |form, cx| {
+            let dialog = weak.update(cx, |form, cx| {
                 form.saving = None;
                 match &saved {
                     Err(Failed::SignIn(error)) => form.sign_in_error = Some(error.clone()),
@@ -365,10 +367,13 @@ fn submit(form: &Entity<ConnectionForm>, window: &mut Window, cx: &mut App) {
                     Ok(()) => {}
                 }
                 cx.notify();
+                form.dialog.clone()
             });
             if saved.is_ok() {
                 let _ = settings.update(cx, |settings, cx| settings.changed(cx));
-                close_dialog(window, cx);
+                if let Ok(dialog) = dialog {
+                    dialog.close(window, cx);
+                }
             }
             window.refresh();
         });
@@ -504,6 +509,7 @@ pub fn add_connection(settings: &Entity<Settings>, window: &mut Window, cx: &mut
             sign_in_error: None,
             error: None,
             saving: None,
+            dialog: DialogHandle::default(),
             tested: None,
             testing: None,
             read_token: None,
@@ -512,7 +518,8 @@ pub fn add_connection(settings: &Entity<Settings>, window: &mut Window, cx: &mut
         form.address_changed(window, cx);
         form
     });
-    open_dialog(window, cx, move |_, cx| {
+    let opened = form.clone();
+    let dialog = open_dialog(window, cx, move |_, cx| {
         let (body, add) = (form.clone(), form.clone());
         let saving = form.read(cx).saving.is_some();
         Dialog::new(text("settings.add"))
@@ -531,6 +538,7 @@ pub fn add_connection(settings: &Entity<Settings>, window: &mut Window, cx: &mut
                 },
             )
     });
+    opened.update(cx, |form, _| form.dialog = dialog);
     // The first field to type in has the focus.
     let focus = url.read(cx).focus_handle(cx);
     window.focus(&focus, cx);
@@ -744,6 +752,8 @@ fn signed_as(account: &Account) -> SharedString {
 
 /// The dialog's state replacing a connection's token, or adding, replacing its write token.
 struct TokenForm {
+    /// Its dialog, closed once it is saved, whatever is open by then.
+    dialog: DialogHandle,
     settings: WeakEntity<Settings>,
     setup: Arc<Setup>,
     id: String,
@@ -801,14 +811,17 @@ fn submit_token(form: &Entity<TokenForm>, window: &mut Window, cx: &mut App) {
             Err(error) => Err(error),
         };
         let _ = cx.update(|window, cx| {
-            let _ = weak.update(cx, |form, cx| {
+            let dialog = weak.update(cx, |form, cx| {
                 form.saving = None;
                 form.error = saved.as_ref().err().cloned();
                 cx.notify();
+                form.dialog.clone()
             });
             if saved.is_ok() {
                 let _ = settings.update(cx, |settings, cx| settings.changed(cx));
-                close_dialog(window, cx);
+                if let Ok(dialog) = dialog {
+                    dialog.close(window, cx);
+                }
             }
             window.refresh();
         });
@@ -861,6 +874,7 @@ fn token_dialog(settings: &Entity<Settings>, id: &str, usage: TokenUse, window: 
         login_cli,
         error: None,
         saving: None,
+        dialog: DialogHandle::default(),
     });
     let pasted_only = !form.read(cx).use_login_cli;
     let (title, save) = match usage {
@@ -870,7 +884,8 @@ fn token_dialog(settings: &Entity<Settings>, id: &str, usage: TokenUse, window: 
     };
     let title: SharedString = rust_i18n::t!(title, connection = host).into_owned().into();
     let save = text(save);
-    open_dialog(window, cx, move |_, _| {
+    let opened = form.clone();
+    let dialog = open_dialog(window, cx, move |_, _| {
         let (body, submit) = (form.clone(), form.clone());
         Dialog::new(title.clone())
             .body(move |_, cx| render_token_form(&body, cx))
@@ -880,6 +895,7 @@ fn token_dialog(settings: &Entity<Settings>, id: &str, usage: TokenUse, window: 
                 false
             })
     });
+    opened.update(cx, |form, _| form.dialog = dialog);
     // The token field has the focus when it is shown; with the login tool chosen, the dialog
     // keeps it.
     if pasted_only {

@@ -58,10 +58,10 @@ pub use setup::{Setup, Vault};
 
 use crate::background::Background;
 use crate::common::actions::WORKSPACE;
-use crate::open_tabs::{OpenTabs, SettingsPage};
-use crate::settings::{EngineFilesChanged, OpenPage, Settings};
+use crate::open_tabs::OpenTabs;
+use crate::settings::{EngineFilesChanged, Settings, SettingsDialog, SettingsPage};
 use crate::shared_settings::SharedSettings;
-use crate::shell::{LastFrame, Place, SettingsCarry, Shell, SidePanelCollapsed, Stopped, TabsChanged, WindowChrome};
+use crate::shell::{Place, Shell, SidePanelCollapsed, Stopped, TabsChanged, WindowChrome};
 use crate::state::{AgentsStore, Bridge};
 use crate::ui_state::{BriefsOffDismissed, UiState, UiStateFile};
 
@@ -146,7 +146,7 @@ pub fn reopen(cx: &mut App) {
 
 /// Starts Gargouille on `setup` (its engine starts here, when nothing runs yet) and opens the main
 /// window, or brings it forward; when the engine cannot start, the window says why and offers the
-/// Settings place.
+/// settings.
 ///
 /// The window opens asynchronously: the task resolves to it once it is open, or to an error when
 /// the platform cannot open one.
@@ -205,7 +205,12 @@ fn open_workspace_window(
             let dismissed = cx.observe_global::<BriefsOffDismissed>(Workspace::ui_state_changed);
             // When what had the focus goes (the list of a place left, a tab closed, the frame of a
             // restart), the workspace takes it back: its shortcuts would stop reaching it.
-            let focus_lost = cx.on_focus_lost(window, |workspace, window, cx| window.focus(&workspace.focus, cx));
+            // Not from a dialog over it (the settings, a form), which keeps its own.
+            let focus_lost = cx.on_focus_lost(window, |workspace, window, cx| {
+                if !gargouille_ui::has_open_dialog(window, cx) {
+                    window.focus(&workspace.focus, cx);
+                }
+            });
             // The desktop turned light or dark: the System theme follows it. gpui tells this
             // observer once as the window opens too (`open_window` defers `appearance_changed`),
             // so a desktop that turned while no window was open (closed to the tray) is caught.
@@ -221,20 +226,16 @@ fn open_workspace_window(
                     }
                 }
             });
-            // Pages open others through the workspace, which outlives every frame the tabs are
-            // carried to.
-            let weak = cx.weak_entity();
-            let open_page: OpenPage = Rc::new(move |page, window, cx| {
-                let _ = weak.update(cx, |workspace, cx| workspace.open_page(page, window, cx));
-            });
             let agents = cx.new(|cx| {
                 let (vault, programs) = (Arc::clone(&setup.vault), setup.programs.clone());
                 AgentsStore::new(setup.agents.clone(), vault, programs, cx)
             });
-            let settings = cx.new(|cx| Settings::new(Arc::clone(&setup), agents.clone(), open_page, cx));
+            let settings = cx.new(|cx| Settings::new(Arc::clone(&setup), agents.clone(), cx));
             let engine_files = cx.subscribe(&settings, |workspace: &mut Workspace, _, EngineFilesChanged, cx| {
                 workspace.restart(cx);
             });
+            let focus = cx.focus_handle();
+            let settings_dialog = cx.new(|cx| SettingsDialog::new(settings.clone(), focus.clone(), window, cx));
             let open = ui_state.state().open.clone();
             let mut workspace = Workspace {
                 setup,
@@ -242,15 +243,15 @@ fn open_workspace_window(
                 engine: None,
                 agents,
                 settings,
+                settings_dialog,
                 window: window.window_handle(),
-                focus: cx.focus_handle(),
+                focus,
                 // Closing it may keep Gargouille running, or ask first.
                 chrome: cx.new(|cx| WindowChrome::new(Background::should_close, window, cx)),
                 count: Vec::new(),
                 counted: None,
                 ui_state,
                 open,
-                carry: None,
                 overlaps: Background::global(cx)
                     .map_or(0, |background| background.read(cx).started_over_a_running_engine()),
                 _engine: Background::global(cx).map(|background| {
@@ -284,13 +285,6 @@ fn window_appearance_said(window: &Window, cx: &mut App) {
     }
 }
 
-/// Whether `window` shows a dialog now. `gargouille-ui` does not say: asked of gpui-kit here,
-/// where the app still reaches it directly (#110).
-pub(crate) fn dialog_open(window: &mut Window, cx: &mut App) -> bool {
-    use gpui_kit::component::WindowExt as _;
-    window.has_active_dialog(cx)
-}
-
 /// The side panels' width stored as `rems`, within what a side panel may be.
 fn side_panel_width(rems: f32) -> Rems {
     Rems(rems.clamp(Width::Sidebar.rems().0, Width::Sheet.rems().0))
@@ -305,6 +299,8 @@ pub struct Workspace {
     agents: Entity<AgentsStore>,
     /// What the settings show, whatever the engine: kept across restarts.
     settings: Entity<Settings>,
+    /// The settings' dialog, whatever the frame under it.
+    settings_dialog: Entity<SettingsDialog>,
     /// The main window, which `restart` starts again in.
     window: AnyWindowHandle,
     /// Its title bar, and what closing it asks first.
@@ -319,8 +315,6 @@ pub struct Workspace {
     ui_state: UiStateFile,
     /// The tabs open in the frame shown, or in the last one, for the next one and for `ui.toml`.
     open: OpenTabs,
-    /// The settings' tabs of the frame stopped, for the next one.
-    carry: Option<SettingsCarry>,
     /// How many engines had started over a running one when its frame last started: one more
     /// since is told.
     overlaps: usize,
@@ -360,11 +354,9 @@ enum Content {
 }
 
 impl Workspace {
-    /// Starts the engine on the setup's files and shows the frame, or why it could not start; the
-    /// settings' tabs of the last frame stay.
+    /// Starts the engine on the setup's files and shows the frame, or why it could not start.
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop(cx);
-        let carry = self.carry.take().unwrap_or_default();
         let running = Background::global(cx).map_or_else(
             || Err(text("engine.failed")),
             |background| background.read(cx).running(),
@@ -383,14 +375,9 @@ impl Workspace {
             Ok((engine, bridge)) => {
                 self.set_engine(Some(&bridge), cx);
                 let setup = Arc::clone(&self.setup);
-                let settings = self.settings.clone();
                 let shell = {
-                    let last = LastFrame {
-                        open: self.open.clone(),
-                        settings: carry,
-                    };
-                    let chrome = self.chrome.clone();
-                    cx.new(|cx| Shell::new(setup, bridge.clone(), settings, last, chrome, window, cx))
+                    let (settings, open, chrome) = (&self.settings_dialog, self.open.clone(), self.chrome.clone());
+                    cx.new(|cx| Shell::new(setup, bridge.clone(), settings, open, chrome, window, cx))
                 };
                 // Set before the bridge's first round applies: the items it reads show at once.
                 let items = Rc::clone(bridge.read(cx).live());
@@ -424,26 +411,17 @@ impl Workspace {
                 self.engine = Some(engine);
             }
             Err(error) => {
-                let settings = self.settings.clone();
                 let chrome = self.chrome.clone();
-                self.content = Content::Failed(cx.new(|cx| Stopped::new(error, settings, carry, chrome, window, cx)));
+                self.content = Content::Failed(cx.new(|cx| Stopped::new(error, chrome, cx)));
                 self.show_count(None, window, cx);
             }
         }
         cx.notify();
     }
 
-    /// Lets go of the engine: the frame (its settings' tabs kept for the next), the settings'
-    /// hold, the live items.
+    /// Lets go of the engine: the frame, the settings' hold, the live items.
     fn stop(&mut self, cx: &mut Context<Self>) {
-        let carry = match std::mem::replace(&mut self.content, Content::Starting) {
-            Content::Starting => None,
-            Content::Running(shell) => Some(shell.update(cx, |shell, _| shell.take_settings())),
-            Content::Failed(stopped) => Some(stopped.update(cx, |stopped, _| stopped.take_settings())),
-        };
-        if carry.is_some() {
-            self.carry = carry;
-        }
+        self.content = Content::Starting;
         self.count.clear();
         self.engine = None;
         self.set_engine(None, cx);
@@ -501,22 +479,28 @@ impl Workspace {
         &self.settings
     }
 
-    /// Shows the Settings place, the Connections open when no settings page is.
-    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match &self.content {
-            Content::Running(shell) => shell.update(cx, |shell, cx| shell.show_settings(window, cx)),
-            Content::Failed(stopped) => stopped.update(cx, |stopped, cx| stopped.show_settings(window, cx)),
-            Content::Starting => {}
-        }
+    /// The settings' dialog.
+    #[must_use]
+    pub fn settings_dialog(&self) -> &Entity<SettingsDialog> {
+        &self.settings_dialog
     }
 
-    /// Opens settings page `page` in a tab of the frame shown, or brings its tab forward.
-    pub fn open_page(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
-        match &self.content {
-            Content::Running(shell) => shell.update(cx, |shell, cx| shell.open_page(page, window, cx)),
-            Content::Failed(stopped) => stopped.update(cx, |stopped, cx| stopped.open_page(page, window, cx)),
-            Content::Starting => {}
-        }
+    /// Opens the settings, on the page seen last.
+    pub fn open_settings(&self, window: &mut Window, cx: &mut App) {
+        self.settings_dialog
+            .update(cx, |settings, cx| settings.open(window, cx));
+    }
+
+    /// Opens the settings on `page`.
+    pub fn open_page(&self, page: SettingsPage, window: &mut Window, cx: &mut App) {
+        self.settings_dialog
+            .update(cx, |settings, cx| settings.open_page(page, window, cx));
+    }
+
+    /// Closes the settings, if they are open.
+    pub(crate) fn close_settings(&self, window: &mut Window, cx: &mut App) {
+        self.settings_dialog
+            .update(cx, |settings, cx| settings.close(window, cx));
     }
 
     /// The frame of an engine that could not start, when it could not.
@@ -637,11 +621,6 @@ impl Render for Workspace {
             .key_context(WORKSPACE)
             .track_focus(&self.focus)
             .on_action(cx.listener(|workspace, _: &OpenSettings, window, cx| {
-                // Going to a place shows its list: the running shell's, or the stopped frame's.
-                match &workspace.content {
-                    Content::Running(shell) => shell.update(cx, |shell, cx| shell.show_list(window, cx)),
-                    Content::Failed(_) | Content::Starting => SidePanelCollapsed::set(false, cx),
-                }
                 workspace.open_settings(window, cx);
             }))
             .on_action(cx.listener(|workspace, _: &ShowInbox, window, cx| {
@@ -654,14 +633,7 @@ impl Render for Workspace {
                 workspace.with_shell(cx, |shell, cx| shell.go_to(Place::Views, window, cx));
             }))
             .on_action(cx.listener(|workspace, _: &ToggleSidePanel, window, cx| {
-                // Only where a side panel is to show: the stopped frame's only with its settings.
-                match &workspace.content {
-                    Content::Running(shell) => shell.update(cx, |shell, cx| shell.toggle_list(window, cx)),
-                    Content::Failed(stopped) if stopped.read(cx).showing() => {
-                        SidePanelCollapsed::set(!SidePanelCollapsed::get(cx), cx);
-                    }
-                    Content::Failed(_) | Content::Starting => {}
-                }
+                workspace.with_shell(cx, |shell, cx| shell.toggle_list(window, cx));
             }))
             .on_action(cx.listener(|workspace, _: &NextTab, window, cx| {
                 workspace.with_shell(cx, |shell, cx| shell.step(true, window, cx));

@@ -2,7 +2,7 @@
 
 use gargouille_engine::NewAgent;
 use gargouille_ui::tokens::Space;
-use gargouille_ui::{AlertDialog, Dialog, Field, Input, InputState, close_dialog, open_alert_dialog, open_dialog};
+use gargouille_ui::{AlertDialog, Dialog, Field, Input, InputState, open_alert_dialog, open_dialog};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, Focusable as _, SharedString, WeakEntity, Window};
 
@@ -119,11 +119,9 @@ pub(super) fn add_agent(agents: &Entity<AgentsStore>, window: &mut Window, cx: &
             .action(text("dialog.cancel"), false, |_, _, _| {})
             .checked_action(text("settings.add.button"), true, move |_, window, cx| {
                 let added = add.update(cx, |form, cx| form.add(cx));
-                if added {
-                    close_dialog(window, cx);
-                }
+                // Not added, the form says why.
                 window.refresh();
-                false
+                added
             })
     });
     // The first field has the focus.

@@ -12,13 +12,14 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, Window, div};
 
+use super::Settings;
 use super::components::{column, form_section, page, surface};
 use super::components::{eid, note, problem_line};
+use super::page::SettingsPageView;
 use super::providers::{
     Focus, ModelOption, ProviderCheck, SHOWN_FORMS, SignInState, SigningIn, add_provider, brand,
     confirm_remove_provider, edit_provider, endpoint, form_name, model_options, models, same_model, why_not,
 };
-use super::{Settings, SettingsPageView};
 use crate::text;
 
 /// What can be done to provider `id`, from its row's menu. One the user signed in to (`known`)
@@ -251,25 +252,22 @@ impl SettingsPageView {
         let offered = KNOWN
             .iter()
             .any(|known| known.sign_in.is_some() && settings.signed_in(known).is_none());
-        let providers = form_section(
-            "providers-section",
-            text("settings.section.providers"),
-            column()
-                .gap(Space::Md)
-                .child(list)
-                .child(
-                    div()
-                        .flex()
-                        .gap(Space::Sm)
-                        .child(
-                            Button::new("add-provider", text("settings.provider.add.open"))
-                                .leading_icon(IconName::Plus)
-                                .on_click(move |_, window, cx| add_provider(&entity, window, cx)),
-                        )
-                        .children(sign_in),
-                )
-                .children(sign_in_line(settings, offered, cx)),
-        );
+        let providers = column()
+            .gap(Space::Md)
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .gap(Space::Sm)
+                    .child(
+                        Button::new("add-provider", text("settings.provider.add.open"))
+                            .leading_icon(IconName::Plus)
+                            .on_click(move |_, window, cx| add_provider(&entity, window, cx)),
+                    )
+                    .children(sign_in),
+            )
+            .children(sign_in_line(settings, offered, cx))
+            .into_any_element();
         page(
             "providers-page",
             text("settings.section.providers"),

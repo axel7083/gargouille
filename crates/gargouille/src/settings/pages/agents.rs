@@ -11,5 +11,6 @@ mod start;
 mod variable;
 mod words;
 
-pub(in crate::settings) use self::agent_page::AgentPage;
+pub(in crate::settings) use self::agent_page::{AgentPage, settings_of as agent_settings};
 pub(in crate::settings) use self::agents_page::AgentsPage;
+pub(in crate::settings) use self::sessions_root::SETTINGS as AGENTS_SETTINGS;

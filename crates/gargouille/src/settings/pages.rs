@@ -4,4 +4,4 @@
 
 mod agents;
 
-pub(super) use self::agents::{AgentPage, AgentsPage};
+pub(super) use self::agents::{AGENTS_SETTINGS, AgentPage, AgentsPage, agent_settings};

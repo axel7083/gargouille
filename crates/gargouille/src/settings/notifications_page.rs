@@ -5,43 +5,58 @@
 use std::time::Duration;
 
 use gargouille_ui::tokens::ControlSize;
-use gargouille_ui::{Button, DropdownMenu, Empty, IconName, Item, ItemGroup, ItemSize, Menu, MenuItem, Switch};
+use gargouille_ui::{Button, DropdownMenu, Empty, FoundState, IconName, Item, ItemGroup, Menu, MenuItem, Switch};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, SharedString, div};
 
 use super::components::{eid, file_refused, form_section, page, surface, warning};
+use super::setting::Setting;
 use crate::notifications::{NotificationSettings, OnClose};
 use crate::shared_notifications::SharedNotifications;
 use crate::text;
 
-/// A row: its title, what it means when `described`, a switch that changes the settings as
-/// `change` does.
+const KEEP_RUNNING: Setting = Setting::new(
+    "notifications-keep_running",
+    "settings.notifications.keep_running",
+    "settings.notifications.keep_running.words",
+);
+const OPEN_AT_LOGIN: Setting = Setting::new(
+    "notifications-open_at_login",
+    "settings.notifications.open_at_login",
+    "settings.notifications.open_at_login.words",
+);
+const START_IN_BACKGROUND: Setting = Setting::new(
+    "notifications-start_in_background",
+    "settings.notifications.start_in_background",
+    "settings.notifications.start_in_background.words",
+);
+const TRAY: Setting = Setting::new(
+    "notifications-tray",
+    "settings.notifications.tray",
+    "settings.notifications.tray.words",
+);
+const PAUSE: Setting = Setting::new(
+    "notifications-pause",
+    "settings.notifications.pause",
+    "settings.notifications.pause.words",
+);
+
+/// The page's settings, in its order.
+pub(super) const SETTINGS: [Setting; 5] = [KEEP_RUNNING, OPEN_AT_LOGIN, START_IN_BACKGROUND, TRAY, PAUSE];
+
+/// `setting`'s row, `row`: a switch `id` that changes the settings as `change` does.
 fn switch_row(
+    setting: Setting,
+    row: Item,
     id: &'static str,
-    described: bool,
     notices: &Entity<SharedNotifications>,
     on: bool,
     enabled: bool,
     change: impl Fn(NotificationSettings, bool) -> NotificationSettings + 'static,
 ) -> Item {
-    let title = text(&format!("settings.notifications.{id}"));
-    let row = Item::new(eid("notifications", id))
-        .size(ItemSize::Sm)
-        .title(title.clone());
-    let row = if described {
-        // macOS says Cmd+Q, and the menu bar.
-        let key = if cfg!(target_os = "macos") && id == "keep_running" {
-            format!("settings.notifications.{id}.description_mac")
-        } else {
-            format!("settings.notifications.{id}.description")
-        };
-        row.description(text(&key))
-    } else {
-        row
-    };
     let notices = notices.clone();
     row.action(
-        Switch::new(eid("notifications-switch", id), title)
+        Switch::new(eid("notifications-switch", id), setting.title())
             .label_hidden(true)
             .checked(on)
             .disabled(!enabled)
@@ -54,8 +69,8 @@ fn switch_row(
     )
 }
 
-/// The Notifications page.
-pub(super) fn notifications(cx: &App) -> AnyElement {
+/// The Notifications page, the setting `found` says marked.
+pub(super) fn notifications(found: &Entity<FoundState>, cx: &App) -> AnyElement {
     let Some(notices) = SharedNotifications::global(cx) else {
         return Empty::new(
             "notifications-none",
@@ -68,8 +83,14 @@ pub(super) fn notifications(cx: &App) -> AnyElement {
     let settings = shared.settings();
     let rows = ItemGroup::new("background-rows", text("settings.notifications.background"))
         .item(switch_row(
+            KEEP_RUNNING,
+            // macOS says Cmd+Q, and the menu bar.
+            KEEP_RUNNING.row(found).description(text(if cfg!(target_os = "macos") {
+                "settings.notifications.keep_running.description_mac"
+            } else {
+                "settings.notifications.keep_running.description"
+            })),
             "keep_running",
-            true,
             &notices,
             settings.keeps_running(),
             true,
@@ -79,8 +100,9 @@ pub(super) fn notifications(cx: &App) -> AnyElement {
             },
         ))
         .item(switch_row(
+            OPEN_AT_LOGIN,
+            OPEN_AT_LOGIN.row(found),
             "open_at_login",
-            false,
             &notices,
             settings.open_at_login,
             true,
@@ -90,8 +112,11 @@ pub(super) fn notifications(cx: &App) -> AnyElement {
             },
         ))
         .item(switch_row(
+            START_IN_BACKGROUND,
+            START_IN_BACKGROUND
+                .row(found)
+                .description(text("settings.notifications.start_in_background.description")),
             "start_in_background",
-            true,
             &notices,
             settings.start_in_background,
             settings.open_at_login,
@@ -101,8 +126,10 @@ pub(super) fn notifications(cx: &App) -> AnyElement {
             },
         ))
         .item(switch_row(
+            TRAY,
+            TRAY.row(found)
+                .description(text("settings.notifications.tray.description")),
             "tray",
-            true,
             &notices,
             settings.tray,
             true,
@@ -122,13 +149,17 @@ pub(super) fn notifications(cx: &App) -> AnyElement {
         in_background = in_background.child(warning("background-refused", refused));
     }
 
-    let delivery = ItemGroup::new("delivery-rows", text("settings.notifications.delivery"))
-        .item(pause_row(&notices, shared.is_paused()));
+    let delivery = ItemGroup::new("delivery-rows", text("settings.notifications.delivery")).item(pause_row(
+        &notices,
+        shared.is_paused(),
+        found,
+    ));
 
     let file = file_refused("notifications-file-refused", shared.file());
     page(
         "notifications-page",
         text("settings.section.notifications"),
+        found,
         file.into_iter().chain([
             form_section("background", text("settings.notifications.background"), in_background),
             form_section(
@@ -142,7 +173,7 @@ pub(super) fn notifications(cx: &App) -> AnyElement {
 }
 
 /// Pausing notifications: what is paused, and a menu to pause or resume.
-fn pause_row(notices: &Entity<SharedNotifications>, paused: bool) -> Item {
+fn pause_row(notices: &Entity<SharedNotifications>, paused: bool, found: &Entity<FoundState>) -> Item {
     let notices = notices.clone();
     let pause = DropdownMenu::new(
         Button::new(
@@ -171,9 +202,8 @@ fn pause_row(notices: &Entity<SharedNotifications>, paused: bool) -> Item {
             }
         },
     );
-    Item::new("notifications-pause")
-        .size(ItemSize::Sm)
-        .title(text("settings.notifications.pause"))
+    PAUSE
+        .row(found)
         .description(text("settings.notifications.pause.description"))
         .action(pause)
 }

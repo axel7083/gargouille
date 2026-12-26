@@ -6,16 +6,17 @@ use std::rc::Rc;
 
 use gargouille_engine::ConnectionCheck;
 use gargouille_model::Timestamp;
-use gargouille_source::{Account, Auth, ConnectionConfig, FeedConfig, Scopes};
+use gargouille_source::{Account, Auth, ConnectionConfig, DefaultView, FeedConfig, Scopes};
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
-    Button, ButtonVariant, DropdownMenu, Empty, IconName, Item, ItemGroup, ItemSize, Label, Menu, MenuItem, SourceMark,
-    Switch, Tag, TagVariant,
+    Button, ButtonVariant, DropdownMenu, Empty, FoundState, IconName, Item, ItemGroup, ItemSize, Label, Menu, MenuItem,
+    SourceMark, Switch, Tag, TagVariant,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, Window, div};
 
 use super::components::{column, eid, form_section, frame, note, page, problem_line, surface};
+use super::setting::Setting;
 use super::{
     Check, OpenPage, Section, Settings, SettingsPage, Token, add_connection, add_feed, confirm_remove,
     confirm_remove_write_token, host, write_token,
@@ -28,6 +29,8 @@ pub struct SettingsPageView {
     pub(super) settings: Entity<Settings>,
     page: SettingsPage,
     pub(super) open: OpenPage,
+    /// The setting a search found, marked in the page.
+    pub(super) found: Entity<FoundState>,
     _settings: Subscription,
     /// The Notifications page follows its settings, a pause, what the desktop allows.
     _notices: Option<Subscription>,
@@ -46,11 +49,13 @@ impl std::fmt::Debug for SettingsPageView {
 }
 
 impl SettingsPageView {
-    /// The page `page` of `settings`; its rows open other pages through `open`.
+    /// The page `page` of `settings`; its rows open other pages through `open`, the setting
+    /// `found` says is marked.
     pub fn new(
         settings: Entity<Settings>,
         page: SettingsPage,
         open: OpenPage,
+        found: Entity<FoundState>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -67,12 +72,44 @@ impl SettingsPageView {
             settings,
             page,
             open,
+            found,
             _settings: observe,
             _notices: notices,
             model_select,
             appearance,
         }
     }
+}
+
+/// A connection's write token.
+const WRITE_TOKEN: Setting = Setting::new("write-token-row", "settings.write_token", "settings.write_token.words");
+/// What is read from a connection.
+const FEEDS: Setting = Setting::new("feeds-setting", "settings.feeds", "settings.feeds.words");
+/// The views a connection gives.
+const VIEWS: Setting = Setting::new(
+    "views-setting",
+    "settings.default_views",
+    "settings.default_views.words",
+);
+
+/// The settings of `connection`'s page, in its order: those it has.
+pub(super) fn settings_of(settings: &Settings, connection: &ConnectionConfig) -> Vec<Setting> {
+    let write = takes_write_token(settings, connection).then_some(WRITE_TOKEN);
+    let views = default_views(settings, connection).map(|_| VIEWS);
+    write.into_iter().chain([FEEDS]).chain(views).collect()
+}
+
+/// Whether `connection` acts with a token of its own when it has one: its kind acts, and it signs
+/// in with a token.
+fn takes_write_token(settings: &Settings, connection: &ConnectionConfig) -> bool {
+    connection.auth == Auth::Token && settings.setup.kind(&connection.kind).is_some_and(|kind| kind.writes())
+}
+
+/// The views `connection` gives with no setup; none when its kind gives none, or it has no
+/// account.
+fn default_views(settings: &Settings, connection: &ConnectionConfig) -> Option<&'static [DefaultView]> {
+    let views = settings.setup.kind(&connection.kind)?.default_views();
+    (!views.is_empty() && connection.auth != Auth::None).then_some(views)
 }
 
 /// What a token may do, at the end of its row: "Can write", "Read only", or that a fine-grained
@@ -180,6 +217,7 @@ impl SettingsPageView {
         page(
             "connections-page",
             text("settings.section.connections"),
+            &self.found,
             [column()
                 .gap(Space::Md)
                 .child(list)
@@ -338,36 +376,45 @@ impl SettingsPageView {
         };
         let feeds = self.feed_rows(settings, connection, cx);
         let views = self.default_view_rows(settings, connection, cx).map(|rows| {
-            form_section(
+            let section = form_section(
                 "views-section",
-                text("settings.default_views"),
+                VIEWS.title(),
                 column()
                     .gap(Space::Md)
                     .child(Label::secondary(text("settings.default_views.description")))
                     .child(rows),
-            )
+            );
+            VIEWS.part(&self.found, section).into_any_element()
         });
         let (entity, key) = (self.settings.clone(), id.to_owned());
         page(
             "connection-page",
             host,
+            &self.found,
             [
                 Some(form_section(
                     "account-section",
                     text("settings.account"),
                     surface("account", text("settings.account"), account, cx),
                 )),
-                Some(form_section(
-                    "feeds-section",
-                    text("settings.feeds"),
-                    column().gap(Space::Md).child(feeds).child(
-                        div().flex().child(
-                            Button::new("add-feed", text("settings.feed.add"))
-                                .leading_icon(IconName::Plus)
-                                .on_click(move |_, window, cx| add_feed(&entity, &key, window, cx)),
-                        ),
-                    ),
-                )),
+                Some(
+                    FEEDS
+                        .part(
+                            &self.found,
+                            form_section(
+                                "feeds-section",
+                                FEEDS.title(),
+                                column().gap(Space::Md).child(feeds).child(
+                                    div().flex().child(
+                                        Button::new("add-feed", text("settings.feed.add"))
+                                            .leading_icon(IconName::Plus)
+                                            .on_click(move |_, window, cx| add_feed(&entity, &key, window, cx)),
+                                    ),
+                                ),
+                            ),
+                        )
+                        .into_any_element(),
+                ),
                 views,
             ]
             .into_iter()
@@ -456,15 +503,11 @@ impl SettingsPageView {
     /// it. The token itself is never shown.
     fn write_token_row(&self, settings: &Settings, connection: &ConnectionConfig, cx: &App) -> Option<Item> {
         let id = connection.id.as_str();
-        let writes = settings.setup.kind(&connection.kind).is_some_and(|kind| kind.writes());
-        if !writes || connection.auth != Auth::Token {
+        if !takes_write_token(settings, connection) {
             return None;
         }
         let stored = settings.write_tokens.contains(id);
-        let row = Item::new("write-token-row")
-            .size(ItemSize::Sm)
-            .media(IconName::Pencil)
-            .title(text("settings.write_token"));
+        let row = WRITE_TOKEN.row(&self.found).media(IconName::Pencil);
         let check = settings.checks.get(id);
         let written = match check {
             Some(Check::Signed { check, .. }) if stored => check.write.as_ref(),
@@ -529,10 +572,7 @@ impl SettingsPageView {
     /// A connection's default views (#420), each with its switch: shown, or hidden. `None` when
     /// it has none: its kind gives none, or it has no account.
     fn default_view_rows(&self, settings: &Settings, connection: &ConnectionConfig, cx: &App) -> Option<AnyElement> {
-        let views = settings.setup.kind(&connection.kind)?.default_views();
-        if views.is_empty() || connection.auth == Auth::None {
-            return None;
-        }
+        let views = default_views(settings, connection)?;
         let rows = views.iter().fold(
             ItemGroup::new("default-views", text("settings.default_views")),
             |group, view| {
@@ -654,10 +694,10 @@ impl Render for SettingsPageView {
             SettingsPage::Section(Section::Providers) => self.providers(settings, cx),
             // Views of their own (`SettingsDialog`).
             SettingsPage::Section(Section::Agents) | SettingsPage::Agent(_) => div().into_any_element(),
-            SettingsPage::Section(Section::Notifications) => super::notifications_page::notifications(cx),
+            SettingsPage::Section(Section::Notifications) => super::notifications_page::notifications(&self.found, cx),
             SettingsPage::Section(Section::Appearance) => self.appearance.as_ref().map_or_else(
                 || div().into_any_element(),
-                |selects| super::appearance_page::appearance(settings, selects, cx),
+                |selects| super::appearance_page::appearance(settings, selects, &self.found, cx),
             ),
         };
         frame(content)

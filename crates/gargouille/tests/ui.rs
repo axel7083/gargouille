@@ -8783,7 +8783,8 @@ fn the_settings_open_over_the_tabs_and_leave_them_as_they_were(cx: &mut TestAppC
         assert_eq!(settings_title(cx, window).as_deref(), Some("Connections"));
     }
     assert_eq!(cx.update(|cx| cx.windows().len()), windows, "no other window");
-    assert!(focused(cx, window, &"settings-tree".into()), "the keys are the tree's");
+    assert!(focused(cx, window, &"settings-search".into()), "ready to search");
+    tab_to(cx, window, &"settings-tree".into());
     press(cx, window, "end");
     assert_eq!(settings_title(cx, window).as_deref(), Some("Notifications"));
     close_settings(cx, window);
@@ -8848,6 +8849,339 @@ fn the_settings_tree_lists_the_pages_and_shows_the_one_chosen(cx: &mut TestAppCo
         })
         .unwrap();
     }
+}
+
+/// The rows of the settings' tree, the one chosen marked with a `*`; none when nothing is found.
+fn tree_rows(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .find_all_by_role(Role::TreeItem)
+            .iter()
+            .map(|row| {
+                let label = row.label().unwrap_or_default();
+                if row.selected() == Some(true) {
+                    format!("*{label}")
+                } else {
+                    label.to_owned()
+                }
+            })
+            .collect()
+    })
+    .unwrap()
+}
+
+/// Whether something is searched for in the settings.
+fn settings_searched(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
+    tree_rows(cx, window)
+        .iter()
+        .all(|row| row.trim_start_matches('*') != "AI providers")
+}
+
+/// Searches the settings for `text`, instead of what was searched for.
+fn search_settings(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
+    replace_in(cx, window, "settings-search", text);
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn searching_the_settings_keeps_what_matches_and_shows_the_best(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    let every_page = tree_rows(cx, window);
+
+    cx.simulate_input(window, "font");
+    assert_eq!(
+        tree_rows(cx, window),
+        ["Appearance", "Text size", "*Code font"],
+        "a title that holds it before one its other words find"
+    );
+    assert_eq!(
+        settings_title(cx, window).as_deref(),
+        Some("Appearance"),
+        "the real page"
+    );
+    // Up and Down go through the results, the keys still the field's.
+    press(cx, window, "up");
+    assert_eq!(tree_rows(cx, window), ["Appearance", "*Text size", "Code font"]);
+    press(cx, window, "down");
+    assert_eq!(tree_rows(cx, window), ["Appearance", "Text size", "*Code font"]);
+    assert!(focused(cx, window, &"settings-search".into()));
+    cx.simulate_input(window, "x");
+    assert_eq!(tree_rows(cx, window), Vec::<String>::new());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("settings-search-none").label(), Some("Nothing found"));
+        assert!(window.try_find("appearance-page").is_some(), "the page stays");
+    })
+    .unwrap();
+
+    // Escape ends the search first, then closes the settings: from the tree too.
+    press(cx, window, "escape");
+    let pages = |chosen: &str| -> Vec<String> {
+        let bare = every_page.iter().map(|row| row.trim_start_matches('*'));
+        bare.map(|row| {
+            if row == chosen {
+                format!("*{row}")
+            } else {
+                row.to_owned()
+            }
+        })
+        .collect()
+    };
+    assert_eq!(tree_rows(cx, window), pages("Appearance"), "every page again");
+    cx.simulate_input(window, "tray");
+    assert_eq!(tree_rows(cx, window), ["Notifications", "*Icon in the system tray"]);
+    tab_to(cx, window, &"settings-tree".into());
+    press(cx, window, "escape");
+    assert_eq!(tree_rows(cx, window), pages("Notifications"));
+    close_settings(cx, window);
+    click(cx, window, "open-settings");
+    assert_eq!(
+        tree_rows(cx, window),
+        pages("Notifications"),
+        "opened again, nothing is searched"
+    );
+}
+
+#[gpui_kit::test]
+fn a_setting_found_is_in_sight_and_changed_there(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    cx.simulate_window_resize(window, gpui_kit::size(Pixels::from(1000.0), Pixels::from(480.0)));
+    cx.run_until_parked();
+    // The last row of a page taller than the window, the page not shown before.
+    cx.simulate_input(window, "reduce");
+    assert_eq!(tree_rows(cx, window), ["Appearance", "*Reduce motion"]);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let (page, row) = (
+            window.find("appearance-page").bounds(),
+            window.find("appearance-motion").bounds(),
+        );
+        assert!(
+            row.top() >= page.top() && row.bottom() <= page.bottom(),
+            "{row:?} in {page:?}"
+        );
+    })
+    .unwrap();
+    click(cx, window, "appearance-motion-switch");
+    assert!(settings_file(&dir).appearance.reduce_motion.is_some(), "changed there");
+    assert_eq!(
+        tree_rows(cx, window),
+        ["Appearance", "*Reduce motion"],
+        "still searching"
+    );
+}
+
+/// Two agents' pages have the same settings: going from one's to the other's brings it in sight too.
+#[gpui_kit::test]
+fn the_same_setting_of_the_next_page_is_in_sight_too(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_settings_agents(&dir);
+    let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    open_agents(cx, window);
+    cx.simulate_window_resize(window, gpui_kit::size(Pixels::from(1000.0), Pixels::from(480.0)));
+    cx.run_until_parked();
+    search_settings(cx, window, "variables");
+    for (agent, page) in [("fake", "Fake"), ("old", "Old"), ("claude", "Claude")] {
+        let row = settings_row(&format!("setting/agent-start-variables-setting/agent/{agent}"));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.scroll(
+                "settings-tree",
+                gpui_kit::ScrollDelta::Pixels(point(Pixels::from(0.0), Pixels::from(200.0))),
+                cx,
+            );
+        })
+        .unwrap();
+        click(cx, window, row);
+        assert_eq!(settings_title(cx, window).as_deref(), Some(page));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let (shown, title) = (
+                window.find("agent-page").bounds(),
+                window.find("agent-start-variables-title").bounds(),
+            );
+            assert!(
+                title.top() >= shown.top() && title.bottom() <= shown.bottom(),
+                "{page}: {title:?} in {shown:?}"
+            );
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn the_settings_search_finds_pages_and_never_a_value(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_settings_agents(&dir);
+    let (window, _) = open_settings(cx, setup(&dir, &fake, TOKEN_SOURCES));
+    cx.simulate_input(window, "EXAMPLE");
+    assert_eq!(
+        tree_rows(cx, window),
+        ["Connections", "*example.com"],
+        "a page, by its name"
+    );
+    assert_eq!(settings_title(cx, window).as_deref(), Some("example.com"));
+    search_settings(cx, window, "gargouille-no-such-agent");
+    assert_eq!(tree_rows(cx, window), Vec::<String>::new(), "a command is a value");
+
+    // A link of the page ends the search: the tree says where it leads.
+    search_settings(cx, window, "connections");
+    assert_eq!(tree_rows(cx, window), ["*Connections"]);
+    open_connection(cx, window, "fake");
+    assert_eq!(settings_title(cx, window).as_deref(), Some("example.com"));
+    assert!(tree_rows(cx, window).len() > 5, "every page again");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(settings_row("connection/fake")).selected(), Some(true));
+    })
+    .unwrap();
+}
+
+/// What a page shows once the engine or its agent answered is found before anyone asked them: the
+/// page asks as it is shown.
+#[gpui_kit::test]
+fn a_setting_is_found_before_its_page_was_ever_shown(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_settings_agents(&dir);
+    let setup = setup(&dir, &fake, TOKEN_SOURCES);
+    write_providers(&dir, &setup.vault);
+    let (window, workspace) = open_settings(cx, setup);
+    let search = |cx: &mut TestAppContext| {
+        search_settings(cx, window, "briefs");
+        assert_eq!(tree_rows(cx, window), ["AI providers", "*Model"]);
+        wait_until(cx, window, |window, _| window.try_find("brief-model-field").is_some());
+        search_settings(cx, window, "model access");
+        // Not those not installed, which have nothing to say.
+        assert_eq!(
+            tree_rows(cx, window),
+            [
+                "Agents",
+                "Fake",
+                "*Model access",
+                "Old",
+                "Model access",
+                "Broken",
+                "Model access"
+            ]
+        );
+        wait_until(cx, window, |window, _| {
+            window.try_find("access-section-title").is_some()
+        });
+    };
+    search(cx);
+    // A new engine knows nothing again.
+    press(cx, window, "escape");
+    click(cx, window, settings_row("connections"));
+    let before = engine_of(cx, &workspace);
+    cx.update(|cx| workspace.update(cx, Workspace::restart));
+    wait_until(cx, window, |_, cx| {
+        let engine = workspace.read(cx).engine();
+        engine.is_some_and(|engine| Some(Arc::as_ptr(engine) as usize) != before)
+    });
+    search(cx);
+}
+
+/// What is found changes with the settings while something is searched for: something found is
+/// always chosen, and its page shown.
+#[gpui_kit::test]
+fn the_settings_found_follow_what_changes(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_settings_agents(&dir);
+    let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    // The agent whose page is shown fails to say how it reaches its model: no longer found, the
+    // best left is.
+    search_settings(cx, window, "model access");
+    click(cx, window, settings_row("setting/agent-access/agent/broken"));
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find(settings_row("setting/agent-access/agent/broken"))
+            .is_none()
+    });
+    assert_eq!(
+        tree_rows(cx, window),
+        ["Agents", "Fake", "*Model access", "Old", "Model access"]
+    );
+    assert_eq!(settings_title(cx, window).as_deref(), Some("Fake"));
+
+    // Nothing is found, then something is.
+    press(cx, window, "escape");
+    click(cx, window, settings_row("connections"));
+    search_settings(cx, window, "example.org");
+    assert_eq!(tree_rows(cx, window), Vec::<String>::new());
+    open_add_dialog(cx, window);
+    type_in(cx, window, "add-url-input", "example.org");
+    click(cx, window, "add-auth-choice-1");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| window.try_find("add-url-input").is_none());
+    assert_eq!(tree_rows(cx, window), ["Connections", "*example.org"]);
+    assert_eq!(settings_title(cx, window).as_deref(), Some("example.org"));
+}
+
+/// A setting added to a page and not to its list (`SETTINGS`, `settings_of`) is not found by the
+/// search: every row of every page is looked for by its title.
+#[gpui_kit::test]
+fn every_setting_of_every_page_is_found_by_its_title(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_settings_agents(&dir);
+    let setup = setup(&dir, &fake, TOKEN_SOURCES);
+    write_providers(&dir, &setup.vault);
+    let (window, _) = open_settings(cx, setup);
+    // What the user has, not settings: each is a page of its own, or a line of a setting found
+    // whole ("Feeds", "Environment variables").
+    let the_users = [
+        "account-row",
+        "agent-variable-",
+        "agent-own-sign-in",
+        "default-view-row-",
+        "feed-",
+        "provider-",
+    ];
+    let mut seen = 0;
+    for (row, name, page) in [
+        ("connections", "Connections", "connections-page"),
+        ("connection/fake", "example.com", "connection-page"),
+        ("providers", "AI providers", "providers-page"),
+        ("agents", "Agents", "agents-page"),
+        ("agent/fake", "Fake", "agent-page"),
+        ("appearance", "Appearance", "appearance-page"),
+        ("notifications", "Notifications", "notifications-page"),
+    ] {
+        click(cx, window, settings_row(row));
+        wait_until(cx, window, |window, _| window.try_find(page).is_some());
+        settle(cx);
+        let titles: Vec<String> = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                let page = gpui_kit::ElementId::from(page);
+                window
+                    .find_all_by_role(Role::ListItem)
+                    .iter()
+                    .filter(|item| item.path().contains(&page))
+                    .filter(|item| {
+                        let id = item.path().last().map_or_else(String::new, ToString::to_string);
+                        !the_users.iter().any(|users| id.starts_with(users))
+                    })
+                    .filter_map(|item| item.label().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap();
+        for title in titles {
+            seen += 1;
+            search_settings(cx, window, &title);
+            let found = tree_rows(cx, window);
+            assert!(
+                found.iter().any(|row| row.trim_start_matches('*') == title),
+                "{title}: {found:?}"
+            );
+            assert!(found.iter().any(|row| row == name), "{title}, under {name}: {found:?}");
+        }
+        if settings_searched(cx, window) {
+            press(cx, window, "escape");
+        }
+    }
+    assert!(seen >= 14, "the pages' rows are found by their role: {seen}");
 }
 
 #[gpui_kit::test]

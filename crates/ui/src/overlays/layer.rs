@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::Selectable;
@@ -6,9 +5,7 @@ use gpui_kit::component::ThemeStyled as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button as KitButton;
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::dialog::{
-    AlertDialog as KitAlertDialog, Confirm, Dialog as KitDialog, DialogFooter, DialogId,
-};
+use gpui_kit::component::dialog::{AlertDialog as KitAlertDialog, Confirm, Dialog as KitDialog, DialogFooter};
 use gpui_kit::component::notification::Notification as KitNotification;
 use gpui_kit::component::popover::Popover as KitPopover;
 use gpui_kit::component::sheet::Sheet as KitSheet;
@@ -18,6 +15,7 @@ use gpui_kit::{
     StyleRefinement, TestSupportExt as _, Window, div,
 };
 
+use super::dialog_stack::{self, DialogHandle};
 use super::placement;
 use crate::tokens::{ActiveDensity as _, Space, Typography, TypographyExt as _, Width};
 use crate::{AlertVariant, Button, Label};
@@ -395,6 +393,8 @@ impl std::fmt::Debug for Popover {
 /// Enter or Space on a focused button presses that button. Enter elsewhere in the dialog (a
 /// form's field) runs the primary action, as pressing its button does; with no primary action,
 /// it does nothing. Closing gives the focus back to what had it when the dialog opened.
+///
+/// Over another dialog, it opens in the middle of the window, the one under it dimmed.
 #[derive(Clone)]
 pub struct Dialog {
     title: SharedString,
@@ -470,15 +470,15 @@ impl Dialog {
         self
     }
 
-    fn into_kit(self, dialog: KitDialog, window: &mut Window, cx: &mut App) -> KitDialog {
+    fn into_kit(self, dialog: KitDialog, handle: &DialogHandle, window: &mut Window, cx: &mut App) -> KitDialog {
         let width = self.width.rems().to_pixels(window.rem_size());
         // An action ends the dialog's task, as shadcn-svelte's dialog close does, unless it says
         // the task is not done.
         let run = |handler: &ActionHandler| {
-            let handler = Rc::clone(handler);
+            let (handler, dialog) = (Rc::clone(handler), handle.clone());
             move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
                 if handler(event, window, cx) {
-                    window.close_dialog(cx);
+                    dialog.close(window, cx);
                 }
             }
         };
@@ -501,7 +501,10 @@ impl Dialog {
                     .on_click(run(handler))
             })
             .collect::<Vec<_>>();
+        let closed = handle.clone();
         dialog
+            .when(handle.stacked(), KitDialog::centered)
+            .on_close(move |_, window, cx| closed.close(window, cx))
             // Enter no button took. Never closed by the kit: only the action says when it is done.
             .on_ok(move |event, window, cx| {
                 if let Some(confirm) = &confirm {
@@ -517,7 +520,8 @@ impl Dialog {
                     .flex_col()
                     .gap(Space::Md)
                     .children(description(self.description))
-                    .children(self.body.map(|body| body(window, cx))),
+                    .children(self.body.map(|body| body(window, cx)))
+                    .children(handle.dim(window, cx)),
             )
             .when(!actions.is_empty(), |dialog| {
                 dialog.footer(div().flex().justify_end().gap(Space::Sm).children(actions))
@@ -530,7 +534,8 @@ impl Dialog {
     #[cfg(feature = "stories")]
     pub(crate) fn preview(self, window: &mut Window, cx: &mut App) -> AnyElement {
         let dialog = KitDialog::new(cx);
-        self.into_kit(dialog, window, cx).into_any_element()
+        self.into_kit(dialog, &DialogHandle::default(), window, cx)
+            .into_any_element()
     }
 }
 
@@ -543,15 +548,16 @@ impl std::fmt::Debug for Dialog {
 }
 
 /// Opens the dialog `build` makes; it may run again while the dialog is open.
-pub fn open_dialog(window: &mut Window, cx: &mut App, build: impl Fn(&mut Window, &mut App) -> Dialog + 'static) {
-    window.open_dialog(cx, move |dialog, window, cx| {
-        build(window, cx).into_kit(dialog, window, cx)
-    });
-}
-
-/// Closes the dialog on top.
-pub fn close_dialog(window: &mut Window, cx: &mut App) {
-    window.close_dialog(cx);
+pub fn open_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    build: impl Fn(&mut Window, &mut App) -> Dialog + 'static,
+) -> DialogHandle {
+    dialog_stack::open(window, cx, None, |handle, window, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
+            build(window, cx).into_kit(dialog, &handle, window, cx)
+        })
+    })
 }
 
 /// Closes the open sheet.
@@ -636,25 +642,25 @@ impl AlertDialog {
     /// dialog, even on a focused Cancel, and a confirm closes it after a fixed delay, the focus
     /// on nothing until then ([#788](https://github.com/gargouille-dev/gargouille/issues/788): drop
     /// this when the kit no longer does). Here each button takes Enter for itself, and both close at once,
-    /// the focus handed back ([`AlertDialog`]). `open` holds the dialog's id while it is open
-    /// and not answered: taken by the first answer, so a press while it leaves does nothing.
-    fn into_kit(self, dialog: KitAlertDialog, open: &Rc<Cell<Option<DialogId>>>) -> KitAlertDialog {
+    /// the focus handed back ([`AlertDialog`]). The first answer closes `handle`, so a press while
+    /// it leaves does nothing.
+    fn into_kit(self, dialog: KitAlertDialog, handle: &DialogHandle, window: &Window, cx: &App) -> KitAlertDialog {
         use gpui_kit::component::button::ButtonVariant as KitVariant;
         let on_confirm = self.on_confirm;
         let after_confirm_focus = self.after_confirm_focus;
         let confirm: ConfirmHandler = Rc::new({
-            let open = open.clone();
+            let handle = handle.clone();
             move |window, cx| {
-                let Some(id) = open.take() else {
+                if !handle.is_open() {
                     return;
-                };
+                }
                 let before = window.focused(cx);
                 if let Some(handler) = &on_confirm {
                     handler(window, cx);
                 }
                 let after = window.focused(cx);
                 // Closing gives the focus back to what had it when the dialog opened.
-                window.close_dialog_by_id(id, cx);
+                handle.close(window, cx);
                 if after != before {
                     if let Some(after) = after {
                         window.focus(&after, cx);
@@ -665,12 +671,8 @@ impl AlertDialog {
             }
         });
         let cancel: ConfirmHandler = Rc::new({
-            let open = open.clone();
-            move |window, cx| {
-                if let Some(id) = open.take() {
-                    window.close_dialog_by_id(id, cx);
-                }
-            }
+            let handle = handle.clone();
+            move |window, cx| handle.close(window, cx)
         });
         let button = |id: &'static str, label: SharedString, variant: KitVariant, press: &ConfirmHandler| {
             let on_click = press.clone();
@@ -693,8 +695,11 @@ impl AlertDialog {
                     KitVariant::Primary
                 },
                 &confirm,
-            ));
+            ))
+            .children(handle.dim(window, cx));
+        let closed = handle.clone();
         dialog
+            .when(handle.stacked(), KitAlertDialog::centered)
             .title(
                 Label::new(self.title)
                     .typography(Typography::Lg)
@@ -708,21 +713,15 @@ impl AlertDialog {
                 false
             })
             // Escape or a press on the backdrop: the kit closes it, the focus back at once.
-            .on_cancel({
-                let open = open.clone();
-                move |_, _, _| {
-                    open.take();
-                    true
-                }
-            })
+            .on_close(move |_, window, cx| closed.close(window, cx))
     }
 }
 
 impl AlertDialog {
     /// Drawn open in place: for the stories.
     #[cfg(feature = "stories")]
-    pub(crate) fn preview(self, cx: &mut App) -> AnyElement {
-        self.into_kit(KitAlertDialog::new(cx), &Rc::default())
+    pub(crate) fn preview(self, window: &Window, cx: &mut App) -> AnyElement {
+        self.into_kit(KitAlertDialog::new(cx), &DialogHandle::default(), window, cx)
             .into_any_element()
     }
 }
@@ -741,13 +740,12 @@ pub fn open_alert_dialog(
     window: &mut Window,
     cx: &mut App,
     build: impl Fn(&mut Window, &mut App) -> AlertDialog + 'static,
-) {
-    let id = Rc::new(Cell::new(None));
-    let opened = window.open_alert_dialog(cx, {
-        let id = id.clone();
-        move |dialog, window, cx| build(window, cx).into_kit(dialog, &id)
-    });
-    id.set(Some(opened));
+) -> DialogHandle {
+    dialog_stack::open(window, cx, None, |handle, window, cx| {
+        window.open_alert_dialog(cx, move |dialog, window, cx| {
+            build(window, cx).into_kit(dialog, &handle, window, cx)
+        })
+    })
 }
 
 /// A panel sliding over the side of the window: an item's details without leaving the list.

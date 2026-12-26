@@ -11,7 +11,9 @@
 )]
 
 use gpui_kit::component::{ActiveTheme as _, Size};
-use gpui_kit::{AbsoluteLength, App, DefiniteLength, Global, Length, Pixels, Rems, Styled, px, rems};
+use gpui_kit::{
+    AbsoluteLength, App, DefiniteLength, Global, Length, Pixels, Rems, Size as Dimensions, Styled, px, rems, size,
+};
 
 use crate::theme;
 
@@ -261,6 +263,13 @@ impl Radius {
     pub fn get(self, cx: &App) -> Pixels {
         self.rems().to_pixels(cx.theme().font_size)
     }
+
+    /// The radius of what fills a surface rounded so, inside its border of 1 px: at the
+    /// surface's own radius, the surface would show between its border and what fills it.
+    #[must_use]
+    pub fn inside_border(self, cx: &App) -> Pixels {
+        (self.get(cx) - px(1.)).max(Pixels::ZERO)
+    }
 }
 
 /// The width of a region of the window, in pixels at the base.
@@ -364,6 +373,15 @@ impl From<Width> for Length {
     fn from(width: Width) -> Self {
         width.rems().into()
     }
+}
+
+/// The size of a large dialog ([`LargeDialog`](crate::LargeDialog)) in a window of `window`:
+/// 1200 by 960 px, always 40 px clear of the window's edges.
+#[must_use]
+pub fn large_dialog(window: Dimensions<Pixels>, rem: Pixels) -> Dimensions<Pixels> {
+    let clear = at_base(40.).to_pixels(rem) * 2.;
+    let within = |most: f32, side: Pixels| at_base(most).to_pixels(rem).min((side - clear).max(Pixels::ZERO));
+    size(within(1200., window.width), within(960., window.height))
 }
 
 /// The size of a control. Its text, icon, padding and hit target change together.
@@ -592,6 +610,14 @@ mod tests {
         .map(|space| f32::from(space.rems().to_pixels(base_font_size())))
         .to_vec();
         assert_eq!(pixels, [2., 4., 8., 12., 16., 24., 32.]);
+    }
+
+    #[test]
+    fn a_large_dialog_is_clear_of_the_windows_edges() {
+        let in_window = |width: f32, height: f32| large_dialog(size(px(width), px(height)), base_font_size());
+        assert_eq!(in_window(2560., 1408.), size(px(1200.), px(960.)));
+        assert_eq!(in_window(1280., 1000.), size(px(1200.), px(920.)));
+        assert_eq!(in_window(848., 480.), size(px(768.), px(400.)));
     }
 
     #[test]

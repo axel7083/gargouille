@@ -186,10 +186,32 @@ impl TreeState {
         self.step(Move::Previous, cx);
     }
 
-    /// Moves the choice with the focus elsewhere: what is chosen is said, no focus being on it.
+    /// Moves the choice with the focus elsewhere.
     fn step(&mut self, to: Move, cx: &mut Context<Self>) {
         self.act(cx, |model| model.go(to));
+        self.announce(cx);
+    }
+
+    /// Says the row chosen to assistive technology, with the row it is under: for an owner that
+    /// [`choose`](Self::choose)s it while the focus is elsewhere (what a search finds first, as it
+    /// is typed), no focus being there to say it. Nothing when it doesn't show.
+    pub fn announce(&mut self, cx: &mut Context<Self>) {
         self.said = self.model.said().unwrap_or_default();
+        cx.notify();
+    }
+
+    /// What was said last to assistive technology ([`announce`](Self::announce)): nothing once
+    /// another row is chosen without being said.
+    #[must_use]
+    pub fn announced(&self) -> &SharedString {
+        &self.said
+    }
+
+    /// Whether the row chosen is among the rows shown: not when they are others for a while, and
+    /// don't have it ([`set_filtered`](Self::set_filtered)).
+    #[must_use]
+    pub fn shows_chosen(&self) -> bool {
+        self.model.chosen_line().is_some()
     }
 
     /// Whether the row `id` shows its children; `false` for one without any.

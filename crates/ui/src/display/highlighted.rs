@@ -22,9 +22,11 @@ fn one_line(text: SharedString, matches: Vec<Range<usize>>) -> (SharedString, Ve
         }
     }
     places.push(line.len());
+    // One of only spaces that became none is no longer there to mark.
     let matches = matches
         .into_iter()
         .map(|range| places[range.start]..places[range.end])
+        .filter(|range| !range.is_empty())
         .collect();
     (line.into(), matches)
 }
@@ -72,6 +74,9 @@ mod tests {
         assert_eq!(line.as_ref(), "…préfixe: - `v1.0` ---");
         assert_eq!(&line[matches[0].clone()], "1.0");
         assert_eq!(matches[1], 0..line.len(), "to its end");
+        // Only the spaces after the one kept: nothing of them is left.
+        let (line, matches) = one_line("a\n  b".into(), vec![0..1, 2..4]);
+        assert_eq!((line.as_ref(), matches.len()), ("a b", 1));
         // On one line already, it is as given.
         let one = ("a  b".into(), vec![0..1, 3..4]);
         assert_eq!(one_line("a  b".into(), vec![0..1, 3..4]), one);

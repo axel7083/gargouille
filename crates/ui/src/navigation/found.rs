@@ -14,7 +14,8 @@ use crate::tokens::{Radius, Space};
 
 /// Which part of a page a search found, by a key its owner gives: at most one. The owner keeps
 /// it, says which ([`show`](Self::show)), and gives it to the page ([`FoundPage`]) and to the
-/// parts that can be found ([`Item::found`](crate::Item::found), [`Found`]).
+/// parts that can be found ([`Item::found`](crate::Item::found), [`Found`]). Each page has its
+/// own: another page in its place comes with another state, whatever keys both have.
 ///
 /// The part found is tinted, and brought into view once: as its page next draws with it, its
 /// first frame included. After that the page is the user's to scroll.
@@ -215,7 +216,8 @@ impl RenderOnce for Found {
 }
 
 /// A page that scrolls, one of its parts maybe found by a search: a column, as wide and tall as
-/// its owner makes it, a region named `label`. When `state` says another part is found, it scrolls
+/// its owner makes it, a region named `label`. Its children keep their height, however little room
+/// there is. When `state` says another part is found, it scrolls
 /// just enough to show it, with some room around, or its start when it is taller than the page.
 #[derive(IntoElement)]
 pub struct FoundPage {
@@ -260,7 +262,11 @@ impl std::fmt::Debug for FoundPage {
 }
 
 impl RenderOnce for FoundPage {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // As high as its children: it scrolls, where shrinking would draw them over each other.
+        let mut column = div().flex().flex_col().flex_shrink_0().w_full().children(self.children);
+        column.style().padding = std::mem::take(&mut self.style.padding);
+        column.style().gap = std::mem::take(&mut self.style.gap);
         let scroll = window.use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| ScrollHandle::new());
         let scroll = scroll.read(cx).clone();
         let state = self.state.read(cx);
@@ -276,7 +282,7 @@ impl RenderOnce for FoundPage {
             .min_w_0()
             .overflow_y_scroll()
             .track_scroll(&scroll)
-            .children(self.children)
+            .child(column)
             .refine_style(&self.style)
             .into_any_element();
         Scrolled {

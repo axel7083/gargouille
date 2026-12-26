@@ -397,3 +397,43 @@ fn radio_cards_are_one_tab_stop(cx: &mut TestAppContext) {
         "Tab only ever reaches the chosen card, the window's one stop: {reached:?}"
     );
 }
+
+/// Two fields sized and placed alike, the second taking Up and Down for something else.
+struct Sized {
+    plain: gpui_kit::Entity<gargouille_ui::InputState>,
+    stepped: gpui_kit::Entity<gargouille_ui::InputState>,
+}
+
+impl Render for Sized {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let sized = |input: gargouille_ui::Input| input.w(Width::Sidebar).h(Width::Rail);
+        div()
+            .flex()
+            .child(sized(gargouille_ui::Input::new("plain", &self.plain, "Plain")))
+            .child(sized(
+                gargouille_ui::Input::new("stepped", &self.stepped, "Stepped").on_down(|_, _| {}),
+            ))
+    }
+}
+
+#[gpui_kit::test]
+fn a_field_whose_arrows_do_something_else_is_as_large_as_any(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|window, cx| Sized {
+        plain: cx.new(|cx| gargouille_ui::InputState::new(window, cx)),
+        stepped: cx.new(|cx| gargouille_ui::InputState::new(window, cx)),
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let [plain, stepped] = ["plain", "stepped"].map(|id| window.find(id).bounds());
+        assert_eq!(plain.size, stepped.size);
+        // To the pixel it is drawn at.
+        let width = Width::Sidebar.rems().to_pixels(window.rem_size());
+        assert!(
+            (plain.size.width - width).abs() < gpui_kit::Pixels::from(1.),
+            "{:?}",
+            plain.size
+        );
+        assert_eq!(plain.top(), stepped.top());
+    });
+}

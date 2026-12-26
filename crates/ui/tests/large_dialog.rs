@@ -43,6 +43,8 @@ struct Owner {
     dialog: DialogHandle,
     /// What had the focus each time the dialog closed: something, or nothing.
     closed: Rc<RefCell<Vec<bool>>>,
+    /// How many times it was asked what Escape is for.
+    asked: Rc<Cell<usize>>,
 }
 
 impl Owner {
@@ -53,9 +55,11 @@ impl Owner {
         let (this, closed) = (cx.weak_entity(), self.closed.clone());
         let focus = self.content.read(cx).button.clone();
         let search = self.content.read(cx).search.clone();
+        let asked = self.asked.clone();
         let dialog = LargeDialog::new("Preferences", "Close", self.content.clone())
             .initial_focus(&focus)
             .on_escape(move |window, cx| {
+                asked.set(asked.get() + 1);
                 let said = !search.read(cx).value().is_empty();
                 if said {
                     search.update(cx, |search, cx| search.set_value("", window, cx));
@@ -156,6 +160,7 @@ fn open(size: Size<Pixels>, cx: &mut TestAppContext) -> (Opened, &mut VisualTest
             content,
             dialog: DialogHandle::default(),
             closed: Rc::default(),
+            asked: Rc::default(),
         });
         owner = Some(view.clone());
         gpui_kit::base::Root::new(view, window, cx)
@@ -370,7 +375,13 @@ fn escape_ends_what_its_owner_says_first(cx: &mut TestAppContext) {
         let focus = if elsewhere { "add" } else { "search" };
         assert!(is_drawn(cx, "large-dialog") && focused(cx, focus), "and that is all");
     }
+    // From the empty field, which lets it go on: asked once, not again as it goes on.
+    cx.update(|window, cx| window.click("search", cx));
+    settle(cx);
+    let asked = cx.update(|_, cx| opened.owner.read(cx).asked.clone());
+    asked.set(0);
     keys(cx, "escape");
+    assert_eq!(asked.get(), 1);
     assert!(!is_drawn(cx, "large-dialog"), "the next one closes the dialog");
 }
 

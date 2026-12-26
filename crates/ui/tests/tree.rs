@@ -326,6 +326,20 @@ fn other_rows_show_for_a_while_moved_through_without_the_focus(cx: &mut TestAppC
         assert_eq!(window.find("pages").focused(), Some(false), "the focus stayed away");
     });
 
+    // What its owner chooses is said when it asks for it.
+    let live = |cx: &mut VisualTestContext| owner(cx, &view, |tree, _| tree.announced().to_string());
+    owner(cx, &view, |tree, cx| tree.choose("apple", cx));
+    assert_eq!(live(cx), "");
+    owner(cx, &view, TreeState::announce);
+    assert_eq!(live(cx), "Apple, Fruits");
+    owner(cx, &view, |tree, cx| tree.choose("bread", cx));
+    assert!(
+        !owner(cx, &view, |tree, _| tree.shows_chosen()),
+        "chosen in its own rows"
+    );
+    owner(cx, &view, |tree, cx| tree.choose("fruits", cx));
+    assert!(owner(cx, &view, |tree, _| tree.shows_chosen()));
+
     owner(cx, &view, |tree, cx| tree.set_filtered(None, cx));
     assert!(in_view(cx, "bread"));
     assert!(!in_view(cx, "apple"), "closed as before");

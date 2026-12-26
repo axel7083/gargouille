@@ -151,3 +151,46 @@ fn anything_can_be_found_and_nothing_moves_for_it(cx: &mut TestAppContext) {
         assert_eq!(window.find("row-3").selected(), Some(false), "found is not selected");
     });
 }
+
+/// A page shorter than what it holds, given straight to it.
+struct Short;
+
+impl Render for Short {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let found = window.use_keyed_state("found", cx, |_, _| FoundState::new());
+        let part = |id: &'static str| {
+            div()
+                .id(id)
+                .test_support()
+                .overflow_hidden()
+                .child(div().h(Width::Sidebar))
+        };
+        FoundPage::new("page", "Page", &found)
+            .w(Width::Dialog)
+            .h(Width::Side)
+            .p(Space::Sm)
+            .gap(Space::Lg)
+            .children([part("first"), part("second"), part("third")])
+    }
+}
+
+#[gpui_kit::test]
+fn what_it_holds_keeps_its_height_in_a_short_page(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Short);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let rem = window.rem_size();
+        let (tall, gap) = (Width::Sidebar.rems().to_pixels(rem), Space::Lg.rems().to_pixels(rem));
+        let [first, second, third] = ["first", "second", "third"].map(|id| window.find(id).bounds());
+        // To the pixel they are drawn at.
+        let near = |a: Pixels, b: Pixels| (a - b).abs() < Pixels::from(1.);
+        for part in [first, second, third] {
+            assert!(near(part.size.height, tall), "{part:?}");
+        }
+        assert!(near(second.top() - first.bottom(), gap) && near(third.top() - second.bottom(), gap));
+    });
+}

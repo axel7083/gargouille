@@ -2,8 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::dialog::{Cancel, Dialog as KitDialog};
-use gpui_kit::component::input::Escape;
+use gpui_kit::component::dialog::Dialog as KitDialog;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, window_paddings};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -11,7 +10,7 @@ use gpui_kit::{
     div, size,
 };
 
-use super::dialog_stack::{self, CloseHandler, DialogHandle};
+use super::dialog_stack::{self, CloseHandler, DialogHandle, escape_first};
 use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{self, ControlSize, Radius, Space};
 use crate::{Button, ButtonVariant, IconName, Label};
@@ -69,8 +68,9 @@ impl LargeDialog {
     }
 
     /// What Escape does first, wherever the focus is in it: ends a search, say. Saying `true`, it
-    /// took it and the dialog stays; `false`, the dialog closes. What has the focus and wants
-    /// Escape for itself (an open menu) comes before.
+    /// took it and the dialog stays; `false`, the dialog closes. Asked once per Escape. What has
+    /// the focus and wants Escape for itself (an open menu) comes before, as does a part of its
+    /// content with [`escape_first`].
     #[must_use]
     pub fn on_escape(mut self, handler: impl Fn(&mut Window, &mut App) -> bool + 'static) -> Self {
         self.on_escape = Some(Rc::new(handler));
@@ -101,19 +101,7 @@ impl LargeDialog {
                     .role(Role::Group)
                     .aria_label(self.title.clone())
                     .when_some(self.on_escape.clone(), |group, first| {
-                        // From a field, which has an Escape of its own, then from anywhere.
-                        let from_field = first.clone();
-                        group
-                            .on_action(move |_: &Escape, window, cx| {
-                                if !from_field(window, cx) {
-                                    cx.propagate();
-                                }
-                            })
-                            .on_action(move |_: &Cancel, window, cx| {
-                                if !first(window, cx) {
-                                    cx.propagate();
-                                }
-                            })
+                        escape_first(group, move |window, cx| first(window, cx))
                     })
                     .size_full()
                     .flex()

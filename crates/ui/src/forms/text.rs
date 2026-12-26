@@ -162,7 +162,7 @@ impl Input {
 
 impl RenderOnce for Input {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let style = std::mem::take(&mut self.style);
+        let mut style = std::mem::take(&mut self.style);
 
         let size = self.size.unwrap_or_else(|| cx.density().size());
         let reveal = self
@@ -199,8 +199,13 @@ impl RenderOnce for Input {
         if self.on_up.is_none() && self.on_down.is_none() {
             return input.refine_style(&style).into_any_element();
         }
-        // Before the field, which would move its caret.
+        // Around the field, to have the keys before it, which would move its caret: the box goes
+        // where the field would, and the field fills it, drawn as it would be.
+        let place = take_place(&mut style);
+        let tall = place.size.height.is_some();
         div()
+            .flex()
+            .flex_col()
             .when_some(self.on_up, |field, up| {
                 field.capture_action(move |_: &MoveUp, window, cx| {
                     cx.stop_propagation();
@@ -213,9 +218,28 @@ impl RenderOnce for Input {
                     down(window, cx);
                 })
             })
-            .child(input)
-            .refine_style(&style)
+            .child(input.refine_style(&style).w_full().when(tall, Styled::h_full))
+            .refine_style(&place)
             .into_any_element()
+    }
+}
+
+/// Takes off `style` what says where a box goes and how large it is, for a box around it; the
+/// height only when it is given.
+fn take_place(style: &mut StyleRefinement) -> StyleRefinement {
+    use std::mem::take;
+    StyleRefinement {
+        position: style.position.take(),
+        inset: take(&mut style.inset),
+        margin: take(&mut style.margin),
+        size: take(&mut style.size),
+        min_size: take(&mut style.min_size),
+        max_size: take(&mut style.max_size),
+        flex_basis: style.flex_basis.take(),
+        flex_grow: style.flex_grow.take(),
+        flex_shrink: style.flex_shrink.take(),
+        align_self: style.align_self.take(),
+        ..StyleRefinement::default()
     }
 }
 

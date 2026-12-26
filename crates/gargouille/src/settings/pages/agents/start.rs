@@ -326,14 +326,15 @@ fn built_in(agent: &AgentConfig) -> Option<&'static AgentConfig> {
 
 // Drawing it.
 
-/// An icon in `tone` and a short line after it.
+/// An icon in `tone` and a line after it, which wraps when it is longer than its row has room for:
+/// a path is read whole.
 fn status_line(icon: IconName, tone: Tone, line: impl IntoElement) -> Div {
     div()
         .flex()
         .items_center()
         .gap(Space::Xs)
-        .child(Icon::new(icon).size(IconSize::Sm).tone(tone))
-        .child(line)
+        .child(Icon::new(icon).size(IconSize::Sm).tone(tone).flex_shrink_0())
+        .child(div().min_w_0().child(line))
 }
 
 /// A quiet icon button at a row's end.
@@ -534,11 +535,18 @@ fn not_found(row: Item, editor: &Entity<StartEditor>, start: &Start, cx: &App) -
             .flex()
             .items_center()
             .gap(Space::Xs)
-            .child(Label::secondary(text("settings.agent.start.install")).id("agent-start-install-words"))
+            // The command wraps, not the words before it.
             .child(
-                Label::code(install)
-                    .id("agent-start-install")
-                    .text_color(cx.colors().muted_foreground),
+                Label::secondary(text("settings.agent.start.install"))
+                    .id("agent-start-install-words")
+                    .flex_shrink_0(),
+            )
+            .child(
+                div().min_w_0().child(
+                    Label::code(install)
+                        .id("agent-start-install")
+                        .text_color(cx.colors().muted_foreground),
+                ),
             )
             .child(
                 tool(

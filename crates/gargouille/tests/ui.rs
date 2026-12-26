@@ -9910,6 +9910,60 @@ fn an_agents_page_says_how_it_starts(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn an_agents_page_scrolls_in_a_short_window(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_settings_agents(&dir);
+    let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    open_agent(cx, window, "fake");
+    wait_until(cx, window, |window, _| window.try_find("agent-check").is_some());
+    cx.simulate_window_resize(window, gpui_kit::size(Pixels::from(1000.0), Pixels::from(480.0)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let page = window.find("agent-page").bounds();
+        let applies = window.find("agent-start-applies").bounds();
+        let program = window.find("agent-start-program-surface").bounds();
+        let add = window.find("agent-start-add-variable").bounds();
+        let check = window.find("agent-check").bounds();
+        assert!(
+            applies.bottom() <= program.top() && program.bottom() <= add.top() && add.bottom() <= check.top(),
+            "one under the other: {applies:?}, {program:?}, {add:?}, {check:?}"
+        );
+        assert!(check.top() >= page.bottom(), "taller than the window: {check:?}");
+
+        window.scroll(
+            "agent-page",
+            gpui_kit::ScrollDelta::Pixels(point(Pixels::from(0.0), Pixels::from(-5000.0))),
+            cx,
+        );
+        window.render_frame(cx);
+        let check = window.find("agent-check").bounds();
+        assert!(
+            check.top() >= page.top() && check.bottom() <= page.bottom(),
+            "the last button, reached by scrolling: {check:?} in {page:?}"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn in_a_narrow_page_the_commands_value_is_beside_where_it_was_found(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_settings_agents(&dir);
+    let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    open_agent(cx, window, "fake");
+    cx.simulate_window_resize(window, gpui_kit::size(Pixels::from(848.0), Pixels::from(900.0)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let found = window.find("agent-start-command-found").bounds();
+        let value = window.find(child_of("agent-start-command", "value")).bounds();
+        assert!(found.right() <= value.left(), "{found:?} runs under {value:?}");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn a_built_in_variable_is_changed_and_reset_without_stopping_the_engine(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let path = write_settings_agents(&dir);

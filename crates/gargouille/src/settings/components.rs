@@ -54,7 +54,9 @@ pub(super) fn page(
             .size_full()
             .overflow_y_scroll()
             .child(
+                // As high as its sections: it scrolls, where shrinking would draw them over each other.
                 column()
+                    .flex_shrink_0()
                     .w_full()
                     .max_w(Width::Page)
                     .px(Space::Xl)

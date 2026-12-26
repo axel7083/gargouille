@@ -27,7 +27,7 @@ use gargouille::{CloseTab, NextTab, OpenSettings, Quit, Setup, Vault, Workspace}
 use gargouille_engine::{Connect, Fetch, TokenStore};
 use gargouille_model::agent::SessionKey;
 use gargouille_model::{
-    Action, Care, Discussion, FeedEntry, Item, ItemKey, ItemState, ItemType, Reason, Section, Timestamp,
+    Action, Care, Discussion, FeedEntry, Item, ItemKey, ItemLink, ItemState, ItemType, Reason, Section, Timestamp,
 };
 use gargouille_platform::desktop::Desktop;
 use gargouille_platform::tray::{Tray, TrayEntry, TrayMenu};
@@ -211,9 +211,14 @@ impl SourceKind for FakeKind {
     }
 
     /// `https://example.com/acme/widget/pull/<n>`.
-    fn parse_link(&self, text: &str) -> Option<ItemKey> {
-        let number = text.trim().strip_prefix("https://example.com/acme/widget/pull/")?;
-        number.parse().ok().map(key)
+    fn parse_link(&self, text: &str) -> Option<ItemLink> {
+        let url = text.trim();
+        let number = url.strip_prefix("https://example.com/acme/widget/pull/")?;
+        Some(ItemLink {
+            key: key(number.parse().ok()?),
+            target: None,
+            url: url.to_owned(),
+        })
     }
 
     /// Its links, and `#<n>` in a text about one of its items: pull request `n`.
@@ -222,14 +227,7 @@ impl SourceKind for FakeKind {
         text: &str,
         context: &gargouille_source::ReferenceContext,
     ) -> Vec<gargouille_source::Found> {
-        let mut found: Vec<gargouille_source::Found> = gargouille_source::links(text)
-            .filter_map(|(range, link)| {
-                self.parse_link(link).map(|key| gargouille_source::Found {
-                    range,
-                    candidates: vec![key],
-                })
-            })
-            .collect();
+        let mut found = gargouille_source::linked_items(self, text);
         if context.home_of(self.id()).is_some() {
             for (start, _) in text.match_indices('#') {
                 let digits = text[start + 1..].bytes().take_while(u8::is_ascii_digit).count();

@@ -535,7 +535,12 @@ fn not_found(row: Item, editor: &Entity<StartEditor>, start: &Start, cx: &App) -
             .flex()
             .items_center()
             .gap(Space::Xs)
-            .child(Label::secondary(text("settings.agent.start.install")).id("agent-start-install-words"))
+            // The command wraps, not the words before it.
+            .child(
+                Label::secondary(text("settings.agent.start.install"))
+                    .id("agent-start-install-words")
+                    .flex_shrink_0(),
+            )
             .child(
                 div().min_w_0().child(
                     Label::code(install)

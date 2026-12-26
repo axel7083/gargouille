@@ -11,7 +11,7 @@ use super::{ListBox, ListScroll};
 use crate::display::CutText;
 use crate::keyboard::{self, Move};
 use crate::overlays::Escape;
-use crate::tokens::{ActiveDensity as _, Radius, Row, Space};
+use crate::tokens::{ActiveDensity as _, Radius, Row, ScrollbarWidth, Space};
 use crate::{Icon, IconName, IconSize, IconTone, Label};
 
 mod model;
@@ -408,7 +408,8 @@ impl TreeLine {
             .items_center()
             .gap(Space::Xs)
             .pl(Rems(Space::Xs.rems().0 + indent(self.node.depth).0))
-            .pr(Space::Sm)
+            // Clear of the scrollbar, with some room before it.
+            .pr(Rems(ScrollbarWidth::Reach.rems().0 + Space::Xs.rems().0))
             .rounded(Radius::Md.get(cx))
             .cursor_pointer()
             .hover(move |line| line.bg(hover))

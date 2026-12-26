@@ -16,7 +16,8 @@ pub(crate) enum Step {
     Open(usize),
     /// This row closes.
     Close(usize),
-    /// A tree's key, with nothing to do here: Left on a top row with nothing to close.
+    /// A tree's key, with nothing to do here: Left on a top row with nothing to close, Right on a
+    /// row with nothing under it.
     Stay,
 }
 
@@ -77,16 +78,11 @@ pub(crate) trait Outline {
         }
         let row = selected?;
         match event.keystroke.key.as_str() {
-            "right" => {
-                let end = self.end(row)?;
-                Some(if !self.is_open(row) {
-                    Step::Open(row)
-                } else if row + 1 < end {
-                    Step::Select(row + 1)
-                } else {
-                    Step::Stay
-                })
-            }
+            "right" => Some(match self.end(row) {
+                Some(_) if !self.is_open(row) => Step::Open(row),
+                Some(end) if row + 1 < end => Step::Select(row + 1),
+                _ => Step::Stay,
+            }),
             "left" => Some(if self.is_open(row) {
                 Step::Close(row)
             } else {

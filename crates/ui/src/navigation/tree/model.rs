@@ -55,6 +55,10 @@ impl Rows {
     fn new(rows: Vec<TreeRow>, closed: HashSet<SharedString>) -> Self {
         let mut nodes = Vec::new();
         flatten(rows, 0, &mut nodes);
+        debug_assert!(
+            nodes.iter().map(|node| &node.id).collect::<HashSet<_>>().len() == nodes.len(),
+            "two rows of a tree have the same id"
+        );
         Self { nodes, closed }
     }
 
@@ -345,7 +349,8 @@ mod tests {
         assert_eq!(chosen(&model), Some("fruits"), "nothing chosen: the first");
         model.key(&key("right"));
         assert_eq!(chosen(&model), Some("apple"), "Right on an open row goes in");
-        assert!(!model.key(&key("right")), "nothing to open");
+        assert!(model.key(&key("right")), "nothing to open: still the tree's key");
+        assert_eq!(chosen(&model), Some("apple"));
         model.key(&key("left"));
         assert_eq!(chosen(&model), Some("fruits"), "Left goes to the parent");
         model.key(&key("left"));
@@ -362,6 +367,16 @@ mod tests {
         model.key(&key("home"));
         assert_eq!(chosen(&model), Some("fruits"));
         assert!(!model.key(&key("ctrl-down")), "a shortcut");
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "the same id")]
+    fn two_rows_with_the_same_id_are_a_mistake() {
+        let _ = Model::new(vec![
+            TreeRow::new("fruits", "Fruits").child(TreeRow::new("bread", "Bread")),
+            TreeRow::new("bread", "Bread"),
+        ]);
     }
 
     #[test]

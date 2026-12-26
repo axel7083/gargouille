@@ -24,6 +24,9 @@ use crate::{Button, ButtonVariant, IconName, Label};
 /// it; what its content does with Escape (a field that empties) comes first, and an Escape it
 /// lets go on closes the dialog.
 ///
+/// One at a time in a window: what is large enough to need one holds all of its task, and its parts
+/// are found by one id each (`large-dialog`, `large-dialog-close`).
+///
 /// Closed, the focus goes back to what had it when it opened. When that is gone, nothing has the
 /// focus: [`on_close`](Self::on_close) is where its owner gives it a place.
 ///

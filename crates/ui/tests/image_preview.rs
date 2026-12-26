@@ -598,3 +598,19 @@ fn an_image_that_failed_says_why(cx: &mut TestAppContext) {
     });
     assert!(said.iter().any(|text| text == "Too large to show"), "{said:?}");
 }
+
+#[gpui_kit::test]
+fn over_a_dialog_it_dims_it(cx: &mut TestAppContext) {
+    let (_, cx) = shots(1, 0, cx);
+    assert!(drawn_at(cx, "dialog-dim").is_none(), "alone, it dims nothing more");
+    press(cx, "escape");
+    settle(cx);
+    let shot = shot(cx);
+    cx.update(|window, cx| {
+        gargouille_ui::open_dialog(window, cx, |_, _| gargouille_ui::Dialog::new("Under it"));
+        let image = PreviewImage::new("over", |_, _| ready(), move |_, _, _| Some(shot.clone()));
+        open_image_preview(window, cx, vec![image], 0, labels());
+    });
+    settle(cx);
+    assert!(drawn_at(cx, "dialog-dim").is_some(), "the dialog under it is dimmed");
+}

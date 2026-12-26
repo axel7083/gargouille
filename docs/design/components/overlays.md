@@ -30,7 +30,10 @@ tenth of the window from the top. Escape and a click outside close only the one 
 focus goes back to what had it in the one under it. gpui-kit puts each dialog of a stack 16 px lower
 than the one under it, so the one on top is that much under the exact middle. Every function that
 opens a dialog gives its `DialogHandle`: an owner that closes its dialog later (once a form is
-saved) closes that one with it, as `close_dialog` closes the one on top, whichever it is by then.
+saved) closes that one with it, as `close_dialog` closes the one on top, whichever it is by then. While one is open
+(`has_open_dialog`), nothing under it takes the focus: gpui-kit keeps it in the one on top when what
+had it goes. A part of a dialog in the middle of something (a row edited in place) has Escape before
+the dialog does, with `escape_first`.
 
 | Component | For | Follows | Variants and states |
 |---|---|---|---|

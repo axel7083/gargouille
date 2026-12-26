@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 
 use self::zoom::{Placed, Sizes, Zoom};
-use super::dialog_stack::{self, close_dialog};
+use super::dialog_stack::{self, DialogHandle, close_dialog};
 use super::large_dialog::{bar, bar_height, large};
 use super::layer::enter_presses;
 use crate::display::{CutText, covering, pixels, side};
@@ -243,19 +243,31 @@ impl ImagePreview {
     }
 
     /// The preview in its modal.
-    fn into_kit(preview: &Entity<Self>, dialog: KitDialog, window: &Window, cx: &App) -> KitDialog {
-        let preview = preview.clone();
+    fn into_kit(
+        preview: &Entity<Self>,
+        dialog: KitDialog,
+        handle: &DialogHandle,
+        window: &Window,
+        cx: &App,
+    ) -> KitDialog {
+        let (preview, handle) = (preview.clone(), handle.clone());
         // Enter is each button's own (`enter_presses`).
         large(dialog, frame(window), cx)
             .bg(cx.surfaces().canvas)
-            .content(move |content, _, _| content.p_0().size_full().child(preview.clone()))
+            .content(move |content, window, cx| {
+                content
+                    .p_0()
+                    .size_full()
+                    .child(preview.clone())
+                    .children(handle.dim(window, cx))
+            })
     }
 
     /// Drawn open in place, over a dimmed backdrop: for the stories.
     #[cfg(feature = "stories")]
     pub(crate) fn preview(preview: &Entity<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
         let dialog = KitDialog::new(cx);
-        Self::into_kit(preview, dialog, window, cx).into_any_element()
+        Self::into_kit(preview, dialog, &DialogHandle::default(), window, cx).into_any_element()
     }
 
     /// How much of the image's room the thumbnails take, at its foot: a fitted image keeps clear
@@ -1012,7 +1024,8 @@ pub fn open_image_preview(
     dialog_stack::open(window, cx, None, |handle, window, cx| {
         window.open_dialog(cx, move |dialog, window, cx| {
             let closed = handle.clone();
-            ImagePreview::into_kit(&preview, dialog, window, cx).on_close(move |_, window, cx| closed.close(window, cx))
+            ImagePreview::into_kit(&preview, dialog, &handle, window, cx)
+                .on_close(move |_, window, cx| closed.close(window, cx))
         })
     });
     // On the preview rather than its first button: the arrows and the zoom keys work at once.

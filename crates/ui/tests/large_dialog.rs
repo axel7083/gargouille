@@ -13,7 +13,7 @@ use std::rc::Rc;
 use gargouille_ui::test_support::press;
 use gargouille_ui::{
     AlertDialog, Button, Dialog, DialogHandle, DropdownMenu, Input, InputState, LargeDialog, Menu, MenuItem,
-    close_dialog, open_alert_dialog, open_dialog, open_large_dialog,
+    close_dialog, escape_first, has_open_dialog, open_alert_dialog, open_dialog, open_large_dialog,
 };
 use gpui_kit::component::input::Escape;
 use gpui_kit::component::theme::ThemeMode;
@@ -461,4 +461,51 @@ fn closed_under_a_form_it_leaves_the_form_open(cx: &mut TestAppContext) {
     assert!(focused(cx, "name"), "the form keeps the focus");
     keys(cx, "escape");
     assert!(focused(cx, "open"), "and gives it back in its place");
+}
+
+/// Something under a dialog that would take the focus asks first.
+#[gpui_kit::test]
+fn a_window_says_whether_a_dialog_is_open_in_it(cx: &mut TestAppContext) {
+    let (_, cx) = with_form(cx);
+    let any = |cx: &mut VisualTestContext| cx.update(|window, cx| has_open_dialog(window, cx));
+    assert!(any(cx), "two");
+    keys(cx, "escape");
+    assert!(any(cx), "the one under it");
+    keys(cx, "escape");
+    assert!(!any(cx));
+}
+
+/// A dialog's content with a row edited in place.
+struct Edited {
+    name: Entity<InputState>,
+    editing: Rc<Cell<bool>>,
+}
+
+impl Render for Edited {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let editing = self.editing.clone();
+        escape_first(div(), move |_, _| editing.replace(false)).child(Input::new("edited", &self.name, "Name"))
+    }
+}
+
+#[gpui_kit::test]
+fn a_part_of_it_in_the_middle_of_something_has_escape_first(cx: &mut TestAppContext) {
+    let (_, cx) = open(WINDOW, cx);
+    let editing = Rc::new(Cell::new(true));
+    cx.update(|window, cx| {
+        close_dialog(window, cx);
+        let content = cx.new(|cx| Edited {
+            name: cx.new(|cx| InputState::new(window, cx)),
+            editing: editing.clone(),
+        });
+        open_large_dialog(window, cx, LargeDialog::new("Edited", "Close", content));
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("edited", cx));
+    settle(cx);
+    keys(cx, "escape");
+    assert!(!editing.get(), "ended");
+    assert!(is_drawn(cx, "large-dialog"), "and that is all");
+    keys(cx, "escape");
+    assert!(!is_drawn(cx, "large-dialog"), "nothing to end: the dialog closes");
 }

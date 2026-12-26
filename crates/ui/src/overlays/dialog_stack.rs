@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::layer_priority;
 use gpui_kit::base::motion::{Presence, Transition};
-use gpui_kit::component::dialog::{ANIMATION_DURATION, DialogId};
+use gpui_kit::component::dialog::{ANIMATION_DURATION, Cancel, DialogId};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, window_paddings};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -158,6 +158,27 @@ pub(super) fn open(
         .or_default()
         .push(handle.clone());
     handle
+}
+
+/// Whether a dialog is open in `window`. While one is, gpui-kit keeps the focus in the one on top
+/// (what had it in there gone, what is around it has it): nothing under it should take it.
+#[must_use]
+pub fn has_open_dialog(window: &Window, cx: &App) -> bool {
+    cx.try_global::<DialogStacks>()
+        .is_some_and(|stacks| stacks.0.contains_key(&window.window_handle()))
+}
+
+/// Gives `part`, a part of a dialog, Escape while the focus is in it, before the dialog: `handler`
+/// ends what the part is in the middle of (a row edited in place), and says whether it did. If
+/// not, Escape goes on, and closes the dialog. What has the focus and has a use for Escape itself
+/// (an open menu, a field that empties) comes before.
+#[must_use]
+pub fn escape_first<E: InteractiveElement>(part: E, handler: impl Fn(&mut Window, &mut App) -> bool + 'static) -> E {
+    part.on_action(move |_: &Cancel, window, cx| {
+        if !handler(window, cx) {
+            cx.propagate();
+        }
+    })
 }
 
 /// Closes the dialog on top.

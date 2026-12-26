@@ -13,7 +13,7 @@ mod suggestions;
 mod tip;
 
 pub use command_palette::{CommandPalette, FocusCommandPalette};
-pub use dialog_stack::{DialogHandle, close_dialog};
+pub use dialog_stack::{DialogHandle, close_dialog, escape_first, has_open_dialog};
 pub use hover::HoverCard;
 pub use image_preview::{ImagePreview, ImagePreviewLabels, PreviewImage, open_image_preview};
 pub use info_tip::InfoTip;

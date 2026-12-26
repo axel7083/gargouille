@@ -8905,6 +8905,32 @@ fn a_connections_row_opens_its_page(cx: &mut TestAppContext) {
     opened(cx);
 }
 
+/// The text made larger in a window already narrow: the tree and the page both give way, and all
+/// of the page is in the dialog.
+#[gpui_kit::test]
+fn a_page_of_the_settings_is_all_in_sight_with_the_largest_text(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(
+        dir.0.join("settings.toml"),
+        "version = 1\n\n[appearance]\ntext_size = 18\n",
+    )
+    .unwrap();
+    let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    assert_eq!(rem(cx, window), Pixels::from(18.));
+    cx.simulate_window_resize(window, gpui_kit::size(Pixels::from(848.0), Pixels::from(480.0)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let (dialog, page) = (
+            window.find("large-dialog").bounds(),
+            window.find("connections-page").bounds(),
+        );
+        assert!(page.right() <= dialog.right(), "{page:?} in {dialog:?}");
+        assert!(page.size.width > dialog.size.width / 2., "the page has the most of it");
+    })
+    .unwrap();
+}
+
 /// What a page is of is gone: its section stands for it.
 #[gpui_kit::test]
 fn a_connection_removed_leaves_the_settings_on_its_section(cx: &mut TestAppContext) {
@@ -10386,6 +10412,36 @@ fn the_command_and_arguments_are_edited_in_place_and_reset(cx: &mut TestAppConte
         row_value(window, "agent-start-command").as_deref() == Some("opencode")
     });
     assert!(!std::fs::read_to_string(&path).unwrap().contains("opencode"));
+}
+
+/// Escape in a row edited in place ends that, not the settings.
+#[gpui_kit::test]
+fn escape_leaves_the_row_edited_as_it_was_and_the_settings_open(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_settings_agents(&dir);
+    let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    open_agent(cx, window, "opencode");
+    // From the field, and from a button of the row.
+    for (row, edit, value, elsewhere) in [
+        ("agent-start-command", "agent-start-command-edit", "opencode", false),
+        ("agent-start-command", "agent-start-command-edit", "opencode", true),
+        ("agent-start-arguments", "agent-start-arguments-edit", "acp", false),
+    ] {
+        click(cx, window, edit);
+        cx.simulate_input(window, "typed");
+        if elsewhere {
+            tab_to(cx, window, &"agent-start-command-save".into());
+        }
+        press(cx, window, "escape");
+        cx.run_until_parked();
+        assert_eq!(settings_title(cx, window).as_deref(), Some("OpenCode"), "still open");
+        cx.update_window(window, |_, window, _| {
+            assert_eq!(row_value(window, row).as_deref(), Some(value), "as it was");
+        })
+        .unwrap();
+        assert!(focused(cx, window, &edit.into()), "{edit}: the focus is back on it");
+    }
+    close_settings(cx, window);
 }
 
 #[gpui_kit::test]

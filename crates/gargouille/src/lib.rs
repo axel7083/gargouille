@@ -17,8 +17,7 @@ use gargouille_ui::{
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable as _, Rems, Subscription, Task, Window,
-    WindowOptions, div,
+    AnyWindowHandle, App, Context, Entity, FocusHandle, Rems, Subscription, Task, Window, WindowOptions, div,
 };
 
 pub mod app_settings;
@@ -206,15 +205,11 @@ fn open_workspace_window(
             let dismissed = cx.observe_global::<BriefsOffDismissed>(Workspace::ui_state_changed);
             // When what had the focus goes (the list of a place left, a tab closed, the frame of a
             // restart), the workspace takes it back: its shortcuts would stop reaching it.
-            // The settings open, they take it, their dialog being over the workspace.
+            // Not from a dialog over it (the settings, a form), which keeps its own.
             let focus_lost = cx.on_focus_lost(window, |workspace, window, cx| {
-                let settings = workspace.settings_dialog.read(cx);
-                let focus = if settings.is_open() {
-                    settings.focus_handle(cx)
-                } else {
-                    workspace.focus.clone()
-                };
-                window.focus(&focus, cx);
+                if !gargouille_ui::has_open_dialog(window, cx) {
+                    window.focus(&workspace.focus, cx);
+                }
             });
             // The desktop turned light or dark: the System theme follows it. gpui tells this
             // observer once as the window opens too (`open_window` defers `appearance_changed`),

@@ -196,7 +196,7 @@ impl Render for SettingsDialog {
             .size_full()
             .flex()
             .child(
-                // Narrower, down to a sidebar, before the page is narrower than a form.
+                // In a narrow window, narrower down to a sidebar; then only the page gives way.
                 div()
                     .w(Width::Dock)
                     .min_w(Width::Sidebar)
@@ -209,8 +209,9 @@ impl Render for SettingsDialog {
             .child(Separator::vertical().id("settings-divider"))
             .child(
                 div()
-                    .flex_1()
-                    .min_w(Width::Dialog)
+                    .flex_auto()
+                    .w(Width::Dialog)
+                    .min_w_0()
                     .h_full()
                     .flex()
                     .flex_col()

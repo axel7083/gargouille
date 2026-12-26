@@ -15,7 +15,6 @@ use gargouille_ui::{
     AlertDialog, Button, Dialog, DialogHandle, DropdownMenu, Input, InputState, LargeDialog, Menu, MenuItem,
     close_dialog, escape_first, has_open_dialog, open_alert_dialog, open_dialog, open_large_dialog,
 };
-use gpui_kit::component::input::Escape;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -44,6 +43,8 @@ struct Owner {
     dialog: DialogHandle,
     /// What had the focus each time the dialog closed: something, or nothing.
     closed: Rc<RefCell<Vec<bool>>>,
+    /// How many times it was asked what Escape is for.
+    asked: Rc<Cell<usize>>,
 }
 
 impl Owner {
@@ -53,8 +54,18 @@ impl Owner {
         }
         let (this, closed) = (cx.weak_entity(), self.closed.clone());
         let focus = self.content.read(cx).button.clone();
+        let search = self.content.read(cx).search.clone();
+        let asked = self.asked.clone();
         let dialog = LargeDialog::new("Preferences", "Close", self.content.clone())
             .initial_focus(&focus)
+            .on_escape(move |window, cx| {
+                asked.set(asked.get() + 1);
+                let said = !search.read(cx).value().is_empty();
+                if said {
+                    search.update(cx, |search, cx| search.set_value("", window, cx));
+                }
+                said
+            })
             .on_close(move |window, cx| {
                 closed.borrow_mut().push(window.focused(cx).is_some());
                 // Its owner may be updated here, even when it closed the dialog itself.
@@ -70,7 +81,7 @@ impl Render for Owner {
     }
 }
 
-/// What the dialog holds: a search that wants Escape while it has text, a button that opens a
+/// What the dialog holds: a search that Escape empties first while it has text, a button that opens a
 /// form or asks a question, a menu.
 struct Content {
     search: Entity<InputState>,
@@ -81,22 +92,12 @@ struct Content {
 
 impl Render for Content {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let (search, name, asks) = (self.search.clone(), self.name.clone(), self.asks.clone());
+        let (name, asks) = (self.name.clone(), self.asks.clone());
         div()
             .id("content")
             .test_support()
             .size_full()
-            .child(
-                div()
-                    .on_action(move |_: &Escape, window, cx| {
-                        if search.read(cx).value().is_empty() {
-                            cx.propagate();
-                        } else {
-                            search.update(cx, |search, cx| search.set_value("", window, cx));
-                        }
-                    })
-                    .child(Input::new("search", &self.search, "Search")),
-            )
+            .child(Input::new("search", &self.search, "Search"))
             .child(
                 Button::new("add", "Add")
                     .track_focus(&self.button)
@@ -159,6 +160,7 @@ fn open(size: Size<Pixels>, cx: &mut TestAppContext) -> (Opened, &mut VisualTest
             content,
             dialog: DialogHandle::default(),
             closed: Rc::default(),
+            asked: Rc::default(),
         });
         owner = Some(view.clone());
         gpui_kit::base::Root::new(view, window, cx)
@@ -351,18 +353,35 @@ fn it_outlives_what_is_under_it_and_then_its_owner_places_the_focus(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn a_field_in_it_takes_escape_first(cx: &mut TestAppContext) {
+fn escape_ends_what_its_owner_says_first(cx: &mut TestAppContext) {
     let (opened, cx) = open(WINDOW, cx);
+    let text = |cx: &mut VisualTestContext| cx.update(|_, cx| opened.content.read(cx).search.read(cx).value());
+    // From the field, which has an Escape of its own, and from elsewhere in the dialog.
+    for elsewhere in [false, true] {
+        cx.update(|window, cx| window.click("search", cx));
+        settle(cx);
+        cx.simulate_input("proxy");
+        settle(cx);
+        assert_eq!(text(cx), "proxy");
+        if elsewhere {
+            cx.update(|window, cx| {
+                let focus = opened.content.read(cx).button.clone();
+                window.focus(&focus, cx);
+            });
+            settle(cx);
+        }
+        keys(cx, "escape");
+        assert_eq!(text(cx), "", "the first ends the search");
+        let focus = if elsewhere { "add" } else { "search" };
+        assert!(is_drawn(cx, "large-dialog") && focused(cx, focus), "and that is all");
+    }
+    // From the empty field, which lets it go on: asked once, not again as it goes on.
     cx.update(|window, cx| window.click("search", cx));
     settle(cx);
-    cx.simulate_input("proxy");
-    settle(cx);
-    let text = |cx: &mut VisualTestContext| cx.update(|_, cx| opened.content.read(cx).search.read(cx).value());
-    assert_eq!(text(cx), "proxy");
+    let asked = cx.update(|_, cx| opened.owner.read(cx).asked.clone());
+    asked.set(0);
     keys(cx, "escape");
-    assert_eq!(text(cx), "", "the first empties the field");
-    assert!(is_drawn(cx, "large-dialog") && focused(cx, "search"), "and that is all");
-    keys(cx, "escape");
+    assert_eq!(asked.get(), 1);
     assert!(!is_drawn(cx, "large-dialog"), "the next one closes the dialog");
 }
 

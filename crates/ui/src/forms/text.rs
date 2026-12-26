@@ -4,8 +4,8 @@ use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::input::{
-    IndentInline, InlineTokenContext, Input as KitInput, InputState, OutdentInline, Textarea as KitTextarea,
-    TextareaState,
+    IndentInline, InlineTokenContext, Input as KitInput, InputState, MoveDown, MoveUp, OutdentInline,
+    Textarea as KitTextarea, TextareaState,
 };
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
@@ -39,7 +39,11 @@ pub struct Input {
     secret: Option<SecretLabels>,
     size: Option<ControlSize>,
     role: Option<Role>,
+    on_up: Option<StepHandler>,
+    on_down: Option<StepHandler>,
 }
+
+type StepHandler = Box<dyn Fn(&mut Window, &mut App)>;
 
 impl Input {
     /// An input showing `state`; `label` is its accessible name (a [`Field`](crate::Field) shows
@@ -60,6 +64,8 @@ impl Input {
             secret: None,
             size: None,
             role: None,
+            on_up: None,
+            on_down: None,
         }
     }
 
@@ -68,6 +74,21 @@ impl Input {
     #[must_use]
     pub fn role(mut self, role: Role) -> Self {
         self.role = Some(role);
+        self
+    }
+
+    /// What Up does, instead of moving the caret: going through what the field finds, shown beside
+    /// it. The focus stays in it.
+    #[must_use]
+    pub fn on_up(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_up = Some(Box::new(handler));
+        self
+    }
+
+    /// What Down does, as [`on_up`](Self::on_up).
+    #[must_use]
+    pub fn on_down(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_down = Some(Box::new(handler));
         self
     }
 
@@ -141,7 +162,7 @@ impl Input {
 
 impl RenderOnce for Input {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let style = std::mem::take(&mut self.style);
+        let mut style = std::mem::take(&mut self.style);
 
         let size = self.size.unwrap_or_else(|| cx.density().size());
         let reveal = self
@@ -175,7 +196,50 @@ impl RenderOnce for Input {
         if self.invalid && !self.bare {
             input = input.border_color(cx.theme().danger);
         }
-        (input).refine_style(&style)
+        if self.on_up.is_none() && self.on_down.is_none() {
+            return input.refine_style(&style).into_any_element();
+        }
+        // Around the field, to have the keys before it, which would move its caret: the box goes
+        // where the field would, and the field fills it, drawn as it would be.
+        let place = take_place(&mut style);
+        let tall = place.size.height.is_some();
+        div()
+            .flex()
+            .flex_col()
+            .when_some(self.on_up, |field, up| {
+                field.capture_action(move |_: &MoveUp, window, cx| {
+                    cx.stop_propagation();
+                    up(window, cx);
+                })
+            })
+            .when_some(self.on_down, |field, down| {
+                field.capture_action(move |_: &MoveDown, window, cx| {
+                    cx.stop_propagation();
+                    down(window, cx);
+                })
+            })
+            .child(input.refine_style(&style).w_full().when(tall, Styled::h_full))
+            .refine_style(&place)
+            .into_any_element()
+    }
+}
+
+/// Takes off `style` what says where a box goes and how large it is, for a box around it; the
+/// height only when it is given.
+fn take_place(style: &mut StyleRefinement) -> StyleRefinement {
+    use std::mem::take;
+    StyleRefinement {
+        position: style.position.take(),
+        inset: take(&mut style.inset),
+        margin: take(&mut style.margin),
+        size: take(&mut style.size),
+        min_size: take(&mut style.min_size),
+        max_size: take(&mut style.max_size),
+        flex_basis: style.flex_basis.take(),
+        flex_grow: style.flex_grow.take(),
+        flex_shrink: style.flex_shrink.take(),
+        align_self: style.align_self.take(),
+        ..StyleRefinement::default()
     }
 }
 

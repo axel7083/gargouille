@@ -1,6 +1,8 @@
 //! Where a text too long for its place is cut, and the text that gives way to the controls after
 //! it on its line.
 
+use std::ops::Range;
+
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, SharedString, TestSupportExt as _, Window, div};
 
@@ -42,6 +44,7 @@ impl Cut {
 pub(crate) struct CutText {
     id: ElementId,
     text: SharedString,
+    matches: Vec<Range<usize>>,
     cut: Cut,
     keyboard: Option<(bool, Escape)>,
     clips_inside: bool,
@@ -53,6 +56,7 @@ impl CutText {
         Self {
             id: id.into(),
             text: text.into(),
+            matches: Vec::new(),
             cut: Cut::End,
             keyboard: None,
             clips_inside: false,
@@ -72,6 +76,13 @@ impl CutText {
         self
     }
 
+    /// The parts of it drawn bold ([`Label::matches`](crate::Label::matches)), by byte range: its
+    /// width depends on them.
+    pub(crate) fn matches(mut self, matches: Vec<Range<usize>>) -> Self {
+        self.matches = matches;
+        self
+    }
+
     /// Whether the keyboard is on what holds it (focused from the keyboard), and the [`Escape`]
     /// of what holds the keys, which hides its tooltip. Without it, the tooltip shows under the
     /// pointer only.
@@ -81,7 +92,8 @@ impl CutText {
     }
 
     /// The label `build` makes, given its id: shown as `{id}`, and measured, not cut, as
-    /// `({id}, "natural")` only when its text or the rem size changes. See [`CutText::wrap`].
+    /// `({id}, "natural")` only when its text, its
+    /// matches or the rem size changes. See [`CutText::wrap`].
     pub(crate) fn label<E: IntoElement>(
         self,
         build: impl Fn(ElementId) -> E,
@@ -112,11 +124,13 @@ impl CutText {
         let Self {
             id,
             text,
+            matches,
             cut,
             keyboard,
             clips_inside,
         } = self;
-        let whole = measure::natural_width(&id, "cut-natural", &text, natural, window, cx);
+        let said = (text.clone(), matches);
+        let whole = measure::natural_width(&id, "cut-natural", &said, natural, window, cx);
         let (on, escape) = keyboard.unwrap_or_else(|| {
             let escape = window
                 .use_keyed_state((id.clone(), "cut-escape"), cx, |_, _| Escape::default())

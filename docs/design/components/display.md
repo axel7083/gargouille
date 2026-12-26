@@ -4,7 +4,7 @@ Part of the [design system](../../design.md). Components follow a shadcn-svelte 
 
 | Component | For | Follows | Variants and states |
 |---|---|---|---|
-| `Label` | Text, in a step of the type scale | [Typography](https://www.shadcn-svelte.com/docs/components/typography) | any `Typography` step and weight; muted |
+| `Label` | Text, in a step of the type scale | [Typography](https://www.shadcn-svelte.com/docs/components/typography) | any `Typography` step and weight; muted; the parts a search matched marked (`matches`, byte ranges) |
 | `Tag` | A short fact in a pill: a state, a kind | [Badge](https://www.shadcn-svelte.com/docs/components/badge) | `Primary`, `Secondary` (default), `Outline`, `Destructive`, `Success`, `Warning`, `Info`; `Sm`, `Md`, `Lg` |
 | `Badge` | A count or a dot on top of something | gpui-kit's badge | count (99+ beyond), dot |
 | `Avatar`, `AvatarGroup` | A person, or several overlapping | [Avatar](https://www.shadcn-svelte.com/docs/components/avatar) | initials or a picture (a file on this computer the app keeps), the initials shown until the picture loads and if it cannot; decorative beside a written name; `Sm`, `Md`, `Lg`; a limit before an ellipsis |
